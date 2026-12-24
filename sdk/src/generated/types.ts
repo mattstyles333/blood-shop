@@ -5791,6 +5791,11 @@ export interface ProviderAccount {
    * @example ["card","page"]
    */
   methods: string[];
+  /**
+   * Revolut only: `widget` or `field`.
+   * @example "widget"
+   */
+  card_form: string | null;
   /** When the store's own keys were set. */
   set_at: string | null;
 }
@@ -5822,6 +5827,12 @@ export interface ProviderInput {
    * @example ["card","page"]
    */
   methods?: string[] | null;
+  /**
+   * Revolut only: `widget`, its embedded checkout, or `field`, its card field under the
+   * shop's own Pay button. Left out: as before, or as the server is set.
+   * @example "widget"
+   */
+  card_form?: string | null;
 }
 
 /** What the provider said to a harmless question. */
