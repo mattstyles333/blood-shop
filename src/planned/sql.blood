@@ -19,7 +19,7 @@ priv fn rewrite(store: str, id: str, actor: str, input: PlannedChangeInput) need
     let body = body_text(input)
     let _ = sql"update planned_change set operation = ${input.operation}, params = ${input.params.text}, body = $body,
             note = ${input.note}, at = ${input.at}::timestamptz, planned_by = $actor, updated_at = now(),
-            starts = 0, claimed_until = '-infinity'
+            starts = 0, busy_tries = 0, claimed_until = '-infinity'
         where store_id = $store and id = $id".exec()?
 }
 
@@ -43,15 +43,21 @@ pub struct Due {
     pub planned_by: str,
     /// How often it was begun, this time included.
     pub starts: i64,
+    /// How many tries before this one the database did not finish in time.
+    pub busy_tries: i64,
 }
 
 /// Takes the next due change for half a minute and counts the start, by itself, so that a change
-/// that takes the server down is known.
+/// that takes the server down is known. Changes of one record are made in their order: one waits
+/// while an earlier one of the same record is still `planned`, whatever either does to it.
 pub fn claim() -> Option<Due> needs { sql.Db } fails { sql.Error } {
     sql"update planned_change set claimed_until = now() + interval '30 seconds', starts = starts + 1
-        where id = (select id from planned_change where status = 'planned' and at <= now() and claimed_until < now()
-            order by at, id limit 1 for no key update skip locked)
-        returning id, store_id, operation, params, body, planned_by, starts::bigint as starts".query_opt<Due>()?
+        where id = (select c.id from planned_change c where c.status = 'planned' and c.at <= now() and c.claimed_until < now()
+                and not exists (select from planned_change e where e.status = 'planned' and (e.at, e.id) < (c.at, c.id)
+                    and e.store_id = c.store_id and split_part(e.operation, '.', 1) = split_part(c.operation, '.', 1)
+                    and e.params::jsonb = c.params::jsonb)
+            order by c.at, c.id limit 1 for no key update skip locked)
+        returning id, store_id, operation, params, body, planned_by, starts::bigint as starts, busy_tries::bigint as busy_tries".query_opt<Due>()?
 }
 
 /// Locks a claimed change until the transaction ends. None when it was made, cancelled or
@@ -61,9 +67,10 @@ priv fn lock_due(due: Due) -> bool needs { sql.Db } fails { sql.Error } {
         and at <= now() and starts = ${due.starts} and planned_by = ${due.planned_by} for update".scalar_opt<str>()?.is_some()
 }
 
-/// The database was busy: the start does not count, and the claim runs out before the next try.
+/// The database was busy: the try counts as that and not as a start, and the claim runs out before
+/// the next one.
 priv fn uncount(due: Due) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"update planned_change set starts = greatest(starts - 1, 0)
+    let _ = sql"update planned_change set starts = greatest(starts - 1, 0), busy_tries = busy_tries + 1
         where store_id = ${due.store_id} and id = ${due.id} and status = 'planned' and starts = ${due.starts}".exec()?
 }
 

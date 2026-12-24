@@ -1,12 +1,20 @@
 /// The job: one planned change that is due, run on the lane of the bulk changes.
 namespace planned
 
-/// A change begun this often without a result took the server down.
-priv const MAX_STARTS: i64 = 3
-
 /// Makes `due` in one transaction with its mark, so it is never made twice. The caller's
 /// `Operations` acts as whoever planned it; what is refused leaves nothing behind but the reason.
 pub fn turn(due: Due) -> u64 needs { sql.Db, kit.Operations } fails { sql.Error } {
+    match (try attempt(due)) {
+        .Ok(did) => did,
+        .Err(e) => {
+            // The server still stands, so this was no start that took it down.
+            let _ = (try uncount(due)).ok()
+            fail e
+        },
+    }
+}
+
+priv fn attempt(due: Due) -> u64 needs { sql.Db, kit.Operations } fails { sql.Error } {
     let tx = sql.Db.begin(sql.TxMode.Immediate)?
     let done = false
     defer {
@@ -14,8 +22,8 @@ pub fn turn(due: Due) -> u64 needs { sql.Db, kit.Operations } fails { sql.Error 
     }
     if !(provide { sql.InTx(tx) } { lock_due(due)? }) { return 1u64 }
     let status: str = "refused"
-    let refusal: str = "{\"code\":\"internal\",\"detail\":\"The server stopped each time it tried this change.\"}"
-    if due.starts <= MAX_STARTS {
+    let refusal: str = given_up(due.starts, due.busy_tries) ?? ""
+    if refusal.len() == 0u64 {
         let reply = kit.Operations.run(call_of(due.operation, due.params, due.body ?? ""), kit.Txn.Inside { tx })
         if reply.retry || reply.status == 503u16 {
             sql.Db.rollback(tx)?
