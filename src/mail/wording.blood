@@ -1,0 +1,92 @@
+/// A shop's own words for a mail: what may be written, and how its `{fields}` are filled. Pure.
+namespace mail
+
+/// Empty parts are left as the release has them.
+@derive(std.Json, kit.Shape)
+pub struct Wording {
+    /// Replaces the subject.
+    @kit.Shape(example: "Order {number} is paid")
+    pub subject: str = "",
+    /// A paragraph under the title.
+    @kit.Shape(example: "Thank you for choosing {shop}.")
+    pub opening: str = "",
+    /// A paragraph at the end, before the shop's notes.
+    @kit.Shape(example: "Questions? Reply to this mail.")
+    pub closing: str = "",
+}
+
+pub fn no_wording() -> Wording { Wording {} }
+
+/// The kinds that can be worded: every queued one, and the three sent at once.
+pub fn worded_kinds() -> Vec<str> {
+    let out: Vec<str> = ["sign_in", "sign_up_closed", "change_email"]
+    for kind in all_kinds() { out.push(kind_name(kind.clone())) }
+    out
+}
+
+/// The `{fields}` a shop may write in a mail of `kind`. None of them is a secret.
+pub fn wording_fields(kind: str) -> Vec<str> {
+    match kind {
+        "sign_in" | "sign_up_closed" | "change_email" | "email_change" | "credit_issued" | "gift_card"
+            | "cart_reminder" | "back_in_stock" => ["shop"],
+        "invite" | "company_approved" | "approval_asked" | "approval_declined" => ["shop", "company"],
+        _ => ["shop", "number"],
+    }
+}
+
+/// The first thing wrong with a written part: a field this mail lacks, or a lone brace.
+pub fn wording_fault(kind: str, written: str) -> Option<str> {
+    let allowed = wording_fields(kind)
+    let shown: str = ""
+    for i in 0u64..allowed.len() {
+        if i > 0u64 { shown.push(", ") }
+        shown.push("{${allowed[i]}}")
+    }
+    let said: str = "This mail takes only these fields: $shown."
+    let pieces = written.split("{")
+    for i in 0u64..pieces.len() {
+        let piece: str = pieces[i].clone()
+        let halves = piece.split("}")
+        if i == 0u64 {
+            if halves.len() != 1u64 { return .Some(said) }
+        } else {
+            if halves.len() != 2u64 { return .Some(said) }
+            let name: str = halves[0u64].clone()
+            if !allowed.any({ a => a == name }) { return .Some(said) }
+        }
+    }
+    .None
+}
+
+/// `written` with its fields filled. A value is never read for further fields.
+pub fn fill(written: str, values: Vec<(str, str)>) -> str {
+    let out: str = ""
+    let pieces = written.split("{")
+    for i in 0u64..pieces.len() {
+        if i == 0u64 {
+            out.push(pieces[i])
+            continue
+        }
+        let halves = pieces[i].split("}")
+        let name: str = halves[0u64].clone()
+        for (n, v) in values {
+            if n == name { out.push(v) }
+        }
+        for j in 1u64..halves.len() {
+            if j > 1u64 { out.push("}") }
+            out.push(halves[j])
+        }
+    }
+    out
+}
+
+/// Whether `locale` looks like a BCP 47 tag.
+pub fn wording_locale_ok(locale: str) -> bool {
+    let b: [u8] = locale
+    if b.len < 2u64 || b.len > 35u64 { return false }
+    for i in 0u64..b.len {
+        let c = b[i]
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-') { return false }
+    }
+    true
+}

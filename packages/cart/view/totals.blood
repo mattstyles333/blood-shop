@@ -61,9 +61,14 @@ priv fn used(s: Sums) -> i64 {
     out
 }
 
+/// A sum that leaves something out and still says an amount: "so far".
+priv fn some_priced(s: Sums) -> bool {
+    s.partial && s.totals.total is .Some(_)
+}
+
 /// What the total is called: whether all of it is known is said here alone.
 priv fn total_key(s: Sums) -> cart.words.Key {
-    if s.partial { .TotalKnown } else if s.totals.shipping is .None { .TotalSofar } else { .Total }
+    if some_priced(s.clone()) { .TotalKnown } else if !s.partial && s.totals.shipping is .None { .TotalSofar } else { .Total }
 }
 
 /// Where lines are said without tax, the total says whether it holds it.
@@ -93,7 +98,7 @@ pub fn sum(lang: cart.words.Lang, s: Sums) -> (str, str) {
     }
     if s.settle == .Due {
         let key: cart.words.Key = if credit_used { .Due } else { total_key(s) }
-        let amount: Option<cart.types.Money> = amount_said(s, if credit_used { s.totals.due.clone() } else { s.totals.total.clone() })
+        let amount: Option<cart.types.Money> = if credit_used { s.totals.due.clone() } else { s.totals.total.clone() }
         return (taxed(s, cart.words.word(lang, key)), written(lang, amount, s.why))
     }
     // With store credit, a paid or on-account order shows what the rest came to.
@@ -103,8 +108,8 @@ pub fn sum(lang: cart.words.Lang, s: Sums) -> (str, str) {
             return (taxed(s, cart.words.word(lang, key)), engine.money_display(total.amount - used(s), total.currency, s.locale))
         }
     }
-    let key: cart.words.Key = if s.partial { .TotalKnown } else { .OrderTotal }
-    (taxed(s, cart.words.word(lang, key)), written(lang, amount_said(s, s.totals.total.clone()), s.why))
+    let key: cart.words.Key = if some_priced(s.clone()) { .TotalKnown } else { .OrderTotal }
+    (taxed(s, cart.words.word(lang, key)), written(lang, s.totals.total.clone(), s.why))
 }
 
 priv fn still_held(s: Sums, total: i64, back: i64) -> i64 {
@@ -130,7 +135,7 @@ pub fn tax_hint(lang: cart.words.Lang, s: Sums) -> str {
         }
     }
     if s.totals.shipping is .None { parts.push(cart.words.word(lang, .DelivLater)) }
-    if s.partial {
+    if some_priced(s.clone()) {
         parts.push(if s.missing.is_empty() { cart.words.word(lang, .TotalPartial) } else { cart.words.filled(lang, .TotalPartialOf, [("x", std.text.join(s.missing.clone(), ", "))]) })
     }
     if s.duties_unpaid { parts.push(cart.words.word(lang, .Duties)) }
@@ -138,13 +143,7 @@ pub fn tax_hint(lang: cart.words.Lang, s: Sums) -> str {
 }
 
 priv fn summed(lang: cart.words.Lang, s: Sums, amount: Option<cart.types.Money>) -> str {
-    if s.dead { "—" } else { written(lang, amount_said(s, amount), s.why) }
-}
-
-/// A sum that leaves something out and comes to nothing has no price in it at all.
-priv fn amount_said(s: Sums, amount: Option<cart.types.Money>) -> Option<cart.types.Money> {
-    let .Some(m) = amount else { return .None }
-    if s.partial && m.amount == 0i64 { .None } else { .Some(m.clone()) }
+    if s.dead { "—" } else { written(lang, amount, s.why) }
 }
 
 /// No tax at all, on a sum that is whole.
@@ -281,7 +280,7 @@ pub fn recap(lang: cart.words.Lang, s: Sums) -> cart.html.Html {
 pub fn peek(lang: cart.words.Lang, s: Sums, items: i64, target: str) -> cart.html.Html {
     let (label, value) = sum(lang, s)
     let said: Vec<cart.html.Html> = []
-    if s.partial { said.push(cart.html.el("small", [], [cart.html.text(cart.words.word(lang, .TotalPartial))])) }
+    if some_priced(s.clone()) { said.push(cart.html.el("small", [], [cart.html.text(cart.words.word(lang, .TotalPartial))])) }
     said.push(cart.html.el("span", [], [cart.html.text(cart.words.filled(lang, cart.words.plural(lang, items, .PeekOne, .Peek), [("t", label), ("n", "$items")]))]))
     said.push(cart.html.el("b", [cart.html.attr("data-amount", "peek")], [cart.html.text(value)]))
     cart.html.el("a", [cart.html.attr("class", "peek"), cart.html.attr("href", "#$target")], said)

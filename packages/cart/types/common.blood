@@ -90,6 +90,14 @@ pub struct Availability {
     pub lead_days: Option<engine.LeadRange> = .None,
 }
 
+/// One part of a custom line's price, of one unit.
+@derive(Eq, std.Json)
+pub struct LinePart {
+    pub label: str,
+    /// Null when prices are hidden.
+    pub amount: Option<Money> = .None,
+}
+
 /// The product a line is of (contract section 7).
 @derive(Eq, std.Json)
 pub struct ProductRef {
@@ -274,6 +282,15 @@ pub struct Line {
     /// Of a gift card line.
     @std.Json(omit_empty: true)
     pub gift: Option<LineGift> = .None,
+    /// How a custom line's `unit` is made up, as the shop said.
+    @std.Json(omit_empty: true)
+    pub parts: Vec<LinePart> = [],
+    /// The shop's identifier of a custom line, on an order read by staff or a secret key only.
+    @std.Json(omit_empty: true)
+    pub item: Option<str> = .None,
+    /// The shop's own facts of a custom line, on an order read by staff or a secret key only.
+    @std.Json(omit_empty: true)
+    pub data: Option<JsonObject> = .None,
 }
 
 /// A JSON object, passed as written.
@@ -322,11 +339,13 @@ pub struct WithheldMethod {
 /// The sums of a cart, order or quote (contract sections 7 and 15).
 @derive(Eq, std.Json)
 pub struct Totals {
+    /// The goods before discount. Null when no line has a price yet, never 0.
     pub subtotal: Option<Money> = .None,
     pub discount: Option<Money> = .None,
     pub shipping: Option<Money> = .None,
     pub tax: Option<Money> = .None,
-    /// What the goods cost.
+    /// What the goods cost. Null when no line has a price yet; with only some priced, the sum of
+    /// what is known (`total_is_partial`). A line given for nothing is a price.
     pub total: Option<Money> = .None,
     /// What is left to pay; on an order, what is owed now.
     pub due: Option<Money> = .None,
@@ -346,4 +365,10 @@ pub struct Tax {
 pub struct CompanyRef {
     pub id: str,
     pub name: str,
+}
+
+/// Whether there are lines and none of them has a price: then there is no sum of the goods to say,
+/// and `totals.subtotal` and `totals.total` are null. An amount of 0 is a price.
+pub fn nothing_priced(lines: Vec<Line>) -> bool {
+    !lines.is_empty() && !lines.any({ l => l.total is .Some(_) })
 }

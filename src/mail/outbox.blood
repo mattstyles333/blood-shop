@@ -51,10 +51,13 @@ priv fn claim() -> Option<Claimed> needs { sql.Db } fails { sql.Error } {
 /// `to` is the address the attempt was for, so that staff see where a mail went; `why` is the code
 /// of what went wrong, none once it is sent.
 priv fn finish(c: Claimed, status: str, pause: i64, to: str, why: Option<str>) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"update message set status = $status, leased_until = null, to_email = $to, last_error = $why,
+    let moved = sql"update message set status = $status, leased_until = null, to_email = $to, last_error = $why,
             sent_at = case when $status = 'sent' then now() end,
             next_at = now() + make_interval(mins => ${pause}::int)
         where store_id = ${c.store_id} and id = ${c.id} and status = 'queued' and attempt = ${c.attempt}".exec()?
+    if moved > 0 && status == "failed" {
+        kit.emit_for(c.store_id, "mail.failed", "message", c.id, kit.json("{\"kind\":${std.json.encode(c.kind)}}"))?
+    }
 }
 
 priv fn note(c: Claimed, what: str) needs { std.sys.Stdio } {
@@ -95,6 +98,7 @@ pub fn send_next(transport: Transport, secret: str, public_url: str) -> u64 need
         return 1u64
     }
     shop.hosted = hosted_orders(c.store_id, c.storefront_id.clone(), transport.public_url)?
+    shop.words = wording_for(c.store_id, c.kind, c.locale)?
     shop.notes = store.mail_notes(c.store_id, c.kind, c.subject_id, c.locale)?
     let .Some((told, stop)) = server_links(facts, public_url, secret, c.id)? else {
         finish(c, "skipped", 0i64, to, .Some("no_public_url"))?

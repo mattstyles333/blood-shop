@@ -153,7 +153,8 @@ priv fn may_revive(store: str, order: str) -> bool needs { sql.Db } fails { sql.
 pub fn hold_late(store: str, order: str, payment: str) -> str needs { sql.Db, kit.Ctx } fails { sql.Error } {
     let _ = sql"update payment set late = true where store_id = $store and order_id = $order and id = $payment".exec()?
     give_number(store, order)?
-    let _ = sql"update orders set hold = coalesce(hold, 'late_payment') where store_id = $store and id = $order".exec()?
+    let held = sql"update orders set hold = 'late_payment' where store_id = $store and id = $order and hold is null".exec()?
+    if held > 0 { kit.emit_for(store, "order.held", "order", order, kit.json("{\"reason\":\"late_payment\"}"))? }
     kit.emit("payment.late", "order", order, kit.empty_object())?
     "held"
 }
@@ -180,6 +181,7 @@ pub fn apply_capture(store: str, order: str, o: OrderNow, currency: str) -> str 
     }
     give_number(store, order)?
     let _ = sql"update orders set hold = 'amount_mismatch' where store_id = $store and id = $order".exec()?
+    kit.emit_for(store, "order.held", "order", order, kit.json("{\"reason\":\"amount_mismatch\"}"))?
     "held"
 }
 
