@@ -21,6 +21,10 @@ trap 'rm -rf "$new"' EXIT
 "$pkg/node_modules/.bin/esbuild" "$types/site.ts" --bundle --format=esm --minify --target=es2022 --jsx=automatic \
     --external:react --external:react/jsx-runtime --external:react-dom --legal-comments=none \
     --log-level=warning --outfile="$new/index.js"
+# Minifying drops the remark that keeps the site's own bundler quiet about the server's payment files.
+sed 's|import(`|import(/* @vite-ignore *//* webpackIgnore: true */`|' "$new/index.js" >"$new/said.js"
+mv "$new/said.js" "$new/index.js"
+grep -q '@vite-ignore' "$new/index.js" || { echo "site-package: the import of the payment files was not found" >&2; exit 1; }
 "$pkg/node_modules/.bin/esbuild" "$pkg/src/ui/ui.css" --bundle --minify --log-level=warning --outfile="$new/checkout.css"
 "$types/node_modules/.bin/dts-bundle-generator" --project "$types/tsconfig.json" --silent --no-banner \
     -o "$new/index.d.ts" "$types/site.ts"
