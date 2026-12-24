@@ -502,9 +502,23 @@ priv fn unread(mut a: App, mut t: Turn) {
     notice(mut a, "check_basket", "")
 }
 
+/// Whether Checkout waits for the basket to reach the tag's market. A visited basket is never
+/// moved, so nothing is waited for.
+priv fn move_awaited(a: App) -> bool {
+    !a.broken && (a.moving || (a.due && a.visit.is_empty() && !a.texts.is_empty()))
+}
+
+/// The `page_base` to tell before Checkout, where `kept` is what was told last, as `id base`.
+/// A visited basket is another's to change: any patch would mark a pending approval as changed.
+priv fn base_to_tell(a: App, id: str, kept: str) -> Option<str> {
+    if !a.visit.is_empty() { return .None }
+    let .Some(base) = based(a) else { return .None }
+    if kept == "${id} ${base}" { .None } else { .Some(base) }
+}
+
 /// To the hosted checkout, once all is saved, for a press that still waits.
 priv fn onward(mut a: App, mut t: Turn) {
-    if a.pressed == 0i64 || a.leaving || (!a.broken && (a.moving || (a.due && !a.texts.is_empty()))) { return }
+    if a.pressed == 0i64 || a.leaving || move_awaited(a) { return }
     if t.now - a.pressed > PRESS_LIFE {
         a.pressed = 0i64
         notice(mut a, "press_again", "")
@@ -515,9 +529,8 @@ priv fn onward(mut a: App, mut t: Turn) {
         }
         a.leaving = true
         // The language or market may have changed since the cart was made.
-        let told_base: str = "${t.id} ${based(a) ?? ""}"
-        match based(a) {
-            .Some(base) if t.kept_base != told_base => t.work.push(.Fetch(web.Request {
+        match base_to_tell(a, t.id, t.kept_base) {
+            .Some(base) => t.work.push(.Fetch(web.Request {
                 id: "base ${t.id}",
                 method: "PATCH",
                 url: "${a.api}/v1/carts/${t.id}",
