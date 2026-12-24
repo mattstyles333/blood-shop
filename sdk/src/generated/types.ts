@@ -1520,6 +1520,25 @@ export interface ProductList {
   searched_for: string | null;
 }
 
+/** The two dates between which goods arrive (contract section 19). */
+export interface Arrives {
+  /** A date, `2026-12-31`. */
+  from: string;
+  /** A date. */
+  to: string;
+}
+
+/** The dates of `shipping_options[].arrives` for one unit ordered now. */
+export interface Delivery {
+  /** @example {"from":"2026-12-29","to":"2026-12-31"} */
+  arrives: Arrives;
+  /**
+   * The shop's local date and time until which ordering gives these dates.
+   * @example "2026-12-23T15:00"
+   */
+  order_by: string;
+}
+
 export interface ShownVariant {
   /**
    * Put this in a cart line.
@@ -1541,6 +1560,12 @@ export interface ShownVariant {
   weight_g: number | null;
   price: Price;
   availability: Availability;
+  /**
+   * When one would arrive by the market's cheapest delivery, as the cart says it. On
+   * `products.get` only; absent where nothing can be promised or the product must be
+   * configured first.
+   */
+  delivery: Delivery | null;
 }
 
 export interface CollectionLink {
@@ -4165,7 +4190,10 @@ export interface ResolvedDoc {
   market: string;
   /** ISO 4217 code of every amount. */
   currency: string;
-  /** `included` or `excluded`: whether every amount holds tax. The server says it. */
+  /**
+   * `included` or `excluded`: whether every amount holds tax. The server says it, and nothing
+   * where no tax applies.
+   */
   tax: string;
   /** Product attributes, which `product` conditions read. */
   attributes: Record<string, string[]>;
@@ -5629,14 +5657,6 @@ export type QuoteStatus = "ok" | "refused";
 
 /** Whether a delivery option has a price (contract section 7). */
 export type ShippingStatus = "priced" | "on_request";
-
-/** The two dates between which goods arrive (contract section 19). */
-export interface Arrives {
-  /** A date, `2026-12-31`. */
-  from: string;
-  /** A date. */
-  to: string;
-}
 
 /** A way of delivery (contract sections 7 and 19). */
 export interface ShippingOption {
