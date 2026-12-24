@@ -95,3 +95,42 @@ test "delivery that costs nothing reads Free" {
     assert delivery_price(cart.words.Lang.En, gbp(.En, 395)) == "£3.95"
     assert from_said(cart.words.Lang.En, gbp(.En, 0), .None, .None) == "Free"
 }
+
+/// The row of the `rx` step of one line, as the order page says it once the need is `status`.
+priv fn row_now(status: cart.types.NeedStatus, at: Option<str>) -> str {
+    let line: cart.types.Line = sample_line(.En, "l", "Frame")
+    line.options = []
+    line.configuration = .Some(cart.types.Configuration { complete: true, valid: true, status: .Priced, summary: [engine.SummaryRow { step: "rx", label: "Prescription", value: .None, private: true, deferred: true }] })
+    let need = cart.types.Need { code: "answer_needed", message: "", field: .Some("rx"), line_id: .Some("l"), operation: "orders.answer", status: status, answered_at: at.clone() }
+    let out: str = ""
+    for l in lines_now(.En, [line], [need]) {
+        for (label, value) in chosen(.En, l) { out = "$out$label: $value" }
+    }
+    out
+}
+
+test "a line says what is true of a step asked after ordering" {
+    assert row_now(.Open, .None) == "Prescription: We still need it"
+    assert row_now(.WithUs, .None) == "Prescription: Photo received"
+    assert row_now(.Answered, .Some("2026-12-24T10:00:00+00:00")).contains("Prescription: Received on 24")
+    assert row_now(.Answered, .None) == ""
+}
+
+priv fn waits(line: str, instructions: str, status: cart.types.IntakeStatus) -> cart.types.Intake {
+    cart.types.Intake { line_id: line.clone(), status: status, instructions: instructions.clone() }
+}
+
+priv fn grouped(list: Vec<cart.types.Intake>) -> str {
+    let out: str = ""
+    for group in parcel_groups(list) {
+        out = "$out "
+        for i in group { out = "$out$i" }
+    }
+    out
+}
+
+test "lines sent to the same place are one parcel, others keep their own block" {
+    assert grouped([waits("a", "Post to X", .AwaitingItem), waits("b", "Post to Y", .AwaitingItem), waits("c", "Post to X", .OnItsWay)]) == " 02 1"
+    assert grouped([waits("a", "Post to X", .AwaitingItem), waits("b", "Post to X", .Received)]) == " 0 1"
+    assert grouped([waits("a", "Post to X", .Received), waits("b", "Post to X", .Received)]) == " 0 1"
+}

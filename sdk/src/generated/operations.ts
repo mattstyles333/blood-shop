@@ -159,15 +159,6 @@ export interface Shop {
      * Values of one code are alternatives; codes must all hold. A code the shop never defined is
      * refused, naming those this storefront shows; one it knows that nothing here has gives an
      * empty list.
-     * `searched_for` in the reply says what was searched instead.
-     * Only the first 200 bytes and 12 words count.
-     * `filter[brand]=A,B`.
-     * made to order.
-     * `relevance` without `q` is `rank`. `title` goes by the title in the reply's language,
-     * case and accents second.
-     * and the price sort are in it.
-     * `2026-01-05T09:00:00Z`. A change of price, stock or translation alone does not count.
-     * currency (a title sort: the same `locale` too); with another, 400 `bad_request`.
      *
      * `GET /v1/products`. Any key of the store. Also reads the customer token.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
@@ -179,31 +170,31 @@ export interface Shop {
     list(query?: {
       /** the market's code; left out, the storefront's default. */
       market?: string;
-      /** one the market offers; its own when left out. Prices, `price_min`, `price_max` */
+      /** one the market offers; its own when left out. Prices, `price_min`, `price_max` and the price sort are in it. */
       currency?: string;
-      /** words to search for; the last one may be unfinished. A word that finds nothing is compared with the shop's own words, and */
+      /** words to search for; the last one may be unfinished. A word that finds nothing is compared with the shop's own words, and `searched_for` in the reply says what was searched instead. Only the first 200 bytes and 12 words count. */
       q?: string;
       /** a collection's handle; its own order is the default sort. */
       collection?: string;
-      /** a brand, exactly as the `brand` facet's `value`. Several: */
+      /** a brand, exactly as the `brand` facet's `value`. Several: `filter[brand]=A,B`. */
       brand?: string;
       /** lowest price, in minor units of the reply's currency. */
       price_min?: number;
       /** highest price, in minor units of the reply's currency. */
       price_max?: number;
-      /** only what the product page says is available: stock, backorder, service and */
+      /** only what the product page says is available: stock, backorder, service and made to order. */
       in_stock?: boolean;
-      /** `rank` (default), `relevance` (default with `q`), `newest`, `title`, `price_asc` or `price_desc`. */
+      /** `rank` (default), `relevance` (default with `q`), `newest`, `title`, `price_asc` or `price_desc`. `relevance` without `q` is `rank`. `title` goes by the title in the reply's language, case and accents second. */
       sort?: string;
       /** page size, 1 to 100, default 20. */
       limit?: number;
-      /** `page.next_cursor` of the page before. It holds for the same sort, market and */
+      /** `page.next_cursor` of the page before. It holds for the same sort, market and currency (a title sort: the same `locale` too); with another, 400 `bad_request`. */
       cursor?: string;
       /** `true` counts the values of every filter. */
       facets?: boolean;
       /** `attributes` puts each product's attributes on its card. */
       include?: string;
-      /** only products changed at or after this time, such as */
+      /** only products changed at or after this time, such as `2026-01-05T09:00:00Z`. A change of price, stock or translation alone does not count. */
       updated_since?: string;
       /** attributes and options. Sent as filter[code]=a,b. */
       filter?: Record<string, string[]>;
@@ -225,7 +216,6 @@ export interface Shop {
     }, options?: CallOptions): Promise<Product>;
     /**
      * Every product, drafts included, by handle.
-     * `2026-01-05T09:00:00Z`. A change of price, stock or translation alone does not count.
      *
      * `GET /v1/admin/products`. Needs the secret key.
      */
@@ -234,7 +224,7 @@ export interface Shop {
       limit?: number;
       /** `page.next_cursor` of the page before. */
       cursor?: string;
-      /** only products changed at or after this time, such as */
+      /** only products changed at or after this time, such as `2026-01-05T09:00:00Z`. A change of price, stock or translation alone does not count. */
       updated_since?: string;
     }, options?: CallOptions): Promise<AdminProductList>;
     /**
@@ -656,7 +646,6 @@ export interface Shop {
     revoke_invite(id: string, options?: CallOptions): Promise<void>;
     /**
      * The signed-in customer's store credit: balances and history, newest first.
-     * the request's language (`?locale=`, `Accept-Language`).
      *
      * `GET /v1/me/credit`. Any key of the store. Needs the customer token.
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
@@ -664,7 +653,7 @@ export interface Shop {
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
     credit(query?: {
-      /** a market of this storefront, its default without it. The amounts are written in */
+      /** a market of this storefront, its default without it. The amounts are written in the request's language (`?locale=`, `Accept-Language`). */
       market?: string;
       /** entries per page, 1 to 100, default 20. */
       limit?: number;
@@ -792,7 +781,6 @@ export interface Shop {
     /**
      * The signed-in shopper's own orders, and those they placed for the company they act for,
      * newest first.
-     * (`placed_by`); only its admin may ask. Not with `past`.
      *
      * `GET /v1/me/orders`. Any key of the store. Needs the customer token.
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
@@ -809,9 +797,9 @@ export interface Shop {
       from?: string;
       /** on or before this day. */
       to?: string;
-      /** true for the orders from the shop's earlier system instead; `status` is not used. */
+      /** true for orders imported from the shop's earlier system instead, not for finished ones; `status` is not used. */
       past?: boolean;
-      /** true for every order of the company the caller acts for, whoever placed it */
+      /** true for every order of the company the caller acts for, with `placed_by`; only its admin may ask; not with `past`. */
       company?: boolean;
       /** 1 to 100, 20 by default. */
       limit?: number;
@@ -1373,7 +1361,6 @@ export interface Shop {
   discounts: {
     /**
      * A discount code, for a banner.
-     * left out when it cannot be converted.
      *
      * `GET /v1/discounts/{code}`. Any key of the store. Also reads the customer token.
      * @param code the code.
@@ -1381,7 +1368,7 @@ export interface Shop {
     get(code: string, query?: {
       /** the market the amounts are shown in; the storefront's default when left out. */
       market?: string;
-      /** one the market offers; its own when left out. `min_subtotal` is in it, and */
+      /** one the market offers; its own when left out. `min_subtotal` is in it, and left out when it cannot be converted. */
       currency?: string;
     }, options?: CallOptions): Promise<RuleCodeState>;
     /**
@@ -2184,8 +2171,6 @@ export interface Shop {
     /**
      * Starts a cart, on the market, currency and language asked for. The reply alone carries
      * `token`: send it as `Cart-Token` from then on. Lines, when sent, are all added or none.
-     * drawer's HTML, `goes_with` the products that go with what is in it; several as
-     * `pricing,drawer`.
      *
      * `POST /v1/carts`. Any key of the store. Also reads the customer token.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
@@ -2194,15 +2179,11 @@ export interface Shop {
      * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
      */
     create(body: CartCreate, query?: {
-      /** `pricing` adds what the browser needs to total the cart itself, `drawer` the */
+      /** `pricing` adds what the browser needs to total the cart itself, `drawer` the drawer's HTML, `goes_with` the products that go with what is in it; several as `pricing,drawer`. */
       include?: string;
     }, options?: CallOptions): Promise<CartCreated>;
     /**
      * The cart, priced now.
-     * drawer's HTML, `goes_with` the products that go with what is in it; several as
-     * `pricing,drawer`.
-     * there: its prices, problems and codes, without the address. Nothing changes; send
-     * `carts.update` with `market` to move it.
      *
      * `GET /v1/carts/{id}`. Any key of the store. Needs the cart token. Also reads the customer token.
      * @param id the cart.
@@ -2210,15 +2191,13 @@ export interface Shop {
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
      */
     get(id: string, query?: {
-      /** `pricing` adds what the browser needs to total the cart itself, `drawer` the */
+      /** `pricing` adds what the browser needs to total the cart itself, `drawer` the drawer's HTML, `goes_with` the products that go with what is in it; several as `pricing,drawer`. */
       include?: string;
-      /** the code of another market of the storefront, to see the cart as it would be */
+      /** the code of another market of the storefront, to see the cart as it would be there: its prices, problems and codes, without the address. Nothing changes; send `carts.update` with `market` to move it. */
       market?: string;
     }, options?: CallOptions): Promise<Cart>;
     /**
      * Changes any of the cart's own fields, in one write.
-     * drawer's HTML, `goes_with` the products that go with what is in it; several as
-     * `pricing,drawer`.
      *
      * `PATCH /v1/carts/{id}`. Any key of the store. Needs the cart token. Also reads the customer token.
      * @param id the cart.
@@ -2233,14 +2212,12 @@ export interface Shop {
      * Refuses: `currency_fixed` (409 Currency fixed). A cart with a custom line keeps its market and currency.
      */
     update(id: string, body: CartPatch, query?: {
-      /** `pricing` adds what the browser needs to total the cart itself, `drawer` the */
+      /** `pricing` adds what the browser needs to total the cart itself, `drawer` the drawer's HTML, `goes_with` the products that go with what is in it; several as `pricing,drawer`. */
       include?: string;
     }, options?: CallOptions): Promise<Cart>;
     /**
      * Adds lines, all or none. The same SKU with the same answers and reference adds to the line
      * already there.
-     * drawer's HTML, `goes_with` the products that go with what is in it; several as
-     * `pricing,drawer`.
      *
      * `POST /v1/carts/{id}/lines`. Any key of the store. Needs the cart token. Also reads the customer token.
      * @param id the cart.
@@ -2253,14 +2230,12 @@ export interface Shop {
      * Refuses: `cart_completed` (409 Cart already ordered). Reopen the order to change it, or start a new cart.
      */
     add_lines(id: string, body: CartAdd, query?: {
-      /** `pricing` adds what the browser needs to total the cart itself, `drawer` the */
+      /** `pricing` adds what the browser needs to total the cart itself, `drawer` the drawer's HTML, `goes_with` the products that go with what is in it; several as `pricing,drawer`. */
       include?: string;
     }, options?: CallOptions): Promise<Cart>;
     /**
      * Changes a line's quantity, answers or reference. Lowering a quantity is always accepted.
      * A private answer not sent again is kept; `null` forgets it.
-     * drawer's HTML, `goes_with` the products that go with what is in it; several as
-     * `pricing,drawer`.
      *
      * `PATCH /v1/carts/{id}/lines/{line_id}`. Any key of the store. Needs the cart token. Also reads the customer token.
      * @param id the cart.
@@ -2274,13 +2249,11 @@ export interface Shop {
      * Refuses: `cart_completed` (409 Cart already ordered). Reopen the order to change it, or start a new cart.
      */
     update_line(id: string, line_id: string, body: CartLinePatch, query?: {
-      /** `pricing` adds what the browser needs to total the cart itself, `drawer` the */
+      /** `pricing` adds what the browser needs to total the cart itself, `drawer` the drawer's HTML, `goes_with` the products that go with what is in it; several as `pricing,drawer`. */
       include?: string;
     }, options?: CallOptions): Promise<Cart>;
     /**
      * Removes a line.
-     * drawer's HTML, `goes_with` the products that go with what is in it; several as
-     * `pricing,drawer`.
      *
      * `DELETE /v1/carts/{id}/lines/{line_id}`. Any key of the store. Needs the cart token. Also reads the customer token.
      * @param id the cart.
@@ -2295,7 +2268,7 @@ export interface Shop {
     remove_line(id: string, line_id: string, query?: {
       /** the version the cart was read at. */
       version?: number;
-      /** `pricing` adds what the browser needs to total the cart itself, `drawer` the */
+      /** `pricing` adds what the browser needs to total the cart itself, `drawer` the drawer's HTML, `goes_with` the products that go with what is in it; several as `pricing,drawer`. */
       include?: string;
     }, options?: CallOptions): Promise<Cart>;
     /**
@@ -2578,7 +2551,6 @@ export interface Shop {
      * `sku@location` with the body of `POST /stock`, sets `on_hand` when it differs. Lines are
      * worked in file order; where nothing else orders a list, that is the order shown. Poll the
      * answer's import.
-     * requests can wait at a time; further ones are answered at once, to be polled.
      *
      * `POST /v1/admin/imports`. Needs the secret key.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
@@ -2589,7 +2561,7 @@ export interface Shop {
     create(body: Blob | ArrayBuffer | Uint8Array<ArrayBuffer>, query?: {
       /** run every line and take it back: nothing is written. */
       dry_run?: boolean;
-      /** hold the answer until the import ends or these seconds (1 to 20) are over. Two */
+      /** hold the answer until the import ends or these seconds (1 to 20) are over. Two requests can wait at a time; further ones are answered at once, to be polled. */
       wait?: number;
     }, options?: CallOptions): Promise<Import>;
     /**

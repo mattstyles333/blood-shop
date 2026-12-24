@@ -207,6 +207,8 @@ and `until`.
 
 A return answers `worth` (its units' share of what was charged) and `refunded`. Once it is
 received, `orders.refund {return_id}` pays the difference; `amount` beside it says less.
+The received return that brings back the last of everything sent also answers `delivery`: the delivery
+charge not yet refunded. `delivery: true` beside `return_id` adds it.
 
 ## Stores and keys
 

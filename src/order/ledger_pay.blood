@@ -45,6 +45,9 @@ pub fn before_close_pay(store: str, order: str, use_credit: bool, expected_due: 
     let o = lock_rows(store, order)?
     if o.hold != .None || (o.status != "pending_payment" && !changed_after_payment(store, order)?) { return "unchanged" }
     let due = credit.owed(store, order, o.currency)?
+    if waits_on_buyer(store, order)? {
+        for part in credit.gifts_waiting(store, order, o.currency, engine.smallest_charge(o.currency))? { due -= part.amount }
+    }
     if use_credit {
         if kit.signed_in() is .Some(who) {
             if o.company_id == .None && (o.customer_id ?? "") == who.id() {
@@ -65,6 +68,11 @@ pub fn before_close_pay(store: str, order: str, use_credit: bool, expected_due: 
 pub fn flow_pay(store: str, order: str, closed: str, use_credit: bool, expected_due: Option<i64>, provider: str) -> str needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered, engine.BadMoneyInput } {
     let o = lock_rows(store, order)?
     if o.hold != .None || !still_as_closed(store, order, o, closed, "")? { return "unchanged" }
+    // Staff confirmed a new price: the basket's gift cards pay their part only now that the buyer
+    // agrees to it, before store credit, as at checkout. A refusal below rolls it back.
+    if waits_on_buyer(store, order)? {
+        let _ = credit.spend_gifts(store, order, o.currency, engine.smallest_charge(o.currency))?
+    }
     let applied: i64 = 0
     let wants: bool = use_credit
     if wants {
@@ -81,12 +89,6 @@ pub fn flow_pay(store: str, order: str, closed: str, use_credit: bool, expected_
     if expected_due is .Some(expected) {
         if expected != due { fail kit.refuse("price_changed", "What is left to pay has changed.") }
     }
-    // Staff confirmed a new price: the basket's gift cards pay their part only now that the buyer
-    // agrees to it. The provider is asked for what is left, never more than the sum agreed.
-    if o.status == "pending_payment" && was_placed(store, order)? {
-        let _ = credit.spend_gifts(store, order, o.currency, engine.smallest_charge(o.currency))?
-        due = credit.owed(store, order, o.currency)?
-    }
     if due == 0 {
         if o.status == "pending_payment" { confirm_paid(store, order)? }
     } else {
@@ -97,8 +99,8 @@ pub fn flow_pay(store: str, order: str, closed: str, use_credit: bool, expected_
 }
 
 /// Placed and waiting for money: only a staff confirmation leaves an order so.
-priv fn was_placed(store: str, order: str) -> bool needs { sql.Db } fails { sql.Error } {
-    sql"select placed_at is not null from orders where store_id = $store and id = $order".scalar<bool>()?
+pub fn waits_on_buyer(store: str, order: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select status = 'pending_payment' and placed_at is not null from orders where store_id = $store and id = $order".scalar<bool>()?
 }
 
 priv fn provider_payment(store: str, order: str, amount: i64, currency: str, provider: str) needs { sql.Db } fails { sql.Error } {
