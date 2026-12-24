@@ -1,0 +1,105 @@
+/// The implementation of [[CarriersApi]].
+namespace order
+
+@derive(sql.Row)
+priv struct OwnCarrier {
+    code: str,
+    name: str,
+    url_pattern: Option<str>,
+}
+
+/// The shop's carriers and the release's.
+pub fn carriers(store: str) -> Vec<CarrierDef> needs { sql.Db } fails { sql.Error } {
+    let own: Vec<CarrierDef> = []
+    for r in sql"select code, name, url_pattern from carrier where store_id = $store order by code".query_as<OwnCarrier>()? {
+        own.push(CarrierDef { code: r.code.clone(), name: r.name.clone(), url_pattern: r.url_pattern.clone() ?? "" })
+    }
+    carriers_of(own)
+}
+
+priv fn shown(store: str) -> Vec<Carrier> needs { sql.Db } fails { sql.Error } {
+    let own = sql"select code, name, url_pattern from carrier where store_id = $store".query_as<OwnCarrier>()?
+    let out: Vec<Carrier> = []
+    for c in carriers(store)? {
+        out.push(Carrier { code: c.code.clone(), name: c.name.clone(), url_pattern: if c.url_pattern.len() > 0u64 { .Some(c.url_pattern.clone()) } else { .None }, built_in: !own.any({ o => o.code == c.code }) })
+    }
+    out
+}
+
+priv fn one(store: str, code: str) -> Carrier needs { sql.Db } fails { sql.Error, http.Answered } {
+    for c in shown(store)? { if c.code == code { return Carrier { code: c.code.clone(), name: c.name.clone(), url_pattern: c.url_pattern.clone(), built_in: c.built_in } } }
+    fail kit.not_found()
+}
+
+priv fn put_carrier(store: str, code: str, input: CarrierInput) -> Carrier needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    if !is_carrier_code(code) {
+        fail kit.invalid([kit.field_error("code", "invalid", "A code is lower case letters, digits and `_`, at most 40.")])
+    }
+    let name: str = input.name.trim()
+    if name.len() == 0u64 || name.len() > 80u64 { fail kit.invalid([kit.field_error("name", "out_of_range", "A name is 1 to 80 characters.")]) }
+    let pattern: Option<str> = input.url_pattern.clone()
+    if pattern is .Some(p) {
+        if !p.starts_with("https://") || !p.contains("{tracking_number}") || p.len() > 500u64 {
+            fail kit.invalid([kit.field_error("url_pattern", "invalid", "An https address with {tracking_number}, at most 500 characters.")])
+        }
+    }
+    let _ = sql"insert into carrier (store_id, code, name, url_pattern) values ($store, $code, $name, $pattern)
+        on conflict (store_id, code) do update set name = excluded.name, url_pattern = excluded.url_pattern, updated_at = now()".exec()?
+    kit.emit_for(store, "carrier.updated", "carrier", code, kit.empty_object())?
+    one(store, code)?
+}
+
+pub layer CarriersApi.Live: CarriersApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn carriers_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<Carrier> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        try {
+            let rows: Vec<Carrier> = []
+            for c in shown(store)? {
+                if c.code > after && rows.len() <= size { rows.push(Carrier { code: c.code.clone(), name: c.name.clone(), url_pattern: c.url_pattern.clone(), built_in: c.built_in }) }
+            }
+            kit.page(move rows, size, |c: Carrier| c.code.clone())
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn carriers_get(code: str) -> Carrier fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try { one(store, code)? } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn carriers_put(code: str, input: CarrierInput) -> Carrier fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        kit.Ctx.made(code)
+        try { put_carrier(store, code, input)? } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn carriers_delete(code: str) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            let gone = sql"delete from carrier where store_id = $store and code = $code".exec()?
+            if gone == 0i64 { fail kit.not_found() }
+            kit.emit_for(store, "carrier.deleted", "carrier", code, kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+}
+
+priv fn carriers_answer(mut at: http.At<CarriersApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { CarriersApi.Live } { CarriersApi.handle(mut at) }
+}
+
+/// Adds the carriers to the server.
+pub fn mount_carriers(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<CarriersApi.Routes>(mut w, { () -> http.ApiContract => CarriersApi.contract() }, { () -> Vec<kit.OpDoc> => CarriersApi.docs() }, []) { mut at => carriers_answer(mut at) }
+}
