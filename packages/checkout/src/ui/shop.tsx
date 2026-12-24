@@ -24,6 +24,8 @@ export interface BloodShopProps extends CheckoutProviderProps {
   bottomInset?: number;
   /** For a page drawn on a server: what it read there, so that both sides paint the same. */
   initial?: { brand?: Store["brand"]; words?: WordsReply };
+  /** The host's own page, inside the provider and outside our styles, beside e.g. a basket drawer. */
+  around?: ReactNode;
 }
 
 const ShellContext = createContext({ bottomInset: 0 });
@@ -64,11 +66,12 @@ function Shell({ url, publishableKey, locale, words, components, initial, childr
 }
 
 export function BloodShop(props: BloodShopProps & { children: ReactNode }) {
-  const { words: _words, components: _components, bottomInset = 0, initial: _initial, children, ...provider } = props;
+  const { words: _words, components: _components, bottomInset = 0, initial: _initial, around, children, ...provider } = props;
   const shell = useMemo(() => ({ bottomInset }), [bottomInset]);
   return (
     <CheckoutProvider {...provider}>
       <ShellContext.Provider value={shell}>
+        {around}
         <Shell {...props}>{children}</Shell>
       </ShellContext.Provider>
     </CheckoutProvider>

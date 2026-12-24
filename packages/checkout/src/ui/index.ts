@@ -12,3 +12,4 @@ export { useParts } from "./context.ts";
 export { useWords, days } from "./words.ts";
 export type { Words, WordsReply } from "./words.ts";
 export { readWords } from "./words.ts";
+export { BasketDrawer, type BasketDrawerProps } from "./drawer/drawer.tsx";
