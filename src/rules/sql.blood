@@ -107,7 +107,7 @@ pub fn discounts_after(store: str, only: Option<str>, after: str, limit: u64) ->
             'starts_at', coalesce(to_char(d.starts_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), d.starts_at::text),
             'ends_at', coalesce(to_char(d.ends_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), d.ends_at::text),
             'usage_limit', d.usage_limit, 'per_customer_limit', d.per_customer_limit, 'used', d.used,
-            'combines', d.combines, 'tiers', d.tiers, 'off', d.off_bp, 'gets', d.gets, 'gift', d.gift_sku::text, 'status', d.status, 'automatic', d.automatic, 'groups', d.groups,
+            'combines', d.combines, 'tiers', d.tiers, 'off', d.off_bp, 'gets', d.gets, 'gift', d.gift_sku::text, 'status', d.status, 'automatic', d.automatic, 'groups', array(select g.code from customer_group g where g.store_id = d.store_id and g.id = any (d.groups) order by g.code),
             'code_count', (select count(*) from discount_code c where c.store_id = d.store_id and c.discount_id = d.id))::text as doc
         from discount d left join storefront f on f.store_id = d.store_id and f.id = d.storefront_id
         where d.store_id = $store and d.key::text > $after and (${only}::text is null or d.key = ${only}::citext)
@@ -128,11 +128,14 @@ pub fn find_storefront(store: str, code: str) -> Option<str> needs { sql.Db } fa
     sql"select id from storefront where store_id = $store and code = $code".scalar_opt<str>()?
 }
 
-/// The places in `groups` that name no customer group.
+/// The places in `groups` whose code no customer group has. The groups found stay until the
+/// transaction ends: a discount that lost its last one would be for everyone.
 pub fn unknown_groups(store: str, groups: Vec<str>) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
-    let ids = std.json.encode(groups)
-    let found = sql"select coalesce(json_agg(t.n - 1 order by t.n), '[]')::text from jsonb_array_elements_text(${ids}::jsonb) with ordinality t(id, n)
-        where not exists (select 1 from customer_group g where g.store_id = $store and g.id = t.id)".scalar<str>()?
+    let codes = std.json.encode(groups)
+    let found = sql"with held as (select g.code from customer_group g where g.store_id = $store
+            and g.code in (select jsonb_array_elements_text(${codes}::jsonb)) for key share)
+        select coalesce(json_agg(t.n - 1 order by t.n), '[]')::text from jsonb_array_elements_text(${codes}::jsonb) with ordinality t(code, n)
+        where t.code not in (select h.code from held h)".scalar<str>()?
     try { std.json.decode<Vec<i64>>(found)? } catch { _ => fail sql.Error.Decode }
 }
 
@@ -155,7 +158,8 @@ pub fn save_discount(store: str, key: str, storefront_id: Option<str>, input: Ru
             ${input.min_subtotal}, ${input.min_quantity}::int, ${input.starts_at}::timestamptz, ${input.ends_at}::timestamptz,
             ${input.usage_limit}::int, ${input.per_customer_limit}::int, ${input.combines}, ${input.status}, ${input.automatic},
             ${tiers}::jsonb, ${input.off}::int, ${gets}::jsonb, ${input.gift}::citext,
-            array(select distinct x from jsonb_array_elements_text(${groups}::jsonb) x order by x))
+            array(select g.id from customer_group g where g.store_id = $store
+                and g.code in (select jsonb_array_elements_text(${groups}::jsonb)) order by g.id))
         on conflict (store_id, key) do update set storefront_id = excluded.storefront_id, title = excluded.title, kind = excluded.kind,
             value = excluded.value, currency = excluded.currency, applies_to = excluded.applies_to, min_subtotal = excluded.min_subtotal,
             min_quantity = excluded.min_quantity, starts_at = excluded.starts_at, ends_at = excluded.ends_at,

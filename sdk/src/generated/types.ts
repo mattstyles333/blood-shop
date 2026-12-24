@@ -3560,7 +3560,7 @@ export interface TaggedMembers {
 /** A customer group as stored. */
 export interface CustomerGroup {
   /**
-   * What price lists, ranges and discounts name it by.
+   * What price lists and ranges name it by; a discount takes its `code`.
    * @example "cgrp_4f1a"
    */
   id: string;
@@ -4773,8 +4773,8 @@ export interface RuleDiscount {
    */
   automatic: boolean;
   /**
-   * The IDs of the customer groups it is for; empty for everyone.
-   * @example []
+   * The codes of the customer groups it is for; empty for everyone.
+   * @example ["trade"]
    */
   groups: string[];
   /**
@@ -4887,10 +4887,10 @@ export interface RuleDiscountInput {
    */
   status?: string;
   /**
-   * The IDs of the customer groups it is for; left out or empty for everyone. A company or a
+   * The codes of the customer groups it is for; left out or empty for everyone. A company or a
    * customer in one of them gets it once signed in. For anyone else its code is refused as
    * `not_for_you`, and one that applies by itself does not. (`applies_to.groups` is about goods.)
-   * @example []
+   * @example ["trade"]
    */
   groups?: string[];
   /**

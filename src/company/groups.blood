@@ -38,7 +38,7 @@ pub struct TaggedMembers {
 /// A customer group as stored.
 @derive(std.Json, kit.Shape)
 pub struct CustomerGroup {
-    /// What price lists, ranges and discounts name it by.
+    /// What price lists and ranges name it by; a discount takes its `code`.
     @kit.Shape(example: "cgrp_4f1a")
     pub id: str,
     @kit.Shape(example: "opticians")
@@ -255,12 +255,12 @@ pub fn put_group(store: str, code: str, input: CustomerGroupInput) -> CustomerGr
 /// discount would be for everyone.
 pub fn delete_group(store: str, code: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     try {
-        let used = sql"select d.key::text from discount d join customer_group g on g.store_id = d.store_id and g.id = any (d.groups)
-            where d.store_id = $store and g.code = $code order by d.key limit 1".scalar_opt<str>()?
-        if used is .Some(key) { fail kit.refuse("conflict", "The discount $key is for this group: take the group off it, or delete it, first.") }
         price.lock_prices(store)?
         let found = sql"delete from customer_group where store_id = $store and code = $code returning id".scalar_opt<str>()?
         let .Some(id) = found else { fail kit.refuse("not_found", "No customer group has this code.") }
+        // After the delete, which waited for a discount being saved with this group; a refusal undoes it.
+        let used = sql"select d.key::text from discount d where d.store_id = $store and $id = any (d.groups) order by d.key limit 1".scalar_opt<str>()?
+        if used is .Some(key) { fail kit.refuse("conflict", "The discount $key is for this group: take the group off it, or delete it, first.") }
         let _ = sql"update own_range set groups = array_remove(groups, $id), updated_at = now() where store_id = $store and $id = any (groups)".exec()?
         price.settle(store)?
         kit.emit("customer_group.deleted", "customer_group", id, kit.empty_object())?
