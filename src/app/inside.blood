@@ -152,14 +152,18 @@ priv fn refused_reply(code: str, why: str) -> kit.Reply {
 }
 
 /// Tries the change in a request to plan one, as its caller, and takes it back. The refusal, or
-/// nothing when it would be made; a plan with faults of its own is left to its handler.
-priv fn rehearse_plan(plans: Vec<Plan>, body: str, who: kit.Caller, api_key: str, secret: str, counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, request: u64, sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>, client: str) -> Option<http.Response> needs { sql.Db, sql.pg.Pg, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
-    let .Some(call) = planned.rehearsal_of(body) else { return .None }
+/// nothing when it would be made or `operation` plans nothing; a plan with faults of its own is left
+/// to its handler. Called beside `serve_as`, never from it: that would nest a payment desk in a desk
+/// without end, which does not build.
+priv fn rehearse_plan(plans: Vec<Plan>, operation: str, planning: http.Request, who: kit.Caller, api_key: str, txn: kit.Txn, secret: str, counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, request: u64, sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>) -> Option<http.Response> needs { sql.Db, sql.pg.Pg, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
+    if !planned.plans(operation) { return .None }
+    if txn is .Inside(_) { return .Some(kit.problem_response(kit.problem("conflict", "A change is planned by a call of its own, not inside a transaction."))) }
+    let .Some(call) = planned.rehearsal_of(std.bytes.to_str(planning.body_bytes()) ?? "") else { return .None }
     let .Some(at) = plans.find_index(|p: Plan| p.operation == call.operation) else { return .None }
     if call.body.len() > plans[at].limit { return .Some(kit.problem_response(kit.problem("payload_too_large", "The planned body is over ${plans[at].limit} bytes."))) }
     let .Some(req) = request_for(call, at, plans[at]) else { return .None }
     let done: Done = try {
-        serve_as(plans, plans[at], mut req, who.clone(), api_key, .Own, secret, false, counts, request, sending, .Some(client.clone()))?
+        serve_as(plans[at], mut req, who.clone(), api_key, .Own, secret, false, counts, request, sending, .Some(""), .None)?
     } catch {
         e => broken(e),
     }
@@ -260,7 +264,8 @@ pub layer Operations.Live(routes: Vec<kit.Route>, plans: Vec<Plan>, acting: Acti
                 std.sync.Shared.with_mutex(sending, |mut list: Vec<kit.Sending>| { kit.expect_download(mut list, move new, now) })
             }
             defer std.sync.Shared.with_mutex(sending, |mut list: Vec<kit.Sending>| { kit.finish(mut list, request) })
-            let done = serve_as(plans, plans[at], mut req, who, key, txn, secret, false, counts, request, sending, .Some(client.clone()))?
+            let unplanned = rehearse_plan(plans, call.operation, req, who, key, txn, secret, counts, request, sending)
+            let done = serve_as(plans[at], mut req, who, key, txn, secret, false, counts, request, sending, .Some(client.clone()), unplanned)?
             let Done { res, retry, .. } = move done
             reply_of(move res, retry)
         } catch {
