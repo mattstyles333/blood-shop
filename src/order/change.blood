@@ -315,6 +315,16 @@ priv fn check_company(store: str, order: str, o: OrderNow, on_terms: bool, befor
     said
 }
 
+/// On terms only `refund_unsent` raises the need `refund_due`: it follows what a change of the
+/// order takes off the charge, or puts on it. `noted` is credit notes less charges.
+pub fn send_back_on_terms(store: str, order: str, noted: i64, currency: str) needs { sql.Db } fails { sql.Error } {
+    let unsent = sql"select refund_unsent from orders where store_id = $store and id = $order and terms_due_at is not null
+        and status <> 'cancelled'".scalar_opt<i64>()?
+    let .Some(had) = unsent else { return }
+    let now: i64 = unsent_after(had, noted, excess_in(store, order, currency)?)
+    let _ = sql"update orders set refund_unsent = $now where store_id = $store and id = $order".exec()?
+}
+
 /// Makes the change on the locked order and answers the difference. The caller takes it back for a
 /// dry run.
 pub fn change_order(store: str, order: str, input: ChangeInput) -> (str, ChangeSummary) needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered, engine.BadMoneyInput, std.Overflow, files.MoveRefused } {
@@ -432,6 +442,7 @@ pub fn change_order(store: str, order: str, input: ChangeInput) -> (str, ChangeS
     ledger(store, order, "credit_note", note_value, o.currency)?
     // A gift card taken off is emptied; a used one refuses the change.
     credit.take_back(store, order)?
+    send_back_on_terms(store, order, note_value - added_total - carriage_up, o.currency)?
 
     let owed = credit.owed(store, order, o.currency)?
     let summary = ChangeSummary {

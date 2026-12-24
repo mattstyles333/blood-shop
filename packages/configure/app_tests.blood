@@ -133,3 +133,30 @@ test "a signed-in customer who may not see prices is not told to sign in" {
     let html = view(s)
     assert !html.contains("data-do=\"signin\"") && html.contains("once your account is approved")
 }
+
+test "the count of wrong answers is a press to the first, and a bare address is one of the site" {
+    let s = ready_state()
+    s.ui.status = "One answer needs you."
+    s.ui.values.insert("fix", "1")
+    assert view(s).contains("data-do=\"fix\"")
+    assert told(s, "{\"type\":\"press\",\"data\":{\"do\":\"fix\"}}").work.len() == 1u64
+    let other = ready_state()
+    other.ui.attrs.insert("signin", "login")
+    let went = told(other, "{\"type\":\"press\",\"data\":{\"do\":\"signin\"}}")
+    assert went.work.len() == 2u64
+    if went.work[1u64] is .Go(to) { assert to == "/login" } else { assert false }
+}
+
+test "an empty form is not said to be empty above its empty fields" {
+    let s = ready_state()
+    s.ui.tried = true
+    s.reply = parsed("{\"problems\":[{\"field\":\"answers.rx\",\"code\":\"required\",\"message\":\"Prescription: enter a value.\"},{\"field\":\"answers.rx.right_sph\",\"code\":\"required\",\"message\":\"m\"}]}")
+    assert problem(s, "rx") == ""
+}
+
+test "a field the API refused is found by its path" {
+    let at: str = try {
+        refused_at(std.json.Value.parse("{\"path\":\"lines[0].gift.to_email\",\"code\":\"invalid\"}")?)
+    } catch { std.json.Bad { .. } => "bad" }
+    assert at == "lines[0].gift.to_email"
+}

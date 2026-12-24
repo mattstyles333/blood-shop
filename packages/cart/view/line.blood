@@ -6,11 +6,19 @@ namespace cart.view
 pub enum Unpriced {
     OnRequest
     SignIn
+    /// Signed in, and the company is not approved, or its invite not accepted.
+    Waiting
+}
+
+/// Why this cart's amounts are null.
+pub fn why_unpriced(c: cart.types.Cart) -> Unpriced {
+    if !c.prices_hidden { return Unpriced.OnRequest }
+    if c.blockers.any({ b => b.code == "account_not_approved" }) { Unpriced.Waiting } else { Unpriced.SignIn }
 }
 
 /// The words that stand for a null amount.
 pub fn unpriced(lang: cart.words.Lang, why: Unpriced) -> str {
-    match why { .OnRequest => cart.words.word(lang, .Onreq), .SignIn => cart.words.word(lang, .SigninPrice) }
+    match why { .OnRequest => cart.words.word(lang, .Onreq), .SignIn => cart.words.word(lang, .SigninPrice), .Waiting => cart.words.word(lang, .WaitPrice) }
 }
 
 /// The amount as written, or why there is none. Never 0.
@@ -41,7 +49,7 @@ pub fn line(lang: cart.words.Lang, v: LineView) -> cart.html.Html {
             price.push(cart.html.text(" "))
         }
     }
-    price.push(cart.html.text(written(lang, priced(l), v.why)))
+    price.push(cart.html.text(price_said(lang, l, v.why)))
     head.push(cart.html.el("p", [cart.html.attr("class", "price"), cart.html.attr("data-amount", "line")], price))
 
     let more: Vec<cart.html.Html> = []
@@ -95,7 +103,7 @@ priv fn mini(lang: cart.words.Lang, l: cart.types.Line, why: Unpriced, typed: Ve
     cart.html.el("li", [cart.html.attr("data-line", l.id)], [
         picture(l.image),
         cart.html.el("div", [], said),
-        cart.html.el("b", [cart.html.attr("data-amount", "line")], [cart.html.text(written(lang, priced(l), why))]),
+        cart.html.el("b", [cart.html.attr("data-amount", "line")], [cart.html.text(price_said(lang, l, why))]),
     ])
 }
 
@@ -122,6 +130,12 @@ priv fn entered(lang: cart.words.Lang, typed: Vec<(str, Vec<(str, str)>)>, id: s
         return cart.html.el("details", [], said)
     }
     cart.html.none()
+}
+
+/// A line that has no price is not one the shop prices on request: nothing is said for it.
+priv fn price_said(lang: cart.words.Lang, l: cart.types.Line, why: Unpriced) -> str {
+    if priced(l) is .None && l.problems.any({ p => p.code == "unpriced" }) { return "" }
+    written(lang, priced(l), why)
 }
 
 priv fn priced(l: cart.types.Line) -> Option<cart.types.Money> {

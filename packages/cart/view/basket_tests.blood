@@ -14,8 +14,9 @@ test "a ready basket offers checkout, wallets and its codes" {
 test "a blocked basket says why and offers no checkout" {
     let c = sample_cart(.En)
     c.blockers = [engine.Next { code: "sold_out", message: "Gone", field: .None, line_id: .Some("a"), operation: "carts.remove_line" }]
+    let title: str = c.lines[0].title.clone()
     let h: str = page_of(BasketView { cart: c })
-    assert h.contains("<a href=\"#line-a\">Gone</a>")
+    assert h.contains("<a href=\"#line-a\">$title: Gone</a>")
     assert !h.contains(">Checkout</button>")
     assert !h.contains("data-wallet=")
     assert h.contains("Apple Pay and Google Pay appear once")
@@ -82,7 +83,7 @@ test "the drawer's place for wallets says what it stands for, and is not there w
 /// Where `what` stands in `h`; its end when it is not there.
 priv fn at(h: str, what: str) -> u64 { try { h.split_once(what)?.before.len() } catch { std.NotFound { .. } => h.len() } }
 
-test "a note to read before a wallet scrolls with the lines, above the buttons" {
+test "with a note to read before a wallet the lines come first, then the note, then the buttons" {
     let c = sample_cart(.En)
     let plain: str = dropped_in(c)
     assert at(plain.clone(), "data-part=\"pay\"") < at(plain.clone(), "data-part=\"body\"")
@@ -90,5 +91,24 @@ test "a note to read before a wallet scrolls with the lines, above the buttons" 
     let h: str = dropped_in(c)
     assert at(h.clone(), "data-part=\"body\"") < at(h.clone(), "data-part=\"pay\"")
     assert at(h.clone(), "Old frames can break.") < at(h.clone(), "name=\"express\"")
-    assert at(h.clone(), "name=\"express\"") < at(h.clone(), "class=\"lines\"")
+    assert at(h.clone(), "class=\"lines\"") < at(h.clone(), "Old frames can break.")
+}
+
+test "signed out on a gated shop the drawer's foot says so once and has the button" {
+    let c = sample_cart(.En)
+    c.prices_hidden = true
+    for l in mut c.lines { l.total = .None }
+    let h: str = dropped_in(c)
+    assert h.contains("Sign in to see prices") && h.contains("data-signin") && h.contains("part=\"signin\"")
+    assert !h.contains("data-checkout") && !h.contains("£")
+}
+
+test "a buyer who is signed in and not approved is sent to the account, not to sign in again" {
+    let c = sample_cart(.En)
+    c.prices_hidden = true
+    c.blockers = [engine.Next { code: "account_not_approved", message: "Waiting.", field: .None, line_id: .None, operation: "me.company" }]
+    for l in mut c.lines { l.total = .None }
+    let h: str = dropped_in(c)
+    assert !h.contains("Sign in") && h.contains("data-signin=\"account\"")
+    assert h.contains("Prices show once your business account is approved") && h.contains("Price after approval")
 }

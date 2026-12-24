@@ -109,8 +109,14 @@ DIR` writes `cart.js`) from your own origin or the shop's:
   `data-api` (else the script's origin), `data-market`, `data-locale`.
 - `window.shop.express.buy(…)` buys one product from a wallet sheet. Call `shop.express.done()` once
   its payment is confirmed; a payment refused needs nothing, the next press ends the old order.
-- `window.shop.cart`: `add`, `open`, `close`, `state`, `token()`, `use({id, token}, {replace})`, `on("change"|"added"|"refused"|"checkout"|"paid", fn)`,
+- `window.shop.cart`: `add`, `open`, `close`, `state`, `token()`, `use({id, token}, {replace})`, `on("change"|"added"|"refused"|"checkout"|"paid"|"signin", fn)`,
   which returns a function that stops listening. From npm: `createCart` of `@bloodshop/sdk/cart`.
+- **Where prices need a sign-in**, the drawer's "Sign in" fires `shop:signin` and leads to the tag's
+  `signin` (`<shop-cart signin="/login">`), else to `/account?return_url=<this page>`.
+- **Your own sign-in tells the shop's parts who it is:** `shop.cart.signed_in(reply)` with the reply of
+  `POST /v1/auth/sessions` (or the token), `signed_out()`, `customer()` for your own calls, and
+  `refresh()` after `POST /v1/me/company/select` or an approval.
+- The brand's own font files are loaded by the drawer; a family the page already declares is left alone.
 - Colours and type are CSS variables on `shop-cart`; parts: `button`, `drawer`, `head`, `body`,
   `foot`, `checkout`.
 - Content Security Policy: `script-src` needs `'wasm-unsafe-eval'`; with Trusted Types allow the

@@ -53,8 +53,22 @@ A trap leaves nothing half done: the box is empty while the app runs, and the ho
 instance away. When the line starts with `@`, the host then sends `start` again with `reloaded`
 set to `<lost>`, the number the app would want to hear for what was in memory (the drawer: 3 when
 changes were not saved, 4 when a checkout may be out; the lens form: 0, it starts from the
-page's attributes, and what was typed is lost). It does so twice at most. A mark that
-names no box is answered with nothing until a `start`.
+page's attributes, and what was typed is lost). A mark that names no box is answered with
+nothing until a `start`.
+
+What the host does around a restart:
+
+- A write with an `Idempotency-Key` whose answer the app had not read is kept: the same method,
+  address and body (whatever `version` it names) sent again goes with the first key and body, so
+  the server gives its first answer and nothing is done twice.
+- A reply to a request of the instance before is dropped, and its timers are cleared.
+- The `restart` listeners are called, so `cart.js` rejects the page's pending `token()`, `use()` and
+  wallet `pay()`.
+- It restarts twice at most. At the third trap the element shows what the app exposed as `broke`
+  (a sentence and a link that reloads the page, in the shop's language; the lens form words it at
+  `start`, the drawer from the texts its first reply brings), and presses
+  behave as where wasm cannot run: the drawer's Checkout then asks for the hosted checkout of the
+  kept basket itself (`cart.js`).
 
 ## Messages
 
@@ -148,3 +162,16 @@ the app before the button is shown (`api.ready()`), or the first press comes too
 ## Limits
 
 `host.js` is at most 5,000 bytes brotli, minified.
+
+## Who is signed in
+
+A storefront's own sign-in page tells the ready parts through `window.shop.cart` of `/cart.js`, never
+by writing storage itself:
+
+- `signed_in(reply)`: the whole reply of `POST /v1/auth/sessions`, or the token. Takes over
+  `reply.cart`, reads the basket and every `<shop-configurator>` again; resolves when the basket is read.
+- `signed_out()`: forgets the token and the customer's basket.
+- `customer()`: the kept token or null.
+- `refresh()`: after `POST /v1/me/company/select` or an approval by staff.
+
+`shop:signin` is fired on the element when a shopper presses "Sign in" or a session has ended.

@@ -43,6 +43,8 @@ pub fn update(move state: State, m: web.Message) -> Step {
         "press" => pressed(mut out, m),
         "submit" => submitted(mut out, m),
         "reply" => replied(mut out, m),
+        // Someone signed in or out: read again for them, keeping what was entered.
+        "refresh" | "timer" => if !out.state.ui.key.is_empty() { load(mut out, m, true) },
         _ => {},
     }
     // Who is looking: hidden prices are answered by a sign-in only for someone not signed in.
@@ -72,6 +74,8 @@ priv fn start(mut out: Step, m: web.Message) {
     out.state.ui.locale = if locale.is_empty() { web.part(m.body, "lang") } else { locale }
     attrs(mut out.state, get(config, "attrs"))
     out.work.push(web.Effect.Style("${css()}${brand_css(get(config, "brand"))}"))
+    let broke: str = cart.html.broke(said(out.state, .Broke), said(out.state, .Reload))
+    out.work.push(web.Effect.Expose { name: "broke", value: std.json.encode(broke) })
     let drawn = web.part(m.body, "drawn")
     // A line or an order is not what a server's first view shows.
     if drawn.is_empty() || m.kept("customer") is .Some(_) || !out.state.attr("line").is_empty() || !out.state.attr("order").is_empty() {
@@ -529,10 +533,11 @@ priv fn pressed(mut out: Step, m: web.Message) {
             price(mut out, m)
         },
         "again" => load(mut out, m, true),
+        "fix" => to_fault(mut out),
         "signin" => {
             emit(mut out, "shop:signin", "{}")
             let at = out.state.attr("signin")
-            if !at.is_empty() { out.work.push(.Go(at.clone())) }
+            if !at.is_empty() { out.work.push(.Go(if at.starts_with("/") || at.starts_with("http") || at.starts_with("#") { at.clone() } else { "/$at" })) }
         },
         _ => {},
     }
@@ -628,9 +633,13 @@ priv fn add_gift(mut out: Step, m: web.Message) {
 }
 
 priv fn tell(mut s: State, words: str, bad: bool) {
+    let _ = s.ui.values.remove("fix")
     s.ui.status = words.clone()
     s.ui.bad = bad
 }
+
+/// The message counts what is wrong: a press to the first.
+priv fn counted(mut s: State) { s.ui.values.insert("fix", "1") }
 
 /// Takes the shopper to what needs them: the first wrong control, else the message.
 priv fn to_fault(mut out: Step) {
@@ -673,6 +682,7 @@ priv fn checked(mut out: Step, m: web.Message) {
             say(out.state, .Unavailable, [])
         }
         tell(mut out.state, words, true)
+        if !apart.is_empty() { counted(mut out.state) }
         to_fault(mut out)
         return
     }
@@ -739,7 +749,7 @@ priv fn refused(mut out: Step, m: web.Message, status: i64, body: std.json.Value
     tell(mut out.state, words, true)
     for name in ["errors", "fields"] {
         for item in items(body, name) {
-            let at: str = web.part(item, "field")
+            let at: str = refused_at(item)
             let cut = std.text.split(at, "answers.")
             out.state.ui.faults.insert(cut[cut.len() - 1u64].clone(), web.part(item, "message"))
         }
@@ -747,6 +757,12 @@ priv fn refused(mut out: Step, m: web.Message, status: i64, body: std.json.Value
     to_fault(mut out)
     price(mut out, m)
     emit(mut out, "shop:refused", "{\"code\":${std.json.encode(web.part(body, "code"))},\"message\":${std.json.encode(detail)}}")
+}
+
+/// The input a refusal names: a configurator says `field`, the API's refused fields say `path`.
+fn refused_at(item: std.json.Value) -> str {
+    let at: str = web.part(item, "field")
+    if at.is_empty() { web.part(item, "path") } else { at }
 }
 
 priv fn written(mut out: Step, m: web.Message, body: std.json.Value) {
@@ -792,6 +808,7 @@ priv fn answer_order(mut out: Step, m: web.Message) {
     let given = answers(out.state, false)
     if given == "{}" {
         tell(mut out.state, say(out.state, .FixOne, []), true)
+        counted(mut out.state)
         return
     }
     out.state.ui.doing = "write"
@@ -858,6 +875,13 @@ priv fn replied(mut out: Step, m: web.Message) {
     let status = web.whole(m.body, "status")
     let raw = web.part(m.body, "body")
     let body = parsed(raw)
+    // The session is over: forget it, say so, and read again as a guest once it is gone.
+    if status == 401i64 && web.part(body, "code") == "session_ended" {
+        out.work.push(.Forget("customer"))
+        emit(mut out, "shop:signin", "{}")
+        out.work.push(.Wait { name: "reread", ms: 0i64 })
+        return
+    }
     if id.starts_with("upload-") {
         uploaded(mut out, m, id, status, body)
         return

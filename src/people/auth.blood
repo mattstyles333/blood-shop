@@ -339,11 +339,12 @@ priv fn open_session(store: str, front: str, row: CodeRow, cart_id: Option<str>,
             values ($store, $id, $firm, decode($token_hash, 'hex'), now() + interval '60 days')".exec()?
         let cart = cart_at_sign_in(store, front, id, firm, cart_id)?
         let .Some(customer) = find_customer(store, id)? else { fail kit.refuse("internal", "The customer was not saved.") }
+        let invites = company.invites_for(store, row.email)?
         let needs_list = profile_needs(store, customer.profile.text)?
         if approved.len() > 1u64 {
             needs_list.push(PersonNeed { code: "choose_company", message: "Choose which company you are buying for.", field: .None, operation: "me.select_company" })
         }
-        let invites = company.invites_for(store, row.email)?
+        for n in invite_needs(invites.map({ i => i.company_name.clone() })) { needs_list.push(n.clone()) }
         SignedIn { token, customer, created, companies, active_company: active, invites, needs: needs_list, cart }
     } catch {
         http.Answered { answer } => fail http.Answered { answer },
@@ -367,6 +368,10 @@ pub fn sign_in(input: SignInInput) -> SignedIn needs { sql.Db, sql.pg.Pg, kit.Ct
     let by_code = input.email is .Some(_) && input.code is .Some(_)
     if by_code == (input.link is .Some(_)) {
         fail kit.invalid([kit.field_error("code", "required", "Send email and code, or link.")])
+    }
+    // Without its ID the basket in hand would be left behind unsaid, and an older one answered.
+    if input.cart_id is .None && !kit.Ctx.held().cart.is_empty() {
+        fail kit.invalid([kit.field_error("cart_id", "required", "`Cart-Token` was sent without `cart_id`: send the basket's ID too, or no `Cart-Token`.")])
     }
     // A link cannot be guessed: it keeps working for an office whose typed codes are used up.
     if by_code { limit_wrong_tries()? }
