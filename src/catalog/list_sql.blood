@@ -47,7 +47,8 @@ priv fn pin_tables(store: str, terms: Vec<str>, prices: price.Context) -> sql.Qu
     // A caller who sees no prices can buy nothing either way, so none is asked for.
     let priced: sql.Query = sql"true"
     if prices.sees {
-        priced = sql"exists (select 1 from price_listed($store, ${prices.market_id}, ${prices.currency}, ${price.buyer(prices)}, ${prices.sees}, ${prices.now}::timestamptz) f
+        let listed = price.listed(prices)
+        priced = sql"exists (select 1 from $listed f
             where f.product_id = v.id and f.amount is not null)"
     }
     sql"pin as materialized (
@@ -277,7 +278,8 @@ pub fn list_products(store: str, storefront: str, hidden: Hidden, prices: price.
     // The stored `from` of the resolver, joined only when the list sorts or filters by it.
     let from_prices: sql.Query = sql""
     if ask.price_min is .Some(_) || ask.price_max is .Some(_) || ask.sort.starts_with("price") {
-        from_prices = sql"left join price_listed($store, ${prices.market_id}, ${prices.currency}, ${price.buyer(prices)}, ${prices.sees}, ${prices.now}::timestamptz) f on f.product_id = p.id"
+        let listed = price.listed(prices)
+        from_prices = sql"left join $listed f on f.product_id = p.id"
     }
     if ask.updated_since is .Some(since) {
         let moment = since.clone()

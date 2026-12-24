@@ -739,7 +739,7 @@ Answers come in the order asked. `ctx.sees` false (the market's `price_access`) 
 with no number from every call, and `engine.KeyPrice.Hidden` for every configurator key.
 
 **Sort and filter a product list** by the same stored value `price.products` returns, through
-`price_listed(store, market, currency, company, sees, now)`. A product without a row is unpriced
+`price.listed(ctx)`, a piece of SQL to stand after `from` or `join`. A product without a row is unpriced
 (or `sign_in` when `ctx.sees` is false). It gives no amount to a caller who may not see prices, so
 order and filters cannot leak one. Never read `price_from` itself.
 
@@ -748,9 +748,9 @@ products you already have, call `price.products`; in your own SQL restrict with
 `product_id = any(array(...))`, which uses the index, not `in (select ...)`, which does not.
 
 ```sql
+-- let listed = price.listed(ctx)
 select p.id, f.status, f.amount from product p
-left join price_listed($store, $market, $currency, ${ctx.company}, ${ctx.sees}, ${ctx.now}::timestamptz) f
-    on f.product_id = p.id
+left join $listed f on f.product_id = p.id
 where p.store_id = $store and (f.amount >= $min or $min::bigint is null)
 order by f.amount nulls last, p.id
 ```

@@ -38,6 +38,10 @@ pub struct HeadRow {
     pub dispatch: Option<str>,
     pub today: str,
     pub time: str,
+    /// As `kit.Caller` has them, read again here: a writing request reads this after its wait for the
+    /// cart's lock, in which the store's first range or group list may have been made.
+    pub has_ranges: bool,
+    pub has_group_lists: bool,
 }
 
 /// The cart with what its market and store say about it. `lock` holds the cart's row until the
@@ -60,7 +64,9 @@ pub fn head_of(store: str, id: str, now: str, zone: str, lock: bool) -> Option<H
             coalesce(f.settings->'checkout'->>'enabled', s.settings->'checkout'->>'enabled', 'true') <> 'false' as checkout_open,
             (s.settings->'dispatch')::text as dispatch,
             to_char(${now}::timestamptz at time zone ${zone}, 'YYYY-MM-DD') as today,
-            to_char(${now}::timestamptz at time zone ${zone}, 'HH24:MI') as time
+            to_char(${now}::timestamptz at time zone ${zone}, 'HH24:MI') as time,
+            exists (select 1 from own_range where store_id = c.store_id) as has_ranges,
+            exists (select 1 from price_list_group where store_id = c.store_id) as has_group_lists
         from cart c
         join store s on s.id = c.store_id
         join market m on m.store_id = c.store_id and m.id = c.market_id
@@ -79,7 +85,9 @@ pub fn head_without_cart(store: str, market_id: str, storefront_id: str, currenc
             coalesce(f.settings->'checkout'->>'enabled', s.settings->'checkout'->>'enabled', 'true') <> 'false' as checkout_open,
             (s.settings->'dispatch')::text as dispatch,
             to_char(${now}::timestamptz at time zone ${zone}, 'YYYY-MM-DD') as today,
-            to_char(${now}::timestamptz at time zone ${zone}, 'HH24:MI') as time
+            to_char(${now}::timestamptz at time zone ${zone}, 'HH24:MI') as time,
+            exists (select 1 from own_range where store_id = s.id) as has_ranges,
+            exists (select 1 from price_list_group where store_id = s.id) as has_group_lists
         from store s
         join market m on m.store_id = s.id and m.id = $market_id
         join storefront f on f.store_id = s.id and f.id = $storefront_id
