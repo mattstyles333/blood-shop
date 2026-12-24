@@ -1,0 +1,27 @@
+/// The address step of a shopper who collects (`cart.view.collect_form`).
+namespace checkout
+
+/// Sending or collecting, and then who collects where.
+fn fulfil(d: Desk, form: Vec<(str, str)>) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let press: str = value(form, "collect")
+    let body: Vec<(str, str)> = []
+    if press == "send" {
+        body.push(("shipping_option", text("")))
+    } else if press == "choose" {
+        let .Some(c) = cart_now(d) else { return gone() }
+        let found: Vec<cart.types.ShippingOption> = cart.view.places(c)
+        if found.is_empty() { return here(d, "address") }
+        body.push(("shipping_option", text(found[0u64].code.clone())))
+    } else {
+        let code: str = value(form, "shipping_option")
+        body.push(("shipping_option", text(code.clone())))
+        // No field means no day is offered: a day held from before is dropped.
+        body.push(("delivery_day", text(value(form, "day_$code"))))
+        for name in ["first_name", "last_name"] { body.push((name.clone(), text(value(form, name).trim().clone()))) }
+        let phone: str = value(form, "phone").trim().clone()
+        if !phone.is_empty() { body.push(("phone", text(phone))) }
+    }
+    let reply = patch(d, body)
+    if !ok(reply) { return checkout(d, "address", form, refusal(reply), reply.status)? }
+    here(d, if press == "take" { "pay" } else { "address" })
+}

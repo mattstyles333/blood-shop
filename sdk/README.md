@@ -125,7 +125,8 @@ DIR` writes `cart.js`) from your own origin or the shop's:
 
 ## `<shop-configurator>`
 
-The server serves a second script. One tag draws every step of a product with choices:
+The server serves a second script. One tag draws every step of a product with choices, or, for a
+gift card (`kind: gift_card`), its amount, who gets it, a message and the day it is sent:
 
 ```html
 <shop-configurator product="handle" variant="SKU"></shop-configurator>
