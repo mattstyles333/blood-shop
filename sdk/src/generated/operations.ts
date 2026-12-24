@@ -775,9 +775,11 @@ export interface Shop {
     /**
      * The signed-in shopper's own orders, and those they placed for the company they act for,
      * newest first.
+     * (`placed_by`); only its admin may ask. Not with `past`.
      *
      * `GET /v1/me/orders`. Any key of the store. Needs the customer token.
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
      * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
@@ -792,6 +794,8 @@ export interface Shop {
       to?: string;
       /** true for the orders from the shop's earlier system instead; `status` is not used. */
       past?: boolean;
+      /** true for every order of the company the caller acts for, whoever placed it */
+      company?: boolean;
       /** 1 to 100, 20 by default. */
       limit?: number;
       /** `page.next_cursor` of the page before. */
