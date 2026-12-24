@@ -1,0 +1,209 @@
+/// Every read and write of stages, jobs and parts.
+namespace work
+
+pub fn stages(store: str) -> Vec<Stage> needs { sql.Db } fails { sql.Error } {
+    sql"select code, name, words as shopper_words, ready from work_stage where store_id = $store and not archived order by position, code".query_as<Stage>()?
+}
+
+priv fn put_stages(store: str, list: Vec<StageInput>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update work_stage set archived = true where store_id = $store".exec()?
+    for i in 0u64..list.len() {
+        let code: str = list[i].code.clone()
+        let name: str = list[i].name.trim().clone()
+        let words: Option<str> = match list[i].shopper_words {
+            .Some(w) => if w.trim().is_empty() { .None } else { .Some(w.trim().clone()) },
+            .None => .None,
+        }
+        let ready: bool = list[i].ready
+        let position = i.to_i64()
+        let _ = sql"insert into work_stage (store_id, code, name, position, words, ready) values ($store, $code, $name, $position::int, $words, $ready)
+            on conflict (store_id, code) do update set name = excluded.name, position = excluded.position, words = excluded.words,
+                ready = excluded.ready, archived = false".exec()?
+    }
+}
+
+/// A job for every line of the order that needs work and has none: nothing without stages.
+/// Returns the new IDs, comma separated.
+priv fn insert_jobs(store: str, order: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"with first as (
+            select id from work_stage where store_id = $store and not archived order by position, code limit 1
+        ), made as (
+            insert into work_job (store_id, order_id, line_id, stage_id, due_on)
+            select l.store_id, l.order_id, l.id, first.id, o.dispatch_by
+            from order_line l join orders o on o.store_id = l.store_id and o.id = l.order_id cross join first
+            where l.store_id = $store and l.order_id = $order and l.quantity > l.cancelled_quantity + l.shipped_quantity
+                and l.kind is distinct from 'gift_card'
+                and (l.kind in ('made_to_order', 'service') or l.configurator_version_id is not null
+                    or exists (select 1 from intake i where i.store_id = l.store_id and i.line_id = l.id))
+            on conflict (store_id, line_id) do nothing
+            returning id, store_id, stage_id
+        ), noted as (
+            insert into work_history (store_id, job_id, stage_id) select store_id, id, stage_id from made
+        )
+        select coalesce(string_agg(id, ','), '') from made".scalar<str>()?
+}
+
+priv fn jobs_where(store: str, column: str, value: str) -> Vec<Job> needs { sql.Db } fails { sql.Error } {
+    let by = sql.frag(column)
+    sql"select j.id, j.order_id, o.number::bigint as order_number, j.line_id, l.title, l.quantity::bigint as quantity,
+            s.code as stage, s.name as stage_name, s.ready, j.person, j.due_on::text as due_on, j.shopper_on::text as shopper_on, j.place,
+            (select count(*) from work_part p where p.store_id = j.store_id and p.job_id = j.id and p.arrived_at is null) as parts_waiting,
+            to_char(j.created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as created_at,
+            to_char(j.updated_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as updated_at
+        from work_job j join work_stage s on s.store_id = j.store_id and s.id = j.stage_id
+            join order_line l on l.store_id = j.store_id and l.id = j.line_id
+            join orders o on o.store_id = j.store_id and o.id = j.order_id
+        where j.store_id = $store and ${by} = $value order by l.position, j.id".query_as<Job>()?
+}
+
+priv fn job_history(store: str, job: str) -> Vec<JobEvent> needs { sql.Db } fails { sql.Error } {
+    sql"select s.code as stage, s.name as stage_name,
+            to_char(h.at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as at, h.actor as by, h.note
+        from work_history h join work_stage s on s.store_id = h.store_id and s.id = h.stage_id
+        where h.store_id = $store and h.job_id = $job order by h.id".query_as<JobEvent>()?
+}
+
+priv fn job_parts(store: str, job: str) -> Vec<Part> needs { sql.Db } fails { sql.Error } {
+    sql"select id, what, supplier, expected_on::text as expected_on,
+            to_char(arrived_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as arrived_at
+        from work_part where store_id = $store and job_id = $job order by created_at, id".query_as<Part>()?
+}
+
+@derive(sql.Row)
+priv struct Private {
+    measurements: str,
+    note: Option<str>,
+}
+
+priv fn job_private(store: str, job: str) -> Option<Private> needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(measurements::text, 'null') as measurements, note from work_job where store_id = $store and id = $job".query_opt<Private>()?
+}
+
+@derive(sql.Row)
+priv struct Held {
+    order_id: str,
+    line_id: str,
+    stage: str,
+    intake: Option<str>,
+}
+
+/// The job, locked with its order so that a parcel cannot leave in between.
+priv fn lock_job(store: str, job: str) -> Option<Held> needs { sql.Db } fails { sql.Error } {
+    let .Some(order) = sql"select order_id from work_job where store_id = $store and id = $job".scalar_opt<str>()? else { return .None }
+    let _ = sql"select id from orders where store_id = $store and id = $order for no key update".scalar_opt<str>()?
+    sql"select j.order_id, j.line_id, s.code as stage,
+            (select i.status from intake i where i.store_id = j.store_id and i.line_id = j.line_id order by i.created_at desc limit 1) as intake
+        from work_job j join work_stage s on s.store_id = j.store_id and s.id = j.stage_id
+        where j.store_id = $store and j.id = $job".query_opt<Held>()?
+}
+
+@derive(sql.Row)
+priv struct Target {
+    id: str,
+    ready: bool,
+    first: bool,
+}
+
+priv fn target(store: str, code: str) -> Option<Target> needs { sql.Db } fails { sql.Error } {
+    sql"select s.id, s.ready, not exists (select 1 from work_stage e where e.store_id = s.store_id and not e.archived and (e.position, e.code) < (s.position, s.code)) as first
+        from work_stage s where s.store_id = $store and s.code = $code and not s.archived".query_opt<Target>()?
+}
+
+priv fn move_job(store: str, job: str, stage: str, actor: str, note: Option<str>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update work_job set stage_id = $stage, updated_at = now() where store_id = $store and id = $job".exec()?
+    let _ = sql"insert into work_history (store_id, job_id, stage_id, actor, note) values ($store, $job, $stage, $actor, $note)".exec()?
+}
+
+priv fn set_intake(store: str, line: str, to: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"update intake set status = $to, updated_at = now() where store_id = $store and line_id = $line and status <> $to".exec()? > 0i64
+}
+
+/// Whether every job of the order stands at a ready stage.
+priv fn all_ready(store: str, order: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select not exists (select 1 from work_job j join work_stage s on s.store_id = j.store_id and s.id = j.stage_id
+        where j.store_id = $store and j.order_id = $order and not s.ready)".scalar<bool>()?
+}
+
+/// Each field: left out keeps, empty clears.
+priv fn change_job(store: str, job: str, input: JobChange) needs { sql.Db } fails { sql.Error } {
+    let person = input.person
+    let due = input.due_on
+    let shopper = input.shopper_on
+    let place = input.place
+    let note = input.note
+    let measurements: Option<str> = match input.measurements {
+        .Some(m) => .Some(m.text.clone()),
+        .None => .None,
+    }
+    let _ = sql"update work_job set
+            person = case when ${person}::text is null then person else nullif(${person}::text, '') end,
+            due_on = case when ${due}::text is null then due_on else nullif(${due}::text, '')::date end,
+            shopper_on = case when ${shopper}::text is null then shopper_on else nullif(${shopper}::text, '')::date end,
+            place = case when ${place}::text is null then place else nullif(${place}::text, '') end,
+            note = case when ${note}::text is null then note else nullif(${note}::text, '') end,
+            measurements = case when ${measurements}::text is null then measurements else nullif(${measurements}::jsonb, '{}'::jsonb) end,
+            updated_at = now()
+        where store_id = $store and id = $job".exec()?
+}
+
+priv fn count_parts(store: str, job: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select count(*) as count from work_part where store_id = $store and job_id = $job".scalar_opt<i64>()? ?? 0i64
+}
+
+priv fn insert_part(store: str, job: str, input: PartInput) -> str needs { sql.Db } fails { sql.Error } {
+    let what: str = input.what.trim().clone()
+    let supplier = input.supplier
+    let expected = input.expected_on
+    sql"insert into work_part (store_id, job_id, what, supplier, expected_on)
+        values ($store, $job, $what, nullif(${supplier}::text, ''), nullif(${expected}::text, '')::date) returning id".scalar<str>()?
+}
+
+priv fn update_part(store: str, job: str, part: str, input: PartChange) -> bool needs { sql.Db } fails { sql.Error } {
+    let what = input.what
+    let supplier = input.supplier
+    let expected = input.expected_on
+    let arrived = input.arrived
+    sql"update work_part set what = coalesce(${what}::text, what),
+            supplier = case when ${supplier}::text is null then supplier else nullif(${supplier}::text, '') end,
+            expected_on = case when ${expected}::text is null then expected_on else nullif(${expected}::text, '')::date end,
+            arrived_at = case when ${arrived}::bool is null then arrived_at when ${arrived}::bool then coalesce(arrived_at, now()) end
+        where store_id = $store and job_id = $job and id = $part".exec()? > 0i64
+}
+
+/// The job's due day is never before a part it still waits for. The shopper's day is left alone.
+priv fn push_due(store: str, job: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update work_job j set due_on = greatest(j.due_on, p.latest), updated_at = now()
+        from (select max(expected_on) as latest from work_part where store_id = $store and job_id = $job and arrived_at is null) p
+        where j.store_id = $store and j.id = $job and p.latest is not null".exec()?
+}
+
+@derive(sql.Row)
+priv struct Owner {
+    customer_id: Option<str>,
+    company_id: Option<str>,
+}
+
+priv fn order_owner(store: str, order: str) -> Option<Owner> needs { sql.Db } fails { sql.Error } {
+    sql"select customer_id, company_id from orders where store_id = $store and id = $order".query_opt<Owner>()?
+}
+
+@derive(sql.Row)
+priv struct ProgressLine {
+    job: str,
+    line_id: str,
+    title: str,
+    expected_on: Option<str>,
+}
+
+priv fn progress_lines(store: str, order: str) -> Vec<ProgressLine> needs { sql.Db } fails { sql.Error } {
+    sql"select j.id as job, j.line_id, l.title, j.shopper_on::text as expected_on
+        from work_job j join order_line l on l.store_id = j.store_id and l.id = j.line_id
+        where j.store_id = $store and j.order_id = $order order by l.position, j.id".query_as<ProgressLine>()?
+}
+
+/// The stages reached that have words, oldest first, each as often as the job entered it anew.
+priv fn progress_steps(store: str, job: str) -> Vec<ProgressStep> needs { sql.Db } fails { sql.Error } {
+    sql"select s.words, to_char(h.at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as at
+        from work_history h join work_stage s on s.store_id = h.store_id and s.id = h.stage_id
+        where h.store_id = $store and h.job_id = $job and s.words is not null order by h.id".query_as<ProgressStep>()?
+}

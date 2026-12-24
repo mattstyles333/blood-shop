@@ -9655,6 +9655,192 @@ export interface AuditEntryList {
   page: PageInfo;
 }
 
+export interface Stage {
+  /** @example "edging" */
+  code: string;
+  /** @example "Edging" */
+  name: string;
+  /** What the shopper reads at this stage; `null`: staff only. */
+  shopper_words: string | null;
+  /** The line is ready to send. */
+  ready: boolean;
+}
+
+export interface Stages {
+  stages: Stage[];
+}
+
+export interface StageInput {
+  /**
+   * Yours; a stage keeps its jobs under its code.
+   * @example "edging"
+   */
+  code: string;
+  /** @example "Edging" */
+  name: string;
+  /**
+   * Left out: the shopper does not see this stage.
+   * @example "Your lenses are being fitted."
+   */
+  shopper_words?: string | null;
+  ready?: boolean;
+}
+
+export interface StagesInput {
+  stages: StageInput[];
+}
+
+export interface Job {
+  /** @example "job_01" */
+  id: string;
+  /** @example "ord_01" */
+  order_id: string;
+  order_number: number | null;
+  /** @example "oln_01" */
+  line_id: string;
+  /** @example "Reglaze your frame" */
+  title: string;
+  quantity: number;
+  /**
+   * The stage's code.
+   * @example "edging"
+   */
+  stage: string;
+  /** @example "Edging" */
+  stage_name: string;
+  ready: boolean;
+  person: string | null;
+  due_on: string | null;
+  /** The day the shopper reads, when staff set one. */
+  shopper_on: string | null;
+  place: string | null;
+  /** Parts not arrived. */
+  parts_waiting: number;
+  /** @example "2026-05-14T09:00:00Z" */
+  created_at: string;
+  /** @example "2026-05-14T09:00:00Z" */
+  updated_at: string;
+}
+
+export interface JobList {
+  data: Job[];
+  page: PageInfo;
+}
+
+export interface JobEvent {
+  /** @example "edging" */
+  stage: string;
+  /** @example "Edging" */
+  stage_name: string;
+  /** @example "2026-05-14T09:00:00Z" */
+  at: string;
+  /**
+   * The staff member or key that moved it.
+   * @example "Sam"
+   */
+  by: string;
+  note: string | null;
+}
+
+export interface Part {
+  /** @example "part_01" */
+  id: string;
+  /** @example "Right lens 1.67" */
+  what: string;
+  supplier: string | null;
+  expected_on: string | null;
+  arrived_at: string | null;
+}
+
+export interface JobDetail {
+  job: Job;
+  /**
+   * An object of the shop's own names, or `null`.
+   * @example {"right_height":22}
+   */
+  measurements: JsonValue;
+  note: string | null;
+  history: JobEvent[];
+  parts: Part[];
+}
+
+export interface JobCreate {
+  /** @example "ord_01" */
+  order_id: string;
+}
+
+export interface OrderJobs {
+  jobs: Job[];
+}
+
+export interface JobStage {
+  /** @example "edging" */
+  stage: string;
+  /**
+   * For staff only.
+   * @example "Second pair of lenses used."
+   */
+  note?: string | null;
+}
+
+export interface JobChange {
+  /** @example "Sam" */
+  person?: string | null;
+  /** @example "2026-05-14" */
+  due_on?: string | null;
+  /** @example "2026-05-18" */
+  shopper_on?: string | null;
+  /** @example "Tray 12" */
+  place?: string | null;
+  /** @example {"right_height":22} */
+  measurements?: JsonValue;
+  /** @example "Check the left hinge." */
+  note?: string | null;
+}
+
+export interface PartInput {
+  /** @example "Right lens 1.67" */
+  what: string;
+  /** @example "Lens lab" */
+  supplier?: string | null;
+  /** @example "2026-05-14" */
+  expected_on?: string | null;
+}
+
+export interface PartChange {
+  /** @example "Right lens 1.67" */
+  what?: string | null;
+  /** @example "Lens lab" */
+  supplier?: string | null;
+  /** @example "2026-05-20" */
+  expected_on?: string | null;
+  arrived?: boolean | null;
+}
+
+export interface ProgressStep {
+  /** @example "Your lenses are being fitted." */
+  words: string;
+  /** @example "2026-05-14T09:00:00Z" */
+  at: string;
+}
+
+export interface LineProgress {
+  /** @example "oln_01" */
+  line_id: string;
+  /** @example "Reglaze your frame" */
+  title: string;
+  /** The words of the last stage reached that has any. */
+  words: string | null;
+  /** The day the shop gave, when it gave one. */
+  expected_on: string | null;
+  steps: ProgressStep[];
+}
+
+/** What a shopper sees of the work on an order. */
+export interface Progress {
+  lines: LineProgress[];
+}
+
 /** Every `code` a refusal of this server can carry. */
 export type ProblemCode =
   /** 400 Bad request. Check the path, query and headers against /openapi.json. */

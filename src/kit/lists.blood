@@ -5,6 +5,7 @@ namespace kit
 pub fn list_of(name: str) -> Option<ListDesc> {
     match name {
         "orders" => .Some(orders_list_desc()),
+        "jobs" => .Some(jobs_list_desc()),
         "customers" => .Some(customers_list_desc()),
         "products" => .Some(products_list_desc()),
         "companies" => .Some(companies_list_desc()),
@@ -35,6 +36,29 @@ pub fn list_of(name: str) -> Option<ListDesc> {
 priv fn newest(column: str) -> SortKey { SortKey { name: "created", column: column.clone(), kind: SortValue.Moment, descending: true } }
 
 priv fn oldest(column: str) -> SortKey { SortKey { name: "oldest", column: column.clone(), kind: SortValue.Moment, descending: false } }
+
+/// `work_job j`.
+priv fn jobs_list_desc() -> ListDesc {
+    let fields: Vec<Field> = [
+        words_field("stage", Test.Own, "Stage codes, comma separated."),
+        words_field("person", Test.Own, "Who has it."),
+        words_field("order", Test.Own, "An order's ID."),
+        typed_field("due_to", Value.Day, Test.DayUntil("j.due_on"), "Due on or before this day."),
+        typed_field("waiting", Value.Flag, Test.Holds("exists (select 1 from work_part p where p.store_id = j.store_id and p.job_id = j.id and p.arrived_at is null)"), "Waiting for a part."),
+        typed_field("late", Value.Flag, Test.Holds("exists (select 1 from work_part p where p.store_id = j.store_id and p.job_id = j.id and p.arrived_at is null and p.expected_on < current_date)"), "A part is past its expected day."),
+        typed_field("ready", Value.Flag, Test.Holds("j.stage_id in (select id from work_stage where ready)"), "At a ready stage."),
+        typed_field("open", Value.Flag, Test.Holds("exists (select 1 from order_line l join orders o on o.store_id = l.store_id and o.id = l.order_id where l.store_id = j.store_id and l.id = j.line_id and o.status <> 'cancelled' and l.quantity > l.shipped_quantity + l.cancelled_quantity)"), "Units of the line are still to be sent."),
+    ]
+    date_fields(mut fields, "j.created_at", "j.updated_at")
+    ListDesc {
+        fields,
+        sorts: [
+            newest("j.created_at"), oldest("j.created_at"),
+            SortKey { name: "due", column: "j.due_on", kind: SortValue.Date, descending: false, nullable: true },
+        ],
+        id: "j.id",
+    }
+}
 
 /// `orders o`.
 priv fn orders_list_desc() -> ListDesc {

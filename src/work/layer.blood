@@ -1,0 +1,241 @@
+/// Runs the workshop operations.
+namespace work
+
+priv fn answer(mut at: http.At<WorkApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { WorkApi.Live } { WorkApi.handle(mut at) }
+}
+
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<WorkApi.Routes>(mut w, { () -> http.ApiContract => WorkApi.contract() }, { () -> Vec<kit.OpDoc> => WorkApi.docs() }, []) { mut at => answer(mut at) }
+}
+
+/// The jobs an order needs, each with its event. The order code calls it when the lines of a placed
+/// order are settled; a shop without stages gets none.
+pub fn open_jobs(store: str, order: str) needs { sql.Db, kit.Ctx } fails { sql.Error } {
+    let made: str = insert_jobs(store, order)?
+    for id in made.split(",") {
+        if id.len() == 0u64 { continue }
+        kit.emit_for(store, "job.made", "job", id.clone(), kit.json("{\"order_id\":${std.json.encode(order)}}"))?
+    }
+}
+
+priv fn like_id(id: str, prefix: str) -> bool { id.starts_with(prefix) && id.len() < 60u64 }
+
+priv fn one_job(store: str, id: str) -> Job needs { sql.Db } fails { sql.Error, http.Answered } {
+    if !like_id(id, "job_") { fail kit.not_found() }
+    let found = jobs_where(store, "j.id", id)?
+    if found.len() == 0u64 { fail kit.not_found() }
+    found[0u64].clone()
+}
+
+priv fn detail(store: str, id: str) -> JobDetail needs { sql.Db } fails { sql.Error, http.Answered } {
+    let job = one_job(store, id)?
+    let .Some(held) = job_private(store, id)? else { fail kit.not_found() }
+    JobDetail { job, measurements: kit.json(held.measurements), note: held.note.clone(), history: job_history(store, id)?, parts: job_parts(store, id)? }
+}
+
+priv fn date_fault(path: str, given: Option<str>) -> Option<engine.ProblemField> {
+    let .Some(text) = given else { return .None }
+    if text.len() == 0u64 || files.day_ok(text) { return .None }
+    .Some(kit.field_error(path, "invalid", "Use a date as 2026-05-14."))
+}
+
+priv fn long_fault(path: str, given: Option<str>, most: u64) -> Option<engine.ProblemField> {
+    let .Some(text) = given else { return .None }
+    if text.len() <= most { return .None }
+    .Some(kit.field_error(path, "too_long", "At most $most bytes."))
+}
+
+priv fn refuse_faults(found: Vec<Option<engine.ProblemField>>) fails { http.Answered } {
+    let out: Vec<engine.ProblemField> = []
+    for f in found { if f is .Some(fault) { out.push(fault.clone()) } }
+    if out.len() > 0u64 { fail kit.invalid(out) }
+}
+
+priv fn actor() -> str needs { kit.Ctx } {
+    let caller = kit.Ctx.caller()
+    if caller.actor_name.len() > 0u64 { caller.actor_name.clone() } else { caller.actor_id.clone() }
+}
+
+pub layer WorkApi.Live: WorkApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn work_stages_list() -> Stages fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try { Stages { stages: stages(store)? } } catch { e => fail kit.db_error(e) }
+    }
+
+    fn work_stages_set(input: StagesInput) -> Stages fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let faults = stage_faults(input.stages)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        try {
+            put_stages(store, input.stages)?
+            kit.emit("work_stages.changed", "store", store, kit.empty_object())?
+            Stages { stages: stages(store)? }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn jobs_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<Job> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let given = kit.need_list("jobs", req, cursor)?
+        try {
+            let parts: Vec<sql.Query> = [sql"j.store_id = $store"]
+            if kit.given_value(given, "stage") is .Some(codes) {
+                parts.push(sql"j.stage_id in (select id from work_stage where store_id = $store and code = any(string_to_array($codes, ',')))")
+            }
+            if kit.given_value(given, "person") is .Some(p) { parts.push(sql"j.person = $p") }
+            if kit.given_value(given, "order") is .Some(o) { parts.push(sql"j.order_id = $o") }
+            let found = kit.list_page(given, "work_job j", move parts, limit)?
+            let data: Vec<Job> = []
+            for id in found.ids.split(",") {
+                if id.len() == 0u64 { continue }
+                for job in jobs_where(store, "j.id", id.clone())? { data.push(job.clone()) }
+            }
+            kit.List { data, page: found.page.clone() }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn jobs_get(id: str) -> JobDetail fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try { detail(store, id)? } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn jobs_create(input: JobCreate) -> OrderJobs fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let order: str = input.order_id.clone()
+        try {
+            let status = sql"select status from orders where store_id = $store and id = $order for no key update".scalar_opt<str>()?
+            let .Some(s) = status else { fail kit.not_found() }
+            if s != "confirmed" { fail kit.refuse("conflict", "Only a confirmed order gets jobs.") }
+            if stages(store)?.len() == 0u64 { fail kit.refuse("conflict", "Set the stages first: PUT /v1/admin/work_stages.") }
+            open_jobs(store, order)?
+            OrderJobs { jobs: jobs_where(store, "j.order_id", order)? }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn jobs_stage(id: str, input: JobStage) -> JobDetail fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        refuse_faults([long_fault("note", input.note, 2000u64)])?
+        try {
+            if !like_id(id, "job_") { fail kit.not_found() }
+            let .Some(held) = lock_job(store, id)? else { fail kit.not_found() }
+            let code: str = input.stage.clone()
+            let .Some(to) = target(store, code)? else {
+                fail kit.invalid([kit.field_error("stage", "unknown", "No stage has this code.")])
+            }
+            // Said twice, it changes nothing.
+            if held.stage != code {
+                if held.intake is .Some(intake) {
+                    let .Some(next) = intake_after(intake, to.ready, to.first) else {
+                        fail kit.refuse("conflict", "The item has not arrived yet: mark it received first.")
+                    }
+                    if set_intake(store, held.line_id, next)? {
+                        kit.emit("order.intake_updated", "order", held.order_id, kit.empty_object())?
+                    }
+                }
+                move_job(store, id, to.id, actor(), input.note)?
+                let data: str = "{\"order_id\":${std.json.encode(held.order_id)},\"stage\":${std.json.encode(code)}}"
+                kit.emit("job.stage_changed", "job", id, kit.json(data))?
+                if to.ready && all_ready(store, held.order_id)? {
+                    kit.emit("order.ready_to_send", "order", held.order_id, kit.empty_object())?
+                }
+            }
+            detail(store, id)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn jobs_update(id: str, input: JobChange) -> JobDetail fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let measurements: Option<str> = match input.measurements {
+            .Some(m) => .Some(m.text.clone()),
+            .None => .None,
+        }
+        if measurements is .Some(m) && !m.starts_with("{") {
+            fail kit.invalid([kit.field_error("measurements", "invalid", "Send an object; `{}` clears it.")])
+        }
+        refuse_faults([
+            date_fault("due_on", input.due_on), date_fault("shopper_on", input.shopper_on),
+            long_fault("person", input.person, 80u64), long_fault("place", input.place, 80u64),
+            long_fault("note", input.note, 2000u64), long_fault("measurements", measurements, 4000u64),
+        ])?
+        try {
+            let _ = one_job(store, id)?
+            change_job(store, id, input)?
+            kit.emit("job.changed", "job", id, kit.empty_object())?
+            detail(store, id)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn jobs_add_part(id: str, input: PartInput) -> JobDetail fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        if input.what.trim().is_empty() { fail kit.invalid([kit.field_error("what", "required", "Say what is awaited.")]) }
+        refuse_faults([long_fault("what", .Some(input.what.clone()), 200u64), long_fault("supplier", input.supplier, 120u64), date_fault("expected_on", input.expected_on)])?
+        try {
+            let _ = one_job(store, id)?
+            if kit.replay() is .None {
+                let _ = lock_job(store, id)?
+                if count_parts(store, id)? >= 50i64 { fail kit.refuse("conflict", "A job holds at most 50 parts.") }
+                let made = insert_part(store, id, input)?
+                push_due(store, id)?
+                kit.emit("job.part_expected", "job", id, kit.empty_object())?
+                kit.Ctx.made(made)
+            }
+            detail(store, id)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn jobs_update_part(id: str, part_id: str, input: PartChange) -> JobDetail fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        if input.what is .Some(w) && w.trim().is_empty() { fail kit.invalid([kit.field_error("what", "required", "Say what is awaited.")]) }
+        refuse_faults([long_fault("what", input.what, 200u64), long_fault("supplier", input.supplier, 120u64), date_fault("expected_on", input.expected_on)])?
+        try {
+            let _ = one_job(store, id)?
+            let _ = lock_job(store, id)?
+            if !update_part(store, id, part_id, input)? { fail kit.not_found() }
+            push_due(store, id)?
+            let arrived: bool = input.arrived ?? false
+            kit.emit(if arrived { "job.part_arrived" } else { "job.part_expected" }, "job", id, kit.empty_object())?
+            detail(store, id)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn orders_progress(id: str) -> Progress fails { http.Answered } {
+        let store = kit.need_store()?
+        try {
+            if !like_id(id, "ord_") { fail kit.not_found() }
+            let .Some(owner) = order_owner(store, id)? else { fail kit.not_found() }
+            kit.need_open(kit.Holder.Order, .Some(id.clone()), owner.customer_id.clone(), owner.company_id.clone())?
+            let lines: Vec<LineProgress> = []
+            for l in progress_lines(store, id)? {
+                let steps = progress_steps(store, l.job)?
+                let words: Option<str> = if steps.len() == 0u64 { .None } else { .Some(steps[steps.len() - 1u64].words.clone()) }
+                lines.push(LineProgress { line_id: l.line_id.clone(), title: l.title.clone(), words, expected_on: l.expected_on.clone(), steps })
+            }
+            Progress { lines }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+}

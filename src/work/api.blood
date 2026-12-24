@@ -1,0 +1,256 @@
+/// The workshop: the shop's stages, the board of jobs, parts awaited and what a shopper sees.
+namespace work
+
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Workshop")
+pub service WorkApi {
+    /// The shop's stages, in order. None: no jobs are made.
+    @http.get(path: "/admin/work_stages")
+    fn work_stages_list() -> Stages fails { http.Answered }
+
+    /// Sets the whole list of stages. A stage left out is archived: jobs keep its name until they
+    /// move. Orders placed from then on get a job for each line that needs work.
+    /// Refuses: invalid_input.
+    @http.put(path: "/admin/work_stages")
+    fn work_stages_set(input: StagesInput) -> Stages fails { http.Answered }
+
+    /// The board: jobs, newest first or by due day.
+    ///
+    /// List: jobs.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/admin/jobs")
+    @http.request(req)
+    fn jobs_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<Job> fails { http.Answered }
+
+    /// One job with its history, parts, measurements and note.
+    /// - `id`: the job.
+    /// Refuses: not_found.
+    @http.get(path: "/admin/jobs/{id}")
+    fn jobs_get(id: str) -> JobDetail fails { http.Answered }
+
+    /// Makes the missing jobs of an order: for orders placed before the shop had stages.
+    /// Refuses: not_found, conflict.
+    @http.post(path: "/admin/jobs")
+    fn jobs_create(input: JobCreate) -> OrderJobs fails { http.Answered }
+
+    /// Moves a job to a stage. A `ready` stage says the line is ready to send.
+    /// - `id`: the job.
+    /// Refuses: not_found, invalid_input, conflict.
+    @http.post(path: "/admin/jobs/{id}/stage")
+    fn jobs_stage(id: str, input: JobStage) -> JobDetail fails { http.Answered }
+
+    /// Changes who has it, the due day, the place, measurements, note, or the day the shopper reads.
+    /// A field left out stays; empty text clears it.
+    /// - `id`: the job.
+    /// Refuses: not_found, invalid_input.
+    @http.patch(path: "/admin/jobs/{id}")
+    fn jobs_update(id: str, input: JobChange) -> JobDetail fails { http.Answered }
+
+    /// A part the job waits for. A later `expected_on` moves the job's due day with it, never the
+    /// shopper's.
+    /// - `id`: the job.
+    /// Refuses: not_found, invalid_input, conflict.
+    @http.post(path: "/admin/jobs/{id}/parts")
+    fn jobs_add_part(id: str, input: PartInput) -> JobDetail fails { http.Answered }
+
+    /// Changes a part, or says it arrived.
+    /// - `id`: the job.
+    /// - `part_id`: `parts[].id`.
+    /// Refuses: not_found, invalid_input.
+    @http.patch(path: "/admin/jobs/{id}/parts/{part_id}")
+    fn jobs_update_part(id: str, part_id: str, input: PartChange) -> JobDetail fails { http.Answered }
+
+    /// How far the work on an order is, in the shop's words for shoppers: only stages that have
+    /// words. For the holder of the order, as `orders.get`.
+    /// - `id`: the order.
+    /// Refuses: not_found.
+    @http.get(path: "/orders/{id}/progress")
+    fn orders_progress(id: str) -> Progress fails { http.Answered }
+}
+
+@derive(std.Json, kit.Shape)
+pub struct Stages {
+    pub stages: Vec<Stage>,
+}
+
+@derive(sql.Row, std.Json, kit.Shape)
+pub struct Stage {
+    @kit.Shape(example: "edging")
+    pub code: str,
+    @kit.Shape(example: "Edging")
+    pub name: str,
+    /// What the shopper reads at this stage; `null`: staff only.
+    pub shopper_words: Option<str>,
+    /// The line is ready to send.
+    pub ready: bool,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct StagesInput {
+    pub stages: Vec<StageInput>,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct StageInput {
+    /// Yours; a stage keeps its jobs under its code.
+    @kit.Shape(example: "edging")
+    pub code: str,
+    @kit.Shape(example: "Edging")
+    pub name: str,
+    /// Left out: the shopper does not see this stage.
+    @kit.Shape(example: "Your lenses are being fitted.")
+    pub shopper_words: Option<str> = .None,
+    pub ready: bool = false,
+}
+
+@derive(sql.Row, std.Json, kit.Shape)
+pub struct Job {
+    @kit.Shape(example: "job_01")
+    pub id: str,
+    @kit.Shape(example: "ord_01")
+    pub order_id: str,
+    pub order_number: Option<i64>,
+    @kit.Shape(example: "oln_01")
+    pub line_id: str,
+    @kit.Shape(example: "Reglaze your frame")
+    pub title: str,
+    pub quantity: i64,
+    /// The stage's code.
+    @kit.Shape(example: "edging")
+    pub stage: str,
+    @kit.Shape(example: "Edging")
+    pub stage_name: str,
+    pub ready: bool,
+    pub person: Option<str>,
+    pub due_on: Option<str>,
+    /// The day the shopper reads, when staff set one.
+    pub shopper_on: Option<str>,
+    pub place: Option<str>,
+    /// Parts not arrived.
+    pub parts_waiting: i64,
+    @kit.Shape(example: "2026-05-14T09:00:00Z")
+    pub created_at: str,
+    @kit.Shape(example: "2026-05-14T09:00:00Z")
+    pub updated_at: str,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct JobDetail {
+    pub job: Job,
+    /// An object of the shop's own names, or `null`.
+    @kit.Shape(example: "{\"right_height\":22}")
+    pub measurements: kit.Json,
+    pub note: Option<str>,
+    pub history: Vec<JobEvent>,
+    pub parts: Vec<Part>,
+}
+
+@derive(sql.Row, std.Json, kit.Shape)
+pub struct JobEvent {
+    @kit.Shape(example: "edging")
+    pub stage: str,
+    @kit.Shape(example: "Edging")
+    pub stage_name: str,
+    @kit.Shape(example: "2026-05-14T09:00:00Z")
+    pub at: str,
+    /// The staff member or key that moved it.
+    @kit.Shape(example: "Sam")
+    pub by: str,
+    pub note: Option<str>,
+}
+
+@derive(sql.Row, std.Json, kit.Shape)
+pub struct Part {
+    @kit.Shape(example: "part_01")
+    pub id: str,
+    @kit.Shape(example: "Right lens 1.67")
+    pub what: str,
+    pub supplier: Option<str>,
+    pub expected_on: Option<str>,
+    pub arrived_at: Option<str>,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct JobCreate {
+    @kit.Shape(example: "ord_01")
+    pub order_id: str,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct OrderJobs {
+    pub jobs: Vec<Job>,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct JobStage {
+    @kit.Shape(example: "edging")
+    pub stage: str,
+    /// For staff only.
+    @kit.Shape(example: "Second pair of lenses used.")
+    pub note: Option<str> = .None,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct JobChange {
+    @kit.Shape(example: "Sam")
+    pub person: Option<str> = .None,
+    @kit.Shape(example: "2026-05-14")
+    pub due_on: Option<str> = .None,
+    @kit.Shape(example: "2026-05-18")
+    pub shopper_on: Option<str> = .None,
+    @kit.Shape(example: "Tray 12")
+    pub place: Option<str> = .None,
+    @kit.Shape(example: "{\"right_height\":22}")
+    pub measurements: Option<kit.Json> = .None,
+    @kit.Shape(example: "Check the left hinge.")
+    pub note: Option<str> = .None,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct PartInput {
+    @kit.Shape(example: "Right lens 1.67")
+    pub what: str,
+    @kit.Shape(example: "Lens lab")
+    pub supplier: Option<str> = .None,
+    @kit.Shape(example: "2026-05-14")
+    pub expected_on: Option<str> = .None,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct PartChange {
+    @kit.Shape(example: "Right lens 1.67")
+    pub what: Option<str> = .None,
+    @kit.Shape(example: "Lens lab")
+    pub supplier: Option<str> = .None,
+    @kit.Shape(example: "2026-05-20")
+    pub expected_on: Option<str> = .None,
+    pub arrived: Option<bool> = .None,
+}
+
+/// What a shopper sees of the work on an order.
+@derive(std.Json, kit.Shape)
+pub struct Progress {
+    pub lines: Vec<LineProgress>,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct LineProgress {
+    @kit.Shape(example: "oln_01")
+    pub line_id: str,
+    @kit.Shape(example: "Reglaze your frame")
+    pub title: str,
+    /// The words of the last stage reached that has any.
+    pub words: Option<str>,
+    /// The day the shop gave, when it gave one.
+    pub expected_on: Option<str>,
+    pub steps: Vec<ProgressStep>,
+}
+
+@derive(sql.Row, std.Json, kit.Shape)
+pub struct ProgressStep {
+    @kit.Shape(example: "Your lenses are being fitted.")
+    pub words: str,
+    @kit.Shape(example: "2026-05-14T09:00:00Z")
+    pub at: str,
+}
