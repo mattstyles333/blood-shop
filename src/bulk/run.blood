@@ -74,6 +74,10 @@ priv fn export_turn(operations: Vec<kit.Operation>, job: ExportRow) needs { sql.
 
 /// Lists one page of the rows a filter selects. Returns false when the change has failed.
 priv fn list_rows(job: ChangeRow, ops: Ops) -> bool needs { sql.Db, kit.Operations } fails { sql.Error } {
+    if filter_fault(job.filter, ops.takes) is .Some(why) {
+        set_status(job.store_id, job.id, "preparing", "failed", why)?
+        return false
+    }
     let reply = read_list(ops.list, job.filter, job.cursor)
     if reply.status == 503u16 || reply.status == 429u16 { return false }
     if reply.status != 200u16 {
@@ -101,6 +105,9 @@ priv fn list_rows(job: ChangeRow, ops: Ops) -> bool needs { sql.Db, kit.Operatio
 /// take, and is refused when the record then reads otherwise than asked. The answer is the
 /// record as it reads after, or the problem.
 priv fn write_one(job: ChangeRow, ops: Ops, row: Todo, now: str, tx: u64) -> Written needs { kit.Operations } {
+    if job.undo_of is .Some(_) && row.before is .None {
+        return Written.Refused { problem: "{\"code\":\"conflict\",\"detail\":\"The values from before were erased: there is nothing to give back.\"}" }
+    }
     let changes: str = if job.undo_of is .Some(_) { undo_of(row.before ?? "", job.changes) } else { job.changes.clone() }
     let body: str = body_of(now, changes, ops.patch, ops.key)
     let tries: u64 = 0u64
@@ -129,7 +136,7 @@ priv enum Written {
 }
 
 /// Reads one row and tries its change in a transaction that is taken back.
-priv fn forecast(job: ChangeRow, ops: Ops, row: Todo) needs { sql.Db, kit.Operations } fails { sql.Error } {
+priv fn forecast(job: ChangeRow, ops: Ops, row: Todo) -> bool needs { sql.Db, kit.Operations } fails { sql.Error } {
     let read: str = ""
     let print: str = ""
     let refusal: str = ""
@@ -137,7 +144,7 @@ priv fn forecast(job: ChangeRow, ops: Ops, row: Todo) needs { sql.Db, kit.Operat
         let tx = sql.Db.begin(sql.TxMode.Immediate)?
         defer { let _ = (try sql.Db.rollback(tx)).ok() }
         let now = kit.Operations.run(record_call(ops.get, ops.key, row.ref, ""), kit.Txn.Inside { tx })
-        if now.retry { return }
+        if now.retry || now.status == 503u16 { return false }
         if now.status != 200u16 {
             refusal = now.body.clone()
         } else {
@@ -146,11 +153,12 @@ priv fn forecast(job: ChangeRow, ops: Ops, row: Todo) needs { sql.Db, kit.Operat
             match write_one(job, ops, row, now.body, tx) {
                 .Done { .. } => (),
                 .Refused { problem } => refusal = problem.clone(),
-                .Later => return,
+                .Later => return false,
             }
         }
     }
     keep_forecast(job.store_id, job.id, row.seq, read, print, refusal)?
+    true
 }
 
 priv fn prepare(job: ChangeRow, ops: Ops, stopping: || -> bool from { stopping }) needs { sql.Db, kit.Operations } fails { sql.Error } {
@@ -168,20 +176,27 @@ priv fn prepare(job: ChangeRow, ops: Ops, stopping: || -> bool from { stopping }
             continue
         }
         count_start(job.store_id, job.id, row.seq)?
-        forecast(job, ops, row)?
+        // Busy: the claim runs out before the next try.
+        if !forecast(job, ops, row)? { return uncount_start(job.store_id, job.id, row.seq)? }
     }
     release_change(job.store_id, job.id)?
 }
 
-/// Changes one row in one transaction with its mark. False when no row is left.
-priv fn change_one(job: ChangeRow, ops: Ops) -> bool needs { sql.Db, kit.Operations } fails { sql.Error } {
+priv enum Step {
+    Wrote,
+    Empty,
+    Busy { seq: i64 },
+}
+
+/// Changes one row in one transaction with its mark.
+priv fn change_one(job: ChangeRow, ops: Ops) -> Step needs { sql.Db, kit.Operations } fails { sql.Error } {
     let tx = sql.Db.begin(sql.TxMode.Immediate)?
     let done = false
     defer {
         if !done { let _ = (try sql.Db.rollback(tx)).ok() }
     }
     let found: Option<Todo> = provide { sql.InTx(tx) } { lock_next(job.store_id, job.id)? }
-    let .Some(row) = found else { return false }
+    let .Some(row) = found else { return Step.Empty }
     let status: str = "refused"
     let problem: str = ""
     let after: str = ""
@@ -189,7 +204,7 @@ priv fn change_one(job: ChangeRow, ops: Ops) -> bool needs { sql.Db, kit.Operati
         problem = "{\"code\":\"internal\",\"detail\":\"The server stopped each time it tried this record.\"}"
     } else {
         let now = kit.Operations.run(record_call(ops.get, ops.key, row.ref, ""), kit.Txn.Inside { tx })
-        if now.retry || now.status == 503u16 { return true }
+        if now.retry || now.status == 503u16 { return Step.Busy { seq: row.seq } }
         if now.status != 200u16 {
             problem = now.body.clone()
         } else {
@@ -207,7 +222,7 @@ priv fn change_one(job: ChangeRow, ops: Ops) -> bool needs { sql.Db, kit.Operati
                         status = if after == read { "unchanged" } else { "done" }
                     },
                     .Refused { problem: why } => problem = why.clone(),
-                    .Later => return true,
+                    .Later => return Step.Busy { seq: row.seq },
                 }
             }
         }
@@ -222,7 +237,7 @@ priv fn change_one(job: ChangeRow, ops: Ops) -> bool needs { sql.Db, kit.Operati
     }
     sql.Db.commit(tx)?
     done = true
-    true
+    Step.Wrote
 }
 
 priv fn apply(job: ChangeRow, ops: Ops, stopping: || -> bool from { stopping }) needs { sql.Db, kit.Operations } fails { sql.Error } {
@@ -230,7 +245,12 @@ priv fn apply(job: ChangeRow, ops: Ops, stopping: || -> bool from { stopping }) 
         if stopping() || renew_change(job.store_id, job.id)? != .Some("running") { return }
         // Counted by itself first, so that a row that takes the server down is known.
         count_next(job)?
-        if !change_one(job, ops)? { return set_status(job.store_id, job.id, "running", "done", "")? }
+        match change_one(job, ops)? {
+            Step.Wrote => (),
+            Step.Empty => return set_status(job.store_id, job.id, "running", "done", "")?,
+            // The claim runs out before the next try.
+            Step.Busy { seq } => return uncount_start(job.store_id, job.id, seq)?,
+        }
     }
     release_change(job.store_id, job.id)?
 }

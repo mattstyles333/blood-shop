@@ -1540,8 +1540,10 @@ Both work on any admin list through the store's own operations, run by the job t
 
 - An export takes the list's own query parameters in `filter`, so a new filter needs nothing here.
   A list that `read` alone may not see is added to the check in `exports_create`.
-- A bulk change needs a `GET` and a `PATCH` or `PUT` of one record with `write`. A resource that
-  gets them is changeable with no work here. A new field on the record goes into `set` as it is.
+- A bulk change needs a `GET` and a `PATCH` or `PUT` of one record with `write`, and a record
+  named by its path alone: pages and menus, named by handle and storefront, are refused. A field
+  goes into `set` only as the `GET` answers it at the top level; where the two shapes differ (a
+  gift card's `status`) the row is refused.
 - Preview runs each write in a transaction it takes back. The run locks the row, compares what the
   record reads as with the preview, writes and marks in one transaction.
 - A `PUT` sends the record as read, without the members it answers `unknown_field` for. The write

@@ -230,6 +230,15 @@ pub fn count_start(store: str, id: str, seq: i64) needs { sql.Db } fails { sql.E
     let _ = sql"update bulk_row set starts = starts + 1 where store_id = $store and change_id = $id and seq = $seq".exec()?
 }
 
+pub fn uncount_start(store: str, id: str, seq: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update bulk_row set starts = greatest(starts - 1, 0) where store_id = $store and change_id = $id and seq = $seq".exec()?
+}
+
+pub fn cancel_change(store: str, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update bulk_change set status = 'cancelled', claimed_until = '-infinity', finished_at = now()
+        where store_id = $store and id = $id and status in ('preparing', 'ready', 'running')".exec()?
+}
+
 pub fn settle(store: str, id: str, seq: i64, status: str, problem: str, after: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"update bulk_row set status = $status, problem = nullif($problem, ''),
             after_fingerprint = case when $after <> '' then md5($after) end
