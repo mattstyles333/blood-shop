@@ -84,7 +84,7 @@ priv fn answered_with(id: str, input: Option<ReviewReplyInput>) -> AdminReview n
     }
 }
 
-priv fn moderate(id: str, status: str, event: str) -> AdminReview needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+priv fn moderate(id: str, status: str, event: str, seen: Option<str>) -> AdminReview needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_scope("write")?
     let done = kit.replay()
     try {
@@ -93,6 +93,12 @@ priv fn moderate(id: str, status: str, event: str) -> AdminReview needs { sql.Db
             let .Some(review) = find_admin_review(store, made)? else { fail missing("No review has this ID.") }
             kit.Ctx.made(made)
             return review
+        }
+        if seen is .Some(photos) {
+            let .Some(held) = lock_photos(store, id)? else { fail missing("No review has this ID.") }
+            if !saw_photos(photos, held) {
+                fail kit.refuse("conflict", "Look at the photos this review has now, then send their IDs in photos.")
+            }
         }
         if !set_review_status(store, id, status)? { fail missing("No review has this ID.") }
         kit.emit(event, "review", id, kit.empty_object())?
@@ -103,6 +109,14 @@ priv fn moderate(id: str, status: str, event: str) -> AdminReview needs { sql.Db
         http.Answered { answer } => fail http.Answered { answer },
         e => fail kit.db_error(e),
     }
+}
+
+/// A photo for a caller who has been let in.
+priv fn sent_photo(store: str, id: str, photo: str) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let found = try { photo_file(store, id, photo)? } catch { e => fail kit.db_error(e) }
+    let .Some(file) = found else { fail missing("This review has no such photo.") }
+    let PhotoFile { content_type, content } = move file
+    asset.photo_reply(content_type, move content, "private, no-store")
 }
 
 /// A review for shoppers, its photos at the server's public address.
@@ -261,9 +275,11 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sy
             try {
                 kit.hold_person(store, customer)?
                 let .Some(status) = lock_own_review(store, customer, id)? else { fail missing("You have no review with this ID.") }
-                if photo_refusal(status, count_photos(store, id)?) is .Some(why) { fail kit.refuse("conflict", why) }
-                let kept = asset.cleaned(body, kind, PHOTO_WIDTH)?
-                insert_photo(store, id, kept)?
+                if !has_photo(store, id, body)? {
+                    if photo_refusal(status, count_photos(store, id)?) is .Some(why) { fail kit.refuse("conflict", why) }
+                    let kept = asset.cleaned(body, kind, PHOTO_WIDTH)?
+                    insert_photo(store, id, body, kept)?
+                }
             } catch {
                 http.Answered { answer } => fail http.Answered { answer },
                 e => fail kit.db_error(e),
@@ -273,6 +289,14 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sy
         let found = try { find_review(store, id, zone)? } catch { e => fail kit.db_error(e) }
         let .Some(review) = found else { fail missing("You have no review with this ID.") }
         placed(review.clone(), asset.origin())
+    }
+
+    fn me_review_photo(id: str, photo: str) -> http.Response fails { http.Answered } {
+        let store = kit.need_store()?
+        let customer = kit.need_customer()?
+        let own = try { own_review(store, customer, id)? } catch { e => fail kit.db_error(e) }
+        if !own { fail missing("You have no review with this ID.") }
+        sent_photo(store, id, photo)?
     }
 
     fn pages_admin_list(storefront: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<AdminPage> fails { http.Answered } {
@@ -497,12 +521,12 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sy
         }
     }
 
-    fn reviews_publish(id: str) -> AdminReview fails { http.Answered } {
-        moderate(id, "published", "review.published")?
+    fn reviews_publish(id: str, photos: Option<str>) -> AdminReview fails { http.Answered } {
+        moderate(id, "published", "review.published", .Some(photos.clone() ?? ""))?
     }
 
     fn reviews_hide(id: str) -> AdminReview fails { http.Answered } {
-        moderate(id, "hidden", "review.hidden")?
+        moderate(id, "hidden", "review.hidden", .None)?
     }
 
     fn reviews_reply(id: str, input: ReviewReplyInput) -> AdminReview fails { http.Answered } {
@@ -515,10 +539,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sy
 
     fn reviews_photo(id: str, photo: str) -> http.Response fails { http.Answered } {
         let store = kit.need_scope("read")?
-        let found = try { photo_file(store, id, photo)? } catch { e => fail kit.db_error(e) }
-        let .Some(file) = found else { fail missing("This review has no such photo.") }
-        let PhotoFile { content_type, content } = move file
-        asset.photo_reply(content_type, move content, "private, no-store")
+        sent_photo(store, id, photo)?
     }
 
     fn reviews_remove_photo(id: str, photo: str) -> AdminReview fails { http.Answered } {

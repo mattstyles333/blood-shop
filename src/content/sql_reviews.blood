@@ -179,6 +179,25 @@ pub fn insert_review(store: str, customer: str, product_id: str, author: str, in
         returning id".scalar<str>()?
 }
 
+/// The IDs of a review's photos with commas between, the review held so that none is added; none
+/// when the store has no such review.
+pub fn lock_photos(store: str, id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let held = sql"select id from review where store_id = $store and id = $id for no key update".scalar_opt<str>()?
+    if held == .None { return .None }
+    .Some(sql"select coalesce(string_agg(id, ',' order by id), '') from review_photo where store_id = $store and review_id = $id".scalar<str>()?)
+}
+
+/// Whether the review has this file already.
+pub fn has_photo(store: str, review: str, sent: [u8]) -> bool needs { sql.Db } fails { sql.Error } {
+    let content = asset.binary(sent)
+    sql"select exists (select 1 from review_photo where store_id = $store and review_id = $review and sha256 = digest($content::bytea, 'sha256'))".scalar<bool>()?
+}
+
+/// Whether the review is this customer's.
+pub fn own_review(store: str, customer: str, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select exists (select 1 from review where store_id = $store and id = $id and customer_id = $customer)".scalar<bool>()?
+}
+
 /// Sets a review's status; false when the store has no such review.
 pub fn set_review_status(store: str, id: str, status: str) -> bool needs { sql.Db } fails { sql.Error } {
     let changed = sql"update review set status = $status where store_id = $store and id = $id".exec()?
@@ -219,14 +238,15 @@ pub fn count_photos(store: str, review: str) -> i64 needs { sql.Db } fails { sql
     sql"select count(*) from review_photo where store_id = $store and review_id = $review".scalar<i64>()?
 }
 
-/// Keeps a photo; one the review has already changes nothing.
-pub fn insert_photo(store: str, review: str, kept: view asset.Kept) needs { sql.Db } fails { sql.Error } {
+/// Keeps a photo, known by the file as it was `sent`.
+pub fn insert_photo(store: str, review: str, sent: [u8], kept: view asset.Kept) needs { sql.Db } fails { sql.Error } {
     let content = asset.binary(kept.bytes.view_of())
+    let file = asset.binary(sent)
     let kind: str = kept.content_type.clone()
     let width: i64 = kept.width
     let height: i64 = kept.height
     let _ = sql"insert into review_photo (store_id, review_id, sha256, content_type, width, height, content)
-        select $store, $review, digest(b.c, 'sha256'), $kind, $width, $height, b.c from (select $content::bytea as c) b
+        select $store, $review, digest($file::bytea, 'sha256'), $kind, $width, $height, $content::bytea
         on conflict (review_id, sha256) do nothing".exec()?
 }
 
