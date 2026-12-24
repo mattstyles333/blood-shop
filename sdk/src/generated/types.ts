@@ -38,11 +38,15 @@ export interface Money {
 
 /** The sums of a cart, order or quote (contract sections 7 and 15). */
 export interface Totals {
+  /** The goods before discount. Null when no line has a price yet, never 0. */
   subtotal: Money | null;
   discount: Money | null;
   shipping: Money | null;
   tax: Money | null;
-  /** What the goods cost. */
+  /**
+   * What the goods cost. Null when no line has a price yet; with only some priced, the sum of
+   * what is known (`total_is_partial`). A line given for nothing is a price.
+   */
   total: Money | null;
   /** What is left to pay; on an order, what is owed now. */
   due: Money | null;
@@ -7648,7 +7652,8 @@ export interface StaffOrderRow {
   hold: string | null;
   /** @example "GBP" */
   currency: string;
-  total: number;
+  /** Minor units. Null when no line of the order has a price yet, never 0. */
+  total: number | null;
   /** @example "2026-01-05T10:00:00+00:00" */
   created_at: string;
   /**
