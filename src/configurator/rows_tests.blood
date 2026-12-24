@@ -47,3 +47,47 @@ test "a prescription sent later, sent as a photo or typed is one row, in French 
     assert drawn(rows_of(doc, r#"{"how":"type","rx":{"right_sphere":-1,"left_sphere":-1}}"#, [], "fr")) == "pair SPH: −1,00/−1,00"
     assert drawn(rows_of(doc, r#"{"how":"photo","photo":{"defer":true},"rx":{"right_sphere":-1,"left_sphere":-1}}"#, [], "de")) == "pair SPH: −1,00/−1,00"
 }
+
+/// The rows of a prescription as the server stores it: plus cylinders turned, zeros null.
+fn stored_rows(rx: str, locale: str) -> str needs { std.test.Asserts } {
+    let doc = r#"{"steps":[{"id":"rx","label":"Prescription","kind":"form","preset":"optical_rx","add":true,"prism":true,"required":true,"private":true}]}"#
+    let kept = engine.configure.normalize_answers(doc_of(doc), value_of("{\"rx\":$rx}"))
+    drawn(rows_of(doc, std.json.encode(kept), [], locale))
+}
+
+test "a zero cylinder on one eye reads 0.00 and its axis a dash" {
+    let rx = r#"{"right_sphere":-2.25,"right_cylinder":-0.5,"right_axis":90,"left_sphere":-1.75,"left_cylinder":0,"left_axis":0,"pd":63}"#
+    assert stored_rows(rx, "en") == "pair SPH: −2.25/−1.75; pair CYL: −0.50/0.00; pair AXIS: 90/—; text Pupil distance: 63 mm"
+    assert stored_rows(rx, "de") == "pair SPH: −2,25/−1,75; pair CYL: −0,50/0,00; pair AXIS: 90/—; text Pupillendistanz: 63 mm"
+    assert stored_rows(rx, "fr") == "pair SPH: −2,25/−1,75; pair CYL: −0,50/0,00; pair AXIS: 90/—; text Écart pupillaire: 63 mm"
+    let no_axis = r#"{"right_sphere":-2.25,"right_cylinder":-0.5,"right_axis":90,"left_sphere":-1.75,"left_cylinder":0}"#
+    assert stored_rows(no_axis, "en") == "pair SPH: −2.25/−1.75; pair CYL: −0.50/0.00; pair AXIS: 90/—"
+}
+
+test "a zero cylinder on both eyes reads 0.00 twice" {
+    let rx = r#"{"right_sphere":0,"right_cylinder":0,"left_sphere":1,"left_cylinder":0}"#
+    assert stored_rows(rx, "en") == "pair SPH: 0.00/+1.00; pair CYL: 0.00/0.00; pair AXIS: —/—"
+}
+
+test "a zero ADD or prism is no row, and a dash beside the other eye's value" {
+    assert stored_rows(r#"{"right_sphere":-1,"left_sphere":-1,"right_add":0,"left_add":0,"right_prism":0,"left_prism":0}"#, "en") == "pair SPH: −1.00/−1.00"
+    assert stored_rows(r#"{"right_sphere":-1,"left_sphere":-1,"right_add":0,"left_add":2}"#, "fr") == "pair SPH: −1,00/−1,00; pair ADD: —/+2,00"
+    assert stored_rows(r#"{"right_sphere":-1,"left_sphere":-1,"right_prism":1.5,"left_prism":0}"#, "de") == "pair SPH: −1,00/−1,00; pair Prism: 1,50/—"
+}
+
+test "a plus cylinder turned to minus stands beside a zero one" {
+    // +1.00 / +0.50 x 90 is +1.50 / −0.50 x 180.
+    let rx = r#"{"right_sphere":1,"right_cylinder":0.5,"right_axis":90,"left_sphere":1,"left_cylinder":0}"#
+    assert stored_rows(rx, "en") == "pair SPH: +1.50/+1.00; pair CYL: −0.50/0.00; pair AXIS: 180/—"
+}
+
+test "an eye that was not asked for stays empty" {
+    assert stored_rows(r#"{"left_sphere":-1,"left_cylinder":0}"#, "en") == "pair SPH: -/−1.00; pair CYL: -/0.00; pair AXIS: -/—"
+    assert stored_rows(r#"{"left_sphere":-1,"right_sphere":null,"right_cylinder":null,"right_axis":null}"#, "en") == "pair SPH: -/−1.00"
+}
+
+test "null and NaN are never printed, and what is no number is shown as written" {
+    assert stored_rows(r#"{"right_sphere":"plano","left_sphere":"NaN","right_cylinder":"null","pd":null}"#, "en") == "pair SPH: plano/—"
+    let doc = r#"{"steps":[{"id":"tint","label":"Tint","kind":"choice","options":[{"id":"clear","label":"Clear"}]},{"id":"photo","label":"Photo","kind":"file","accept":["image/png"],"private":true},{"id":"note","label":"Note","kind":"text"}]}"#
+    assert drawn(rows_of(doc, r#"{"tint":null,"photo":null,"note":null}"#, [], "en")) == ""
+}
