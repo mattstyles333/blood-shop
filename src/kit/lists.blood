@@ -1,0 +1,93 @@
+/// The descriptions of the lists (see `filters.blood`). A column names its table by the alias the
+/// area's query gives it.
+namespace kit
+
+pub fn list_of(name: str) -> Option<ListDesc> {
+    match name {
+        "orders" => .Some(orders_list_desc()),
+        "customers" => .Some(customers_list_desc()),
+        "products" => .Some(products_list_desc()),
+        _ => .None,
+    }
+}
+
+priv fn newest(column: str) -> SortKey { SortKey { name: "created", column: column.clone(), kind: SortValue.Moment, descending: true } }
+
+priv fn oldest(column: str) -> SortKey { SortKey { name: "oldest", column: column.clone(), kind: SortValue.Moment, descending: false } }
+
+/// `orders o`.
+priv fn orders_list_desc() -> ListDesc {
+    let fields: Vec<Field> = [
+        choice_field("status", "o.status", "pending_payment,awaiting_confirmation,confirmed,completed,cancelled", "Only these."),
+        choice_field("payment_status", "o.payment_status", "unpaid,paid,on_account,part_refunded,refunded", "Only these."),
+        choice_field("fulfilment_status", "o.fulfilment_status", "unfulfilled,in_progress,part_shipped,shipped,delivered,returned", "Only these."),
+        typed_field("hold", Value.Choice(["stock_short", "amount_mismatch", "late_payment", "any"]), Test.Own, "Orders held back."),
+        words_field("email", Test.Own, "Only this shopper's."),
+        words_field("customer", Test.Own, "A customer's ID or email address."),
+        words_field("company", Test.Equals("o.company_id"), "A company's ID."),
+        typed_field("number", Value.Count, Test.Own, "The order of this number."),
+        words_field("q", Test.Own, "An order number, or the start of an email address or last name."),
+        typed_field("total_min", Value.Count, Test.AtLeast("o.total"), "Total of at least this, in minor units of the order's own currency."),
+        typed_field("total_max", Value.Count, Test.AtMost("o.total"), "Total of at most this, in minor units."),
+        typed_field("short", Value.Flag, Test.Own, "True for orders holding stock that is counted below what is reserved."),
+        typed_field("overdue", Value.Flag, Test.Holds("o.payment_status = 'on_account' and o.terms_due_at < now() and o.status <> 'cancelled'"), "Orders on account past their due date."),
+        typed_field("dispatch_by_to", Value.Day, Test.DayUntil("o.dispatch_by"), "Only orders to leave on or before this day."),
+    ]
+    date_fields(mut fields, "o.created_at", "o.updated_at")
+    ListDesc {
+        fields,
+        sorts: [
+            newest("o.created_at"), oldest("o.created_at"),
+            SortKey { name: "dispatch_by", column: "o.dispatch_by", kind: SortValue.Date, descending: false, nullable: true },
+            SortKey { name: "total_desc", column: "o.total", kind: SortValue.Amount, descending: true },
+            SortKey { name: "total_asc", column: "o.total", kind: SortValue.Amount, descending: false },
+        ],
+        id: "o.id",
+    }
+}
+
+/// `customer c`.
+priv fn customers_list_desc() -> ListDesc {
+    let fields: Vec<Field> = [
+        words_field("email", Test.Own, "Only the customer with this address."),
+        words_field("q", Test.Own, "Customers whose address, last name or phone number starts with this."),
+        words_field("search", Test.Own, "The same as `q`."),
+        choice_field("status", "c.status", "active,disabled,deleted", "Only these."),
+        words_field("company", Test.Own, "Members of the company of this ID."),
+        typed_field("marketing_consent", Value.Flag, Test.Holds("c.marketing_consent"), "Whether they agreed to marketing."),
+    ]
+    date_fields(mut fields, "c.created_at", "c.updated_at")
+    ListDesc {
+        fields,
+        sorts: [
+            newest("c.created_at"), oldest("c.created_at"),
+            SortKey { name: "email", column: "c.email", kind: SortValue.Name, descending: false, nullable: true },
+        ],
+        id: "c.id",
+    }
+}
+
+/// `product p`, for staff.
+priv fn products_list_desc() -> ListDesc {
+    let fields: Vec<Field> = [
+        words_field("q", Test.Own, "Words of the title, brand, SKU or description, or the start of a handle."),
+        choice_field("status", "p.status", "draft,active,archived", "Only these."),
+        choice_field("kind", "p.kind", "goods,made_to_order,service,gift_card", "Only these."),
+        words_field("brand", Test.Equals("p.brand"), "Only this brand."),
+        words_field("collection", Test.Own, "Products put into the collection of this handle."),
+        words_field("attribute", Test.Own, "`code:value`: products whose attribute has this value."),
+        words_field("sku", Test.Own, "The product of the variant with this SKU."),
+    ]
+    date_fields(mut fields, "p.created_at", "p.updated_at")
+    ListDesc {
+        fields,
+        sorts: [
+            SortKey { name: "handle", column: "p.handle collate \"C\"", kind: SortValue.Name, descending: false },
+            SortKey { name: "created", column: "p.created_at", kind: SortValue.Moment, descending: true },
+            oldest("p.created_at"),
+            SortKey { name: "updated", column: "p.updated_at", kind: SortValue.Moment, descending: true },
+            SortKey { name: "title", column: "p.title", kind: SortValue.Name, descending: false },
+        ],
+        id: "p.id",
+    }
+}

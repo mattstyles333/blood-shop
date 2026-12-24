@@ -218,14 +218,36 @@ export interface Shop {
      * Every product, drafts included, by handle.
      *
      * `GET /v1/admin/products`. Needs the secret key.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     admin_list(query?: {
       /** page size, 1 to 100, default 20. */
       limit?: number;
-      /** `page.next_cursor` of the page before. */
+      /** `page.next_cursor` of the page before. `updated_since` does not count a change of price, stock or translation alone. */
       cursor?: string;
-      /** only products changed at or after this time, such as `2026-01-05T09:00:00Z`. A change of price, stock or translation alone does not count. */
+      /** Words of the title, brand, SKU or description, or the start of a handle. */
+      q?: string;
+      /** Only these. One or several of `draft`, `active`, `archived`, comma separated. */
+      status?: string;
+      /** Only these. One or several of `goods`, `made_to_order`, `service`, `gift_card`, comma separated. */
+      kind?: string;
+      /** Only this brand. */
+      brand?: string;
+      /** Products put into the collection of this handle. */
+      collection?: string;
+      /** `code:value`: products whose attribute has this value. */
+      attribute?: string;
+      /** The product of the variant with this SKU. */
+      sku?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** Changed at or after this moment. */
       updated_since?: string;
+      /** One of `handle`, `created`, `oldest`, `updated`, `title`; the first is the default. */
+      sort?: string;
     }, options?: CallOptions): Promise<AdminProductList>;
     /**
      * One product as stored.
@@ -974,31 +996,52 @@ export interface Shop {
      */
     waive_need(id: string, need: string, body: NeedWaiveInput, options?: CallOptions): Promise<Order>;
     /**
-     * Orders, newest first; with `sort=dispatch_by`, those with a day to leave, soonest first.
+     * Orders, newest first. `sort=dispatch_by` has only those with a day to leave, soonest first.
      *
      * `GET /v1/admin/orders`. Needs the secret key.
      * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     list(query?: {
-      /** only this status. */
-      status?: string;
-      /** only this. */
-      payment_status?: string;
-      /** only this. */
-      fulfilment_status?: string;
-      /** `stock_short`, `amount_mismatch`, `late_payment` or `any`. */
-      hold?: string;
-      /** only this shopper's. */
-      email?: string;
-      /** true for orders holding stock that is counted below what is reserved. */
-      short?: boolean;
       /** 1 to 100, 20 by default. */
       limit?: number;
       /** `page.next_cursor` of the page before. */
       cursor?: string;
-      /** only orders to leave on or before this day, `YYYY-MM-DD`. */
+      /** Only these. One or several of `pending_payment`, `awaiting_confirmation`, `confirmed`, `completed`, `cancelled`, comma separated. */
+      status?: string;
+      /** Only these. One or several of `unpaid`, `paid`, `on_account`, `part_refunded`, `refunded`, comma separated. */
+      payment_status?: string;
+      /** Only these. One or several of `unfulfilled`, `in_progress`, `part_shipped`, `shipped`, `delivered`, `returned`, comma separated. */
+      fulfilment_status?: string;
+      /** Orders held back. One or several of `stock_short`, `amount_mismatch`, `late_payment`, `any`, comma separated. */
+      hold?: string;
+      /** Only this shopper's. */
+      email?: string;
+      /** A customer's ID or email address. */
+      customer?: string;
+      /** A company's ID. */
+      company?: string;
+      /** The order of this number. */
+      number?: number;
+      /** An order number, or the start of an email address or last name. */
+      q?: string;
+      /** Total of at least this, in minor units of the order's own currency. */
+      total_min?: number;
+      /** Total of at most this, in minor units. */
+      total_max?: number;
+      /** True for orders holding stock that is counted below what is reserved. */
+      short?: boolean;
+      /** Orders on account past their due date. */
+      overdue?: boolean;
+      /** Only orders to leave on or before this day. */
       dispatch_by_to?: string;
-      /** `created` (default) or `dispatch_by`. */
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** Changed at or after this moment. */
+      updated_since?: string;
+      /** One of `created`, `oldest`, `dispatch_by`, `total_desc`, `total_asc`; the first is the default. */
       sort?: string;
     }, options?: CallOptions): Promise<StaffOrderRowList>;
     /**
@@ -1608,16 +1651,34 @@ export interface Shop {
      * The store's customers, newest first.
      *
      * `GET /v1/admin/customers`. Needs the secret key.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     list(query?: {
-      /** only the customer with this address. */
-      email?: string;
-      /** customers whose address, last name or phone number starts with this. */
-      search?: string;
       /** page size, 1 to 100, default 20. */
       limit?: number;
       /** `page.next_cursor` of the page before. */
       cursor?: string;
+      /** Only the customer with this address. */
+      email?: string;
+      /** Customers whose address, last name or phone number starts with this. */
+      q?: string;
+      /** The same as `q`. */
+      search?: string;
+      /** Only these. One or several of `active`, `disabled`, `deleted`, comma separated. */
+      status?: string;
+      /** Members of the company of this ID. */
+      company?: string;
+      /** Whether they agreed to marketing. */
+      marketing_consent?: boolean;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** Changed at or after this moment. */
+      updated_since?: string;
+      /** One of `created`, `oldest`, `email`; the first is the default. */
+      sort?: string;
     }, options?: CallOptions): Promise<CustomerList>;
     /**
      * One customer, with their addresses, companies and past orders.
