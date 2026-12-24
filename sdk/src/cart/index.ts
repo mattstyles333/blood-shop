@@ -85,14 +85,19 @@ function make_(options: CartOptions) {
 
   // The calls that answer: the app says the number back.
   let asked = 0;
-  const waiting = new Map<number, (value: any) => void>();
+  const waiting = new Map<number, [done: (value: any) => void, fail: (why: Error) => void]>();
   function answer(n: number, value: unknown) {
-    waiting.get(n)?.(value);
+    waiting.get(n)?.[0](value);
     waiting.delete(n);
   }
   app.on("warn", (said: string) => console.warn(said));
   app.on("answered", ({ n, value }: { n: number; value: unknown }) => answer(n, value));
-  const ask = <T>(call: (n: number) => void) => new Promise<T>((done) => (waiting.set(++asked, done), call(asked)));
+  const ask = <T>(call: (n: number) => void) => new Promise<T>((done, fail) => (waiting.set(++asked, [done, fail]), call(asked)));
+  // The app started afresh and has forgotten what it was asked.
+  app.on("restart", () => {
+    for (const [, fail] of waiting.values()) fail(new Error("cart.js: the basket restarted, so this was not answered"));
+    waiting.clear();
+  });
 
   // Wallet buttons, which make carts of their own.
   const kept = saved(options.key);

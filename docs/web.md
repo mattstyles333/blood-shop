@@ -53,8 +53,19 @@ A trap leaves nothing half done: the box is empty while the app runs, and the ho
 instance away. When the line starts with `@`, the host then sends `start` again with `reloaded`
 set to `<lost>`, the number the app would want to hear for what was in memory (the drawer: 3 when
 changes were not saved, 4 when a checkout may be out; the lens form: 0, it starts from the
-page's attributes, and what was typed is lost). It does so twice at most. A mark that
-names no box is answered with nothing until a `start`.
+page's attributes, and what was typed is lost). A mark that names no box is answered with
+nothing until a `start`.
+
+What the host does around a restart:
+
+- A write with an `Idempotency-Key` whose answer the app had not read keeps that key: the same
+  method, address and body sent again get the server's first answer, and nothing is done twice.
+- A reply to a request of the instance before is dropped, and its timers are cleared.
+- The `restart` listeners are called, so `cart.js` rejects the page's pending `token()`, `use()` and
+  wallet `pay()`.
+- It restarts twice at most. At the third trap the element shows what the app exposed as `broke`
+  at `start` (a sentence and a link that reloads the page, in the shop's language), and presses
+  behave as where wasm cannot run: the drawer's links to the hosted basket still work.
 
 ## Messages
 

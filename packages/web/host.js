@@ -202,6 +202,10 @@ export function start(config) {
   let run, dead, state = "", loading, sheet = "", box, live, root, host, own, open = [];
   let keyed = false;
   let restarts = 0;
+  // Which instance stands, the keyed writes it has not read the answer of, and those a trapped one left.
+  let age = 0;
+  const unheard = new Set();
+  const again = new Map();
 
   // The element is looked for again each time: a framework may draw the page's tag late, or twice.
   const make = () => D.body.appendChild((own = D.createElement(config.tag)));
@@ -278,10 +282,15 @@ export function start(config) {
     done?.();
     // A state that starts with `@` is a mark: the app keeps it in the memory the trap took. It
     // starts again, told what the mark says was lost; not for ever, should the start lead back.
-    if (answer === undefined && state[0] === "@" && type !== "start" && restarts++ < 2) {
+    if (answer === undefined && (state[0] === "@" || restarts)) {
       const lost = Number(state.split(" ")[1]);
       state = "";
-      return begin(lost);
+      age++;
+      for (const { sig, key } of unheard) again.set(sig, key);
+      unheard.clear();
+      Object.values(waits).forEach(clearTimeout);
+      for (const fn of listeners.restart ?? []) fn();
+      return type !== "start" && restarts++ < 2 ? begin(lost) : stop();
     }
     if (answer == null) return;
     const one = answer.indexOf("\n");
@@ -293,6 +302,16 @@ export function start(config) {
     for (const each of draws) carry(each);
     if (two >= 0) draw(answer.slice(two + 1));
     for (const each of work) if (each[0] !== "style") carry(each);
+  }
+
+  /** No more restarts: the element says so as the app worded it, and presses go where the page works without. */
+  function stop() {
+    run = undefined;
+    dead = true;
+    if (!exposed.broke) return;
+    const at = box.querySelector(".d-body") ?? box;
+    at.prepend(parse(exposed.broke));
+    at.firstElementChild.scrollIntoView({ block: "nearest" });
   }
 
   /** The first message, and the one after the app's memory was lost. */
@@ -364,6 +383,16 @@ export function start(config) {
   }
 
   async function request(id, method, url, headers, body, limit) {
+    const born = age;
+    let write;
+    if (headers["Idempotency-Key"]) {
+      // The same write once more after a restart takes its old key: the server answers, it does not redo.
+      const sig = `${method} ${url} ${body}`;
+      const key = again.get(sig) ?? headers["Idempotency-Key"];
+      again.delete(sig);
+      headers["Idempotency-Key"] = key;
+      unheard.add((write = { sig, key }));
+    }
     const stop = new AbortController();
     const timer = setTimeout(() => stop.abort(), limit);
     let status = 0;
@@ -377,11 +406,15 @@ export function start(config) {
     } finally {
       clearTimeout(timer);
     }
+    // An instance that is gone asked: the one that stands numbers its requests afresh.
+    if (born !== age) return;
     send("reply", { id, status, body: text });
+    unheard.delete(write);
   }
 
   /** POSTs the file picked in the field `name`, as it is. */
   async function upload(id, url, headers, name) {
+    const born = age;
     const file = box.querySelector(`input[type=file][name="${CSS.escape(name)}"]`)?.files[0];
     let status = 0;
     let body = "";
@@ -394,10 +427,11 @@ export function start(config) {
     } catch {
       // Nothing came back.
     }
-    send("reply", { id, status, body });
+    if (born === age) send("reply", { id, status, body });
   }
 
   async function download(id, url, headers, name) {
+    const born = age;
     let status = 0;
     let body = "";
     try {
@@ -413,7 +447,7 @@ export function start(config) {
     } catch {
       // Nothing came back.
     }
-    send("reply", { id, status, body });
+    if (born === age) send("reply", { id, status, body });
   }
 
   /** What an element and those around it say: `data-*`, the nearest winning. */
