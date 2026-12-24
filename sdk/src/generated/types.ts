@@ -8325,7 +8325,7 @@ export interface PaymentRecord {
   /** @example "ord_01" */
   order_id: string;
   /** @example 1001 */
-  order_number: number;
+  order_number: number | null;
   /** @example "stripe" */
   provider: string;
   /** @example "card" */
@@ -8407,7 +8407,7 @@ export interface ShipmentRecord {
   /** @example "ord_01" */
   order_id: string;
   /** @example 1001 */
-  order_number: number;
+  order_number: number | null;
   /** @example "shipped" */
   status: string;
   /** @example "Royal Mail" */

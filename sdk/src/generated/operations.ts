@@ -3310,9 +3310,9 @@ export interface Shop {
       actor?: string;
       /** The ID of what was changed. */
       subject?: string;
-      /** The same as `created_since`. */
+      /** At or after this time or date. */
       since?: string;
-      /** Before this moment. */
+      /** Before this time or date. */
       until?: string;
       /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
       created_since?: string;

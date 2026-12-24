@@ -213,12 +213,22 @@ pub layer Api.Live: Api needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.M
         let given = kit.need_list("audit", req, cursor)?
         try {
             let parts: Vec<sql.Query> = [sql"a.store_id = $store"]
-            if kit.given_value(given, "until") is .Some(t) { parts.push(sql"a.at < ${t}::timestamptz") }
+            let faults: Vec<engine.ProblemField> = []
+            if kit.given_value(given, "since") is .Some(t) {
+                if !is_time(t)? { faults.push(kit.field_error("since", "invalid", "A time, such as 2026-01-31T00:00:00Z.")) }
+                parts.push(sql"a.at >= ${t}::timestamptz")
+            }
+            if kit.given_value(given, "until") is .Some(t) {
+                if !is_time(t)? { faults.push(kit.field_error("until", "invalid", "A time, such as 2026-01-31T00:00:00Z.")) }
+                parts.push(sql"a.at < ${t}::timestamptz")
+            }
+            if faults.len() > 0u64 { fail kit.invalid(faults) }
             let found = kit.list_page(given, "audit_entry a", move parts, limit)?
             let out: Vec<AuditEntry> = []
             for r in audit_by_id(store, found.ids, kit.list_order(given))? { out.push(entry_of(r)) }
             kit.List { data: out, page: found.page.clone() }
         } catch {
+            http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),
         }
     }
