@@ -332,16 +332,22 @@ pub fn read(move company: Option<str>, move currency: str, storefront: str, cart
         let own: kit.Price = found_price.to_owned()
         let chosen: Map<str, str> = try { std.json.decode<Map<str, str>>(v.options)? } catch { _ => Map.new() }
         let options: Vec<cart.types.LineOption> = []
+        let translated: bool = false
         chosen.for_each { code, value =>
             let (option, said) = match names.get_view_str("${v.product_id}.$code.$value") {
                 .Some(held) => held.to_owned(),
                 .None => (code.clone(), value.clone()),
             }
+            let shown: str = product_words.pick(v.product_id, "options.$code.values.$value.label", said.clone())
+            if shown != said { translated = true }
             options.push(cart.types.LineOption {
                 label: product_words.pick(v.product_id, "options.$code.label", option),
-                value: product_words.pick(v.product_id, "options.$code.values.$value.label", said),
+                value: shown,
             })
         }
+        // A variant's title has no translation of its own: where its options have, it is named by
+        // them, so a line says one colour in one language.
+        let named: str = if translated { std.text.join(options.map({ o => o.value.clone() }), ", ") } else { v.title.clone() }
         let kind = kind_of_product(v.kind)
         let policy = policy_of(v.stock_policy)
         let lead = lead_of(v.lead_min_days, v.lead_max_days)
@@ -374,7 +380,7 @@ pub fn read(move company: Option<str>, move currency: str, storefront: str, cart
             handle: v.handle.clone(),
             product_title: title.clone(),
             title,
-            variant_title: .Some(v.title.clone()),
+            variant_title: .Some(named),
             options,
             image,
             url: .None,

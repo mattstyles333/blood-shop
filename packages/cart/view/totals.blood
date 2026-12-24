@@ -15,6 +15,8 @@ pub struct Sums {
     pub delivery_from: Option<cart.types.DeliveryFrom> = .None,
     /// Store credit used, if any.
     pub credit: Option<cart.types.Money> = .None,
+    /// What has gone back to the buyer.
+    pub refunded: Option<cart.types.Money> = .None,
     pub why: Unpriced = Unpriced.OnRequest,
     pub settle: Settle = Settle.Due,
     /// For an amount this page works out itself.
@@ -53,6 +55,12 @@ pub fn withheld(all: Vec<cart.types.WithheldMethod>) -> Vec<cart.html.Html> {
 /// The sum that matters now: its label and its words. Only `Due` reads as money to pay.
 pub fn sum(lang: cart.words.Lang, s: Sums) -> (str, str) {
     let credit_used: bool = s.credit is .Some(_)
+    // After a refund, "paid" is what the shop still holds, by card and credit together.
+    if given_back(s.clone()) is .Some(back) {
+        if s.totals.total is .Some(total) {
+            return (taxed(s, cart.words.word(lang, .PaidAfter)), engine.money_display(std.num.max(total.amount - back.amount, 0i64), total.currency, s.locale))
+        }
+    }
     if s.settle == .Due {
         let key: cart.words.Key = if credit_used { .Due } else { total_key(s) }
         let amount: Option<cart.types.Money> = amount_said(s, if credit_used { s.totals.due.clone() } else { s.totals.total.clone() })
@@ -67,6 +75,12 @@ pub fn sum(lang: cart.words.Lang, s: Sums) -> (str, str) {
     }
     let key: cart.words.Key = if s.partial { .TotalKnown } else { .OrderTotal }
     (taxed(s, cart.words.word(lang, key)), written(lang, amount_said(s, s.totals.total.clone()), s.why))
+}
+
+/// The refunds of a paid order.
+priv fn given_back(s: Sums) -> Option<cart.types.Money> {
+    let .Some(m) = s.refunded else { return .None }
+    if s.settle == .Paid && m.amount > 0i64 { .Some(m.clone()) } else { .None }
 }
 
 /// What the tax line under the sum says.
@@ -190,12 +204,16 @@ pub fn totals(lang: cart.words.Lang, s: Sums) -> cart.html.Html {
     if !s.tax_included && !untaxed(s) {
         rows.push(row("", cart.words.word(lang, .Tax), "tax", written(lang, amount_said(s, s.totals.tax.clone()), s.why)))
     }
-    if s.credit is .Some(used) && s.settle != .Stated {
+    let back: Option<cart.types.Money> = given_back(s.clone())
+    if back is .Some(m) {
+        rows.push(row("", cart.words.word(lang, .OrderTotal), "total", written(lang, s.totals.total.clone(), s.why)))
+        rows.push(row("off", cart.words.word(lang, .SumRefunded), "refunded", "−${m.display}"))
+    } else if s.credit is .Some(used) && s.settle != .Stated {
         rows.push(row("", cart.words.word(lang, .OrderTotal), "total", written(lang, s.totals.total, s.why)))
         rows.push(row("off", cart.words.word(lang, .Credit), "credit", "−${used.display}"))
     }
     let (label, value) = sum(lang, s)
-    rows.push(row("sum", label, if s.credit is .Some(_) && s.settle != .Stated { "due" } else { "total" }, value))
+    rows.push(row("sum", label, if back.is_some() || (s.credit is .Some(_) && s.settle != .Stated) { "due" } else { "total" }, value))
     let out: Vec<cart.html.Html> = [cart.html.el("dl", [cart.html.attr("class", "tot")], rows)]
     let hint: str = tax_hint(lang, s)
     if !hint.is_empty() { out.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(hint)])) }

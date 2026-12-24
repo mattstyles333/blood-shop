@@ -332,7 +332,7 @@ export interface PaymentMethod {
 }
 
 /** Where a shop's note is drawn. */
-export type NotePlace = "product" | "basket" | "checkout" | "pay" | "order" | "order_mail" | "shipped_mail";
+export type NotePlace = "product" | "basket" | "checkout" | "pay" | "order" | "order_mail" | "shipped_mail" | "returns";
 
 /** When a note applies. */
 export type NoteWhen = "always" | "posts_in" | "configured" | "on_terms" | "needs_open";

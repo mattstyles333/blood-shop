@@ -17,9 +17,8 @@ priv fn line_fault(code: str, message: str) -> http.Answered {
 
 /// Records a return of `wanted` (line ID and units). The caller has locked the order.
 pub fn ask_return(store: str, order: str, wanted: Vec<(str, i64)>, reason: str, swaps: Vec<(str, i64)>) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
-    if reason.trim().len() == 0u64 || reason.len() > 1000u64 {
-        fail kit.invalid([kit.field_error("reason", "invalid", "Say why, in up to 1000 characters.")])
-    }
+    let faults = asking_faults(wanted.len(), reason)
+    if !faults.is_empty() { fail kit.invalid(faults) }
     let rows = sql"select l.id, (l.shipped_quantity - l.returned_quantity - coalesce((select sum(r.quantity) from return_line r
                 join return_request q on q.store_id = r.store_id and q.id = r.return_id
                 where r.store_id = l.store_id and r.order_line_id = l.id and q.status in ('requested', 'approved')), 0))::bigint as room, l.shipped_quantity::bigint as sent
@@ -31,7 +30,6 @@ pub fn ask_return(store: str, order: str, wanted: Vec<(str, i64)>, reason: str, 
         if !rows.any({ r => r.id == line }) { fail line_fault("unknown", "This order has no line $line.") }
         asked.insert(line.clone(), (asked.get(line) ?? 0i64) + quantity)
     }
-    if asked.len() == 0u64 { fail line_fault("required", "Say what comes back.") }
     for r in rows {
         let quantity: i64 = asked.get(r.id) ?? 0i64
         if quantity > r.room {
@@ -48,6 +46,7 @@ pub fn ask_return(store: str, order: str, wanted: Vec<(str, i64)>, reason: str, 
             values ($store, $id, $order, $line, $quantity::int)".exec()?
     }
     wish_swaps(store, id, swaps)?
+    tell_buyer(store, order, mail.Kind.ReturnAsked, id)?
     kit.emit("order.return_requested", "order", order, kit.empty_object())?
 }
 

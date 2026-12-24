@@ -1,0 +1,88 @@
+/// Tests of the return parts of `order.blood`.
+namespace cart.view
+
+priv fn sent(units: i64) -> cart.types.Order {
+    let o = sample_order(cart.words.Lang.En)
+    o.needs = []
+    o.fulfilment_status = .Shipped
+    let lines: Vec<cart.types.Line> = []
+    for l in o.lines {
+        let held = l.clone()
+        held.shipped = .Some(if lines.is_empty() { units } else { 0i64 })
+        lines.push(move held)
+    }
+    o.lines = move lines
+    o.intakes = [cart.types.Intake { line_id: "a", status: .Returned, instructions: "" }]
+    o
+}
+
+priv fn asked_back(status: cart.types.ReturnStatus) -> cart.types.Order {
+    let o = sent(1i64)
+    let id: str = o.lines[0u64].id.clone()
+    o.returns = [cart.types.Return { id: "r", status: status, lines: [cart.types.Quantity { line_id: id, quantity: 1i64 }], message: .Some("Send them to the lab.") }]
+    o
+}
+
+priv fn drawn(o: cart.types.Order, refusal: Refusal) -> str {
+    order_page(cart.words.Lang.En, sample_site(), OrderView { order: o.clone(), order_url: "#order", refusal: refusal.clone() })
+}
+
+test "the only unit there is to send back is chosen already" {
+    assert drawn(sent(1i64), Refusal {}).contains("<option value=\"1\" selected")
+    assert !drawn(sent(2i64), Refusal {}).contains("<option value=\"1\" selected")
+}
+
+test "what is missing is said at the field" {
+    let refusal = shopper_words(cart.words.Lang.En, Refusal { fields: [
+        engine.ProblemField { path: "lines", code: "required", message: "Say what comes back." },
+        engine.ProblemField { path: "reason", code: "required", message: "Say why, in up to 1000 characters." },
+    ], typed: [("reason_shown", "1")] }, "")
+    let page: str = drawn(sent(2i64), refusal)
+    assert page.contains("-e\">Say how many you are sending back.")
+    assert page.contains("id=\"return-reason-e\">Say why you are sending it back.")
+}
+
+test "with a return open the head does not read as the shopper's parcel" {
+    assert drawn(sent(1i64), Refusal {}).contains("on their way back")
+    let open: str = drawn(asked_back(.Requested), Refusal {})
+    assert !open.contains("on their way back")
+    assert open.contains("We have sent your glasses to you")
+    let back: str = drawn(asked_back(.Received), Refusal {})
+    assert back.contains("We have received your return")
+    assert !back.contains("on their way back")
+}
+
+test "staff's words about sending stand only while the return is approved" {
+    assert drawn(asked_back(.Approved), Refusal {}).contains("Send them to the lab.")
+    assert !drawn(asked_back(.Received), Refusal {}).contains("Send them to the lab.")
+    assert !drawn(asked_back(.Closed), Refusal {}).contains("Send them to the lab.")
+}
+
+test "after a refund the paid line says what the shop still holds" {
+    let o = sent(1i64)
+    o.payment_status = .Refunded
+    let total: cart.types.Money = o.totals.total.clone() ?? cart.types.Money { amount: 0i64, currency: "GBP", display: "" }
+    o.refunded = .Some(total.clone())
+    let page: str = drawn(o, Refusal {})
+    assert page.contains("Paid, after refunds")
+    assert page.contains(engine.money_display(0i64, total.currency, o.locale))
+}
+
+test "no arrival is promised for goods that all came back" {
+    let o = sent(1i64)
+    o.shipping_option = .Some(cart.types.ChosenShipping { code: "post", name: "Post", arrives: .Some(cart.types.Arrives { from: "2027-01-13", to: "2027-01-21" }) })
+    assert drawn(o.clone(), Refusal {}).contains("Arrives")
+    let lines: Vec<cart.types.Line> = []
+    for l in o.lines {
+        let held = l.clone()
+        held.returned = held.shipped
+        lines.push(move held)
+    }
+    o.lines = move lines
+    assert !drawn(o, Refusal {}).contains("Arrives")
+}
+
+test "a refusal other than a missing value is said in the shopper's language" {
+    let r = shopper_words(cart.words.Lang.Fr, Refusal { fields: [engine.ProblemField { path: "lines", code: "out_of_range", message: "Only 1 of this can be returned." }] }, "")
+    assert r.of("lines") != .Some("Only 1 of this can be returned.")
+}
