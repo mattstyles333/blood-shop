@@ -1,0 +1,91 @@
+/// The lines gift discounts add. They are worked out on every read of an open cart and written
+/// only when it is ordered, so no shopper can keep, raise or remove one.
+namespace cart
+
+/// The ID of the line `discount` adds to `cart_id`.
+pub fn gift_line_id(discount: str, cart_id: str) -> str {
+    "gift_${discount}_$cart_id"
+}
+
+/// Whether a line ID names one.
+pub fn is_gift_line(id: str) -> bool {
+    id.starts_with("gift_")
+}
+
+priv fn gift_refusal() -> http.Answered needs { kit.Ctx } {
+    kit.refuse("invalid_state", "This free gift follows its offer: it cannot be changed or removed.")
+}
+
+/// One line for each gift discount that could apply, whether or not the basket earns it yet.
+priv fn offered_gifts(cart_id: str, discounts: Vec<engine.Discount>) -> Vec<LineRow> {
+    let out: Vec<LineRow> = []
+    for d in discounts {
+        if !(d.kind is .Gift) || !d.active { continue }
+        let .Some(variant) = (try d.gets.get(0u64)).ok() else { continue }
+        let id = gift_line_id(d.id, cart_id)
+        // One entry per discount, however many of its codes were entered.
+        if out.any({ l => l.id == id }) { continue }
+        out.push(LineRow {
+            id, source: "product", variant_id: .Some(variant.clone()), quantity: d.value, answers: "", reference: .None,
+            seen_unit: .None, seen_charge: .None, fixed_unit: .None, fixed_charge: .None, custom: .None, custom_unit: .None,
+            custom_compare_at: .None, max_quantity: .Some(d.value), lapsed: false, gift_of: .Some(d.id.clone()),
+        })
+    }
+    out
+}
+
+/// Whether there is stock for the gift line once the shopper's own lines of that variant have
+/// theirs.
+priv fn in_stock(f: Facts, line: LineRow) -> bool {
+    let .Some(found) = f.goods.by_line.get_view_str(line.id) else { return false }
+    let good: Good = found.to_owned()
+    if !good.sellable || good.unpriced || good.on_request { return false }
+    let .Some(free) = good.free else { return true }
+    let wanted: i64 = 0
+    for other in f.lines {
+        // Its own units, those the shopper buys, and gifts before it.
+        if other.variant_id == line.variant_id && (other.gift_of.is_none() || other.id.cmp(line.id) is .Less || other.id == line.id) {
+            wanted = wanted.saturating_add(other.quantity)
+        }
+    }
+    wanted <= free
+}
+
+/// Keeps the gift lines the basket earns and can be had.
+priv fn settled(move f: Facts) -> Facts {
+    let gifts: u64 = 0
+    for line in f.lines {
+        if line.gift_of.is_some() { gifts += 1 }
+    }
+    if gifts == 0 { return f }
+    let held: Vec<LineRow> = []
+    for line in f.lines {
+        if line.gift_of.is_none() || in_stock(f, line) { held.push(line.clone()) }
+    }
+    f.lines = move held
+    let given: Set<str> = Set.new()
+    if totals_of(f) is .Some(t) {
+        for l in t.lines {
+            if l.total is .Some(_) { given.insert(l.id.clone()) }
+        }
+    }
+    let kept: Vec<LineRow> = []
+    for line in f.lines {
+        if line.gift_of.is_none() || given.contains(line.id) { kept.push(line.clone()) }
+    }
+    f.lines = move kept
+    f
+}
+
+/// Writes the gift lines of a cart being ordered, so that the order's lines have theirs.
+pub fn keep_gift_lines(store: str, cart_id: str, view: cart.types.Cart) needs { sql.Db } fails { sql.Error } {
+    let position: i64 = 0
+    for line in view.lines {
+        position += 1
+        if !line.free_gift { continue }
+        let variant = line.variant_id ?? ""
+        let _ = sql"insert into cart_line (id, store_id, cart_id, variant_id, quantity, position, gift_of)
+            values (${line.id}, $store, $cart_id, $variant, ${line.quantity}::int, ${position}::int, ${line.id})
+            on conflict (id) do update set quantity = excluded.quantity, position = excluded.position, updated_at = now()".exec()?
+    }
+}
