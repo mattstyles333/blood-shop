@@ -14,8 +14,8 @@ test "a step with one possible answer is chosen and is a line of the summary" {
 test "the frame's own price makes the summary add up to the total" {
     let s = State.new()
     s.ui.locale = "en-GB"
-    s.info = "{\"title\":\"Ada frame\"}"
-    s.reply = "{\"tax\":\"included\",\"line_total\":{\"amount\":6000,\"currency\":\"GBP\",\"display\":\"£60.00\"},\"price_lines\":[{\"label\":\"Varifocal\",\"charge\":\"unit\",\"amount\":{\"amount\":2500,\"currency\":\"GBP\",\"display\":\"£25.00\"}}]}"
+    s.info = parsed("{\"title\":\"Ada frame\"}")
+    s.reply = parsed("{\"tax\":\"included\",\"line_total\":{\"amount\":6000,\"currency\":\"GBP\",\"display\":\"£60.00\"},\"price_lines\":[{\"label\":\"Varifocal\",\"charge\":\"unit\",\"amount\":{\"amount\":2500,\"currency\":\"GBP\",\"display\":\"£25.00\"}}]}")
     let lines = rows(s, 1i64)
     assert lines.len() == 2u64
     assert lines[0u64].0 == "Ada frame"
@@ -27,8 +27,8 @@ test "a refused choice is marked and named for a screen reader" {
     s.ui.locale = "en-GB"
     s.ui.phase = "ready"
     s.ui.tried = true
-    s.doc = ONE.clone()
-    s.reply = "{\"visible_steps\":[\"tint\"],\"problems\":[{\"code\":\"required\",\"field\":\"answers.tint\",\"message\":\"Choose a tint.\"}]}"
+    s.doc = parsed(ONE)
+    s.reply = parsed("{\"visible_steps\":[\"tint\"],\"problems\":[{\"code\":\"required\",\"field\":\"answers.tint\",\"message\":\"Choose a tint.\"}]}")
     let html = view(s)
     assert html.contains("role=\"radiogroup\" aria-labelledby=\"g-tint\" aria-describedby=\"e-tint\" aria-invalid=\"true\"")
     assert html.contains("id=\"e-tint\">Choose a tint.</p>")
@@ -38,8 +38,8 @@ test "a form refused as a whole marks its first field" {
     let s = State.new()
     s.ui.phase = "ready"
     s.ui.tried = true
-    s.doc = "{\"steps\":[{\"id\":\"rx\",\"label\":\"Prescription\",\"kind\":\"form\",\"required\":true,\"available\":true,\"fields\":[{\"id\":\"a\",\"label\":\"A\",\"kind\":\"number\"},{\"id\":\"b\",\"label\":\"B\",\"kind\":\"number\"}]}]}"
-    s.reply = "{\"visible_steps\":[\"rx\"],\"problems\":[{\"code\":\"required\",\"field\":\"answers.rx\",\"message\":\"Enter your prescription.\"}]}"
+    s.doc = parsed("{\"steps\":[{\"id\":\"rx\",\"label\":\"Prescription\",\"kind\":\"form\",\"required\":true,\"available\":true,\"fields\":[{\"id\":\"a\",\"label\":\"A\",\"kind\":\"number\"},{\"id\":\"b\",\"label\":\"B\",\"kind\":\"number\"}]}]}")
+    s.reply = parsed("{\"visible_steps\":[\"rx\"],\"problems\":[{\"code\":\"required\",\"field\":\"answers.rx\",\"message\":\"Enter your prescription.\"}]}")
     let html = view(s)
     assert html.contains("name=\"rx.a\" data-step=\"rx\" data-path=\"rx.a\" aria-label=\"A\" aria-describedby=\"e-rx\" aria-invalid=\"true\"")
     assert !html.contains("aria-label=\"B\" aria-describedby=\"e-rx\"")
@@ -58,7 +58,7 @@ priv fn ready_state() -> State {
     let s = State.new()
     s.ui.phase = "ready"
     s.ui.attrs.insert("product", "p")
-    s.doc = ONE.clone()
+    s.doc = parsed(ONE)
     s
 }
 
@@ -82,8 +82,8 @@ test "another variant of the same product keeps what was entered" {
 
 test "a photo asked by its own choice is sent though the form it answers is not shown" {
     let s = State.new()
-    s.doc = "{\"steps\":[{\"id\":\"rx\",\"kind\":\"form\",\"read_from\":\"file\",\"available\":true,\"fields\":[]},{\"id\":\"file\",\"kind\":\"file\",\"available\":true}]}"
-    s.reply = "{\"visible_steps\":[\"file\"]}"
+    s.doc = parsed("{\"steps\":[{\"id\":\"rx\",\"kind\":\"form\",\"read_from\":\"file\",\"available\":true,\"fields\":[]},{\"id\":\"file\",\"kind\":\"file\",\"available\":true}]}")
+    s.reply = parsed("{\"visible_steps\":[\"file\"]}")
     s.ui.files.insert("file", "f1")
     assert answers(s, false) == "{\"file\":\"f1\"}"
 }
@@ -95,7 +95,7 @@ test "a form refused beside its own fields is not counted twice" {
 
 test "a file picked ends send-it-later" {
     let s = ready_state()
-    s.doc = "{\"steps\":[{\"id\":\"file\",\"kind\":\"file\",\"available\":true}]}"
+    s.doc = parsed("{\"steps\":[{\"id\":\"file\",\"kind\":\"file\",\"available\":true}]}")
     s.ui.later.push("file")
     let after = told(s, "{\"type\":\"change\",\"data\":{\"step\":\"file\"},\"value\":\"image.jpg\"}")
     assert !after.state.ui.later.contains("file")
@@ -105,7 +105,7 @@ priv const LOCKED: str = "{\"status\":\"sign_in\",\"complete\":true,\"valid\":tr
 
 test "signed out, the price says so once and signing in is the way forward" {
     let s = ready_state()
-    s.reply = LOCKED.clone()
+    s.reply = parsed(LOCKED)
     let html = view(s)
     assert std.text.split(html, "Sign in to see prices.").len() == 2u64
     assert html.contains("data-do=\"signin\"") && html.contains("Sign in to see prices and order") && html.contains("class=\"alt\"")
@@ -120,15 +120,15 @@ test "a press to sign in tells the page and goes where it says" {
 
 test "a field left empty is asked for by name and eye, once" {
     let s = ready_state()
-    s.doc = "{\"steps\":[{\"id\":\"rx\",\"kind\":\"form\",\"available\":true,\"fields\":[{\"id\":\"right_sph\",\"side\":\"right\",\"label\":\"Right SPH\",\"kind\":\"number\"}]}]}"
+    s.doc = parsed("{\"steps\":[{\"id\":\"rx\",\"kind\":\"form\",\"available\":true,\"fields\":[{\"id\":\"right_sph\",\"side\":\"right\",\"label\":\"Right SPH\",\"kind\":\"number\"}]}]}")
     s.ui.tried = true
-    s.reply = "{\"problems\":[{\"field\":\"answers.rx.right_sph\",\"code\":\"required\",\"message\":\"Right eye, SPH: enter a value.\"}]}"
+    s.reply = parsed("{\"problems\":[{\"field\":\"answers.rx.right_sph\",\"code\":\"required\",\"message\":\"Right eye, SPH: enter a value.\"}]}")
     assert problem(s, "rx.right_sph") == "Enter the SPH for the right eye."
 }
 
 test "a signed-in customer who may not see prices is not told to sign in" {
     let s = ready_state()
-    s.reply = LOCKED.clone()
+    s.reply = parsed(LOCKED)
     s.ui.values.insert("signed", "1")
     let html = view(s)
     assert !html.contains("data-do=\"signin\"") && html.contains("once your account is approved")

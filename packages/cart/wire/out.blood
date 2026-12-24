@@ -1,16 +1,10 @@
-/// The machine's state and work as compact JSON. The state crosses into the browser's memory and
-/// back on every call, as Blood keeps nothing between two exported calls; the server's cart does
-/// not cross in it, because the page holds that as the server's own text.
+/// The pieces a request is written from.
 namespace cart.wire
 
 pub fn q(s: str) -> str { std.json.encode(s) }
 
 pub fn q_opt(s: Option<str>) -> str {
     match s { .Some(x) => q(x), .None => "null" }
-}
-
-pub fn n_opt(n: Option<i64>) -> str {
-    match n { .Some(x) => "$x", .None => "null" }
 }
 
 /// `[a,b,…]` from items already written.
@@ -24,27 +18,6 @@ pub fn array(items: Vec<str>) -> str {
 
 fn address(a: cart.types.Address) -> str {
     "{\"first_name\":${q(a.first_name)},\"last_name\":${q(a.last_name)},\"company\":${q_opt(a.company)},\"line1\":${q(a.line1)},\"line2\":${q_opt(a.line2)},\"city\":${q(a.city)},\"region\":${q_opt(a.r#region)},\"postcode\":${q_opt(a.postcode)},\"country\":${q(a.country)},\"phone\":${q_opt(a.phone)}}"
-}
-
-fn address_opt(a: Option<cart.types.Address>) -> str {
-    match a { .Some(x) => address(x), .None => "null" }
-}
-
-fn money(m: Option<cart.types.Money>) -> str {
-    match m {
-        .Some(v) => "{\"amount\":${v.amount},\"currency\":${q(v.currency)},\"display\":${q(v.display)}}",
-        .None => "null",
-    }
-}
-
-fn line_of(l: cart.state.NewLine) -> str {
-    "{\"sku\":${q_opt(l.sku)},\"variant\":${q_opt(l.variant)},\"quantity\":${l.quantity},\"answers\":${q_opt(l.answers)},\"reference\":${q_opt(l.reference)}}"
-}
-
-fn lines_of(lines: Vec<cart.state.NewLine>) -> str {
-    let out: Vec<str> = []
-    for l in lines { out.push(line_of(l)) }
-    array(out)
 }
 
 /// The member a field sets and its value, as `carts.update` takes them.
@@ -70,11 +43,6 @@ pub fn field_of(f: cart.state.Field) -> (str, str) {
     }
 }
 
-fn field(f: cart.state.Field) -> str {
-    let (name, value) = field_of(f)
-    "[\"$name\",$value]"
-}
-
 pub fn method(m: cart.types.PaymentCode) -> str {
     match m {
         .ApplePay => "apple_pay",
@@ -86,137 +54,4 @@ pub fn method(m: cart.types.PaymentCode) -> str {
         .Invoice => "invoice",
         .NoPayment => "none",
     }
-}
-
-fn press(p: cart.state.PayPress) -> str {
-    let how: str = match p.method { .Some(m) => q(method(m)), .None => "null" }
-    let express: str = match p.express {
-        .Some(e) => "{\"email\":${q(e.email)},\"phone\":${q_opt(e.phone)},\"shipping_address\":${address(e.shipping_address)},\"billing_address\":${address_opt(e.billing_address)},\"shipping_option\":${q(e.shipping_option)}}",
-        .None => "null",
-    }
-    "{\"shown_total\":${p.shown_total},\"shown_due\":${n_opt(p.shown_due)},\"method\":$how,\"express\":$express,\"return_url\":${q_opt(p.return_url)},\"test_outcome\":${q_opt(p.test_outcome)}}"
-}
-
-fn intent(i: cart.state.Intent) -> str {
-    match i {
-        .Add(item) => "[0,${line_of(item)}]",
-        .Set { line, quantity } => "[1,${q(line)},$quantity]",
-        .SetAdded { seq, quantity } => "[2,$seq,$quantity]",
-        .Remove(line) => "[3,${q(line)}]",
-        .Change(f) => "[4,${field(f)}]",
-    }
-}
-
-fn op(o: cart.state.Op) -> str {
-    match o {
-        .Read { cart } => "[0,${q(cart)}]",
-        .Create { lines } => "[1,${lines_of(lines)}]",
-        .AddLines { cart, version, lines } => "[2,${q(cart)},$version,${lines_of(lines)}]",
-        .SetLine { cart, version, line, quantity } => "[3,${q(cart)},$version,${q(line)},$quantity]",
-        .RemoveLine { cart, version, line } => "[4,${q(cart)},$version,${q(line)}]",
-        .Update { cart, version, field: f, codes } => {
-            let typed: str = match codes {
-                .Some(list) => {
-                    let out: Vec<str> = []
-                    for c in list { out.push(q(c)) }
-                    array(out)
-                },
-                .None => "null",
-            }
-            "[5,${q(cart)},$version,${field(f)},$typed]"
-        },
-        .Checkout { cart, version, press: p, use_credit } => "[6,${q(cart)},$version,${press(p)},$use_credit]",
-        .Reopen { cart, order } => "[7,${q(cart)},${q(order)}]",
-    }
-}
-
-fn flight(f: cart.state.Flight) -> str {
-    let tickets: Vec<str> = []
-    for t in f.tickets { tickets.push("$t") }
-    "[${op(f.op)},${q_opt(f.key)},${n_opt(f.seq)},${array(tickets)},${f.first_sent},${f.sent_at},${n_opt(f.retry_at)},${f.guest}]"
-}
-
-fn paying(p: cart.state.Paying) -> str {
-    match p {
-        .Idle => "[0]",
-        .Sheet => "[1]",
-        .Sent(sent) => "[2,${press(sent)}]",
-        .Order(id) => "[3,${q(id)}]",
-        .Confirming { order, since, reads } => "[4,${q(order)},$since,$reads]",
-    }
-}
-
-fn place(p: cart.state.Place) -> str {
-    match p {
-        .Cart => "[0]",
-        .Line(x) => "[1,${q(x)}]",
-        .Item(x) => "[2,${q(x)}]",
-        .Input(x) => "[3,${q(x)}]",
-        .Code(x) => "[4,${q(x)}]",
-        .Pay => "[5]",
-        .Placed => "[6]",
-    }
-}
-
-fn totals(t: cart.types.Totals) -> str {
-    "{\"subtotal\":${money(t.subtotal)},\"discount\":${money(t.discount)},\"shipping\":${money(t.shipping)},\"tax\":${money(t.tax)},\"total\":${money(t.total)},\"due\":${money(t.due)}}"
-}
-
-fn price(p: cart.types.PriceChange) -> str {
-    let lines: Vec<str> = []
-    for l in p.lines {
-        lines.push("{\"line_id\":${q(l.line_id)},\"was\":${money(l.was)},\"now\":${money(l.now)}}")
-    }
-    "{\"expected_total\":${money(p.expected_total)},\"expected_due\":${money(p.expected_due)},\"totals\":${totals(p.totals)},\"currency\":${q(p.currency)},\"lines\":${array(lines)}}"
-}
-
-fn notice(n: cart.state.Notice) -> str {
-    let fields: Vec<str> = []
-    for f in n.fields {
-        fields.push("{\"path\":${q(f.path)},\"code\":${q(f.code)},\"message\":${q(f.message)}}")
-    }
-    let moved: str = match n.price { .Some(p) => price(p), .None => "null" }
-    let placed: str = match n.order {
-        .Some(o) => "{\"order_id\":${q(o.order_id)},\"number\":${q_opt(o.number)},\"order_token\":${q(o.order_token)}}",
-        .None => "null",
-    }
-    "[${place(n.place)},${q(n.code)},${q_opt(n.message)},${array(fields)},$moved,$placed]"
-}
-
-/// What was on screen at the press of "pay": its cart is written as the server's is.
-fn unanswered(u: Option<cart.state.Unanswered>) -> str {
-    match u {
-        .Some(x) => "[${q(x.cart)},${x.version},${q(x.key)},${x.reading}]",
-        .None => "null",
-    }
-}
-
-fn seen(s: Option<cart.state.Seen>) -> str {
-    let .Some(x) = s else { return "null" }
-    "[${x.at},${slim(x.cart.clone(), "null")},${queue_text(x.queue)},${revive_text(x.revive)}]"
-}
-
-fn queue_text(list: Vec<cart.state.Queued>) -> str {
-    let out: Vec<str> = []
-    for x in list { out.push("[${x.seq},${intent(x.intent)},${n_opt(x.sent_at)}]") }
-    array(out)
-}
-
-fn revive_text(list: Vec<cart.state.Revive>) -> str {
-    let out: Vec<str> = []
-    for x in list { out.push("[${q(x.line)},${line_of(x.item)}]") }
-    array(out)
-}
-
-/// Everything but `server`.
-pub fn state(s: cart.state.State) -> str {
-    let notices: Vec<str> = []
-    for x in s.notices { notices.push(notice(x)) }
-    let aliases: Vec<str> = []
-    for x in s.aliases { aliases.push("[${q(x.from)},${q(x.to)},${n_opt(x.added)}]") }
-    let flying: str = match s.flight { .Some(f) => flight(f), .None => "null" }
-    let reloaded: i64 = match s.reloaded { .No => 0, .Cart => 1, .Checkout => 2, .CartUnsaved => 3, .CheckoutUnsaved => 4 }
-    let orders: Vec<str> = []
-    for x in s.orders { orders.push(q(x)) }
-    "[${q(s.nonce)},${q_opt(s.cart_id)},${s.seen_at},${s.old_facts},${queue_text(s.queue)},$flying,${paying(s.paying)},${array(notices)},${array(aliases)},${revive_text(s.revive)},${s.pricing_asked},${s.now},${s.online},${s.read_wanted},${q_opt(s.reopen_wanted)},${n_opt(s.doubt_at)},${s.held},$reloaded,${s.broken},${s.next},${n_opt(s.stale_from)},${s.returned},${n_opt(s.lost_add)},${s.unsaid},${seen(s.seen)},${s.checkout_out},${array(orders)},${s.clock_offset},${unanswered(s.unanswered)},${s.lookup}]"
 }
