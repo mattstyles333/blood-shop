@@ -160,8 +160,17 @@ pub fn express_quote(input: ExpressQuoteInput) -> cart.types.ExpressQuote needs 
         lines = loose_lines(head, input.lines)?
     }
     let codes = quote_codes(held, input.discount_codes.clone(), input.link_code.clone())?
+    // A basket to be collected keeps that choice and the sheet asks for no address.
+    let collected: Option<str> = .None
+    if input.shipping_option is .None && head.shipping_rate_code is .Some(code) {
+        try {
+            if collects(store, code)? { collected = .Some(code.clone()) }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
     head.shipping_address = .Some(std.json.encode(address))
-    head.shipping_rate_code = input.shipping_option.clone()
+    head.shipping_rate_code = match collected { .Some(code) => .Some(code.clone()), .None => input.shipping_option.clone() }
     let facts = gather(id, head, lines, codes, false, false)?
     let undecided: bool = match address.postcode {
         .Some(part) => rules.zone_undecided(facts.rules.zones.view_of(), address.country, part),
@@ -172,14 +181,20 @@ pub fn express_quote(input: ExpressQuoteInput) -> cart.types.ExpressQuote needs 
         let offered = false
         let first: Option<str> = .None
         for o in t.delivery_options {
-            if o.amount is .None { continue }
+            if o.amount is .None || facts.rules.rates.any({ r => r.code == o.code && r.place is .Some(_) }) { continue }
             if input.shipping_option == .Some(o.code.clone()) { offered = true }
             if first is .None { first = .Some(o.code.clone()) }
         }
-        if !offered { facts.head.shipping_rate_code = first }
+        if !offered && collected is .None { facts.head.shipping_rate_code = first }
     }
     let view = cart_view(move facts)
-    if undecided {
+    // A sheet cannot offer collecting beside an address it asks for.
+    let sendable: Vec<cart.types.ShippingOption> = []
+    for o in view.shipping_options {
+        if o.kind is .Ship { sendable.push(o.clone()) }
+    }
+    view.shipping_options = move sendable
+    if undecided && collected is .None {
         // No price that the full address could overturn.
         view.totals = cart.types.Totals {}
         view.shipping_options = []

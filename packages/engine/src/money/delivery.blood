@@ -28,6 +28,9 @@ pub struct DeliveryRate {
     pub min_weight_g: Option<i64>,
     /// Heaviest parcel the rate takes, in grams, itself included.
     pub max_weight_g: Option<i64>,
+    /// Set on a rate the shopper collects themself: where, which is where its tax is worked out.
+    /// Offered whatever the destination, and chosen only by asking for it.
+    pub collect: Option<Destination> = .None,
 }
 
 /// A group of destinations and the rates that serve it.
@@ -82,6 +85,8 @@ pub fn prefix_normal(zone: DeliveryZone, country: str, entry: str) -> str {
 /// without includes, `None` when the zone does not serve the destination.
 priv fn zone_fit(zone: DeliveryZone, to: Destination) -> Option<u64> {
     if !zone.countries.contains(to.country) { return .None }
+    // A zone that only holds places to collect from shadows no other.
+    if !zone.rates.is_empty() && !zone.rates.any({ r => r.collect is .None }) { return .None }
     let code: str = match to.postcode {
         .Some(p) => postcode_normal(to.country, p),
         .None => "",
@@ -105,6 +110,8 @@ priv fn zone_fit(zone: DeliveryZone, to: Destination) -> Option<u64> {
 /// a zone with no includes comes last; then the lowest `position`, then the name. Its rates in the
 /// currency whose weight bounds take the parcel are offered. No zone, or no such rate, gives none.
 ///
+/// A rate to collect is never among them; see [[collections]].
+///
 /// Example: zone "mainland" (country GB) and zone "highlands" (GB, includes `IV`): `iv2 3ab` is
 /// served by "highlands" only, `M1 1AA` by "mainland".
 pub fn shipping(zones: [DeliveryZone], to: Destination, currency: str, weight_g: i64) -> Vec<DeliveryRate> fails { BadMoneyInput } {
@@ -123,11 +130,28 @@ pub fn shipping(zones: [DeliveryZone], to: Destination, currency: str, weight_g:
     let out: Vec<DeliveryRate> = []
     if !found { return out }
     for rate in zones[best].rates {
-        if rate.currency != currency { continue }
-        if rate.amount is .Some(price) && price < 0 { fail BadMoneyInput { what: "negative delivery price" } }
-        if rate.min_weight_g is .Some(low) && weight_g < low { continue }
-        if rate.max_weight_g is .Some(high) && weight_g > high { continue }
+        if rate.collect is .Some(_) || !takes(rate, currency, weight_g)? { continue }
         out.push(rate.clone())
+    }
+    out
+}
+
+priv fn takes(rate: DeliveryRate, currency: str, weight_g: i64) -> bool fails { BadMoneyInput } {
+    if rate.currency != currency { return false }
+    if rate.amount is .Some(price) && price < 0 { fail BadMoneyInput { what: "negative delivery price" } }
+    if rate.min_weight_g is .Some(low) && weight_g < low { return false }
+    if rate.max_weight_g is .Some(high) && weight_g > high { return false }
+    true
+}
+
+/// The rates to collect a parcel of `weight_g` grams by, from every zone, one of each code.
+pub fn collections(zones: [DeliveryZone], currency: str, weight_g: i64) -> Vec<DeliveryRate> fails { BadMoneyInput } {
+    let out: Vec<DeliveryRate> = []
+    for zone in zones {
+        for rate in zone.rates {
+            if rate.collect is .None || out.any({ r => r.code == rate.code }) || !takes(rate, currency, weight_g)? { continue }
+            out.push(rate.clone())
+        }
     }
     out
 }

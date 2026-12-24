@@ -348,11 +348,12 @@ pub struct ExpressAnswer {
     pub email: str,
     /// Never required from a wallet.
     pub phone: Option<str> = .None,
-    pub shipping_address: cart.types.Address,
+    /// Not read while the cart has a way to collect chosen: the sheet asks for none.
+    pub shipping_address: Option<cart.types.Address> = .None,
     /// Kept as it came.
     pub billing_address: Option<cart.types.Address> = .None,
-    /// A `shipping_options[].code` of the quote the sheet showed.
-    pub shipping_option: str,
+    /// A `shipping_options[].code` of the quote the sheet showed; left out where it showed none.
+    pub shipping_option: str = "",
 }
 
 /// Writes what a wallet handed over into the cart, inside checkout's transaction, so that a
@@ -362,15 +363,27 @@ pub fn take_express(id: str, locale: str, sent: ExpressAnswer) needs { sql.Db, k
     if !email_ok(sent.email) { fail kit.invalid([kit.field_error("express.email", "invalid", "Enter a complete email address.")]) }
     if (sent.phone ?? "").len() > 50u64 { fail kit.invalid([kit.field_error("express.phone", "too_long", "Use at most 50 characters.")]) }
     if sent.shipping_option.len() > 100u64 { fail kit.invalid([kit.field_error("express.shipping_option", "unknown", "No delivery option of this cart has this code.")]) }
-    let shipping: cart.types.Address = sent.shipping_address.clone()
-    if shipping.r#region is .Some(named) { shipping.r#region = Option<str>.Some(cart.address.region_code(shipping.country, named)) }
-    let address = address_text(.Some(shipping), "express.shipping_address", locale)?
     let billing: Option<str> = match sent.billing_address {
         .Some(a) => .Some(std.json.encode(a)),
         .None => .None,
     }
     if (billing ?? "").len() > 4000u64 { fail kit.invalid([kit.field_error("express.billing_address", "too_long", "This address is too long.")]) }
-    write_express(store, id, sent.email, sent.phone, sent.shipping_address.first_name, sent.shipping_address.last_name, address, billing, sent.shipping_option)?
+    // A cart the shopper collects: the sheet asked for no delivery address.
+    let held: Option<str> = sql"select c.shipping_rate_code from cart c join shipping_rate r on r.store_id = c.store_id
+            and r.code = c.shipping_rate_code and r.kind = 'collect' where c.store_id = $store and c.id = $id limit 1".scalar_opt<str>()?
+    if held is .Some(code) && (sent.shipping_option.is_empty() || sent.shipping_option == code) {
+        let first: str = match sent.billing_address { .Some(a) => a.first_name.clone(), .None => "" }
+        let last: str = match sent.billing_address { .Some(a) => a.last_name.clone(), .None => "" }
+        write_express(store, id, sent.email, sent.phone, first, last, .None, billing, code.clone())?
+        return
+    }
+    let .Some(to) = sent.shipping_address else {
+        fail kit.invalid([kit.field_error("express.shipping_address", "required", "Send the delivery address.")])
+    }
+    let shipping: cart.types.Address = to.clone()
+    if shipping.r#region is .Some(named) { shipping.r#region = Option<str>.Some(cart.address.region_code(shipping.country, named)) }
+    let address = address_text(.Some(shipping), "express.shipping_address", locale)?
+    write_express(store, id, sent.email, sent.phone, to.first_name, to.last_name, address, billing, sent.shipping_option)?
 }
 
 pub fn address_text(a: Option<cart.types.Address>, field: str, locale: str) -> Option<str> fails { http.Answered } {
@@ -493,6 +506,19 @@ priv fn update(id: str, head: HeadRow, input: CartPatch) -> bool needs { sql.Db,
         let address: cart.types.Address = try { std.json.decode<cart.types.Address>(held)? } catch { _ => fail kit.refuse("internal", "The stored address cannot be read.") }
         dropped = !market.countries.contains(address.country)
     }
+    // Collecting asks and keeps no delivery address; a new address without a choice means sending.
+    let collecting: bool = false
+    let sending_again: bool = false
+    try {
+        match input.shipping_option {
+            .Some(code) => { collecting = collects(store, code)? },
+            .None => {
+                if input.shipping_address is .Some(_) && head.shipping_rate_code is .Some(held) { sending_again = collects(store, held)? }
+            },
+        }
+    } catch {
+        e => fail kit.db_error(e),
+    }
     try {
         if moved is .Some(_) || currency is .Some(_) {
             for line in lines_of(store, id, kit.Ctx.caller().now.clone())? {
@@ -505,9 +531,9 @@ priv fn update(id: str, head: HeadRow, input: CartPatch) -> bool needs { sql.Db,
             phone: input.phone.clone(),
             first_name: input.first_name.clone(),
             last_name: input.last_name.clone(),
-            shipping_address: if dropped { .Some("") } else { address_text(input.shipping_address.clone(), "shipping_address", locale)? },
+            shipping_address: if dropped || collecting { .Some("") } else { address_text(input.shipping_address.clone(), "shipping_address", locale)? },
             billing_address: address_text(input.billing_address.clone(), "billing_address", locale)?,
-            shipping_rate_code: input.shipping_option.clone(),
+            shipping_rate_code: if sending_again { .Some("") } else { input.shipping_option.clone() },
             po_number: input.po_number.clone(),
             note: input.note.clone(),
             marketing_consent: input.marketing_consent,

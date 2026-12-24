@@ -70,8 +70,37 @@ pub fn zone_faults(name: str, input: RuleZoneInput) -> Vec<engine.ProblemField> 
         if outside(r.min_days, 0, 1000) { faults.push(kit.field_error("$at.min_days", "invalid", "Use 0 to 1000.")) }
         if outside(r.max_days, r.min_days ?? 0, 1000) { faults.push(kit.field_error("$at.max_days", "invalid", "Not below min_days, at most 1000.")) }
         if r.position < -RULE_COUNT_MAX || r.position > RULE_COUNT_MAX { faults.push(kit.field_error("$at.position", "invalid", "Too large.")) }
+        for (field, code, message) in collect_faults(r) { faults.push(kit.field_error("$at.$field", code, message)) }
         i += 1u64
     }
+    faults
+}
+
+/// What is wrong with a rate's collecting fields: `(field, code, message)`.
+priv fn collect_faults(r: RuleZoneRate) -> Vec<(str, str, str)> {
+    let faults: Vec<(str, str, str)> = []
+    if r.kind == "ship" {
+        if r.place is .Some(_) { faults.push(("place", "invalid", "Only a rate to collect has a place.")) }
+        if r.ready_days is .Some(_) { faults.push(("ready_days", "invalid", "Only a rate to collect has these; give min_days and max_days.")) }
+        return faults
+    }
+    if r.kind != "collect" {
+        faults.push(("kind", "invalid", "Use ship or collect."))
+        return faults
+    }
+    if r.min_days is .Some(_) || r.max_days is .Some(_) { faults.push(("min_days", "invalid", "A rate to collect takes ready_days.")) }
+    if r.on_request { faults.push(("on_request", "invalid", "Give a rate to collect its price, 0 for free.")) }
+    if r.ready_days is .Some(days) && (days.min < 0 || days.max < days.min || days.max > 1000) {
+        faults.push(("ready_days", "invalid", "Use 0 to 1000, max not below min."))
+    }
+    let .Some(place) = r.place else {
+        faults.push(("place", "required", "Say where it is collected."))
+        return faults
+    }
+    if place.name.trim().len() == 0u64 || place.name.len() > 100u64 { faults.push(("place.name", "invalid", "Use 1 to 100 bytes.")) }
+    if place.address.line1.trim().len() == 0u64 { faults.push(("place.address.line1", "required", "Give the street.")) }
+    if place.address.city.trim().len() == 0u64 { faults.push(("place.address.city", "required", "Give the town.")) }
+    if !upper_letters(place.address.country, 2u64) { faults.push(("place.address.country", "invalid", "Use an ISO-3166 alpha-2 code.")) }
     faults
 }
 
@@ -154,6 +183,7 @@ pub fn zone_undecided(zones: [engine.DeliveryZone], country: str, part: str) -> 
 pub fn serving_zone(zones: [engine.DeliveryZone], to: engine.Destination) -> Option<str> fails { engine.BadMoneyInput } {
     let marked: Vec<engine.DeliveryZone> = []
     for i in 0u64..zones.len {
+        if !zones[i].rates.is_empty() && !zones[i].rates.any({ r => r.collect is .None }) { continue }
         marked.push(engine.DeliveryZone {
             name: zones[i].name.clone(),
             countries: zones[i].countries.clone(),
