@@ -2548,12 +2548,12 @@ export interface PriceListDetail {
   prices: VariantPrice[];
   configurator_prices: ConfiguratorPrice[];
   /** Only in the reply of `PUT`, and only when there are some: rows that are kept but never used. */
-  warnings: PriceWarning[];
+  warnings?: PriceWarning[];
   /**
    * Only in the reply of `PUT`, and only when not everything is worked out yet: how many
    * products, at most, still list their price from before.
    */
-  waiting: number | null;
+  waiting?: number;
 }
 
 /**

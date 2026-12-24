@@ -5,8 +5,8 @@ set -e
 cd "$(dirname "$0")/.."
 find src packages -name '*.blood' -exec awk '
     /^[[:space:]]*\/\// { next }
-    /@std\.Json\(.*omit_empty: *true/ { json = 1 }
-    /@kit\.Shape\(.*omit_empty: *true/ { shape = 1 }
+    /@std\.Json\(.*omit_empty *([,)]|: *true)/ { json = 1 }
+    /@kit\.Shape\(.*omit_empty *([,)]|: *true)/ { shape = 1 }
     /^[[:space:]]*@.*\)[[:space:]]*$/ { next }
     { if (json != shape) { printf "%s:%d: omit_empty is in only one of @std.Json and @kit.Shape\n", FILENAME, FNR; bad = 1 }
       json = 0; shape = 0 }
