@@ -9,18 +9,22 @@ priv struct ShipRow {
     tracked: bool,
     asked: bool,
     intake: Option<str>,
+    unfinished: bool,
 }
 
 priv fn ship_rows(store: str, order: str) -> Vec<ShipRow> needs { sql.Db } fails { sql.Error } {
     sql"select l.id, (l.quantity - l.shipped_quantity - l.cancelled_quantity)::bigint as left, l.variant_id is not null as tracked,
             exists (select 1 from order_need n where n.store_id = l.store_id and n.line_id = l.id and n.status = 'open') as asked,
-            (select i.status from intake i where i.store_id = l.store_id and i.line_id = l.id order by i.created_at desc limit 1) as intake
+            (select i.status from intake i where i.store_id = l.store_id and i.line_id = l.id order by i.created_at desc limit 1) as intake,
+            exists (select 1 from work_job j join work_stage s on s.store_id = $store and s.id = j.stage_id where j.store_id = l.store_id and j.line_id = l.id and not s.ready
+                and exists (select 1 from work_stage r where r.store_id = $store and r.ready and not r.archived)) as unfinished
         from order_line l where l.store_id = $store and l.order_id = $order and l.kind is distinct from 'gift_card' order by l.position, l.id".query_as<ShipRow>()?
 }
 
 priv fn not_ready(row: ShipRow) -> Option<str> {
     if row.asked { return .Some("An answer is still asked for this line.") }
     if row.intake is .Some(status) && status != "ready" && status != "returned" { return .Some("Its service job is not ready.") }
+    if row.unfinished { return .Some("Its job has not reached a ready stage.") }
     .None
 }
 

@@ -1,7 +1,7 @@
 // Written by tools/generate.sh from the server's OpenAPI document. Do not edit.
 
 import type { CallOptions, Operation } from "../index.ts";
-import type { AddressBookEntry, AddressFound, AddressProvider, AddressProviderCheck, AddressProviderInput, AddressSuggestion, AdminCartCreate, AdminCartLines, AdminCartMade, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKey, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntry, AuditEntryList, BasketDetail, BasketList, BestSellerReport, Blueprint, BulkChange, BulkInput, BulkRecordList, Bundle, BundleInput, BundleList, CancelInput, Carrier, CarrierInput, CarrierList, Cart, CartAdd, CartBundleAdd, CartBundlePatch, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, CheckoutWords, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerMerge, CustomerMerged, CustomerNew, CustomerPut, CustomerRecord, DiscountReport, DiscountUseList, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, Export, ExportInput, ExpressQuote, ExpressQuoteInput, FieldDefinition, FieldDefinitionList, FieldInput, FileInfo, FileRecordList, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, HostedStore, HostedStoreInput, HostedStoreList, HostedStorePatch, Import, ImportList, ImportResultList, IncomingStockList, InstallationHealth, IntakeInput, InviteRequest, Issued, LabelChange, LeftReport, LineAnswers, Location, LocationInput, LocationList, LowStockReport, MailStopList, MailWording, MailWordingList, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageView, MessageViewList, MoneyEntryList, MyCart, MyCompany, MyStoreCredit, Myself, NeedAnswerInput, NeedWaiveInput, NewApiKey, NewStore, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, OwnerInput, PageCardList, PageInput, PastOrder, PastOrderPut, PastOrderRecordList, PayInput, Payment, PaymentRecord, PaymentRecordList, PaymentSession, PaymentSessionInput, PersonalData, PrescriptionChange, PrescriptionEntry, PrescriptionRule, PrescriptionRuleSet, PrescriptionWithValues, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceSeenList, PriceStatusNow, PrivateAccessList, Problems, Product, ProductInput, ProductList, ProfileChange, ProviderAccount, ProviderAccounts, ProviderCheck, ProviderInput, PurchaseOrder, PurchaseOrderInput, PurchaseOrderList, PurchaseReceiptInput, QuantityRule, QuantityRuleInput, QuantityRuleList, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, RecordLabels, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, RefundRecord, RefundRecordList, RefundReport, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReasonReport, ReturnReceiveInput, ReturnSummary, ReturnSummaryList, Review, ReviewImport, ReviewImported, ReviewInput, ReviewList, ReviewRecord, ReviewReplyInput, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, SavedList, SavedListCart, SavedListCartInput, SavedListFromOrder, SavedListFromOrderInput, SavedListInput, SavedListSummary, SavedListSummaryList, SavedPrescription, SavedPrescriptions, SearchPin, SearchPinAdd, SearchPinInput, SearchPinList, SearchReport, Sending, SendingInput, SessionsEnded, Settings, SettingsInput, ShipInput, ShipmentEdit, ShipmentRecord, ShipmentRecordList, ShownBundle, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StaffUnordered, StockAlert, StockAlertInput, StockAlertRecord, StockAlertRecordList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovement, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Supplier, SupplierInput, SupplierItem, SupplierItemInput, SupplierItemList, SupplierList, SupplierRemoved, TagChange, TagUseList, TagsChanged, TaxReport, TestClock, TestClockAdvance, TestClockRun, TestInput, TestResult, TrackingInput, Transfer, TransferArrival, TransferInput, TransferList, Translation, TranslationEntryList, TranslationInput, UnsoldReport, WalletDomain, WalletDomainInput, WalletDomains, WebhookDelivery, WebhookDeliveryList, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret, Wording } from "./types.ts";
+import type { AddressBookEntry, AddressFound, AddressProvider, AddressProviderCheck, AddressProviderInput, AddressSuggestion, AdminCartCreate, AdminCartLines, AdminCartMade, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKey, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntry, AuditEntryList, BasketDetail, BasketList, BestSellerReport, Blueprint, BulkChange, BulkInput, BulkRecordList, Bundle, BundleInput, BundleList, CancelInput, Carrier, CarrierInput, CarrierList, Cart, CartAdd, CartBundleAdd, CartBundlePatch, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, CheckoutWords, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerMerge, CustomerMerged, CustomerNew, CustomerPut, CustomerRecord, DiscountReport, DiscountUseList, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, Export, ExportInput, ExpressQuote, ExpressQuoteInput, FieldDefinition, FieldDefinitionList, FieldInput, FileInfo, FileRecordList, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, HostedStore, HostedStoreInput, HostedStoreList, HostedStorePatch, Import, ImportList, ImportResultList, IncomingStockList, InstallationHealth, IntakeInput, InviteRequest, Issued, JobChange, JobCreate, JobDetail, JobList, JobStage, LabelChange, LeftReport, LineAnswers, Location, LocationInput, LocationList, LowStockReport, MailStopList, MailWording, MailWordingList, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageView, MessageViewList, MoneyEntryList, MyCart, MyCompany, MyStoreCredit, Myself, NeedAnswerInput, NeedWaiveInput, NewApiKey, NewStore, NoteInput, Order, OrderAnswerInput, OrderChange, OrderJobs, OrderList, OrderPrivateData, OrderReply, OwnerInput, PageCardList, PageInput, PartChange, PartInput, PastOrder, PastOrderPut, PastOrderRecordList, PayInput, Payment, PaymentRecord, PaymentRecordList, PaymentSession, PaymentSessionInput, PersonalData, PrescriptionChange, PrescriptionEntry, PrescriptionRule, PrescriptionRuleSet, PrescriptionWithValues, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceSeenList, PriceStatusNow, PrivateAccessList, Problems, Product, ProductInput, ProductList, ProfileChange, Progress, ProviderAccount, ProviderAccounts, ProviderCheck, ProviderInput, PurchaseOrder, PurchaseOrderInput, PurchaseOrderList, PurchaseReceiptInput, QuantityRule, QuantityRuleInput, QuantityRuleList, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, RecordLabels, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, RefundRecord, RefundRecordList, RefundReport, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReasonReport, ReturnReceiveInput, ReturnSummary, ReturnSummaryList, Review, ReviewImport, ReviewImported, ReviewInput, ReviewList, ReviewRecord, ReviewReplyInput, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, SavedList, SavedListCart, SavedListCartInput, SavedListFromOrder, SavedListFromOrderInput, SavedListInput, SavedListSummary, SavedListSummaryList, SavedPrescription, SavedPrescriptions, SearchPin, SearchPinAdd, SearchPinInput, SearchPinList, SearchReport, Sending, SendingInput, SessionsEnded, Settings, SettingsInput, ShipInput, ShipmentEdit, ShipmentRecord, ShipmentRecordList, ShownBundle, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StaffUnordered, Stages, StagesInput, StockAlert, StockAlertInput, StockAlertRecord, StockAlertRecordList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovement, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Supplier, SupplierInput, SupplierItem, SupplierItemInput, SupplierItemList, SupplierList, SupplierRemoved, TagChange, TagUseList, TagsChanged, TaxReport, TestClock, TestClockAdvance, TestClockRun, TestInput, TestResult, TrackingInput, Transfer, TransferArrival, TransferInput, TransferList, Translation, TranslationEntryList, TranslationInput, UnsoldReport, WalletDomain, WalletDomainInput, WalletDomains, WebhookDelivery, WebhookDeliveryList, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret, Wording } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -1877,6 +1877,15 @@ export interface Shop {
      * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
      */
     waive_refund(id: string, options?: CallOptions): Promise<StaffOrder>;
+    /**
+     * How far the work on an order is, in the shop's words for shoppers: only stages that have
+     * words. For the holder of the order, as `orders.get`.
+     *
+     * `GET /v1/orders/{id}/progress`. Any key of the store. Also reads the order or customer token.
+     * @param id the order.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    progress(id: string, options?: CallOptions): Promise<Progress>;
   };
   companies: {
     /**
@@ -5097,6 +5106,116 @@ export interface Shop {
      */
     issue(id: string, options?: CallOptions): Promise<Issued>;
   };
+  work: {
+    /**
+     * The shop's stages, in order. None: no jobs are made.
+     *
+     * `GET /v1/admin/work_stages`. Needs the secret key.
+     */
+    stages_list(options?: CallOptions): Promise<Stages>;
+    /**
+     * Sets the whole list of stages. A stage left out is archived: jobs keep its name until they
+     * move. Orders placed from then on get a job for each line that needs work.
+     *
+     * `PUT /v1/admin/work_stages`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    stages_set(body: StagesInput, options?: CallOptions): Promise<Stages>;
+  };
+  jobs: {
+    /**
+     * The board: jobs, newest first or by due day.
+     *
+     * `GET /v1/admin/jobs`. Needs the secret key.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** Stage codes, comma separated. */
+      stage?: string;
+      /** Who has it. */
+      person?: string;
+      /** An order's ID. */
+      order?: string;
+      /** Due on or before this day. */
+      due_to?: string;
+      /** Waiting for a part. */
+      waiting?: boolean;
+      /** A part is past its expected day. */
+      late?: boolean;
+      /** At a ready stage. */
+      ready?: boolean;
+      /** Units of the line are still to be sent. */
+      open?: boolean;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** Changed at or after this moment. */
+      updated_since?: string;
+      /** One of `created`, `oldest`, `due`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<JobList>;
+    /**
+     * Makes the missing jobs of an order: for orders placed before the shop had stages.
+     *
+     * `POST /v1/admin/jobs`. Needs the secret key.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    create(body: JobCreate, options?: CallOptions): Promise<OrderJobs>;
+    /**
+     * One job with its history, parts, measurements and note.
+     *
+     * `GET /v1/admin/jobs/{id}`. Needs the secret key.
+     * @param id the job.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(id: string, options?: CallOptions): Promise<JobDetail>;
+    /**
+     * Changes who has it, the due day, the place, measurements, note, or the day the shopper reads.
+     * A field left out stays; empty text clears it.
+     *
+     * `PATCH /v1/admin/jobs/{id}`. Needs the secret key.
+     * @param id the job.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    update(id: string, body: JobChange, options?: CallOptions): Promise<JobDetail>;
+    /**
+     * Moves a job to a stage. A `ready` stage says the line is ready to send.
+     *
+     * `POST /v1/admin/jobs/{id}/stage`. Needs the secret key.
+     * @param id the job.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    stage(id: string, body: JobStage, options?: CallOptions): Promise<JobDetail>;
+    /**
+     * A part the job waits for. A later `expected_on` moves the job's due day with it, never the
+     * shopper's.
+     *
+     * `POST /v1/admin/jobs/{id}/parts`. Needs the secret key.
+     * @param id the job.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    add_part(id: string, body: PartInput, options?: CallOptions): Promise<JobDetail>;
+    /**
+     * Changes a part, or says it arrived.
+     *
+     * `PATCH /v1/admin/jobs/{id}/parts/{part_id}`. Needs the secret key.
+     * @param id the job.
+     * @param part_id `parts[].id`.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    update_part(id: string, part_id: string, body: PartChange, options?: CallOptions): Promise<JobDetail>;
+  };
   admin: {
     /**
      * What this key or session is and may do: the first call to make. Every kind of key and
@@ -5701,6 +5820,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     edit_note: {"method":"PATCH","path":"/v1/admin/orders/{id}/notes/{note_id}","body":"json","idempotent":true},
     delete_note: {"method":"DELETE","path":"/v1/admin/orders/{id}/notes/{note_id}","query":true,"idempotent":true},
     waive_refund: {"method":"POST","path":"/v1/admin/orders/{id}/needs/refund_due/waive","idempotent":true},
+    progress: {"method":"GET","path":"/v1/orders/{id}/progress","tokens":["order","customer"],"needs":[["order"],["customer"]]},
   },
   companies: {
     apply: {"method":"POST","path":"/v1/companies","body":"json","tokens":["customer"],"idempotent":true},
@@ -6045,6 +6165,19 @@ export const operations: Record<string, Record<string, Operation>> = {
     list: {"method":"GET","path":"/v1/admin/documents","query":true},
     list_csv: {"method":"GET","path":"/v1/admin/documents.csv","query":true,"response":"raw"},
     issue: {"method":"POST","path":"/v1/admin/orders/{id}/documents","idempotent":true},
+  },
+  work: {
+    stages_list: {"method":"GET","path":"/v1/admin/work_stages"},
+    stages_set: {"method":"PUT","path":"/v1/admin/work_stages","body":"json","idempotent":true},
+  },
+  jobs: {
+    list: {"method":"GET","path":"/v1/admin/jobs","query":true},
+    create: {"method":"POST","path":"/v1/admin/jobs","body":"json","idempotent":true},
+    get: {"method":"GET","path":"/v1/admin/jobs/{id}"},
+    update: {"method":"PATCH","path":"/v1/admin/jobs/{id}","body":"json","idempotent":true},
+    stage: {"method":"POST","path":"/v1/admin/jobs/{id}/stage","body":"json","idempotent":true},
+    add_part: {"method":"POST","path":"/v1/admin/jobs/{id}/parts","body":"json","idempotent":true},
+    update_part: {"method":"PATCH","path":"/v1/admin/jobs/{id}/parts/{part_id}","body":"json","idempotent":true},
   },
   admin: {
     me: {"method":"GET","path":"/v1/admin/me","tokens":["customer"]},
