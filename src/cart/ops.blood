@@ -43,7 +43,7 @@ pub fn view_in(id: str, move head: HeadRow, code: str, include: Option<str>) -> 
     drawn(cart_view(load(id, head, wants(include, "pricing"))?), include)
 }
 
-priv fn head_now(id: str) -> HeadRow needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+fn head_now(id: str) -> HeadRow needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
     let now = kit.Ctx.caller().now.clone()
     let zone = kit.Ctx.zone()
@@ -273,8 +273,11 @@ priv fn change_line(id: str, head: HeadRow, line_id: str, input: CartLinePatch) 
     if !quantity_ok(quantity) { fail kit.invalid([kit.field_error("quantity", "invalid", "Use a quantity from 1 to 9999.")]) }
     if (input.reference ?? "").len() > 200u64 { fail kit.invalid([kit.field_error("reference", "too_long", "Use at most 200 characters.")]) }
     if sent_answers(input.answers).len() > 20000u64 { fail kit.invalid([kit.field_error("answers", "too_long", "These answers are too long.")]) }
-    let checked = input.answers is .Some(_) || quantity > line.quantity
-    if checked && line.variant_id is .None { fail kit.refuse("conflict", "Only the shop can change this line.") }
+    if line.variant_id is .None {
+        if input.answers is .Some(_) { fail kit.refuse("conflict", "Only the shop can change this line.") }
+        if quantity > (line.max_quantity ?? 9999) { fail kit.invalid([kit.field_error("quantity", "too_many", "The shop allows no more of this line.")]) }
+    }
+    let checked = line.variant_id is .Some(_) && (input.answers is .Some(_) || quantity > line.quantity)
     let _ = kit.need_market(.None, .Some(head.market_id.clone()))?
     let _ = kit.need_locale(.None, .Some(head.locale.clone()))
     let _ = kit.need_cart_currency(.None, head.currency.clone())?

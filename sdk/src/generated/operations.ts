@@ -1,7 +1,7 @@
 // Written by tools/generate.sh from the server's OpenAPI document. Do not edit.
 
 import type { CallOptions, Operation } from "../index.ts";
-import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntryList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerPut, CustomerRecord, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, Issued, LineAnswers, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PastOrder, PastOrderPut, PayInput, Payment, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, Settings, SettingsInput, ShipInput, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StockAlert, StockAlertInput, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
+import type { AddressBookEntry, AdminCartCreate, AdminCartLines, AdminCartMade, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntryList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerPut, CustomerRecord, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, Issued, LineAnswers, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PastOrder, PastOrderPut, PayInput, Payment, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, Settings, SettingsInput, ShipInput, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StockAlert, StockAlertInput, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -2357,6 +2357,30 @@ export interface Shop {
      */
     checkout_link(id: string, body: CheckoutLinkInput, options?: CallOptions): Promise<CheckoutLink>;
     /**
+     * Makes a cart with custom lines, or puts them into an existing one (`cart_id`). The reply
+     * has the cart, its token and the address of its checkout.
+     *
+     * `POST /v1/admin/carts`. Needs the secret key.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `currency_fixed` (409 Currency fixed). A cart with a custom line keeps its market and currency.
+     * Refuses: `cart_completed` (409 Cart already ordered). Reopen the order to change it, or start a new cart.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    admin_create(body: AdminCartCreate, options?: CallOptions): Promise<AdminCartMade>;
+    /**
+     * Adds, replaces (the same `item`) or removes (`quantity: 0`) custom lines, all or none.
+     *
+     * `POST /v1/admin/carts/{id}/lines`. Needs the secret key.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `currency_fixed` (409 Currency fixed). A cart with a custom line keeps its market and currency.
+     * Refuses: `version` (409 The cart changed since you read it.). Read it again and repeat the change.
+     * Refuses: `cart_completed` (409 Cart already ordered). Reopen the order to change it, or start a new cart.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    admin_lines(id: string, body: AdminCartLines, options?: CallOptions): Promise<Cart>;
+    /**
      * Asks for a quote on the cart. The goods, their answers and files are copied into the quote;
      * the cart stays the shopper's own. The reply alone carries `quote_token`: send it as
      * `Quote-Token`. The cart needs an `email`, unless the shopper is signed in.
@@ -3154,6 +3178,8 @@ export const operations: Record<string, Record<string, Operation>> = {
     checkout: {"method":"POST","path":"/v1/carts/{id}/checkout","body":"json","tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
     reopen: {"method":"POST","path":"/v1/carts/{id}/reopen","body":"json","tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
     checkout_link: {"method":"POST","path":"/v1/carts/{id}/checkout_link","body":"json","tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
+    admin_create: {"method":"POST","path":"/v1/admin/carts","body":"json","idempotent":true},
+    admin_lines: {"method":"POST","path":"/v1/admin/carts/{id}/lines","body":"json","idempotent":true},
     request_quote: {"method":"POST","path":"/v1/carts/{id}/quote","body":"json","tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
   },
   quotes: {

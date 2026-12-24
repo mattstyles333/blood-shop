@@ -6214,6 +6214,13 @@ export interface LineGift {
   send_on: string | null;
 }
 
+/** One part of a custom line's price, of one unit. */
+export interface LinePart {
+  label: string;
+  /** Null when prices are hidden. */
+  amount: Money | null;
+}
+
 /**
  * A line of a cart, order or quote (contract sections 7 and 19).
  * One shape for all three, so one part draws them.
@@ -6281,6 +6288,12 @@ export interface Line {
   swaps: Swap[];
   /** Of a gift card line. */
   gift: LineGift | null;
+  /** How a custom line's `unit` is made up, as the shop said. */
+  parts: LinePart[];
+  /** The shop's identifier of a custom line, on an order read by staff or a secret key only. */
+  item: string | null;
+  /** The shop's own facts of a custom line, on an order read by staff or a secret key only. */
+  data: JsonValue;
 }
 
 /** Why a way of paying is not offered (contract section 25). */
@@ -7263,6 +7276,142 @@ export interface CheckoutLinkInput {
 export interface CheckoutLink {
   /** @example "https://shop.example.com/checkout?cart=cart_06c3w8kqjz0000000000000000" */
   url: string;
+}
+
+/** A label and what was chosen or entered, such as "Lenses" and "Thin and light". */
+export interface CustomOption {
+  /** @example "Lenses" */
+  label: string;
+  /** @example "Thin and light" */
+  value: string;
+}
+
+/** Days until it can be sent. */
+export interface CustomLead {
+  /** @example 5 */
+  min: number;
+  /** @example 7 */
+  max: number;
+}
+
+/** One part of a custom line's price, for display only. */
+export interface CustomPart {
+  /** @example "Frame" */
+  label: string;
+  /**
+   * Minor units, of one unit of the line.
+   * @example 2500
+   */
+  unit_amount: number;
+}
+
+/**
+ * A line the shop's own server priced. Sending an `item` again replaces its title, price, texts
+ * and limits; `quantity: 0` removes it.
+ */
+export interface AdminCartLine {
+  /**
+   * The shop's own identifier, unique in the cart.
+   * @example "build-8412"
+   */
+  item: string;
+  /**
+   * Needed unless `quantity` is 0.
+   * @example "Harbour frame, made up to order"
+   */
+  title?: string;
+  /**
+   * Of one unit, in the cart's currency, with tax where the market shows prices with it.
+   * @example 8900
+   */
+  unit_amount?: number;
+  compare_at?: number | null;
+  /**
+   * 0 to 9999.
+   * @example 1
+   */
+  quantity?: number;
+  /** What the shopper may raise the quantity to. */
+  max_quantity?: number | null;
+  /** @example "standard" */
+  tax_class?: string;
+  /** Whether it sends a parcel. */
+  ships?: boolean;
+  weight_g?: number;
+  /** An `https://` address or a path of the shop's own pages. */
+  image?: string | null;
+  /** The line's page on the shop's site. */
+  url?: string | null;
+  /** What was chosen. Public: on the cart, the order, the pages and the mails. */
+  options?: CustomOption[];
+  /**
+   * Entered values only the holder of the cart or order and staff may read
+   * (`carts.line_answers`, `orders.line_answers`); erased with the customer.
+   */
+  private_options?: CustomOption[];
+  /** IDs of files already uploaded to this cart (`files.upload`). */
+  files?: string[];
+  /** What discounts see of it, as `custom:<group>`. */
+  groups?: string[];
+  /**
+   * After this time the line blocks checkout until the shop sends it again.
+   * Format: date-time.
+   * @example "2026-12-31T00:00:00Z"
+   */
+  valid_until?: string | null;
+  /** The shop's own facts, shown to staff and secret keys only. */
+  data?: JsonValue;
+  /**
+   * `goods` (default), `made_to_order` or `service`.
+   * @example "made_to_order"
+   */
+  kind?: string | null;
+  lead_days?: CustomLead | null;
+  /** How `unit_amount` is made up; the parts add up to it. */
+  parts?: CustomPart[];
+}
+
+/** The body of `carts.admin_create`. */
+export interface AdminCartCreate {
+  /**
+   * Take over this cart, such as the one the shopper's browser already has, instead of making
+   * one. A `Cart-Token` sent with it must be that cart's.
+   */
+  cart_id?: string | null;
+  /** Storefront code; `main` when left out. */
+  storefront?: string | null;
+  market?: string | null;
+  /** The currency the amounts are in; on a cart taken over it must be the cart's. */
+  currency?: string | null;
+  locale?: string | null;
+  /** @example "sam@example.com" */
+  email?: string | null;
+  /** A customer's ID. */
+  customer?: string | null;
+  /** A company the customer buys for. */
+  company?: string | null;
+  lines?: AdminCartLine[];
+  discount_codes?: string[] | null;
+}
+
+export interface AdminCartMade {
+  cart: Cart;
+  /**
+   * The cart's `Cart-Token`: give it to the shopper's browser.
+   * @example "ct_8yQ2…"
+   */
+  token: string;
+  /** Where the shopper checks out; null when the storefront has no address set. */
+  checkout_url: string | null;
+}
+
+/** The body of `carts.admin_lines`. */
+export interface AdminCartLines {
+  lines: AdminCartLine[];
+  /** The currency the amounts are in: refused when it is not the cart's. */
+  currency?: string | null;
+  /** The version the cart was read at. */
+  version?: number | null;
 }
 
 export interface QuoteRequest {

@@ -1,0 +1,352 @@
+/// Custom lines (contract section 17): the shop's own server has priced them. Only a secret key
+/// writes one.
+namespace cart
+
+/// A label and what was chosen or entered, such as "Lenses" and "Thin and light".
+@derive(std.Json, kit.Shape)
+pub struct CustomOption {
+    @kit.Shape(example: "Lenses")
+    pub label: str,
+    @kit.Shape(example: "Thin and light")
+    pub value: str,
+}
+
+/// One part of a custom line's price, for display only.
+@derive(std.Json, kit.Shape)
+pub struct CustomPart {
+    @kit.Shape(example: "Frame")
+    pub label: str,
+    /// Minor units, of one unit of the line.
+    @kit.Shape(example: "2500")
+    pub unit_amount: i64,
+}
+
+/// Days until it can be sent.
+@derive(std.Json, kit.Shape)
+pub struct CustomLead {
+    @kit.Shape(example: "5")
+    pub min: i64,
+    @kit.Shape(example: "7")
+    pub max: i64,
+}
+
+/// A line the shop's own server priced. Sending an `item` again replaces its title, price, texts
+/// and limits; `quantity: 0` removes it.
+@derive(std.Json, kit.Shape)
+pub struct AdminCartLine {
+    /// The shop's own identifier, unique in the cart.
+    @kit.Shape(example: "build-8412")
+    pub item: str,
+    /// Needed unless `quantity` is 0.
+    @kit.Shape(example: "Harbour frame, made up to order")
+    pub title: str = "",
+    /// Of one unit, in the cart's currency, with tax where the market shows prices with it.
+    @kit.Shape(example: "8900")
+    pub unit_amount: i64 = 0,
+    pub compare_at: Option<i64> = .None,
+    /// 0 to 9999.
+    @kit.Shape(example: "1")
+    pub quantity: i64 = 1,
+    /// What the shopper may raise the quantity to.
+    pub max_quantity: Option<i64> = .None,
+    @kit.Shape(example: "standard")
+    pub tax_class: str = "standard",
+    /// Whether it sends a parcel.
+    pub ships: bool = true,
+    pub weight_g: i64 = 0,
+    /// An `https://` address or a path of the shop's own pages.
+    pub image: Option<str> = .None,
+    /// The line's page on the shop's site.
+    pub url: Option<str> = .None,
+    /// What was chosen. Public: on the cart, the order, the pages and the mails.
+    pub options: Vec<CustomOption> = [],
+    /// Entered values only the holder of the cart or order and staff may read
+    /// (`carts.line_answers`, `orders.line_answers`); erased with the customer.
+    pub private_options: Vec<CustomOption> = [],
+    /// IDs of files already uploaded to this cart (`files.upload`).
+    pub files: Vec<str> = [],
+    /// What discounts see of it, as `custom:<group>`.
+    pub groups: Vec<str> = [],
+    /// After this time the line blocks checkout until the shop sends it again.
+    @kit.Shape(example: "2026-12-31T00:00:00Z", format: "date-time")
+    pub valid_until: Option<str> = .None,
+    /// The shop's own facts, shown to staff and secret keys only.
+    pub data: Option<kit.Json> = .None,
+    /// `goods` (default), `made_to_order` or `service`.
+    @kit.Shape(example: "made_to_order")
+    pub kind: Option<str> = .None,
+    pub lead_days: Option<CustomLead> = .None,
+    /// How `unit_amount` is made up; the parts add up to it.
+    pub parts: Vec<CustomPart> = [],
+}
+
+/// The body of `carts.admin_create`.
+@derive(std.Json, kit.Shape)
+pub struct AdminCartCreate {
+    /// Take over this cart, such as the one the shopper's browser already has, instead of making
+    /// one. A `Cart-Token` sent with it must be that cart's.
+    pub cart_id: Option<str> = .None,
+    /// Storefront code; `main` when left out.
+    pub storefront: Option<str> = .None,
+    pub market: Option<str> = .None,
+    /// The currency the amounts are in; on a cart taken over it must be the cart's.
+    pub currency: Option<str> = .None,
+    pub locale: Option<str> = .None,
+    @kit.Shape(example: "sam@example.com")
+    pub email: Option<str> = .None,
+    /// A customer's ID.
+    pub customer: Option<str> = .None,
+    /// A company the customer buys for.
+    pub company: Option<str> = .None,
+    pub lines: Vec<AdminCartLine> = [],
+    pub discount_codes: Option<Vec<str>> = .None,
+}
+
+/// The body of `carts.admin_lines`.
+@derive(std.Json, kit.Shape)
+pub struct AdminCartLines {
+    pub lines: Vec<AdminCartLine>,
+    /// The currency the amounts are in: refused when it is not the cart's.
+    pub currency: Option<str> = .None,
+    /// The version the cart was read at.
+    pub version: Option<i64> = .None,
+}
+
+/// What a custom line keeps beside its amounts, as `cart_line.custom` holds it.
+@derive(std.Json)
+priv struct CustomKept {
+    title: str,
+    tax_class: str,
+    ships: bool,
+    weight_g: i64,
+    image: Option<str>,
+    url: Option<str>,
+    options: Vec<cart.types.LineOption>,
+    groups: Vec<str>,
+    kind: str,
+    lead_days: Option<CustomLead>,
+    parts: Vec<CustomPart>,
+}
+
+priv const MAX_AMOUNT: i64 = 1000000000000
+
+priv fn link_ok(link: str) -> bool {
+    link.len() <= 2000u64 && (link.starts_with("https://") || link.starts_with("http://") || (link.starts_with("/") && !link.starts_with("//")))
+}
+
+priv fn option_faults(mut faults: Vec<engine.ProblemField>, path: str, options: Vec<CustomOption>) {
+    if options.len() > 30u64 { faults.push(kit.field_error(path, "too_many", "A line takes at most 30.")) }
+    for i in 0u64..options.len() {
+        let o = options[i].clone()
+        if o.label.len() == 0u64 || o.label.len() > 100u64 || o.value.len() > 500u64 {
+            faults.push(kit.field_error("$path[$i]", "invalid", "Give a label of at most 100 characters and a value of at most 500."))
+        }
+    }
+}
+
+/// What can be refused of the lines sent without reading anything.
+pub fn custom_faults(lines: Vec<AdminCartLine>) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if lines.len() > 200u64 { faults.push(kit.field_error("lines", "too_many", "A cart takes at most 200 lines.")) }
+    for i in 0u64..lines.len() {
+        let line = lines[i].clone()
+        let path: str = "lines[$i]"
+        if line.item.len() == 0u64 || line.item.len() > 100u64 {
+            faults.push(kit.field_error("$path.item", "required", "Give your own identifier, at most 100 characters."))
+        }
+        for j in 0u64..i {
+            if lines[j].item == line.item { faults.push(kit.field_error("$path.item", "duplicate", "Send each item once.")) }
+        }
+        if line.quantity == 0 { continue }
+        if !quantity_ok(line.quantity) { faults.push(kit.field_error("$path.quantity", "invalid", "Use a quantity from 0 to 9999.")) }
+        if line.max_quantity is .Some(most) && (!quantity_ok(most) || most < line.quantity) {
+            faults.push(kit.field_error("$path.max_quantity", "invalid", "Use a number from the quantity to 9999."))
+        }
+        if line.title.len() == 0u64 || line.title.len() > 200u64 {
+            faults.push(kit.field_error("$path.title", "required", "Give a title of at most 200 characters."))
+        }
+        if line.unit_amount < 0 || line.unit_amount > MAX_AMOUNT {
+            faults.push(kit.field_error("$path.unit_amount", "out_of_range", "Give the price of one unit in minor units, 0 or more."))
+        }
+        if line.compare_at is .Some(c) && (c < 0 || c > MAX_AMOUNT) {
+            faults.push(kit.field_error("$path.compare_at", "out_of_range", "Give an amount in minor units, 0 or more."))
+        }
+        if line.tax_class.len() == 0u64 || line.tax_class.len() > 50u64 {
+            faults.push(kit.field_error("$path.tax_class", "invalid", "Name a tax class of the shop."))
+        }
+        if line.weight_g < 0 || line.weight_g > 1000000000 { faults.push(kit.field_error("$path.weight_g", "out_of_range", "Give grams, 0 or more.")) }
+        if line.image is .Some(link) && !link_ok(link) { faults.push(kit.field_error("$path.image", "invalid", "Give an https:// address or a path.")) }
+        if line.url is .Some(link) && !link_ok(link) { faults.push(kit.field_error("$path.url", "invalid", "Give an https:// address or a path.")) }
+        option_faults(mut faults, "$path.options", line.options)
+        option_faults(mut faults, "$path.private_options", line.private_options)
+        if line.files.len() > 5u64 { faults.push(kit.field_error("$path.files", "too_many", "A line takes at most 5 files.")) }
+        if line.groups.len() > 20u64 || line.groups.any({ g => g.len() == 0u64 || g.len() > 100u64 }) {
+            faults.push(kit.field_error("$path.groups", "invalid", "Give at most 20 names of at most 100 characters."))
+        }
+        if line.data is .Some(data) && (data.text.len() > 4000u64 || !data.text.starts_with("{")) {
+            faults.push(kit.field_error("$path.data", "invalid", "Send an object of at most 4000 characters."))
+        }
+        if line.kind is .Some(kind) && kind != "goods" && kind != "made_to_order" && kind != "service" {
+            faults.push(kit.field_error("$path.kind", "invalid", "Use goods, made_to_order or service."))
+        }
+        if line.lead_days is .Some(lead) && (lead.min < 0 || lead.max < lead.min || lead.max > 1000) {
+            faults.push(kit.field_error("$path.lead_days", "invalid", "Give days from 0 to 1000, `min` not above `max`."))
+        }
+        if line.parts.len() > 0u64 {
+            let sum: i64 = 0
+            let fine = line.parts.len() <= 30u64
+            for part in line.parts {
+                if part.label.len() == 0u64 || part.label.len() > 100u64 || part.unit_amount < 0 || part.unit_amount > MAX_AMOUNT { fine = false }
+                if fine { sum += part.unit_amount }
+            }
+            if !fine {
+                faults.push(kit.field_error("$path.parts", "invalid", "Give at most 30 parts, each with a label and an amount of 0 or more."))
+            } else if sum != line.unit_amount {
+                faults.push(kit.field_error("$path.parts", "sum", "The parts must add up to `unit_amount`."))
+            }
+        }
+    }
+    faults
+}
+
+priv fn labelled(options: Vec<CustomOption>) -> Vec<cart.types.LineOption> {
+    let out: Vec<cart.types.LineOption> = []
+    for o in options { out.push(cart.types.LineOption { label: o.label.clone(), value: o.value.clone() }) }
+    out
+}
+
+/// The two private answers a custom line may keep.
+priv fn private_of(line: AdminCartLine) -> Vec<files.Answer> {
+    let out: Vec<files.Answer> = []
+    if line.private_options.len() > 0u64 {
+        out.push(files.Answer { field: "private_options", value: kit.json(std.json.encode(labelled(line.private_options))) })
+    }
+    if line.files.len() > 0u64 { out.push(files.Answer { field: "files", value: kit.json(std.json.encode(line.files)) }) }
+    out
+}
+
+/// Adds, replaces or removes custom lines of a locked open cart. All or none.
+priv fn put_lines(id: str, head: HeadRow, lines: Vec<AdminCartLine>, currency: Option<str>) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    if currency is .Some(c) && c != head.currency {
+        fail kit.refuse("currency_fixed", "The cart is in another currency than the amounts sent.")
+    }
+    let faults = custom_faults(lines)
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    let held: Set<str> = Set.new()
+    if lines.any({ l => l.files.len() > 0u64 }) {
+        for f in files.attached(files.Parent.Cart(id.clone()))? { held.insert(f.id.clone()) }
+    }
+    for i in 0u64..lines.len() {
+        for file in lines[i].files {
+            if !held.contains(file) { fail kit.invalid([kit.field_error("lines[$i].files", "unknown", "Upload the file to this cart first.")]) }
+        }
+    }
+    try {
+        for i in 0u64..lines.len() {
+            let line = lines[i].clone()
+            if line.quantity == 0 {
+                delete_item(store, id, line.item)?
+                continue
+            }
+            if line.valid_until is .Some(at) && !time_ok(at)? {
+                fail kit.invalid([kit.field_error("lines[$i].valid_until", "invalid", "Use a time like 2026-12-31T00:00:00Z.")])
+            }
+            let kept: str = std.json.encode(CustomKept {
+                title: line.title.clone(), tax_class: line.tax_class.clone(), ships: line.ships, weight_g: line.weight_g,
+                image: line.image.clone(), url: line.url.clone(), options: labelled(line.options), groups: line.groups.clone(),
+                kind: (line.kind ?? "goods").clone(), lead_days: match line.lead_days { .Some(l) => .Some(CustomLead { min: l.min, max: l.max }), .None => .None }, parts: line.parts.clone(),
+            })
+            let data: Option<str> = match line.data {
+                .Some(d) => .Some(d.text.clone()),
+                .None => .None,
+            }
+            let line_id = upsert_item(store, id, ItemRow {
+                item: line.item.clone(), quantity: line.quantity, custom: kept, data, unit: line.unit_amount,
+                compare_at: line.compare_at, max_quantity: line.max_quantity, valid_until: line.valid_until.clone(),
+            })?
+            files.write_cart_answers(store, line_id, private_of(line), true)?
+        }
+        if lines_of(store, id, kit.Ctx.caller().now.clone())?.len() > 200u64 {
+            fail kit.invalid([kit.field_error("lines", "too_many", "A cart takes at most 200 lines.")])
+        }
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+/// Ends a write of the shop's. The shopper is left to see a price that moved (`price_changed`),
+/// so what they have seen is not overwritten.
+priv fn shop_wrote(id: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let now = kit.Ctx.caller().now.clone()
+    try { touch(store, id, now)? } catch { e => fail kit.db_error(e) }
+    kit.Ctx.made(id)
+}
+
+/// `carts.admin_lines`.
+pub fn admin_lines(id: str, input: AdminCartLines) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let repeat = kit.replay()
+    let head = open_cart(id, true)?
+    if repeat is .Some(_) { return }
+    need_writable(head, input.version)?
+    if input.lines.len() == 0u64 { fail kit.invalid([kit.field_error("lines", "required", "Send at least one line.")]) }
+    let _ = kit.need_market(.None, .Some(head.market_id.clone()))?
+    put_lines(id, head, input.lines, input.currency.clone())?
+    shop_wrote(id)?
+}
+
+/// `carts.admin_create`: a new cart, or the lines put into one that exists. Answers its ID.
+pub fn admin_create(input: AdminCartCreate) -> str needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    if kit.replay() is .Some(made) { return made.clone() }
+    let store = kit.need_store()?
+    let id: str = match input.cart_id {
+        .Some(cart) => {
+            if input.storefront is .Some(_) || input.market is .Some(_) || input.locale is .Some(_) || input.customer is .Some(_) || input.company is .Some(_) {
+                fail kit.invalid([kit.field_error("cart_id", "not_allowed", "A cart taken over keeps its storefront, market, language and buyer.")])
+            }
+            let head = open_cart(cart, true)?
+            need_writable(head, .None)?
+            if kit.Ctx.held().cart.len() > 0u64 && !kit.holds(kit.Holder.Cart, cart)? { fail kit.not_found() }
+            cart.clone()
+        },
+        .None => {
+            kit.adopt_storefront(input.storefront.clone(), .None)?
+            let made = create(CartCreate {
+                market: input.market.clone(), currency: input.currency.clone(), locale: input.locale.clone(),
+                discount_codes: input.discount_codes.clone(),
+            })?
+            try {
+                if input.customer is .Some(customer) {
+                    if !set_buyer(store, made, customer, input.company.clone())? {
+                        fail kit.invalid([kit.field_error("customer", "unknown", "No customer of the shop, or not a member who may buy for this company.")])
+                    }
+                    take_contact(store, made)?
+                } else if input.company is .Some(_) {
+                    fail kit.invalid([kit.field_error("customer", "required", "A company cart names who buys for it.")])
+                }
+            } catch {
+                http.Answered { answer } => fail http.Answered { answer },
+                e => fail kit.db_error(e),
+            }
+            made.clone()
+        },
+    }
+    if input.email is .Some(email) {
+        if !email_ok(email) { fail kit.invalid([kit.field_error("email", "invalid", "Enter a complete email address.")]) }
+        try { set_email(store, id, email)? } catch { e => fail kit.db_error(e) }
+    }
+    let head = open_cart(id, true)?
+    let _ = kit.need_market(.None, .Some(head.market_id.clone()))?
+    put_lines(id, head, input.lines, input.currency.clone())?
+    if input.cart_id is .Some(_) {
+        if input.discount_codes is .Some(_) {
+            fail kit.invalid([kit.field_error("discount_codes", "not_allowed", "Set codes on a cart taken over with carts.update.")])
+        }
+        shop_wrote(id)?
+    } else {
+        kit.Ctx.made(id)
+    }
+    id
+}
