@@ -2,6 +2,7 @@
 export { BloodShop, type BloodShopProps } from "./shop.tsx";
 export { CheckoutPage, type CheckoutPageProps } from "./page/checkout.tsx";
 export { OrderPage, type OrderPageProps } from "./order/order.tsx";
+export { ShopNotes, type ShopNotesProps } from "./notes.tsx";
 export type { Parts } from "./context.ts";
 export type { FieldProps, SelectProps } from "./parts/field.tsx";
 export type { ChoiceProps } from "./parts/choice.tsx";
