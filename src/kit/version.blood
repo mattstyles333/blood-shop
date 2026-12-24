@@ -1,0 +1,106 @@
+/// The version of a record, for `ETag` and `If-Match`: made from its single read, so that every
+/// record has one and can say which fields changed. Pure: values in, values out.
+///
+/// A version is `"v1-"` and, per top-level field of the read, 8 hex digits of the field's name and
+/// 8 of its value.
+namespace kit
+
+priv fn short_hash(text: str) -> str {
+    let digits: [u8] = "0123456789abcdef"
+    let bytes: [u8] = text
+    let h: u64 = 14695981039346656037u64
+    for i in 0u64..bytes.len { h = (h ^ bytes[i].to_u64()).wrapping_mul(1099511628211u64) }
+    let out: Vec<u8> = []
+    for i in 0u64..8u64 { out.push(digits[((h >> (60u64 - i * 4u64)) & 15u64)]) }
+    std.bytes.to_str(out.view_of()) ?? ""
+}
+
+/// The top-level fields of a read, each as (name, name's hash, value's hash).
+priv fn marks(body: str) -> Vec<(str, str, str)> {
+    let out: Vec<(str, str, str)> = []
+    let parsed: Option<std.json.Value> = (try std.json.Value.parse(body)).ok()
+    match parsed ?? std.json.Value.Null {
+        std.json.Value.Object { keys, values } => {
+            for i in 0u64..keys.len() { out.push((keys[i].clone(), short_hash(keys[i]), short_hash(std.json.encode(values[i])))) }
+        },
+        other => out.push(("", short_hash(""), short_hash(std.json.encode(other)))),
+    }
+    out
+}
+
+/// The `ETag` of a single read, quotes and all.
+pub fn version_of(body: str) -> str {
+    let out: str = "\"v1-"
+    for (_, name, value) in marks(body) {
+        out.push(name)
+        out.push(value)
+    }
+    out.push("\"")
+    out
+}
+
+/// Whether `If-Match` accepts the version `now`: it is `*`, or lists it.
+pub fn version_matches(if_match: str, now: str) -> bool {
+    for one in if_match.split(",") {
+        let sent: str = one.trim().clone()
+        if sent == "*" || sent == now || "\"$sent\"" == now { return true }
+    }
+    false
+}
+
+/// The fields of the read `body` that differ from what the version `seen` was made of: changed or
+/// new ones by name; `…` stands for fields that are gone. Empty when nothing can be told.
+pub fn changed_since(seen: str, body: str) -> Vec<str> {
+    let bytes: [u8] = seen.trim().replace("\"", "")
+    let out: Vec<str> = []
+    if bytes.len < 3u64 || !seen.contains("v1-") || (bytes.len - 3u64) % 16u64 != 0u64 { return out }
+    let old: Vec<(str, str)> = []
+    let at: u64 = 3u64
+    while at + 16u64 <= bytes.len {
+        old.push(((std.bytes.to_str(bytes[at..at + 8u64]) ?? "").clone(), (std.bytes.to_str(bytes[at + 8u64..at + 16u64]) ?? "").clone()))
+        at += 16u64
+    }
+    let present: u64 = 0u64
+    for (field, name, value) in marks(body) {
+        let same = false
+        let known = false
+        for (n, v) in old {
+            if n == name {
+                known = true
+                same = v == value
+            }
+        }
+        if known { present += 1u64 }
+        if !same { out.push(field.clone()) }
+    }
+    if present < old.len() { out.push("…") }
+    out
+}
+
+/// The admin resources where a mistake is expensive: any write to them takes `?dry_run=true`, as
+/// every `DELETE` does.
+pub const REHEARSED: [str; 16] = [
+    "attributes", "collections", "companies", "configurators", "customers", "discounts", "locations", "markets",
+    "price_lists", "products", "quantity_rules", "redirects", "shipping_zones", "stock", "tax_rates", "translations",
+]
+
+/// Whether a write can be rehearsed. `path` is the route's pattern; `owns_tx` handlers commit on
+/// their own and may call outside, so never.
+pub fn takes_dry_run(method: str, path: str, owns_tx: bool) -> bool {
+    if owns_tx || method == "GET" || !admin_path(path) { return false }
+    let resource = resource_of(path)
+    for one in REHEARSED {
+        if one == resource { return true }
+    }
+    method == "DELETE" && resource != "keys" && resource != "staff" && resource != "webhooks" && resource != "payment_providers" && resource != "wallet_domains" && resource != "stores" && resource != "installation"
+}
+
+/// What a rehearsed write would do, from whether the record was there before and after.
+pub fn would_do(method: str, before: bool, after: bool, changed: u64) -> str {
+    if before && !after { "remove" }
+    else if !before && after { "create" }
+    else if before && changed == 0u64 { "nothing" }
+    else if before { "change" }
+    else if method == "DELETE" { "remove" }
+    else { "apply" }
+}
