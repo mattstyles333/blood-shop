@@ -5349,6 +5349,26 @@ export interface Rating {
 /** A review waits as `pending` until staff publish or hide it. */
 export type ReviewStatus = "pending" | "published" | "hidden";
 
+/** The shop's reply to a review. */
+export interface ReviewReply {
+  /**
+   * What the shop says.
+   * @example "Thank you, enjoy them."
+   */
+  text: string;
+  /**
+   * The name it is signed with.
+   * @example "Alex at the shop"
+   */
+  by: string;
+  /**
+   * When it was last written.
+   * Format: date-time.
+   * @example "2026-01-06T09:00:00Z"
+   */
+  at: DateTime;
+}
+
 /** A customer's review. It carries no email and no surname. */
 export interface Review {
   /**
@@ -5389,6 +5409,13 @@ export interface Review {
    * @example "2026-01-05T09:00:00Z"
    */
   created_at: DateTime;
+  /**
+   * Where an imported review comes from.
+   * @example "trustpilot"
+   */
+  source: string | null;
+  /** The shop's reply. */
+  reply: ReviewReply | null;
 }
 
 /** The list envelope with the product's score. */
@@ -5692,11 +5719,113 @@ export interface AdminReview {
    * @example "2026-01-05T09:00:00Z"
    */
   created_at: DateTime;
+  /**
+   * Where an imported review comes from.
+   * @example "trustpilot"
+   */
+  source: string | null;
+  /**
+   * Its ID where it comes from.
+   * @example "100004512"
+   */
+  source_id: string | null;
+  /** The shop's reply. */
+  reply: ReviewReply | null;
 }
 
 export interface AdminReviewList {
   data: AdminReview[];
   page: PageInfo;
+}
+
+/** A reply as staff write it. */
+export interface ReviewReplyInput {
+  /**
+   * 1 to 2000 characters.
+   * @example "Thank you, enjoy them."
+   */
+  text: string;
+  /**
+   * The name it is signed with, 1 to 60 characters; the shopper sees it.
+   * @example "Alex at the shop"
+   */
+  by: string;
+}
+
+/** A review from another system, without the two words that name it. */
+export interface ReviewRecord {
+  /**
+   * The product's handle.
+   * @example "aviator"
+   */
+  product: string;
+  /**
+   * The name shown with it, 1 to 60 characters.
+   * @example "Sam"
+   */
+  author: string;
+  /**
+   * 1 to 5.
+   * @example 5
+   */
+  rating: number;
+  /**
+   * A heading.
+   * @example "Very happy"
+   */
+  title?: string | null;
+  /**
+   * The text.
+   * @example "Arrived quickly and fits well."
+   */
+  body?: string;
+  /**
+   * Whether the other system saw a purchase.
+   * @example true
+   */
+  verified?: boolean;
+  /**
+   * When it was written there.
+   * Format: date-time.
+   * @example "2025-03-01T10:00:00Z"
+   */
+  written_at: DateTime;
+}
+
+/** One review of an import. */
+export interface ImportedReview {
+  /**
+   * Where it comes from, shown with it: 1 to 60 characters, no `/`.
+   * @example "trustpilot"
+   */
+  source: string;
+  /**
+   * Its ID there, 1 to 200 characters.
+   * @example "100004512"
+   */
+  source_id: string;
+  /** The review. */
+  review: ReviewRecord;
+}
+
+/** Up to 500 reviews from another system. */
+export interface ReviewImport {
+  /** The reviews. */
+  reviews: ImportedReview[];
+}
+
+/** What an import of reviews came to. */
+export interface ReviewImported {
+  /**
+   * Reviews made.
+   * @example 2
+   */
+  written: number;
+  /**
+   * Reviews the store already held.
+   * @example 0
+   */
+  unchanged: number;
 }
 
 /** One thing the browser can say. */
