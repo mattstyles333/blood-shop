@@ -460,6 +460,7 @@
          "$ref": "#/components/schemas/Store"
         },
         "example": {
+         "handle": "example",
          "name": "Example Shop",
          "storefront": {
           "code": "main",
@@ -18391,11 +18392,16 @@
            "cart_id": "cart_06c3w8kqjz0000000000000000",
            "status": "requested",
            "requested_by": "Sam Buyer",
+           "requested_by_email": "buyer@example.com",
            "note": null,
            "message": null,
            "changed": false,
            "items": 1,
-           "total": 1,
+           "total": {
+            "amount": 1999,
+            "currency": "GBP",
+            "display": "£19.99"
+           },
            "currency": "GBP",
            "order_id": null,
            "created_at": "2027-01-15T09:30:00+00:00",
@@ -18701,6 +18707,7 @@
    "get": {
     "x-problem-codes": [
      "sign_in_required",
+     "forbidden",
      "bad_request",
      "invalid_input"
     ],
@@ -18716,7 +18723,7 @@
     ],
     "operationId": "me.orders",
     "summary": "The signed-in shopper's own orders, and those they placed for the company they act for,",
-    "description": "The signed-in shopper's own orders, and those they placed for the company they act for,\nnewest first.",
+    "description": "The signed-in shopper's own orders, and those they placed for the company they act for,\nnewest first.\n(`placed_by`); only its admin may ask. Not with `past`.",
     "tags": [
      "me"
     ],
@@ -18765,6 +18772,15 @@
        "type": "boolean"
       },
       "description": "true for the orders from the shop's earlier system instead; `status` is not used."
+     },
+     {
+      "name": "company",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean"
+      },
+      "description": "true for every order of the company the caller acts for, whoever placed it"
      },
      {
       "name": "limit",
@@ -21641,7 +21657,11 @@
            "company_id": null,
            "company_name": null,
            "currency": "GBP",
-           "offered_total": null,
+           "offered_total": {
+            "amount": 1999,
+            "currency": "GBP",
+            "display": "£19.99"
+           },
            "created_at": "2026-01-31T09:00:00"
           }
          ],
@@ -21742,7 +21762,11 @@
            "company_id": null,
            "company_name": null,
            "currency": "GBP",
-           "offered_total": null,
+           "offered_total": {
+            "amount": 1999,
+            "currency": "GBP",
+            "display": "£19.99"
+           },
            "created_at": "2026-01-31T09:00:00"
           }
          ],
@@ -33143,6 +33167,11 @@
     "description": "What the storefront reads first: its own name, look and offer.",
     "additionalProperties": false,
     "properties": {
+     "handle": {
+      "type": "string",
+      "example": "example",
+      "description": "The store's handle, as in its feed and sitemap addresses."
+     },
      "name": {
       "type": "string",
       "example": "Example Shop",
@@ -33303,6 +33332,7 @@
      }
     },
     "required": [
+     "handle",
      "name",
      "storefront",
      "timezone",
@@ -35755,7 +35785,7 @@
        "value": "round",
        "label": "Round"
       },
-      "description": "For `choice`, `{\"value\",\"label\"}`; for `multi_choice`, a list of those; else the plain\nvalue. Show `label`, filter by `value`."
+      "description": "For `choice`, `{\"value\",\"label\"}`; for `multi_choice`, a list of those; else the plain\nvalue: a string, a number, or `true`/`false` for a yes/no attribute. Show `label`, filter by `value`."
      }
     },
     "required": [
@@ -39173,7 +39203,7 @@
         "type": "null"
        }
       ],
-      "description": "The most this member may order on account in one order; null without a limit."
+      "description": "The most this member may order on account in one order, compared with the order's total\nincluding tax; null without a limit."
      },
      "credit_available": {
       "anyOf": [
@@ -39438,7 +39468,7 @@
       "items": {
        "$ref": "#/components/schemas/SavedAddress"
       },
-      "description": "The company's addresses when it is the one acted for, the default ones first; else empty."
+      "description": "The company's addresses when it is the one acted for, the default ones first; else empty.\n`me.addresses` lists these too, with the same IDs: show one of the two."
      }
     },
     "required": [
@@ -39557,7 +39587,7 @@
        }
       ],
       "example": 50000,
-      "description": "The most they may order on account in one order, minor units of the company's currency;\nleft out, no limit."
+      "description": "The most they may order on account in one order, compared with the total including tax; minor\nunits of the company's currency;\nleft out, no limit."
      }
     },
     "required": [
@@ -39584,7 +39614,7 @@
        }
       ],
       "example": 50000,
-      "description": "The most they may order on account in one order, minor units of the company's currency;\nleft out or null, no limit."
+      "description": "The most they may order on account in one order, compared with the total including tax; minor\nunits of the company's currency;\nleft out or null, no limit."
      }
     },
     "required": [
@@ -49104,8 +49134,18 @@
       "description": "What the admin said when declining."
      },
      "requested_by": {
-      "type": "string",
-      "description": "Who asked: their name, else their email address."
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Who asked: their name, null when they gave none."
+     },
+     "requested_by_email": {
+      "type": "string"
      },
      "changed": {
       "type": "boolean",
@@ -49117,6 +49157,7 @@
      "note",
      "message",
      "requested_by",
+     "requested_by_email",
      "changed"
     ]
    },
@@ -50143,9 +50184,20 @@
       "description": "`requested`, `placed`, `declined` or `withdrawn`."
      },
      "requested_by": {
-      "type": "string",
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
       "example": "Sam Buyer",
-      "description": "Who asked."
+      "description": "Who asked: their name, null when they gave none."
+     },
+     "requested_by_email": {
+      "type": "string",
+      "example": "buyer@example.com"
      },
      "note": {
       "anyOf": [
@@ -50178,9 +50230,12 @@
       "description": "Units in the cart when asked."
      },
      "total": {
-      "type": "integer",
-      "format": "int64",
-      "description": "The cart's total when asked, in minor units."
+      "allOf": [
+       {
+        "$ref": "#/components/schemas/Money"
+       }
+      ],
+      "description": "The cart's total when asked, tax included."
      },
      "currency": {
       "type": "string",
@@ -50216,6 +50271,7 @@
      "cart_id",
      "status",
      "requested_by",
+     "requested_by_email",
      "note",
      "message",
      "changed",
@@ -51334,9 +51390,30 @@
         "type": "null"
        }
       ],
-      "description": "On an order that was approved, who asked and who placed it: names, else email addresses."
+      "description": "On an order that was approved, who asked for it: their name, null when they gave none."
+     },
+     "requested_by_email": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
      },
      "placed_by": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "On a company's order, who placed it: their name, null when they gave none."
+     },
+     "placed_by_email": {
       "anyOf": [
        {
         "type": "string"
@@ -51585,7 +51662,9 @@
      "phone",
      "company",
      "requested_by",
+     "requested_by_email",
      "placed_by",
+     "placed_by_email",
      "po_number",
      "note",
      "shipping_address",
@@ -52411,14 +52490,13 @@
      "offered_total": {
       "anyOf": [
        {
-        "type": "integer",
-        "format": "int64"
+        "$ref": "#/components/schemas/Money"
        },
        {
         "type": "null"
        }
       ],
-      "description": "Goods as offered, in minor units; null until offered."
+      "description": "Goods as offered; null until offered."
      },
      "created_at": {
       "type": "string",
