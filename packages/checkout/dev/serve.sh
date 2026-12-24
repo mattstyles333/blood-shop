@@ -4,9 +4,14 @@ set -eu
 cd "$(dirname "$0")/.."
 out=${1:-dist/dev}
 mkdir -p "$out"
-cp dev/index.html dev/ui.html src/ui/checkout.css "$out/"
+cp dev/index.html dev/ui.html "$out/"
+cp dev/ui.html "$out/drawer.html"
+sed -i 's/ui\.js/drawer.js/' "$out/drawer.html"
+cat src/ui/checkout.css src/ui/drawer/drawer.css >"$out/checkout.css"
 node_modules/.bin/esbuild dev/app.tsx --bundle --format=esm --jsx=automatic --target=es2022 \
     --define:process.env.NODE_ENV='"development"' --outfile="$out/app.js" --log-level=warning
 node_modules/.bin/esbuild dev/ui.tsx --bundle --format=esm --jsx=automatic --target=es2022 --minify \
     --define:process.env.NODE_ENV='"production"' --outfile="$out/ui.js" --log-level=warning
+node_modules/.bin/esbuild dev/drawer.tsx --bundle --format=esm --jsx=automatic --target=es2022 --minify \
+    --define:process.env.NODE_ENV='"production"' --outfile="$out/drawer.js" --log-level=warning
 exec python3 -I -m http.server "${PORT:-8261}" --bind 127.0.0.1 --directory "$out"
