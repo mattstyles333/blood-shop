@@ -6,12 +6,13 @@ namespace people
 @http.api(prefix: "/v1/admin", summary: "Customers")
 pub service AdminApi {
     /// The store's customers, newest first.
-    /// - `email`: only the customer with this address.
-    /// - `search`: customers whose address, last name or phone number starts with this.
     /// - `limit`: page size, 1 to 100, default 20.
     /// - `cursor`: `page.next_cursor` of the page before.
+    /// List: customers.
+    /// Refuses: bad_request, invalid_input.
     @http.get(path: "/customers")
-    fn customers_list(email: Option<str>, search: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<Customer> fails { http.Answered }
+    @http.request(req)
+    fn customers_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<Customer> fails { http.Answered }
 
     /// Makes a customer. No mail is sent.
     ///
@@ -143,15 +144,12 @@ priv fn read_export(tx: u64, store: str, id: str) -> PersonalData needs { sql.Db
 }
 
 pub layer AdminApi.Live: AdminApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
-    fn customers_list(email: Option<str>, search: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<Customer> fails { http.Answered } {
+    fn customers_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<Customer> fails { http.Answered } {
         let store = kit.need_scope("read")?
         let size = kit.page_limit(limit)
-        let after = kit.cursor_key(cursor)?
-        let wanted: str = (email ?? "").clone()
-        let start: str = (search ?? "").trim().clone()
+        let given = kit.need_list("customers", req, cursor)?
         try {
-            let rows = customers_before(store, wanted, start, after, size + 1u64)?
-            kit.page(move rows, size, |c: Customer| c.id.clone())
+            listed_customers(store, given, size)?
         } catch {
             e => fail kit.db_error(e),
         }
