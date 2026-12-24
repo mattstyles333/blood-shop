@@ -12,7 +12,7 @@ interface Lent {
   /** The drawer is on screen. */
   shown(): boolean;
   /** Tells the app where the places are now. */
-  places(places: unknown[], more: { languages: string }): void;
+  places(places: unknown[]): void;
   /** A page can show a wallet: the basket offers one. */
   offered(): boolean;
 }
@@ -121,7 +121,7 @@ export function wallets(lent: Lent) {
           : { id: idOf(el), key: drawn?.key ?? "", declined: drawn?.declined ?? "" },
       );
     }
-    lent.places(list, { languages: navigator.languages.join() });
+    lent.places(list);
   };
 
   /** What the app says of a place. */

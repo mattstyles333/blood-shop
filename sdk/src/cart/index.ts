@@ -70,7 +70,7 @@ function make_(options: CartOptions) {
     api,
     tag,
     shown: () => !!inDrawer(".drawer")?.matches(":popover-open, [open]"),
-    places: (list, more) => void app.places(list, more),
+    places: (list) => void app.places(list),
     offered: () => !!app.get("cart")?.payment_methods?.some((each: any) => each.express),
   });
   const prefix = `bs.${options.key.slice(-12)}.`;

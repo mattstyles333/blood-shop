@@ -61,7 +61,7 @@ export async function hosted(el: HTMLElement) {
     return reply.json();
   };
   try {
-    const first = await send("express.start", { lang: document.documentElement.lang, locales: navigator.languages.join() });
+    const first = await send("express.start", { lang: document.documentElement.lang });
     if (!first.wallets?.length) return none();
     let kept = first.kept;
     const said = teller(el);

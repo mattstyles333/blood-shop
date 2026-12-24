@@ -73,6 +73,9 @@ pub struct Wallets {
     buying: Option<Buying> = .None,
     /// Who the running purchase answers.
     tag: str = "",
+    /// The key of the record the waiting purchase made, until its lock is answered. An older
+    /// attempt, this page's last one too, is settled and never taken for it.
+    fresh: str = "",
     /// This page's own last attempt, and the order it waits to see paid.
     last: str = "",
     follow: str = "",
@@ -173,10 +176,6 @@ priv fn places(mut a: App, mut t: Turn, said: str) {
     }
     let v: std.json.Value = try { std.json.Value.parse(said)? } catch { std.json.Bad { .. } => return }
     let .Some(all) = v.at_view(0u64) else { return }
-    let locales: Vec<str> = [a.locale.clone()]
-    if v.at_view(1u64) is .Some(more) {
-        for each in web.part(more, "languages").split(",") { locales.push("$each") }
-    }
     let kept: Vec<Place> = []
     let n: u64 = 0u64
     loop {
@@ -196,8 +195,8 @@ priv fn places(mut a: App, mut t: Turn, said: str) {
         }
         if id.is_empty() || key.is_empty() || (lines.is_empty() && t.id.is_empty()) { continue }
         a.wallets.turns += 1i64
-        let country: str = web.part(spec, "country")
-        let sheet = cart.wallet.Sheet { country: if country.is_empty() { cart.wallet.likely_country(locales) } else { country.clone() } }
+        // No country of the element's own: the server takes the cart's or the market's.
+        let sheet = cart.wallet.Sheet { country: web.part(spec, "country").clone() }
         post_quote(a, mut t, "q $id ${a.wallets.turns}", express_body(a, t, lines, sheet))
         kept.push(Place { id: id.clone(), key: key.clone(), lines: lines.clone(), turn: a.wallets.turns, sheet: sheet, boxes: [], declined: web.part(spec, "declined").clone() })
     }
@@ -516,11 +515,12 @@ priv fn claimed(mut a: App, mut t: Turn, key: str, told: std.json.Value) {
     let locked: Option<bool> = match told.get_view("locked") { .Some(x) => x.as_bool(), .None => .None }
     let was: bool = web.yes(told, "was")
     // A purchase of this page: its record is made and its lock asked for.
-    if a.wallets.buying is .Some(b) && a.wallets.last == key {
+    if a.wallets.buying is .Some(b) && a.wallets.fresh == key {
         let checkout: str = b.checkout.clone()
         let (run, next) = cart.wallet.buy_run(held, checkout, t.now)
         a.wallets.tag = b.tag.clone()
         a.wallets.buying = .None
+        a.wallets.fresh = ""
         a.wallets.working = .Some(Working { run: run, was: true, locked: locked })
         carry_out(mut a, mut t, next)
         return
@@ -560,7 +560,7 @@ priv fn carry_out(mut a: App, mut t: Turn, next: cart.wallet.Next) {
         match outcome {
             .Bought => answer_buy(mut a, mut t, tag, true, said),
             .Refused => answer_buy(mut a, mut t, tag, false, said),
-            _ => answer_buy(mut a, mut t, tag, false, "{\"code\":\"unreached\"}"),
+            _ => answer_buy(mut a, mut t, tag, false, problem(a, "unreached")),
         }
         return
     }
@@ -624,6 +624,7 @@ priv fn judge(mut a: App, mut t: Turn) {
     let key: str = t.seed.clone()
     let body: str = "${creating(a)}\"lines\":$lines,\"express\":true}"
     a.wallets.last = key.clone()
+    a.wallets.fresh = key.clone()
     lock(mut t, "claim", key)
     a.wallets.next = .Some(cart.wallet.Held { key: key.clone(), body: body, lines: lines, at: t.now })
 }

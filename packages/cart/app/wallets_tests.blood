@@ -1,0 +1,56 @@
+/// The wallets of the drawer and of `<shop-express>`, message by message.
+namespace cart.app
+
+const QUOTE: str = "{\"status\":\"ok\",\"reason\":null,\"shipping_options\":[{\"code\":\"uk-tracked\",\"name\":\"Tracked Royal Mail UK\",\"description\":null,\"status\":\"priced\",\"amount\":{\"amount\":0,\"currency\":\"GBP\",\"display\":\"£0.00\"},\"min_days\":1,\"max_days\":2,\"arrives\":{\"from\":\"2026-12-30\",\"to\":\"2027-01-20\"},\"selected\":true}],\"shipping_option\":\"uk-tracked\",\"totals\":{\"subtotal\":{\"amount\":10799,\"currency\":\"GBP\",\"display\":\"£107.99\"},\"discount\":{\"amount\":0,\"currency\":\"GBP\",\"display\":\"£0.00\"},\"shipping\":{\"amount\":0,\"currency\":\"GBP\",\"display\":\"£0.00\"},\"tax\":{\"amount\":1800,\"currency\":\"GBP\",\"display\":\"£18.00\"},\"total\":{\"amount\":10799,\"currency\":\"GBP\",\"display\":\"£107.99\"},\"due\":{\"amount\":10799,\"currency\":\"GBP\",\"display\":\"£107.99\"}},\"prices_hidden\":false,\"due\":{\"amount\":10799,\"currency\":\"GBP\",\"display\":\"£107.99\"},\"currency\":\"GBP\",\"payment_methods\":[{\"code\":\"apple_pay\",\"provider\":\"test\",\"kind\":\"wallet\",\"express\":true,\"smallest\":null,\"label\":\"Apple Pay\"},{\"code\":\"google_pay\",\"provider\":\"test\",\"kind\":\"wallet\",\"express\":true,\"smallest\":null,\"label\":\"Google Pay\"}],\"payment_setup\":[{\"provider\":\"test\",\"mode\":\"test\",\"public_key\":null,\"script\":null}]}"
+
+fn placed_product() -> (str, str) {
+    call(started("{}"), "places", "[[{\"id\":\"w1\",\"variant\":\"\",\"sku\":\"A\",\"quantity\":1,\"country\":\"\"}]]", "{}")
+}
+
+fn replied(state: str, id: str, status: i64, body: str) -> (str, str) {
+    told(state, "{\"type\":\"reply\",\"id\":\"$id\",\"status\":$status,\"body\":${std.json.encode(body)},\"now\":3,\"online\":true,\"seed\":\"22222222222222222222222222222222\",\"kept\":{}}")
+}
+
+test "a product's place is quoted and its provider loaded" {
+    let (state, work) = placed_product()
+    assert work.contains("/v1/express_quote")
+    let (_, after) = replied(state, "q w1 1", 200, QUOTE.clone())
+    assert after.contains("[\"pay\",\"test\"")
+}
+
+/// The place of a product with its `test` buttons on the page.
+fn drawn() -> str {
+    let (state, _) = placed_product()
+    let (loading, _) = replied(state, "q w1 1", 200, QUOTE.clone())
+    let (express, sent) = told(loading, "{\"type\":\"pay\",\"name\":\"test\",\"result\":{\"is\":\"ready\",\"box\":\"w1:1:test\"},\"now\":3,\"online\":true,\"seed\":\"33333333333333333333333333333333\",\"kept\":{}}")
+    assert sent.contains("express")
+    let (there, shown) = told(express, "{\"type\":\"pay\",\"name\":\"test\",\"result\":{\"is\":\"ready\",\"box\":\"w1:1:test\",\"available\":1},\"now\":3,\"online\":true,\"seed\":\"33333333333333333333333333333333\",\"kept\":{}}")
+    assert shown.contains("drawn")
+    there
+}
+
+test "buttons are told drawn once the provider has them" {
+    let _ = drawn()
+}
+
+test "no wallet in this browser: the box goes and the page is told" {
+    let (state, _) = placed_product()
+    let (loading, _) = replied(state, "q w1 1", 200, QUOTE.clone())
+    let (express, _) = told(loading, "{\"type\":\"pay\",\"name\":\"test\",\"result\":{\"is\":\"ready\",\"box\":\"w1:1:test\"},\"now\":3,\"online\":true,\"seed\":\"33333333333333333333333333333333\",\"kept\":{}}")
+    let (_, gone) = told(express, "{\"type\":\"pay\",\"name\":\"test\",\"result\":{\"is\":\"ready\",\"box\":\"w1:1:test\"},\"now\":3,\"online\":true,\"seed\":\"33333333333333333333333333333333\",\"kept\":{}}")
+    assert gone.contains("remove")
+    assert gone.contains("false")
+}
+
+
+test "a second press settles the lost purchase and never takes it for its own" {
+    let (pressed, first) = told(drawn(), "{\"type\":\"call\",\"name\":\"buy\",\"args\":[{\"lines\":[{\"sku\":\"A\",\"quantity\":1}],\"expected_total\":100,\"payment_method\":\"google_pay\",\"email\":\"a@example.com\"},1],\"now\":2,\"online\":true,\"seed\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"kept\":{}}")
+    assert first.contains("claim")
+    let (making, create) = told(pressed, "{\"type\":\"pay\",\"name\":\"lock\",\"result\":{\"is\":\"claimed\",\"key\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"locked\":true,\"was\":false},\"now\":3,\"online\":true,\"seed\":\"33333333333333333333333333333333\",\"kept\":{}}")
+    assert create.contains("/v1/carts")
+    let (failed, _) = told(making, "{\"type\":\"reply\",\"id\":\"x\",\"status\":0,\"body\":\"\",\"now\":4,\"online\":true,\"seed\":\"44444444444444444444444444444444\",\"kept\":{\"express.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":\"{\\\"key\\\":\\\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\",\\\"body\\\":\\\"{}\\\",\\\"lines\\\":\\\"[{\\\\\\\"sku\\\\\\\":\\\\\\\"A\\\\\\\",\\\\\\\"quantity\\\\\\\":1}]\\\",\\\"id\\\":\\\"cart_a\\\",\\\"token\\\":\\\"ct_a\\\",\\\"sent\\\":true,\\\"at\\\":1}\"}}")
+    let (again, claim) = told(failed, "{\"type\":\"call\",\"name\":\"buy\",\"args\":[{\"lines\":[{\"sku\":\"A\",\"quantity\":1}],\"expected_total\":100,\"payment_method\":\"google_pay\",\"email\":\"a@example.com\"},1],\"now\":2,\"online\":true,\"seed\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"kept\":{\"express.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":\"{\\\"key\\\":\\\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\",\\\"body\\\":\\\"{}\\\",\\\"lines\\\":\\\"[{\\\\\\\"sku\\\\\\\":\\\\\\\"A\\\\\\\",\\\\\\\"quantity\\\\\\\":1}]\\\",\\\"id\\\":\\\"cart_a\\\",\\\"token\\\":\\\"ct_a\\\",\\\"sent\\\":true,\\\"at\\\":1}\"}}")
+    assert claim.contains("claim")
+    let (_, settle) = told(again, "{\"type\":\"pay\",\"name\":\"lock\",\"result\":{\"is\":\"claimed\",\"key\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"locked\":true,\"was\":false},\"now\":3,\"online\":true,\"seed\":\"33333333333333333333333333333333\",\"kept\":{\"express.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":\"{\\\"key\\\":\\\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\",\\\"body\\\":\\\"{}\\\",\\\"lines\\\":\\\"[{\\\\\\\"sku\\\\\\\":\\\\\\\"A\\\\\\\",\\\\\\\"quantity\\\\\\\":1}]\\\",\\\"id\\\":\\\"cart_a\\\",\\\"token\\\":\\\"ct_a\\\",\\\"sent\\\":true,\\\"at\\\":1}\"}}")
+    assert settle.contains("/v1/carts/cart_a")
+}
