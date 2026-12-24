@@ -2601,6 +2601,7 @@ export interface PriceListInput {
 
 /** A quantity rule. */
 export interface QuantityRule {
+  /** @example "case-of-five" */
   key: string;
   sku: string | null;
   product: string | null;
@@ -7426,6 +7427,8 @@ export interface Order {
   /** On a company's order, who placed it: their name, null when they gave none. */
   placed_by: string | null;
   placed_by_email: string | null;
+  /** The branch of the company it was bought for. */
+  company_location_id: string | null;
   po_number: string | null;
   note: string | null;
   shipping_address: Address | null;

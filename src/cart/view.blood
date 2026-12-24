@@ -76,7 +76,7 @@ pub struct Facts {
     /// The storefront's notes, already translated.
     pub notes: Vec<store.NoteSetting> = [],
     /// The quantity rules that count for this buyer on the things in the cart.
-    pub limits: Vec<price.QuantityRow> = [],
+    pub limits: Limits = Limits {},
 }
 
 /// Every blocker and warning a cart can show: code, the operation that clears it, the field, and
@@ -171,15 +171,15 @@ pub fn next_of(t: Trouble, locale: str, move line_id: Option<str>) -> engine.Nex
 
 /// How many of the cart count towards this rule: every line it is the rule of, so that a product's
 /// rule counts its variants together.
-priv fn ruled_quantity(f: Facts, rule: price.QuantityRow, variant: str) -> i64 {
+priv fn ruled_quantity(f: Facts, ruled: Option<str>, variant: str) -> i64 {
     let total: i64 = 0
     for line in f.lines {
         let .Some(other) = line.variant_id else { continue }
-        if rule.variant_id is .Some(_) {
+        if ruled is .None {
             if other == variant { total += line.quantity }
         } else if f.goods.by_line.get_view_str(line.id) is .Some(found) {
             let good: Good = found.to_owned()
-            if price.quantity_rule_for(f.limits, good.product_id, other).map({ move r => r.product_id }) == .Some(rule.product_id.clone()) {
+            if limit_of(f.limits, good.product_id, other).map({ move r => r.product_id }) == .Some(ruled.clone()) {
                 total += line.quantity
             }
         }
@@ -620,8 +620,8 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         }
         if short_of_stock(good.free, of_variant) { problems.push(next_of(.OutOfStock, locale, id.clone())) }
         if line.variant_id is .Some(variant) && good.sellable {
-            if price.quantity_rule_for(f.limits, good.product_id, variant) is .Some(rule) {
-                if price.quantity_near(ruled_quantity(f, rule, variant), rule.min, rule.max, rule.step) is .Some((below, above)) {
+            if limit_of(f.limits, good.product_id, variant) is .Some(rule) {
+                if limit_near(ruled_quantity(f, rule.product_id.clone(), variant), rule.min, rule.max, rule.step) is .Some((below, above)) {
                     problems.push(quantity_refused(below, above, locale, id.clone()))
                 }
             }
