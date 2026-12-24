@@ -1,0 +1,104 @@
+/** An order placed and not paid, opened from a mail's link: what it is, and one way to pay it. */
+import { useOrder, usePayment, useStore } from "../../../react/index.ts";
+import type { PaymentCode } from "../../../core/types.ts";
+import { useParts } from "../../context.ts";
+import { useWords } from "../../words.ts";
+import { Screen } from "./screen.tsx";
+import { Confirming } from "./waiting.tsx";
+
+export function OrderDue({ link, continueUrl, placed }: { link: { id: string; token?: string }; continueUrl: string; placed: import("react").ReactNode }) {
+  const say = useWords();
+  const { Choice, Notice } = useParts();
+  const { order, error, refresh } = useOrder(link);
+  const payment = usePayment(link);
+  const mail = useStore()?.contact.email;
+  const keep = (
+    <a className="bsc-link" href={continueUrl}>
+      {say("empty.keep")}
+    </a>
+  );
+  if (!order || order.id !== link.id) {
+    if (!error)
+      return (
+        <Screen title={say("open.h")}>
+          <div className="bsc-bone" aria-hidden="true" />
+        </Screen>
+      );
+    const missing = error.ok === false && error.code === "not_found";
+    return (
+      <Screen title={say(missing ? "ck.nolink" : "ck.down")}>
+        <p role="alert">{say(missing ? "ck.nolink.msg" : "ck.down.msg")}</p>
+        {!missing && (
+          <button type="button" className="bsc-button" onClick={refresh}>
+            {say("pay.again.plain")}
+          </button>
+        )}
+        {mail && <a href={`mailto:${mail}`}>{say("help", { mail })}</a>}
+        {keep}
+      </Screen>
+    );
+  }
+  if (order.status === "cancelled")
+    return (
+      <Screen title={say("ck.cancelled")}>
+        <p>{order.cancel_message ?? say("expired.away")}</p>
+        {keep}
+      </Screen>
+    );
+  if (order.status !== "pending_payment") return placed;
+  if (payment.busy) {
+    // The provider's field stays on the page while it is sent.
+  } else if (order.payment?.next === "wait") return <Confirming />;
+  const { total } = order.totals;
+  const due = order.totals.due ?? total;
+  const amount = payment.amount?.display ?? due?.display ?? "";
+  return (
+    <Screen title={say("ck.unpaid")}>
+      <p>{say("ck.unpaid.msg")}</p>
+      <ul className="bsc-state-lines">
+        {order.lines.map((line) => (
+          <li key={line.id}>
+            <span>
+              {line.quantity > 1 ? `${line.quantity} × ` : ""}
+              {line.title}
+              {line.variant_title ? `, ${line.variant_title}` : ""}
+            </span>
+            <span>{line.total?.display}</span>
+          </li>
+        ))}
+      </ul>
+      <dl className="bsc-sums bsc-state-sum">
+        {total && due && total.amount !== due.amount && (
+          <div>
+            <dt>{say("order.total")}</dt>
+            <dd>{total.display}</dd>
+          </div>
+        )}
+        <div>
+          <dt>{say("due")}</dt>
+          <dd>{due?.display}</dd>
+        </div>
+      </dl>
+      {due && due.amount > 0 && payment.methods.length > 1 && (
+        <Choice legend={say("ck.payment")} value={payment.method} onChange={(code) => payment.choose(code as PaymentCode)} options={payment.methods.map((each) => ({ value: each.code, label: each.label }))} />
+      )}
+      <div className="bsc-card" ref={payment.fieldsRef} />
+      {payment.methods.find((each) => each.code === payment.method)?.provider === "test" && <p className="bsc-hint">{say("test.note")}</p>}
+      {payment.declined || order.payment?.error_code ? (
+        <Notice tone="bad" role="alert" title={say("declined.h")}>
+          <p>{payment.message ?? order.payment?.message ?? say("pay.e.declined")}</p>
+          {(payment.message ?? order.payment?.message) && <p>{say("ck.nothing")}</p>}
+        </Notice>
+      ) : (
+        payment.message && <Notice tone="bad" role="alert" title={payment.message} />
+      )}
+      {!payment.ownButton && (
+        <button type="button" className="bsc-button" aria-busy={payment.busy} aria-disabled={payment.busy} onClick={payment.pay}>
+          {payment.busy ? say("ck.sending") : due?.amount === 0 ? say("place.free") : say("pay.go", { x: amount })}
+        </button>
+      )}
+      {mail && <a href={`mailto:${mail}`}>{say("help", { mail })}</a>}
+      {keep}
+    </Screen>
+  );
+}

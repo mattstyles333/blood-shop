@@ -9,6 +9,10 @@ import { Address, Contact } from "./details.tsx";
 import { useDraft } from "./draft.ts";
 import { Delivery, Payment } from "./payment.tsx";
 import { Summary } from "./summary.tsx";
+import { OrderDue } from "./states/order.tsx";
+import { Covered } from "./states/part.tsx";
+import { Trouble } from "./states/trouble.tsx";
+import { Confirming, Unheard, Unreached } from "./states/waiting.tsx";
 
 /** The codes the browser raises itself have no sentence from the server. */
 const OWN: Record<string, string> = {
@@ -71,12 +75,26 @@ function Placed() {
   );
 }
 
-export function CheckoutPage({ continueUrl = "/" }: { continueUrl?: string }) {
+export interface CheckoutPageProps {
+  continueUrl?: string;
+  /** An unpaid order to pay instead of the basket, as a mail's link names it. */
+  order?: { id: string; token?: string };
+}
+
+export function CheckoutPage({ continueUrl = "/", order }: CheckoutPageProps) {
+  if (order) return <OrderDue link={order} continueUrl={continueUrl} placed={<Placed />} />;
+  return <BasketPage continueUrl={continueUrl} />;
+}
+
+function BasketPage({ continueUrl }: { continueUrl: string }) {
   const say = useWords();
   const { Notice, Lines, Wallets } = useParts();
   const cart = useCart();
   const { status, shippingOptions, chooseShipping, set } = useCheckout();
   const payment = usePayment();
+  const shown = useOrder();
+  /** The amount on the button at the last press. */
+  const [pressed, setPressed] = useState("");
   const draft = useDraft();
   const shell = useShell();
   const form = useRef<HTMLFormElement>(null);
@@ -107,6 +125,7 @@ export function CheckoutPage({ continueUrl = "/" }: { continueUrl?: string }) {
     if (press || payment.busy) return;
     setTried(true);
     setNote("");
+    setPressed(amount ?? "");
     setPress({ amount: amount ?? "", ready: false });
     void draft.flush().then(() => setPress((was) => was && { ...was, ready: true }));
   };
@@ -120,7 +139,7 @@ export function CheckoutPage({ continueUrl = "/" }: { continueUrl?: string }) {
       where?.scrollIntoView({ block: "center" });
       return;
     }
-    if (amount !== press.amount) return setNote(say("say.total"));
+    if (amount !== press.amount) return setNote("total");
     payment.pay();
   }, [press, cart.saving, cart.amountsCurrent, status.step, amount, payment, say]);
 
@@ -131,7 +150,16 @@ export function CheckoutPage({ continueUrl = "/" }: { continueUrl?: string }) {
   }, [shippingOptions, cart.saving, chooseShipping]);
 
   if (status.step === "done") return <Placed />;
-  if (status.step === "loading") return <Skeleton />;
+  // Without the shop's words there is nothing to say yet.
+  if (status.step === "loading" || !say("checkout")) return <Skeleton />;
+  if (status.step === "confirming") return <Confirming />;
+  const unheard = cart.notices.some((each) => each.code === "check_orders");
+  // The provider said no and the order stands: it is paid again or left, not waited for.
+  if (unheard && shown.order?.status === "pending_payment" && shown.order.payment?.error_code) return <OrderDue link={{ id: shown.order.id }} continueUrl={continueUrl} placed={<Placed />} />;
+  if (unheard && (!shown.order || shown.order.status === "pending_payment") && shown.order?.payment?.status !== "failed")
+    return <Unheard continueUrl={continueUrl} number={shown.order?.number ?? null} onCheck={shown.order ? shown.refresh : () => location.reload()} />;
+  // Nothing was read at all: an unreadable basket is not an empty one.
+  if (cart.offline && !cart.cart) return <Unreached />;
   if (status.step === "empty" || status.step === "unavailable") {
     const closed = status.step === "unavailable";
     return (
@@ -153,8 +181,9 @@ export function CheckoutPage({ continueUrl = "/" }: { continueUrl?: string }) {
   const faults = Object.fromEntries(status.missing.filter((each) => each.lineId).map((each) => [each.lineId!, each.message]));
   const stuck = cart.lines.filter((row) => row.line && faults[row.line.id]);
   const elsewhere = status.missing.find((each) => each.markets.length);
-  const confirming = status.step === "confirming";
-  const notices = cart.notices.filter((each) => each.place !== "code");
+  // A press that paid nothing because the sum moved says both sums, and stands until the next one.
+  const moved = !!pressed && !!amount && pressed !== amount && !payment.busy && !press && (note === "total" || cart.notices.some((each) => each.code === "total_changed" || each.code === "ask_again") || !!payment.message);
+  const notices = cart.notices.filter((each) => each.place !== "code" && !(moved && (each.code === "total_changed" || each.code === "ask_again")));
   return (
     <div className="bsc-page">
       <div className="bsc-top">
@@ -162,11 +191,7 @@ export function CheckoutPage({ continueUrl = "/" }: { continueUrl?: string }) {
       </div>
       <div className="bsc-main">
         <div className="bsc-column" style={{ paddingBottom: shell.bottomInset, "--bsc-inset": `${shell.bottomInset}px` } as CSSProperties}>
-          {cart.offline && (
-            <Notice tone="bad" title={say("sync.offline.h")}>
-              <p>{say("sync.offline")}</p>
-            </Notice>
-          )}
+          <Trouble />
           {notices.map((each) => (
             <Notice key={`${each.place}${each.ref}`} tone="bad" role="alert">
               <p>{sentence(each, say)}</p>
@@ -176,36 +201,33 @@ export function CheckoutPage({ continueUrl = "/" }: { continueUrl?: string }) {
             </Notice>
           ))}
           {stuck.length > 0 && <Lines lines={stuck} current={cart.amountsCurrent} faults={faults} onRemove={cart.remove} />}
-          {confirming ? (
-            <Notice role="alert" title={say("say.confirming")}>
-              <div className="bsc-bone" />
-            </Notice>
-          ) : (
-            <>
-              <Wallets />
-              <form ref={form} onSubmit={submit} noValidate>
-                <Contact draft={draft} fault={fault} />
-                {status.step !== "quote" && (
-                  <>
-                    <Address draft={draft} fault={fault} />
-                    {elsewhere && (
-                      <Notice tone="bad" role="alert" title={elsewhere.message}>
-                        {elsewhere.markets.map((market) => (
-                          <button key={market} type="button" className="bsc-quiet" onClick={() => void set({ market })}>
-                            {market}
-                          </button>
-                        ))}
-                      </Notice>
-                    )}
-                    <Delivery />
-                  </>
+          <Wallets />
+          <form ref={form} onSubmit={submit} noValidate>
+            <Contact draft={draft} fault={fault} />
+            {status.step !== "quote" && (
+              <>
+                <Address draft={draft} fault={fault} />
+                {elsewhere && (
+                  <Notice tone="bad" role="alert" title={elsewhere.message}>
+                    {elsewhere.markets.map((market) => (
+                      <button key={market} type="button" className="bsc-quiet" onClick={() => void set({ market })}>
+                        {market}
+                      </button>
+                    ))}
+                  </Notice>
                 )}
-                <Company draft={draft} />
-                {note && <Notice role="alert" title={note} />}
-                <Payment waiting={!!press} />
-              </form>
-            </>
-          )}
+                <Delivery />
+              </>
+            )}
+            <Company draft={draft} />
+            <Covered />
+              {moved && (
+                <Notice role="alert" title={say("e.total.h")}>
+                  <p>{say("e.total", { was: pressed, now: amount })}</p>
+                </Notice>
+              )}
+            <Payment waiting={!!press} moved={moved} />
+          </form>
         </div>
       </div>
     </div>
