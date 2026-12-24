@@ -36,6 +36,8 @@ pub struct LineRow {
     pub returned: i64,
     /// The public answers by step, as an object.
     pub answers: str,
+    /// Of a gift card line, `""` for none.
+    pub gift: str,
 }
 
 pub fn line_rows(store: str, order: str) -> Vec<LineRow> needs { sql.Db } fails { sql.Error } {
@@ -44,10 +46,26 @@ pub fn line_rows(store: str, order: str) -> Vec<LineRow> needs { sql.Db } fails 
             l.quantity::bigint as quantity, l.unit_amount as unit, l.line_charge_amount as line_charge,
             l.discount_amount as discount, l.total, l.tax_amount as tax, l.configuration::text as configuration, l.reference,
             l.shipped_quantity::bigint as shipped, l.returned_quantity::bigint as returned,
-            (coalesce(c.answers, '{}'::jsonb) || coalesce(l.answers, '{}'::jsonb))::text as answers
+            (coalesce(c.answers, '{}'::jsonb) || coalesce(l.answers, '{}'::jsonb))::text as answers,
+            coalesce(l.gift::text, '') as gift
         from order_line l
         left join cart_line c on c.store_id = l.store_id and c.id = l.cart_line_id
         where l.store_id = $store and l.order_id = $order order by l.position, l.id".query_as<LineRow>()?
+}
+
+@derive(sql.Row)
+pub struct GiftRow {
+    pub last4: str,
+    pub applied: i64,
+}
+
+/// What each gift card paid of an order, in the order's currency.
+pub fn gift_rows(store: str, order: str, currency: str) -> Vec<GiftRow> needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(c.last4, '') as last4, sum(p.amount)::bigint as applied
+        from payment p join credit_entry e on e.store_id = p.store_id and e.payment_id = p.id and e.kind = 'spend'
+        join credit_account c on c.store_id = e.store_id and c.id = e.account_id and c.kind = 'gift_card'
+        where p.store_id = $store and p.order_id = $order and p.currency = $currency and p.provider = 'store_credit'
+        group by c.id, c.last4 order by c.last4".query_as<GiftRow>()?
 }
 
 @derive(sql.Row)
@@ -58,8 +76,10 @@ pub struct SumRow {
 
 pub fn sums_of(store: str, order: str, currency: str) -> SumRow needs { sql.Db } fails { sql.Error } {
     let owed = credit.owed(store, order, currency)?
-    let applied: i64 = sql"select coalesce(sum(amount), 0)::bigint from payment
-        where store_id = $store and order_id = $order and provider = 'store_credit'".scalar<i64>()?
+    let applied: i64 = sql"select coalesce(sum(p.amount), 0)::bigint from payment p
+        where p.store_id = $store and p.order_id = $order and p.provider = 'store_credit'
+            and not exists (select 1 from credit_entry e join credit_account c on c.store_id = e.store_id and c.id = e.account_id
+                where e.store_id = p.store_id and e.payment_id = p.id and e.kind = 'spend' and c.kind = 'gift_card')".scalar<i64>()?
     SumRow { owed, credit_applied: applied }
 }
 
@@ -80,6 +100,8 @@ pub struct RefundRow {
     pub to_credit: bool,
     pub done: bool,
     pub created_at: str,
+    /// The end of the code of the gift card it went back to, `""` for none.
+    pub gift_card: str,
 }
 
 /// Failed refunds are for staff.
@@ -87,7 +109,9 @@ pub fn refund_rows(store: str, order: str, zone: str) -> Vec<RefundRow> needs { 
     sql"select r.amount, coalesce(p.captured_currency, p.currency) as currency,
             p.provider = 'store_credit' or exists (select 1 from credit_entry e
                 where e.store_id = r.store_id and e.refund_id = r.id) as to_credit,
-            r.status = 'done' as done, shop_time(r.created_at, ${zone}) as created_at
+            r.status = 'done' as done, shop_time(r.created_at, ${zone}) as created_at,
+            coalesce((select c.last4 from credit_entry e join credit_account c on c.store_id = e.store_id and c.id = e.account_id
+                where e.store_id = p.store_id and e.payment_id = p.id and e.kind = 'spend' and c.kind = 'gift_card' limit 1), '') as gift_card
         from refund r join payment p on p.store_id = r.store_id and p.id = r.payment_id
         where r.store_id = $store and r.order_id = $order and r.status <> 'failed'
         order by r.created_at, r.id".query_as<RefundRow>()?

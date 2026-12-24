@@ -6005,6 +6005,17 @@ export interface Swap {
   title: string;
 }
 
+/** What a gift card line asks for: what the card is worth and who it is mailed to. */
+export interface LineGift {
+  amount: Money | null;
+  /** Null: the card goes to the buyer. */
+  to_email: string | null;
+  to_name: string | null;
+  message: string | null;
+  /** The day it is mailed, `2027-01-15`. */
+  send_on: string | null;
+}
+
 /**
  * A line of a cart, order or quote (contract sections 7 and 19).
  * One shape for all three, so one part draws them.
@@ -6063,6 +6074,8 @@ export interface Line {
   returned: number | null;
   /** What could be asked for in exchange; set on a sent line of an order only. */
   swaps: Swap[];
+  /** Of a gift card line. */
+  gift: LineGift | null;
 }
 
 /** Why a way of paying is not offered (contract section 25). */
@@ -6623,6 +6636,8 @@ export interface Refund {
   status: RefundStatus;
   /** RFC 3339 with the shop's offset. */
   created_at: string;
+  /** It went back to the gift card with this end of code. */
+  to_gift_card: string | null;
 }
 
 /** Units of one line in a shipment or return (contract section 19). */
@@ -6784,6 +6799,12 @@ export interface Payment {
   poll_after_ms: number | null;
 }
 
+/** What one gift card paid of an order. */
+export interface OrderGiftCard {
+  last4: string;
+  applied: Money | null;
+}
+
 /** The order view (contract section 19). */
 export interface Order {
   id: string;
@@ -6851,6 +6872,8 @@ export interface Order {
   expected_dispatch: string | null;
   /** What the shopper was shown at `pay`, as it was, then the shop's notes for `order`. */
   notes: ShopNote[];
+  /** What gift cards paid; `credit` is the customer's own store credit only. */
+  gift_cards: OrderGiftCard[];
 }
 
 export interface OrderList {
