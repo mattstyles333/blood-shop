@@ -1,6 +1,6 @@
 /** The checkout people see. Import `@bloodshop/checkout/ui.css` once beside it. */
 export { BloodShop, type BloodShopProps } from "./shop.tsx";
-export { CheckoutPage } from "./page/checkout.tsx";
+export { CheckoutPage, type CheckoutPageProps } from "./page/checkout.tsx";
 export { OrderPage, type OrderPageProps } from "./order/order.tsx";
 export type { Parts } from "./context.ts";
 export type { FieldProps, SelectProps } from "./parts/field.tsx";

@@ -1,6 +1,6 @@
 /** The checkout on one page: the dark summary, then what is typed, then Pay. */
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
-import { useCart, useCheckout, usePayment } from "../../react/index.ts";
+import { useCart, useCheckout, useOrder, usePayment, useStore } from "../../react/index.ts";
 import type { Notice as CartNotice } from "../../core/types.ts";
 import { useParts } from "../context.ts";
 import { OrderPage } from "../order/order.tsx";
@@ -10,6 +10,10 @@ import { Address, Contact } from "./details.tsx";
 import { useDraft } from "./draft.ts";
 import { Delivery, Payment } from "./payment.tsx";
 import { Summary } from "./summary.tsx";
+import { OrderDue } from "./states/order.tsx";
+import { Covered } from "./states/part.tsx";
+import { Trouble } from "./states/trouble.tsx";
+import { Cancelled, Confirming, Unheard, Unreached } from "./states/waiting.tsx";
 
 /** The codes the browser raises itself have no sentence from the server. */
 const OWN: Record<string, string> = {
@@ -23,6 +27,8 @@ const OWN: Record<string, string> = {
   order_placed: "say.placed",
   sign_in: "say.sign.in",
 };
+/** How long a press waits for what is typed to be saved before it is dropped. */
+const PRESS_WAIT = 15_000;
 const sentence = (notice: CartNotice, say: Said) => notice.message || say(OWN[notice.code] ?? "broke.msg");
 
 /** The shape of the page while the basket is read. */
@@ -49,19 +55,35 @@ export function Skeleton() {
   );
 }
 
-export function CheckoutPage({ continueUrl = "/" }: { continueUrl?: string }) {
+export interface CheckoutPageProps {
+  continueUrl?: string;
+  /** An unpaid order to pay instead of the basket, as a mail's link names it. */
+  order?: { id: string; token?: string };
+}
+
+export function CheckoutPage({ continueUrl = "/", order }: CheckoutPageProps) {
+  if (order) return <OrderDue link={order} continueUrl={continueUrl} placed={<OrderPage order={order} />} />;
+  return <BasketPage continueUrl={continueUrl} />;
+}
+
+function BasketPage({ continueUrl }: { continueUrl: string }) {
   const say = useWords();
   const { Notice, Lines, Wallets } = useParts();
   const cart = useCart();
   const { status, shippingOptions, chooseShipping, set } = useCheckout();
   const payment = usePayment();
+  const shown = useOrder();
+  /** The amount on the button at the last press. */
+  const [pressed, setPressed] = useState("");
   const draft = useDraft();
   const shell = useShell();
   const markets = useStore()?.markets;
   const form = useRef<HTMLFormElement>(null);
   const [tried, setTried] = useState(false);
-  const [press, setPress] = useState<{ amount: string; ready: boolean } | null>(null);
+  const [press, setPress] = useState<{ amount: string; until: number; ready: boolean; refused?: boolean } | null>(null);
   const [note, setNote] = useState("");
+  const alert = useRef<HTMLDivElement>(null);
+  const auto = useRef("");
   // A total still missing a part (delivery, a price on request) is not an amount to pay.
   const partial = !!cart.cart?.total_is_partial;
   const amount = partial ? null : (payment.amount?.display ?? cart.totals?.due?.display ?? cart.totals?.total?.display ?? null);
@@ -86,31 +108,75 @@ export function CheckoutPage({ continueUrl = "/" }: { continueUrl?: string }) {
     if (press || payment.busy) return;
     setTried(true);
     setNote("");
-    setPress({ amount: amount ?? "", ready: false });
-    void draft.flush().then(() => setPress((was) => was && { ...was, ready: true }));
+    setPressed(amount ?? "");
+    const until = Date.now() + PRESS_WAIT;
+    setPress({ amount: amount ?? "", until, ready: false });
+    const before = draft.refusals();
+    // Only this press is made ready: an older one's saves may answer after it was dropped.
+    void draft.flush().then(() => setPress((was) => (was?.until === until ? { ...was, ready: true, refused: draft.refusals() !== before } : was)));
   };
+  // A press that cannot be saved soon is dropped: nothing is charged later without a new one.
+  const waiting = !!press;
+  const lost = cart.offline && cart.saving;
+  useEffect(() => {
+    if (!press) return;
+    const drop = () => {
+      setPress(null);
+      setNote("again");
+    };
+    if (lost) return drop();
+    const timer = setTimeout(drop, Math.max(0, press.until - Date.now()));
+    addEventListener("offline", drop);
+    return () => {
+      clearTimeout(timer);
+      removeEventListener("offline", drop);
+    };
+  }, [press, lost]);
   useEffect(() => {
     if (!press?.ready || cart.saving || !cart.amountsCurrent) return;
     setPress(null);
+    // A computer that slept past the limit runs this before the timer does.
+    if (Date.now() > press.until) return setNote("again");
     const wrong = form.current?.querySelector<HTMLElement>('[aria-invalid="true"]');
-    if (status.step !== "payment" || wrong) {
-      const where = wrong ?? form.current?.querySelector<HTMLElement>("input:invalid, .bsc-notice");
-      where?.focus();
-      where?.scrollIntoView({ block: "center" });
+    if (status.step !== "payment" || wrong || press.refused) {
+      const where = wrong ?? (status.step !== "payment" ? form.current?.querySelector<HTMLElement>("input:invalid") : null);
+      // No field to go to: the server's sentence is shown and takes the focus.
+      if (!where) return setNote("missing");
+      where.focus();
+      where.scrollIntoView({ block: "center" });
       return;
     }
-    if (amount !== press.amount) return setNote(say("say.total"));
+    if (amount !== press.amount) return setNote("total");
     payment.pay();
   }, [press, cart.saving, cart.amountsCurrent, status.step, amount, payment, say]);
 
   // With nothing chosen and one way to send it, the server's choice stands; with a choice of several, the first.
   useEffect(() => {
     const first = shippingOptions[0];
-    if (first && !shippingOptions.some((each) => each.selected) && !cart.saving) chooseShipping(first.code);
-  }, [shippingOptions, cart.saving, chooseShipping]);
+    if (!first || cart.saving || shippingOptions.some((each) => each.selected)) return;
+    // Asked once for each state of the basket: a refused choice is not sent again and again.
+    const ask = `${first.code}@${cart.cart?.version}`;
+    if (auto.current === ask) return;
+    auto.current = ask;
+    chooseShipping(first.code);
+  }, [shippingOptions, cart.saving, cart.cart?.version, chooseShipping]);
+  useEffect(() => {
+    if (note !== "missing" && note !== "again") return;
+    alert.current?.focus();
+    alert.current?.scrollIntoView({ block: "center" });
+  }, [note]);
 
-  if (status.step === "done") return <OrderPage fresh />;
-  if (status.step === "loading") return <Skeleton />;
+  if (status.step === "done") return shown.order?.status === "cancelled" ? <Cancelled message={shown.order.cancel_message} continueUrl={continueUrl} /> : <OrderPage fresh />;
+  // Without the shop's words there is nothing to say yet.
+  if (status.step === "loading" || !say("checkout")) return <Skeleton />;
+  if (status.step === "confirming") return <Confirming />;
+  const unheard = cart.notices.some((each) => each.code === "check_orders");
+  // The provider said no and the order stands: it is paid again or left, not waited for.
+  if (unheard && shown.order?.status === "pending_payment" && shown.order.payment?.error_code) return <OrderDue link={{ id: shown.order.id }} continueUrl={continueUrl} placed={<OrderPage fresh />} />;
+  if (unheard && (!shown.order || shown.order.status === "pending_payment") && shown.order?.payment?.status !== "failed")
+    return <Unheard continueUrl={continueUrl} number={shown.order?.number ?? null} onCheck={shown.order ? shown.refresh : () => location.reload()} />;
+  // Nothing was read at all: an unreadable basket is not an empty one.
+  if (cart.offline && !cart.cart) return <Unreached />;
   if (status.step === "empty" || status.step === "unavailable") {
     const closed = status.step === "unavailable";
     return (
@@ -135,8 +201,9 @@ export function CheckoutPage({ continueUrl = "/" }: { continueUrl?: string }) {
   // A line that stops the checkout, or whose price is not the one the shopper was shown.
   const stuck = cart.lines.filter((row) => row.line && (faults[row.line.id] || row.line.problems.some((each) => each.code === "price_changed")));
   const elsewhere = status.missing.find((each) => each.markets.length);
-  const confirming = status.step === "confirming";
-  const notices = cart.notices.filter((each) => each.place !== "code");
+  // A press that paid nothing because the sum moved says both sums, and stands until the next one.
+  const moved = !!pressed && !!amount && pressed !== amount && !payment.busy && !press && (note === "total" || cart.notices.some((each) => each.code === "total_changed" || each.code === "ask_again") || !!payment.message);
+  const notices = cart.notices.filter((each) => each.place !== "code" && !(moved && (each.code === "total_changed" || each.code === "ask_again")));
   return (
     <div className="bsc-page">
       <div className="bsc-top">
@@ -144,11 +211,7 @@ export function CheckoutPage({ continueUrl = "/" }: { continueUrl?: string }) {
       </div>
       <div className="bsc-main">
         <div className="bsc-column" style={{ paddingBottom: shell.bottomInset, "--bsc-inset": `${shell.bottomInset}px` } as CSSProperties}>
-          {cart.offline && (
-            <Notice tone="bad" title={say("sync.offline.h")}>
-              <p>{say("sync.offline")}</p>
-            </Notice>
-          )}
+          <Trouble />
           {notices.map((each) => (
             <Notice key={`${each.place}${each.ref}`} tone="bad" role="alert">
               <p>{sentence(each, say)}</p>
@@ -158,36 +221,38 @@ export function CheckoutPage({ continueUrl = "/" }: { continueUrl?: string }) {
             </Notice>
           ))}
           {stuck.length > 0 && <Lines lines={stuck} current={cart.amountsCurrent} faults={faults} onRemove={cart.remove} />}
-          {confirming ? (
-            <Notice role="alert" title={say("say.confirming")}>
-              <div className="bsc-bone" />
-            </Notice>
-          ) : (
-            <>
-              <Wallets />
-              <form ref={form} onSubmit={submit} noValidate>
-                <Contact draft={draft} fault={fault} />
-                {status.step !== "quote" && (
-                  <>
-                    <Address draft={draft} fault={fault} />
-                    {elsewhere && (
-                      <Notice tone="bad" role="alert" title={elsewhere.message}>
-                        {elsewhere.markets.map((market) => (
-                          <button key={market} type="button" className="bsc-quiet" onClick={() => void set({ market })}>
-                            {markets?.find((each) => each.code === market)?.name ?? market}
-                          </button>
-                        ))}
-                      </Notice>
-                    )}
-                    <Delivery />
-                  </>
+          <Wallets />
+          <form ref={form} onSubmit={submit} noValidate>
+            <Contact draft={draft} fault={fault} />
+            {status.step !== "quote" && (
+              <>
+                <Address draft={draft} fault={fault} />
+                {elsewhere && (
+                  <Notice tone="bad" role="alert" title={elsewhere.message}>
+                    {elsewhere.markets.map((market) => (
+                      <button key={market} type="button" className="bsc-quiet" onClick={() => void set({ market })}>
+                        {markets?.find((each) => each.code === market)?.name ?? market}
+                      </button>
+                    ))}
+                  </Notice>
                 )}
-                <Company draft={draft} />
-                {note && <Notice role="alert" title={note} />}
-                <Payment waiting={!!press} />
-              </form>
-            </>
-          )}
+                <Delivery />
+              </>
+            )}
+            <Company draft={draft} />
+            <Covered />
+              {moved && (
+                <Notice role="alert" title={say("e.total.h")}>
+                  <p>{say("e.total", { was: pressed, now: amount })}</p>
+                </Notice>
+              )}
+            {(note === "missing" || note === "again") && !press && !payment.busy && (
+              <div ref={alert} tabIndex={-1}>
+                <Notice tone="bad" role="alert" title={note === "again" ? say("ck.again") : status.missing[0]?.message || say("say.check")} />
+              </div>
+            )}
+            <Payment waiting={waiting} moved={moved} />
+          </form>
         </div>
       </div>
     </div>

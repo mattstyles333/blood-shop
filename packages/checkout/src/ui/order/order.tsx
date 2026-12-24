@@ -92,7 +92,7 @@ function Logo() {
 
 function Row({ step, shownAbove }: { step: NextStep; shownAbove: boolean }) {
   const say = useWords();
-  const when = step.display ?? (step.date ? days(say.locale, step.date) : step.date_from ? days(say.locale, step.date_from, step.date_to) : "");
+  const when = step.display ?? (step.date ? days(say, step.date) : step.date_from ? days(say, step.date_from, step.date_to) : "");
   return (
     <li data-state={step.state} aria-current={step.state === "now" ? "step" : undefined}>
       <h2>
@@ -194,7 +194,7 @@ function Sums({ order, use }: { order: Order; use: UseOrder }) {
       {order.tax_included && totals.tax && totals.tax.amount > 0 && <p className="bsc-hint">{say("tax.incl", { x: totals.tax.display })}</p>}
       {order.documents.map((each) => (
         <button key={each.id} type="button" className="bsc-link bsc-o-doc" onClick={() => void use.openDocument(each.id).then((result) => setError(result.ok ? "" : result.message))}>
-          {say(each.kind === "credit_note" ? "doc.credit" : "doc.invoice", { n: each.number, d: days(say.locale, each.issued_at) })}
+          {say(each.kind === "credit_note" ? "doc.credit" : "doc.invoice", { n: each.number, d: days(say, each.issued_at) })}
         </button>
       ))}
       <p className="bsc-error" role="alert">
