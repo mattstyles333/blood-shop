@@ -144,7 +144,10 @@ function fetched(url, hash) {
   return module;
 }
 
-/** Instantiates the file, refused when it is not the one asked for. Gives `text -> text | null`. */
+/**
+ * Instantiates the file, refused when it is not the one asked for. Gives `text -> text | null`, and
+ * `undefined` when it trapped: a new instance then stands, with nothing in its memory.
+ */
 async function engine(url, hash) {
   const module = await fetched(url, hash);
   let x, input, output;
@@ -164,7 +167,7 @@ async function engine(url, hash) {
     } catch (error) {
       reportError(error);
       boot(); // A trapped instance is never used again.
-      return null;
+      return undefined;
     }
   };
 }
@@ -198,6 +201,7 @@ export function start(config) {
   const exposed = {};
   let run, dead, state = "", loading, sheet = "", box, live, root, host, own, open = [];
   let keyed = false;
+  let restarts = 0;
 
   // The element is looked for again each time: a framework may draw the page's tag late, or twice.
   const make = () => D.body.appendChild((own = D.createElement(config.tag)));
@@ -272,6 +276,13 @@ export function start(config) {
     const message = { ...more, type, url: location.href, now: Date.now(), online: navigator.onLine, seed: hex(crypto.getRandomValues(new Uint8Array(16))), kept: stashed.into(kept.into({})) };
     const answer = run(state + "\n" + JSON.stringify(message));
     done?.();
+    // A state that starts with `@` is a mark: the app keeps it in the memory the trap took. It
+    // starts again, told what the mark says was lost; not for ever, should the start lead back.
+    if (answer === undefined && state[0] === "@" && type !== "start" && restarts++ < 2) {
+      const lost = Number(state.split(" ")[1]);
+      state = "";
+      return begin(lost);
+    }
     if (answer == null) return;
     const one = answer.indexOf("\n");
     const two = answer.indexOf("\n", one + 1);
@@ -282,6 +293,12 @@ export function start(config) {
     for (const each of draws) carry(each);
     if (two >= 0) draw(answer.slice(two + 1));
     for (const each of work) if (each[0] !== "style") carry(each);
+  }
+
+  /** The first message, and the one after the app's memory was lost. */
+  function begin(reloaded) {
+    const said = config.el || config.observed ? { ...config.start, attrs: attributes() } : config.start;
+    send("start", { start: said, drawn: changed ? "" : (box.dataset.state ?? ""), lang: D.documentElement.lang, reloaded });
   }
 
   function draw(html) {
@@ -540,8 +557,7 @@ export function start(config) {
         // It was not reloaded by us.
       }
       const waiting = queue.splice(0);
-      const said = config.el || config.observed ? { ...config.start, attrs: attributes() } : config.start;
-      send("start", { start: said, drawn: changed ? "" : (box.dataset.state ?? ""), lang: D.documentElement.lang, reloaded });
+      begin(reloaded);
       for (const [type, more, done] of waiting) send(type, more, done);
     })();
     return loading;
