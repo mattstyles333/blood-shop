@@ -1,0 +1,180 @@
+namespace label
+
+priv fn answer(mut at: http.At<Labels.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { Labels.Live } { Labels.handle(mut at) }
+}
+
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<Labels.Routes>(mut w, { () -> http.ApiContract => Labels.contract() }, { () -> Vec<kit.OpDoc> => Labels.docs() }, []) { mut at =>
+        answer(mut at)
+    }
+}
+
+priv fn need_kind(kind: str) fails { http.Answered } {
+    if !takes_external(kind) { fail kit.refuse("not_found", "Records are product, variant, customer, company, order, quote, collection, location and price_list.") }
+}
+
+priv fn record(store: str, kind: str, key: str) -> str needs { sql.Db } fails { sql.Error, http.Answered } {
+    need_kind(kind)?
+    let .Some(id) = record_of(store, kind, key)? else { fail kit.not_found() }
+    id
+}
+
+priv fn changed(kind: str, id: str) needs { sql.Db, kit.Ctx } fails { sql.Error } {
+    kit.emit("$kind.updated", kind, id, kit.empty_object())?
+}
+
+priv fn definition(store: str, kind: str, name: str) -> FieldDefinition needs { sql.Db } fails { sql.Error, http.Answered } {
+    let found = sql"select record_kind, name, kind, label, storefront from field_definition
+        where store_id = $store and record_kind = $kind and name = $name".query_opt<FieldDefinition>()?
+    let .Some(out) = found else { fail kit.not_found() }
+    out
+}
+
+priv fn read(store: str, kind: str, id: str) -> RecordLabels needs { sql.Db } fails { sql.Error } {
+    let text = labels_of(store, kind, id)?
+    try { std.json.decode<RecordLabels>(text)? } catch { _ => fail sql.Error.Decode }
+}
+
+pub layer Labels.Live: Labels needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn fields_list(record_kind: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<FieldDefinition> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        let kind: str = (record_kind ?? "").clone()
+        try {
+            let take = (size + 1u64).to_i64()
+            let rows = sql"select record_kind, name, kind, label, storefront from field_definition
+                where store_id = $store and ($kind = '' or record_kind = $kind) and record_kind || '/' || name > $after
+                order by record_kind || '/' || name limit $take".query_as<FieldDefinition>()?
+            kit.page(move rows, size, |d: FieldDefinition| "${d.record_kind}/${d.name}")
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn fields_get(record_kind: str, name: str) -> FieldDefinition fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try {
+            definition(store, record_kind, name)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn fields_put(record_kind: str, name: str, input: FieldInput) -> FieldDefinition fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let faults: Vec<engine.ProblemField> = []
+        if !takes_labels(record_kind) { faults.push(kit.field_error("record_kind", "invalid", "Use product, variant, customer, company, order, quote or collection.")) }
+        if name_fault(name) is .Some(why) { faults.push(kit.field_error("name", "invalid", why)) }
+        let kinds: [str; 6] = ["text", "number", "date", "boolean", "json", "reference"]
+        let known = false
+        for one in kinds {
+            if one == input.kind { known = true }
+        }
+        if !known { faults.push(kit.field_error("kind", "invalid", "Use text, number, date, boolean, json or reference.")) }
+        if input.label.trim().len() == 0u64 || input.label.len() > 200u64 { faults.push(kit.field_error("label", "invalid", "1 to 200 characters.")) }
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        try {
+            let used = sql"select exists (select 1 from field_value v join field_definition d using (store_id, record_kind, name)
+                where v.store_id = $store and v.record_kind = $record_kind and v.name = $name and d.kind <> ${input.kind})".scalar<bool>()?
+            if used { fail kit.refuse("conflict", "Records have values of this field: its kind stays.") }
+            let _ = sql"insert into field_definition (store_id, record_kind, name, kind, label, storefront)
+                values ($store, $record_kind, $name, ${input.kind}, ${input.label}, ${input.storefront})
+                on conflict on constraint field_definition_pkey do update set kind = excluded.kind, label = excluded.label, storefront = excluded.storefront".exec()?
+            kit.emit("field.updated", "field", "$record_kind/$name", kit.empty_object())?
+            definition(store, record_kind, name)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn fields_delete(record_kind: str, name: str) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            let _ = definition(store, record_kind, name)?
+            let used = sql"select count(*) from field_value where store_id = $store and record_kind = $record_kind and name = $name".scalar<i64>()?
+            if used > 0i64 { fail kit.refuse("conflict", "$used records have a value: empty those first.") }
+            let _ = sql"delete from field_definition where store_id = $store and record_kind = $record_kind and name = $name".exec()?
+            kit.emit("field.removed", "field", "$record_kind/$name", kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn tags_list(record_kind: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<TagUse> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        let kind: str = (record_kind ?? "").clone()
+        try {
+            let take = (size + 1u64).to_i64()
+            let rows = sql"select record_kind, tag, count(*) as records from tag
+                where store_id = $store and ($kind = '' or record_kind = $kind) and record_kind || '/' || tag > $after
+                group by record_kind, tag order by record_kind || '/' || tag limit $take".query_as<TagUse>()?
+            kit.page(move rows, size, |t: TagUse| "${t.record_kind}/${t.tag}")
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn tags_change(input: TagChange) -> TagsChanged fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let faults: Vec<engine.ProblemField> = []
+        if !takes_labels(input.record_kind) { faults.push(kit.field_error("record_kind", "invalid", "Use product, variant, customer, company, order, quote or collection.")) }
+        if input.records.len() == 0u64 || input.records.len() > 200u64 { faults.push(kit.field_error("records", "invalid", "Name 1 to 200 records.")) }
+        for tag in input.add {
+            if tag_of(tag) is .None { faults.push(kit.field_error("add", "invalid", "1 to 64 characters, without a comma.")) }
+        }
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        let kind: str = input.record_kind.clone()
+        // Adding and removing again changes nothing, so a repeat is simply run.
+        let _ = kit.replay()
+        try {
+            for key in input.records {
+                let .Some(id) = record_of(store, kind, key)? else { fail kit.invalid([kit.field_error("records", "invalid", "No $kind $key.")]) }
+                for tag in input.remove {
+                    let _ = sql"delete from tag where store_id = $store and record_kind = $kind and record_id = $id and tag = ${tag.trim()}".exec()?
+                }
+                for tag in input.add {
+                    let _ = sql"insert into tag (store_id, record_kind, record_id, tag) values ($store, $kind, $id, ${tag.trim()}) on conflict do nothing".exec()?
+                }
+                changed(kind, id)?
+            }
+            kit.Ctx.made(kind)
+            TagsChanged { records: input.records.len().to_i64() }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn labels_get(record_kind: str, record_id: str) -> RecordLabels fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try {
+            let id = record(store, record_kind, record_id)?
+            read(store, record_kind, id)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn labels_update(record_kind: str, record_id: str, input: LabelChange) -> RecordLabels fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let _ = kit.replay()
+        try {
+            let id = record(store, record_kind, record_id)?
+            kit.Ctx.made(id)
+            write_labels(store, record_kind, id, std.json.encode(input))?
+            changed(record_kind, id)?
+            read(store, record_kind, id)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+}

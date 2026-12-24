@@ -65,6 +65,10 @@ pub enum Test {
     AtMost(str),
     /// `true` keeps the rows the condition holds for, `false` the others.
     Holds(str),
+    /// Records of a kind with this tag; the second word is the alias of their table.
+    Tagged(str, str),
+    /// Records of a kind whose own field has this value, sent as `name:value`.
+    Fielded(str, str),
 }
 
 pub struct Field {
@@ -104,6 +108,12 @@ pub fn choice_field(name: str, column: str, words: str, about: str) -> Field {
 }
 
 pub fn typed_field(name: str, value: Value, rule: Test, about: str) -> Field { Field { name: name.clone(), value: value.clone(), rule: rule.clone(), about: about.clone() } }
+
+/// `tag` and `field` of a list whose records carry labels.
+pub fn label_fields(mut fields: Vec<Field>, record: str, alias: str) {
+    fields.push(words_field("tag", Test.Tagged(record.clone(), alias.clone()), "Only records with this tag."))
+    fields.push(words_field("field", Test.Fielded(record.clone(), alias.clone()), "`name:value`: records whose own field has this value."))
+}
 
 /// The dates every list has: `created_since`, `created_until` and, with a column, `updated_since`.
 pub fn date_fields(mut fields: Vec<Field>, created: str, updated: str) {
@@ -295,6 +305,14 @@ pub fn list_conditions(given: Given) -> Vec<sql.Query> {
                 .AtMost(column) => {
                     let c = sql.frag(column)
                     out.push(sql"${c} <= ${v}::bigint")
+                },
+                .Tagged(kind, alias) => {
+                    let found = sql.frag("exists (select 1 from tag t where t.store_id = $alias.store_id and t.record_id = $alias.id and t.record_kind = '$kind' and t.tag =")
+                    out.push(sql"${found} ${v})")
+                },
+                .Fielded(kind, alias) => {
+                    let found = sql.frag("exists (select 1 from field_value x where x.store_id = $alias.store_id and x.record_id = $alias.id and x.record_kind = '$kind' and x.name || ':' || (x.value #>> '{}') =")
+                    out.push(sql"${found} ${v})")
                 },
                 .Holds(condition) => {
                     let c = sql.frag(condition)

@@ -179,6 +179,10 @@ priv fn operation_json(route: kit.Route, all: Vec<Component>, split: Vec<str>) -
         if params.len() > 0u64 { params.push(",") }
         params.push(filter_parameter("$filters. Sent as filter[code]=a,b."))
     }
+    if label.labelled_operation(route.operation) is .Some(l) && l.read {
+        if params.len() > 0u64 { params.push(",") }
+        params.push("{\"name\":\"external\",\"in\":\"query\",\"required\":false,\"schema\":{\"type\":\"string\"},\"description\":\"`system:id`: the record with this outside ID, whatever the path says.\"}")
+    }
     let method = spec_method(route.ep.method)
     if takes_idempotency_key(method, route.ep.path) && !kit.reads_only(route.doc.doc) {
         if params.len() > 0u64 { params.push(",") }
@@ -195,6 +199,37 @@ priv fn non_null(schema: str) -> str {
     if !schema.starts_with(head) || !schema.ends_with(tail) { return schema.clone() }
     let bytes: [u8] = schema
     (std.bytes.to_str(bytes[head.len()..bytes.len - tail.len()]) ?? "").clone()
+}
+
+/// The components of labelled operations get the members dispatch adds (`label/after.blood`).
+priv fn label_defs(routes: Vec<kit.Route>, mut defs: Vec<kit.SchemaDef>) {
+    let written: Vec<str> = []
+    let answered: Vec<str> = []
+    let shown: Vec<str> = []
+    for route in routes {
+        let .Some(l) = label.labelled_operation(route.operation) else { continue }
+        if l.write && kit.body_check(route) is .Some(check) { note(check.target, mut written) }
+        if route.doc.response is .Some(node) {
+            if kit.admin_path(route.ep.path) || l.record == "order" || l.record == "quote" { note(node.target, mut answered) } else { note(node.target, mut shown) }
+        }
+    }
+    let fields: str = "\"fields\":{\"type\":\"object\",\"example\":{\"frame_width\":54},\"description\":\"The shop's own fields, name to value.\"}"
+    let all: str = "\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"example\":\"vip\"},\"example\":[\"vip\"]},$fields,\"external_ids\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"},\"example\":{\"erp\":\"A-100\"},\"description\":\"System to ID.\"}"
+    for def in mut defs {
+        let more: str = if written.contains(def.name) || answered.contains(def.name) { all.clone() } else if shown.contains(def.name) { fields.clone() } else { "" }
+        if more.len() == 0u64 { continue }
+        def.json = with_properties(def.json, more)
+        if def.response.len() > 0u64 { def.response = with_properties(def.response, more) }
+    }
+}
+
+priv fn with_properties(schema: str, more: str) -> str {
+    let head = "\"properties\":{"
+    let .Some(at) = (try schema.find(head)).ok() else { return schema.clone() }
+    let bytes: [u8] = schema
+    let cut: u64 = at + head.len()
+    let comma: str = if cut < bytes.len && bytes[cut] == '}' { "" } else { "," }
+    "${std.bytes.to_str(bytes[0u64..cut]) ?? ""}$more$comma${std.bytes.to_str(bytes[cut..bytes.len]) ?? ""}"
 }
 
 priv fn add_def(def: kit.SchemaDef, mut defs: Vec<kit.SchemaDef>) fails { BadRoutes } {
@@ -255,6 +290,7 @@ pub fn openapi(routes: Vec<kit.Route>) -> str fails { BadRoutes } {
             }
         }
     }
+    label_defs(routes, mut defs)
     let split = split_names(defs, sent, got)
     let all = components(defs, sent, got)?
     let path_json: str = ""

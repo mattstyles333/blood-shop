@@ -1,0 +1,36 @@
+/// What dispatch does around a labelled operation, so that no domain has to: inside the request's
+/// transaction, the labels sent are written and the reply's record gets its own.
+namespace label
+
+pub struct Pending {
+    pub kind: str,
+    pub store: str,
+    /// The `tags`, `fields` and `external_ids` sent, as one object; empty when none.
+    pub members: str,
+    /// A storefront's read: only the fields opened to it.
+    pub shown_only: bool,
+}
+
+pub fn after(mut w: kit.Walk, pending: Option<Pending>) needs { sql.Db, sql.pg.Pg, std.sys.Stdio, kit.Ctx } {
+    let .Some(p) = pending else { return }
+    let .Some(res) = w.response.take() else { return }
+    let body: str = match res.body {
+        http.Body.Text(text) => text.clone(),
+        _ => "",
+    }
+    if res.status >= 300u16 || !body.starts_with("{") {
+        w.response = .Some(res)
+        return
+    }
+    try {
+        if p.members.len() > 0u64 {
+            let id = sql"select coalesce(label_of_reply(${p.store}, ${p.kind}, $body::jsonb), '')".scalar<str>()?
+            if id.len() > 0u64 { write_labels(p.store, p.kind, id, p.members)? }
+        }
+        res.body = http.Body.Text(decorated(p.store, p.kind, body, p.shown_only)?)
+        w.response = .Some(move res)
+    } catch {
+        http.Answered { answer } => w.response = .Some(move answer),
+        e => w.response = .Some(kit.db_error(e).answer),
+    }
+}

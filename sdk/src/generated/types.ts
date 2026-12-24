@@ -1787,6 +1787,11 @@ export interface ProductLink {
 
 /** One product, with all a product page shows. */
 export interface Product {
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
   /** @example "prod_01mag26dmj0kj7w0xgj98w935x" */
   id: string;
   /**
@@ -1865,6 +1870,11 @@ export interface CollectionMediaInput {
 
 /** A collection as a shopper sees it. Its products: `products.list?collection=<handle>`. */
 export interface Collection {
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
   /** @example "col_01mag26dtcachw5r6q1hj00zn5" */
   id: string;
   /** @example "sunglasses" */
@@ -2010,6 +2020,18 @@ export interface ProductLinkInput {
 
 /** A product as staff see it: the body of its `PUT`, with its IDs. */
 export interface AdminProduct {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /** @example "prod_01mag26dmj0kj7w0xgj98w935x" */
   id: string;
   /** @example "aviator" */
@@ -2154,6 +2176,18 @@ export interface MediaInput {
  * media. What is left out takes its default, and a variant or image not listed is removed.
  */
 export interface ProductInput {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /** @example "Aviator" */
   title: string;
   /** @example "Classic metal frame" */
@@ -2280,6 +2314,18 @@ export interface RuleInput {
 }
 
 export interface AdminCollection {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /** @example "col_01mag26dtcachw5r6q1hj00zn5" */
   id: string;
   /** @example "sunglasses" */
@@ -2311,6 +2357,18 @@ export interface AdminCollectionList {
 
 /** The body of `PUT /v1/admin/collections/{handle}`. The whole collection. */
 export interface CollectionInput {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /** @example "Sunglasses" */
   title: string;
   /** @example "A light metal frame." */
@@ -2523,6 +2581,18 @@ export interface PriceWarning {
 
 /** A price list as stored. */
 export interface PriceListDetail {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /** @example "trade" */
   code: string;
   /** @example "Trade" */
@@ -2561,6 +2631,18 @@ export interface PriceListDetail {
  * default.
  */
 export interface PriceListInput {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /**
    * The store's own name for the list.
    * @example "Trade"
@@ -2747,6 +2829,18 @@ export interface AddressInput {
  * sign-up form.
  */
 export interface CompanyApplication {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /**
    * The business's name, 1 to 200 characters.
    * @example "Reed & Daughters Ltd"
@@ -2984,6 +3078,18 @@ export interface CompanyNeed {
 
 /** A company as the shop sees it. */
 export interface CompanyRecord {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /** @example "comp_06c3w8kqjz0000000000000000" */
   id: string;
   /** @example "Reed & Daughters Ltd" */
@@ -3055,6 +3161,18 @@ export interface CompanyTermsInput {
 
 /** The body of `PATCH /v1/admin/companies/{id}`: what is left out stays as it is. */
 export interface CompanyChange {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /**
    * The business's name, 1 to 200 characters.
    * @example "Reed & Daughters Ltd"
@@ -3091,6 +3209,18 @@ export interface AddressBookEntry {
 
 /** A place stock is held. */
 export interface StockLocation {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /**
    * The store's own name for it.
    * @example "main"
@@ -3125,6 +3255,18 @@ export interface StockLocationList {
 
 /** The body of `PUT /v1/admin/locations/{code}`. */
 export interface StockLocationInput {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /**
    * Its name for staff.
    * @example "Main"
@@ -4483,6 +4625,88 @@ export interface WebhookDeliveryList {
   page: PageInfo;
 }
 
+export interface FieldDefinition {
+  /** @example "product" */
+  record_kind: string;
+  /** @example "frame_width" */
+  name: string;
+  /**
+   * `text`, `number`, `date`, `boolean`, `json` or `reference`.
+   * @example "number"
+   */
+  kind: string;
+  /** @example "Frame width" */
+  label: string;
+  /** A storefront reads it. */
+  storefront: boolean;
+}
+
+export interface FieldDefinitionList {
+  data: FieldDefinition[];
+  page: PageInfo;
+}
+
+export interface FieldInput {
+  /**
+   * `text`, `number`, `date`, `boolean`, `json` or `reference`.
+   * @example "number"
+   */
+  kind: string;
+  /** @example "Frame width" */
+  label: string;
+  storefront?: boolean;
+}
+
+export interface TagUse {
+  /** @example "customer" */
+  record_kind: string;
+  /** @example "vip" */
+  tag: string;
+  records: number;
+}
+
+export interface TagUseList {
+  data: TagUse[];
+  page: PageInfo;
+}
+
+export interface TagChange {
+  /** @example "customer" */
+  record_kind: string;
+  /**
+   * IDs, or handles, SKUs, emails, numbers or codes.
+   * @example ["cus_06c3w8kqjz0000000000000000"]
+   */
+  records: string[];
+  /** @example ["vip"] */
+  add?: string[];
+  /** @example ["lapsed"] */
+  remove?: string[];
+}
+
+export interface TagsChanged {
+  /** Records the call named. */
+  records: number;
+}
+
+export interface RecordLabels {
+  /** @example ["vip"] */
+  tags: string[];
+  /** Name to value. */
+  fields: JsonValue;
+  /** System to ID. */
+  external_ids: JsonValue;
+}
+
+export interface LabelChange {
+  /** @example ["vip"] */
+  tags?: string[] | null;
+  /** Name to value, for fields the shop defined. */
+  fields?: JsonValue;
+  /** System to ID. */
+  external_ids?: JsonValue;
+}
+
 /** Which step says how many sides the job has; without it a job has two. */
 export interface ResolvedSides {
   /** The choice step. */
@@ -5770,6 +5994,18 @@ export interface SignInInput {
 
 /** A customer of one store. */
 export interface Customer {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /** @example "cus_06c3w8kqjz0000000000000000" */
   id: string;
   /**
@@ -6016,6 +6252,18 @@ export interface ConsentGiven {
 
 /** The body of `POST /v1/admin/customers`. */
 export interface CustomerNew {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /**
    * Format: email.
    * @example "new.person@example.com"
@@ -6104,6 +6352,18 @@ export interface PastOrder {
 
 /** A customer with what hangs on them. */
 export interface CustomerRecord {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /** @example "cus_06c3w8kqjz0000000000000000" */
   id: string;
   /**
@@ -6162,6 +6422,18 @@ export interface CustomerRecord {
 }
 
 export interface CustomerPut {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /**
    * This and the next two fill what is empty; what the customer has is left.
    * @example "Ada"
@@ -6214,6 +6486,18 @@ export interface PastOrderPut {
 
 /** The body of `PATCH /v1/admin/customers/{id}`. */
 export interface CustomerChange {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /**
    * `disabled` signs the person out and stops new sign-ins; `active` lets them in again.
    * @example "active"
@@ -7434,6 +7718,18 @@ export interface OrderGiftCard {
 
 /** The order view (contract section 19). */
 export interface Order {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   id: string;
   /** Null until the order is placed. */
   number: string | null;
@@ -7790,6 +8086,18 @@ export interface QuoteRequest {
 
 /** The quote view (contract section 19). It has no discounts. */
 export interface Quote {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   id: string;
   number: string;
   status: QuoteState;
@@ -8247,6 +8555,18 @@ export interface StaffNote {
 
 /** One order as staff see it. Sums are minor units in the order's currency. */
 export interface StaffOrder {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   order: Order;
   /** Send it as `expected_version` to `orders.change`. */
   version: number;
