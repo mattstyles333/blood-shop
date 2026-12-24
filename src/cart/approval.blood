@@ -19,7 +19,7 @@ pub struct ApprovalDecline {
 }
 
 /// A request in `me.approvals`.
-@derive(sql.Row, std.Json, kit.Shape)
+@derive(std.Json, kit.Shape)
 pub struct ApprovalSummary {
     @kit.Shape(example: "apr_06c3w8kqjz0000000000000000")
     pub id: str,
@@ -29,9 +29,11 @@ pub struct ApprovalSummary {
     /// `requested`, `placed`, `declined` or `withdrawn`.
     @kit.Shape(example: "requested")
     pub status: str,
-    /// Who asked.
+    /// Who asked: their name, null when they gave none.
     @kit.Shape(example: "Sam Buyer")
-    pub requested_by: str,
+    pub requested_by: Option<str>,
+    @kit.Shape(example: "buyer@example.com")
+    pub requested_by_email: str,
     pub note: Option<str>,
     /// What the admin said when declining.
     pub message: Option<str>,
@@ -39,14 +41,32 @@ pub struct ApprovalSummary {
     pub changed: bool,
     /// Units in the cart when asked.
     pub items: i64,
-    /// The cart's total when asked, in minor units.
-    pub total: i64,
+    /// The cart's total when asked, tax included.
+    pub total: cart.types.Money,
     @kit.Shape(example: "GBP")
     pub currency: str,
     pub order_id: Option<str>,
     @kit.Shape(example: "2027-01-15T09:30:00+00:00")
     pub created_at: str,
     pub decided_at: Option<str>,
+}
+
+@derive(sql.Row)
+struct ApprovalRow {
+    id: str,
+    cart_id: str,
+    status: str,
+    requested_by: Option<str>,
+    requested_by_email: str,
+    note: Option<str>,
+    message: Option<str>,
+    changed: bool,
+    items: i64,
+    total: i64,
+    currency: str,
+    order_id: Option<str>,
+    created_at: str,
+    decided_at: Option<str>,
 }
 
 @derive(sql.Row)
@@ -202,21 +222,21 @@ pub fn close_approval(store: str, order: str) needs { sql.Db } fails { sql.Error
 }
 
 @derive(sql.Row)
-priv struct BothRow {
-    asked: str,
-    placed: str,
+pub struct BothRow {
+    pub asked: Option<str>,
+    pub asked_email: str,
+    pub placed: Option<str>,
+    pub placed_email: str,
 }
 
 /// Who asked for and who placed an order that was approved.
-pub fn approval_people(store: str, order: str) -> Option<(str, str)> needs { sql.Db } fails { sql.Error } {
-    let found = sql"select coalesce(nullif(btrim(concat_ws(' ', r.first_name, r.last_name)), ''), r.email::text, '') as asked,
-            coalesce(nullif(btrim(concat_ws(' ', p.first_name, p.last_name)), ''), p.email::text, '') as placed
+pub fn approval_people(store: str, order: str) -> Option<BothRow> needs { sql.Db } fails { sql.Error } {
+    sql"select nullif(btrim(concat_ws(' ', r.first_name, r.last_name)), '') as asked, coalesce(r.email::text, '') as asked_email,
+            nullif(btrim(concat_ws(' ', p.first_name, p.last_name)), '') as placed, coalesce(p.email::text, '') as placed_email
         from cart_approval a
         join customer r on r.store_id = a.store_id and r.id = a.requested_by
         join customer p on p.store_id = a.store_id and p.id = a.decided_by
         where a.store_id = $store and a.order_id = $order and a.status = 'placed'".query_opt<BothRow>()?
-    let .Some(b) = found else { return .None }
-    .Some((b.asked.clone(), b.placed.clone()))
 }
 
 @derive(sql.Row)
@@ -225,13 +245,14 @@ priv struct LatestRow {
     note: Option<str>,
     message: Option<str>,
     cart_version: i64,
-    person: str,
+    person: Option<str>,
+    email: str,
 }
 
 /// `cart.approval`: the last request of this cart.
 pub fn approval_of(store: str, cart_id: str, version: i64) -> Option<cart.types.CartApproval> needs { sql.Db } fails { sql.Error } {
     let found = sql"select a.status, a.note, a.message, a.cart_version, 
-            coalesce(nullif(btrim(concat_ws(' ', c.first_name, c.last_name)), ''), c.email::text, '') as person
+            nullif(btrim(concat_ws(' ', c.first_name, c.last_name)), '') as person, coalesce(c.email::text, '') as email
         from cart_approval a join customer c on c.store_id = a.store_id and c.id = a.requested_by
         where a.store_id = $store and a.cart_id = $cart_id order by a.id desc limit 1".query_opt<LatestRow>()?
     let .Some(r) = found else { return .None }
@@ -240,6 +261,7 @@ pub fn approval_of(store: str, cart_id: str, version: i64) -> Option<cart.types.
         note: r.note.clone(),
         message: r.message.clone(),
         requested_by: r.person.clone(),
+        requested_by_email: r.email.clone(),
         changed: r.status == "requested" && r.cart_version != version,
     })
 }
@@ -264,7 +286,7 @@ pub fn my_approvals(status: Option<str>, limit: Option<u64>, cursor: Option<str>
     let take: i64 = (size + 1u64).to_i64()
     try {
         let rows = sql"select a.id, a.cart_id, a.status,
-                coalesce(nullif(btrim(concat_ws(' ', c.first_name, c.last_name)), ''), c.email::text, '') as requested_by,
+                nullif(btrim(concat_ws(' ', c.first_name, c.last_name)), '') as requested_by, coalesce(c.email::text, '') as requested_by_email,
                 a.note, a.message, (a.status = 'requested' and k.version <> a.cart_version) as changed,
                 a.items,
                 a.total, a.currency, a.order_id, shop_time(a.created_at, ${zone}) as created_at, shop_time(a.decided_at, ${zone}) as decided_at
@@ -275,8 +297,28 @@ pub fn my_approvals(status: Option<str>, limit: Option<u64>, cursor: Option<str>
             where a.store_id = $store and ($acting = '' or a.company_id = $acting)
                 and (($admin and a.company_id = $acting) or a.requested_by = $who)
                 and ($wanted = '' or a.status = $wanted) and ($after = '' or a.id < $after)
-            order by a.id desc limit $take".query_as<ApprovalSummary>()?
-        kit.page(move rows, size, |a: ApprovalSummary| a.id.clone())
+            order by a.id desc limit $take".query_as<ApprovalRow>()?
+        let locale: str = kit.Ctx.locale()
+        let out: Vec<ApprovalSummary> = []
+        for r in rows {
+            out.push(ApprovalSummary {
+                id: r.id.clone(),
+                cart_id: r.cart_id.clone(),
+                status: r.status.clone(),
+                requested_by: r.requested_by.clone(),
+                requested_by_email: r.requested_by_email.clone(),
+                note: r.note.clone(),
+                message: r.message.clone(),
+                changed: r.changed,
+                items: r.items,
+                total: kit.money(r.total, r.currency.clone(), locale),
+                currency: r.currency.clone(),
+                order_id: r.order_id.clone(),
+                created_at: r.created_at.clone(),
+                decided_at: r.decided_at.clone(),
+            })
+        }
+        kit.page(move out, size, |a: ApprovalSummary| a.id.clone())
     } catch {
         e => fail kit.db_error(e),
     }

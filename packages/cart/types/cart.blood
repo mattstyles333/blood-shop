@@ -47,7 +47,7 @@ pub struct Company {
     pub currency: Option<str> = .None,
     /// Days to pay an invoice.
     pub terms_days: Option<i64> = .None,
-    /// This member's limit for one order.
+    /// This member's limit for one order, compared with its total including tax.
     pub order_limit: Option<Money> = .None,
     /// Limit less exposure, never below 0; null without a limit.
     pub credit_available: Option<Money> = .None,
@@ -126,6 +126,41 @@ pub struct Arrives {
     pub to: str,
 }
 
+/// Whether a way of delivery sends the goods or has the shopper collect them (contract section 29).
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum ShippingKind {
+    Ship
+    Collect
+}
+
+/// The postal address of a place to collect from.
+@derive(Eq, std.Json)
+pub struct PlaceAddress {
+    @kit.Shape(example: "1 Example Street")
+    pub line1: str,
+    pub line2: Option<str> = .None,
+    @kit.Shape(example: "Hoylake")
+    pub city: str,
+    pub r#region: Option<str> = .None,
+    pub postcode: Option<str> = .None,
+    /// ISO 3166 alpha-2. Tax on a collected order is worked out here.
+    @kit.Shape(example: "GB")
+    pub country: str,
+}
+
+/// Where the shopper collects.
+@derive(Eq, std.Json)
+pub struct Place {
+    @kit.Shape(example: "Our shop")
+    pub name: str,
+    pub address: PlaceAddress,
+    /// Opening hours, as the shop writes them.
+    pub hours: Option<str> = .None,
+    /// What to bring and where to go.
+    pub instructions: Option<str> = .None,
+}
+
 /// A way of delivery (contract sections 7 and 19).
 @derive(Eq, std.Json)
 pub struct ShippingOption {
@@ -140,6 +175,23 @@ pub struct ShippingOption {
     /// Only where the shop set dispatch days.
     pub arrives: Option<Arrives> = .None,
     pub selected: bool,
+    pub kind: ShippingKind = .Ship,
+    /// For `collect`: where.
+    @std.Json(omit_empty: true)
+    pub place: Option<Place> = .None,
+    /// For `collect`: the two dates between which it can be collected. Only where the shop set
+    /// dispatch days.
+    @std.Json(omit_empty: true)
+    pub ready: Option<Arrives> = .None,
+    /// The days the shopper may choose, `YYYY-MM-DD`, soonest first (`carts.update`
+    /// `delivery_day`); only where the rate offers a choice.
+    @std.Json(omit_empty: true)
+    pub days: Vec<str> = [],
+    /// Why a rate that offers a choice of day lists none: `no_dispatch` (the shop keeps no
+    /// working week) or `time_unknown` (something is still needed from the buyer, or the time to
+    /// make or send it is not known).
+    @std.Json(omit_empty: true)
+    pub no_days: Option<str> = .None,
 }
 
 /// The cheapest delivery while there is no address; never in a total (contract section 19).
@@ -177,6 +229,33 @@ pub struct CartCredit {
     pub reason: Option<str> = .None,
 }
 
+/// What a gift card line asks for: what the card is worth and who it is mailed to.
+@derive(Eq, std.Json)
+pub struct LineGift {
+    pub amount: Option<Money> = .None,
+    /// Null: the card goes to the buyer.
+    pub to_email: Option<str> = .None,
+    pub to_name: Option<str> = .None,
+    pub message: Option<str> = .None,
+    /// The day it is mailed, `2027-01-15`.
+    pub send_on: Option<str> = .None,
+}
+
+/// A gift card held by a basket, or one that paid towards its order.
+@derive(Eq, std.Json)
+pub struct CartGiftCard {
+    /// Send it back in `gift_cards` to keep the card in the basket.
+    pub id: str,
+    /// The end of its code.
+    pub last4: str,
+    /// What is left on it.
+    pub available: Option<Money> = .None,
+    /// What it pays of this basket or order.
+    pub applied: Option<Money> = .None,
+    /// Why it pays nothing: `blocked`, `expired`, `wrong_currency`, `empty` or `not_needed`.
+    pub reason: Option<str> = .None,
+}
+
 /// The order a completed cart became, for whoever holds the cart (contract section 7).
 @derive(Eq, std.Json)
 pub struct CartPlaced {
@@ -193,8 +272,9 @@ pub struct CartApproval {
     pub note: Option<str> = .None,
     /// What the admin said when declining.
     pub message: Option<str> = .None,
-    /// Who asked: their name, else their email address.
-    pub requested_by: str,
+    /// Who asked: their name, null when they gave none.
+    pub requested_by: Option<str> = .None,
+    pub requested_by_email: str,
     /// The cart changed since it was asked.
     pub changed: bool,
 }
@@ -272,6 +352,9 @@ pub struct Cart {
     pub duties_unpaid: bool,
     pub use_credit: bool,
     pub credit: Option<CartCredit> = .None,
+    /// The gift cards put in, in the order they pay.
+    @std.Json(omit_empty: true)
+    pub gift_cards: Vec<CartGiftCard> = [],
     pub discounts: Vec<Discount> = [],
     /// The chosen one has `selected`.
     pub shipping_options: Vec<ShippingOption> = [],
@@ -292,17 +375,20 @@ pub struct Cart {
     /// The last request to have an admin order it.
     pub approval: Option<CartApproval> = .None,
     pub quote: Option<CartQuote> = .None,
-    @std.Json(omit_empty: true)
     pub notices: Vec<CartNotice> = [],
     /// The shop's notes that apply to this cart, for `basket`, `checkout` and `pay`.
-    @std.Json(omit_empty: true)
     pub notes: Vec<ShopNote> = [],
     /// The cart's drawer as HTML, in the cart's language; only with `include=drawer`. `cart.js`
     /// puts it in its shadow root.
     pub drawer: Option<str> = .None,
     /// Products that go with what is in the cart; only with `include=goes_with`.
-    @std.Json(omit_empty: true)
     pub goes_with: Vec<Suggestion> = [],
+    /// The day the shopper chose, `YYYY-MM-DD`, while it can still be kept.
+    @std.Json(omit_empty: true)
+    pub delivery_day: Option<str> = .None,
+    /// The last day the parcel may leave to keep `delivery_day`.
+    @std.Json(omit_empty: true)
+    pub dispatch_by: Option<str> = .None,
 }
 
 /// Where an express quote landed (contract section 18).

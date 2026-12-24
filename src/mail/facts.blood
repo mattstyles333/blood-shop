@@ -71,6 +71,8 @@ pub struct OrderFacts {
     pub sums: Sums,
     /// Store credit used.
     pub credit_used: Option<i64> = .None,
+    /// What each gift card paid: the end of its code and the amount.
+    pub gift_used: Vec<(str, i64)> = [],
     /// Money received by card, wallet, bank or hand; not store credit.
     pub paid: Option<i64> = .None,
     /// The ledger's `owed`; shown only above 0.
@@ -81,6 +83,10 @@ pub struct OrderFacts {
     pub po: Option<str> = .None,
     /// The order's page holds an invoice.
     pub invoiced: bool = false,
+    /// The day the buyer chose, `YYYY-MM-DD`, and whether it is for collecting.
+    pub day: Option<(str, bool)> = .None,
+    /// Where the buyer collects it, a line each; empty for an order that is sent.
+    pub collect: Vec<str> = [],
 }
 
 /// Where money went.
@@ -91,6 +97,8 @@ pub enum RefundTo {
     /// Money taken by hand (a bank transfer), paid back the same way.
     ByHand,
     StoreCredit,
+    /// Back to the gift card `RefundFacts.gift_card` ends.
+    GiftCard,
     /// `to: account`: less on the invoice; nothing is paid out.
     Invoice,
 }
@@ -113,6 +121,8 @@ pub struct RefundFacts {
     pub po: Option<str> = .None,
     /// The order's page holds the credit note of this refund.
     pub credit_note: bool = false,
+    /// The end of the code of a `GiftCard` part.
+    pub gift_card: str = "",
 }
 
 /// The change to an order that a short mail tells of.
@@ -125,6 +135,7 @@ pub enum News {
     ReturnReceived,
     Cancelled,
     Delivered,
+    ReadyToCollect,
 }
 
 pub struct NewsFacts {
@@ -148,6 +159,8 @@ pub struct NewsFacts {
     pub to_pay: Option<(i64, str)> = .None,
     /// That sum goes on the company's account: nothing to pay now.
     pub on_account: bool = false,
+    /// Where to collect: the place, its address, hours and words, a line each.
+    pub place: Vec<str> = [],
 }
 
 /// The mails a shop turns on.
@@ -182,6 +195,9 @@ pub enum Facts {
     Invite { company: str, expires_at: str },
     CompanyApproved { company: str },
     CreditIssued { currency: str, amount: i64, balance: i64 },
+    /// The code is a secret: it is in the mail and nowhere else. `from` is the buyer's name,
+    /// empty when the card is for them or staff made it.
+    GiftCard { code: str, currency: str, amount: i64, expires_at: Option<str>, to_name: Option<str>, from: str, message: Option<str> },
     OrderPlaced { order: OrderFacts },
     OrderPaid { order: OrderFacts },
     OrderChanged { order: OrderFacts },
@@ -216,6 +232,7 @@ pub fn facts_kind(f: Facts) -> str {
         Facts.Invite { .. } => "invite",
         Facts.CompanyApproved { .. } => "company_approved",
         Facts.CreditIssued { .. } => "credit_issued",
+        Facts.GiftCard { .. } => "gift_card",
         Facts.OrderPlaced { .. } => "order_placed",
         Facts.OrderPaid { .. } => "order_paid",
         Facts.OrderChanged { .. } => "order_changed",
@@ -233,6 +250,7 @@ pub fn facts_kind(f: Facts) -> str {
             News.ReturnReceived => "return_received",
             News.Cancelled => "order_cancelled",
             News.Delivered => "delivered",
+            News.ReadyToCollect => "ready_to_collect",
         },
         Facts.WinBack { told } => match told.what {
             Offer.Cart => "cart_reminder",

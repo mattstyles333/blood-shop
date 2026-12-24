@@ -380,6 +380,11 @@ export interface NoteSettingInput {
 /** What the storefront reads first: its own name, look and offer. */
 export interface Store {
   /**
+   * The store's handle, as in its feed and sitemap addresses.
+   * @example "example"
+   */
+  handle: string;
+  /**
    * The storefront's name.
    * @example "Example Shop"
    */
@@ -1325,7 +1330,7 @@ export interface SettingsInput {
   mail?: MailSettingsInput | null;
 }
 
-export type ProductKind = "goods" | "made_to_order" | "service";
+export type ProductKind = "goods" | "made_to_order" | "service" | "gift_card";
 
 export type MediaKind = "image" | "video" | "model";
 
@@ -1459,7 +1464,7 @@ export interface ShownAttribute {
   unit: string | null;
   /**
    * For `choice`, `{"value","label"}`; for `multi_choice`, a list of those; else the plain
-   * value. Show `label`, filter by `value`.
+   * value: a string, a number, or `true`/`false` for a yes/no attribute. Show `label`, filter by `value`.
    * @example {"value":"round","label":"Round"}
    */
   value: JsonValue;
@@ -1520,7 +1525,7 @@ export interface ProductList {
   searched_for: string | null;
 }
 
-/** The two dates between which goods arrive. */
+/** The two dates between which goods arrive, or are ready to collect. */
 export interface Arrives {
   /**
    * A date.
@@ -1581,6 +1586,16 @@ export interface CollectionLink {
   title: string;
 }
 
+/** The amounts a shopper may choose for a gift card in one currency, both ends included. */
+export interface GiftAmount {
+  /** @example "GBP" */
+  currency: string;
+  /** Minor units. */
+  min: number;
+  /** Minor units. */
+  max: number;
+}
+
 /** The shop's own words for the present cart or order. */
 export interface ShopNote {
   key: string;
@@ -1638,6 +1653,8 @@ export interface Product {
   /** Cannot be bought without those choices. */
   requires_configuration: boolean;
   intake_required: boolean;
+  /** Of a gift card: the amounts that may be chosen. */
+  gift_amounts: GiftAmount[];
   /**
    * The shop's notes for `product` (`products.get` only).
    * @example [{"key":"post_in","place":"product","title":null,"text":"Pack it well.","html":"<p>Pack it well.</p>","tone":"plain"}]
@@ -1855,6 +1872,7 @@ export interface AdminProduct {
   /** Most working days before it can be sent. */
   lead_max_days: number | null;
   intake_required: boolean;
+  gift_amounts: GiftAmount[];
   rank: number;
   /** @example "main" */
   storefronts: string[] | null;
@@ -2012,6 +2030,11 @@ export interface ProductInput {
   lead_max_days?: number | null;
   /** The shopper sends their own item in; needs `content.intake_instructions` to be active. */
   intake_required?: boolean;
+  /**
+   * For a `gift_card`: the amounts a shopper may choose, one per currency. Empty: only the
+   * variants' prices.
+   */
+  gift_amounts?: GiftAmount[];
   /** Lists sort by this, lowest first. */
   rank?: number;
   /**
@@ -2601,7 +2624,10 @@ export interface Company {
    * @example 30
    */
   terms_days: number | null;
-  /** The most this member may order on account in one order; null without a limit. */
+  /**
+   * The most this member may order on account in one order, compared with the order's total
+   * including tax; null without a limit.
+   */
   order_limit: Money | null;
   /** The credit limit less what the company owes on account, never below 0; null without a limit. */
   credit_available: Money | null;
@@ -2690,7 +2716,10 @@ export interface MyCompany {
   invites: CompanyInvite[];
   /** Invites that wait for the person. */
   my_invites: CompanyInvitation[];
-  /** The company's addresses when it is the one acted for, the default ones first; else empty. */
+  /**
+   * The company's addresses when it is the one acted for, the default ones first; else empty.
+   * `me.addresses` lists these too, with the same IDs: show one of the two.
+   */
   addresses: SavedAddress[];
 }
 
@@ -2736,7 +2765,8 @@ export interface InviteRequest {
   email: string;
   role: CompanyRole;
   /**
-   * The most they may order on account in one order, minor units of the company's currency;
+   * The most they may order on account in one order, compared with the total including tax; minor
+   * units of the company's currency;
    * left out, no limit.
    * @example 50000
    */
@@ -2747,7 +2777,8 @@ export interface InviteRequest {
 export interface MemberChange {
   role: CompanyRole;
   /**
-   * The most they may order on account in one order, minor units of the company's currency;
+   * The most they may order on account in one order, compared with the total including tax; minor
+   * units of the company's currency;
    * left out or null, no limit.
    * @example 50000
    */
@@ -3090,6 +3121,83 @@ export interface RuleCodeState {
   ends_at: string | null;
 }
 
+/** The postal address of a place to collect from. */
+export interface PlaceAddress {
+  /** @example "1 Example Street" */
+  line1: string;
+  line2: string | null;
+  /** @example "Hoylake" */
+  city: string;
+  region: string | null;
+  postcode: string | null;
+  /**
+   * ISO 3166 alpha-2. Tax on a collected order is worked out here.
+   * @example "GB"
+   */
+  country: string;
+}
+
+/** The postal address of a place to collect from. */
+export interface PlaceAddressInput {
+  /** @example "1 Example Street" */
+  line1: string;
+  line2?: string | null;
+  /** @example "Hoylake" */
+  city: string;
+  region?: string | null;
+  postcode?: string | null;
+  /**
+   * ISO 3166 alpha-2. Tax on a collected order is worked out here.
+   * @example "GB"
+   */
+  country: string;
+}
+
+/** Where the shopper collects. */
+export interface Place {
+  /** @example "Our shop" */
+  name: string;
+  address: PlaceAddress;
+  /** Opening hours, as the shop writes them. */
+  hours: string | null;
+  /** What to bring and where to go. */
+  instructions: string | null;
+}
+
+/** Where the shopper collects. */
+export interface PlaceInput {
+  /** @example "Our shop" */
+  name: string;
+  address: PlaceAddressInput;
+  /** Opening hours, as the shop writes them. */
+  hours?: string | null;
+  /** What to bring and where to go. */
+  instructions?: string | null;
+}
+
+/** Working days until an order can be collected. */
+export interface RuleReadyDays {
+  /**
+   * Fewest.
+   * @example 1
+   */
+  min: number;
+  /**
+   * Most.
+   * @example 2
+   */
+  max: number;
+}
+
+/** How many days a shopper may choose from. */
+export interface RuleChooseDay {
+  /**
+   * 1 to 60.
+   * @example 10
+   */
+  days: number;
+}
+
 /** One way of delivering within a zone. */
 export interface RuleZoneRate {
   /**
@@ -3153,6 +3261,24 @@ export interface RuleZoneRate {
    * @example 0
    */
   position: number;
+  /**
+   * `ship`, or `collect` for one the shopper collects themself: offered to every basket of its
+   * currency whatever the address, in any zone, and needs `place`.
+   * @example "ship"
+   */
+  kind: string;
+  /** For `collect` only: where. Tax on a collected order is worked out at this address. */
+  place: Place | null;
+  /**
+   * For `collect` only: working days from the order until it can be collected, in place of
+   * `min_days` and `max_days`.
+   */
+  ready_days: RuleReadyDays | null;
+  /**
+   * Lets the shopper choose a day: `days` of them are offered, soonest first. Needs
+   * `settings.dispatch`, and `max_days` (or `ready_days`).
+   */
+  choose_day: RuleChooseDay | null;
 }
 
 /** One way of delivering within a zone. */
@@ -3218,6 +3344,24 @@ export interface RuleZoneRateInput {
    * @example 0
    */
   position?: number;
+  /**
+   * `ship`, or `collect` for one the shopper collects themself: offered to every basket of its
+   * currency whatever the address, in any zone, and needs `place`.
+   * @example "ship"
+   */
+  kind?: string;
+  /** For `collect` only: where. Tax on a collected order is worked out at this address. */
+  place?: PlaceInput | null;
+  /**
+   * For `collect` only: working days from the order until it can be collected, in place of
+   * `min_days` and `max_days`.
+   */
+  ready_days?: RuleReadyDays | null;
+  /**
+   * Lets the shopper choose a day: `days` of them are offered, soonest first. Needs
+   * `settings.dispatch`, and `max_days` (or `ready_days`).
+   */
+  choose_day?: RuleChooseDay | null;
 }
 
 /** A group of destinations and the rates that serve it. */
@@ -3641,15 +3785,98 @@ export interface RuleCodesMade {
   data: string[];
 }
 
-/** What is left in one currency. */
-export interface StoreCreditBalance {
+/** The body of `POST /v1/gift_cards/balance`. */
+export interface GiftCardCode {
   /**
-   * ISO 4217.
-   * @example "GBP"
+   * As printed; spaces, dashes and small letters are fine.
+   * @example "ABCD-EFGH-2345-6789"
    */
-  currency: string;
-  /** Never below 0. */
+  code: string;
+}
+
+export interface GiftCardBalance {
+  /**
+   * The end of the code.
+   * @example "6789"
+   */
+  last4: string;
   balance: Money;
+  /**
+   * `active`, `blocked` or `expired`.
+   * @example "active"
+   */
+  status: string;
+  /**
+   * Format: date-time.
+   * @example "2027-12-23T00:00:00+00:00"
+   */
+  expires_at: string | null;
+}
+
+/** A gift card as staff see it. Its code is never here. */
+export interface GiftCard {
+  /** @example "cred_0123456789abcdef" */
+  id: string;
+  /**
+   * The end of the code; empty until the card's mail with the code has gone.
+   * @example "6789"
+   */
+  last4: string;
+  /**
+   * `active` or `blocked`.
+   * @example "active"
+   */
+  status: string;
+  /** Past `expires_at`. */
+  expired: boolean;
+  /** What is left. */
+  balance: Money;
+  /** What it was made with. */
+  issued: Money;
+  /**
+   * Format: date-time.
+   * @example "2027-12-23T00:00:00+00:00"
+   */
+  expires_at: string | null;
+  /**
+   * The order that sold it; none for one staff made.
+   * @example "ord_0123456789abcdef"
+   */
+  order_id: string | null;
+  /** @example "1042" */
+  order_number: string | null;
+  /**
+   * Who it is mailed to.
+   * @example "sam@example.com"
+   */
+  to_email: string | null;
+  /** @example "Sam" */
+  to_name: string | null;
+  /**
+   * The buyer's words to them.
+   * @example "Happy birthday."
+   */
+  message: string | null;
+  /**
+   * The day chosen for the mail.
+   * @example "2027-01-15"
+   */
+  send_on: string | null;
+  /**
+   * Why staff made it.
+   * @example "Prize draw"
+   */
+  reason: string | null;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00+00:00"
+   */
+  created_at: DateTime;
+}
+
+export interface GiftCardList {
+  data: GiftCard[];
+  page: PageInfo;
 }
 
 /** One movement of credit, as staff see it. Entries never change. */
@@ -3692,6 +3919,96 @@ export interface StoreCreditEntry {
    * @example "2026-12-22T10:00:00+00:00"
    */
   created_at: DateTime;
+}
+
+export interface GiftCardDetail {
+  card: GiftCard;
+  /** Newest first, at most 100. */
+  entries: StoreCreditEntry[];
+}
+
+/** The body of `POST /v1/admin/gift_cards`. */
+export interface GiftCardInput {
+  /**
+   * ISO 4217.
+   * @example "GBP"
+   */
+  currency: string;
+  /**
+   * Minor units, above 0.
+   * @example 5000
+   */
+  amount: number;
+  /**
+   * Why, for staff.
+   * @example "Prize draw"
+   */
+  reason: string;
+  /**
+   * Mails the code to this address.
+   * @example "sam@example.com"
+   */
+  to_email?: string | null;
+  /** @example "Sam" */
+  to_name?: string | null;
+  /**
+   * The language of the mail; the shop's own when left out.
+   * @example "en"
+   */
+  locale?: string | null;
+  /**
+   * Words for the mail, at most 500 characters.
+   * @example "Enjoy."
+   */
+  message?: string | null;
+  /**
+   * It pays for nothing from this moment; left out, it never expires.
+   * Format: date-time.
+   * @example "2027-12-23T00:00:00+00:00"
+   */
+  expires_at?: string | null;
+}
+
+export interface GiftCardMade {
+  card: GiftCard;
+  /**
+   * Shown this once. Null on a repeat after the card got a new code.
+   * @example "ABCD-EFGH-2345-6789"
+   */
+  code: string | null;
+}
+
+/** The body of `PATCH /v1/admin/gift_cards/{id}`: what is left out stays. */
+export interface GiftCardPatch {
+  /**
+   * `active` or `blocked`.
+   * @example "blocked"
+   */
+  status?: string | null;
+  /**
+   * A time, or "" for a card that never expires.
+   * @example "2027-12-23T00:00:00+00:00"
+   */
+  expires_at?: string | null;
+}
+
+export interface GiftCardResend {
+  /**
+   * Another address for it; left out, the one it has.
+   * @example "sam@example.com"
+   */
+  to_email?: string | null;
+}
+
+/** What is left in one currency. */
+export interface StoreCreditBalance {
+  /**
+   * ISO 4217.
+   * @example "GBP"
+   */
+  currency: string;
+  /** Never below 0. */
+  balance: Money;
 }
 
 export interface StoreCreditEntryList {
@@ -5640,6 +5957,32 @@ export interface Country {
   postcode: Postcode | null;
 }
 
+/**
+ * What a gift card line asks for. Left out, the card costs the variant's price and is mailed to
+ * the buyer once the order is paid.
+ */
+export interface CartGift {
+  /** Minor units, within the product's `gift_amounts` for the cart's currency. */
+  amount?: number | null;
+  /**
+   * Who the card is mailed to instead of the buyer.
+   * @example "sam@example.com"
+   */
+  to_email?: string | null;
+  /** @example "Sam" */
+  to_name?: string | null;
+  /**
+   * At most 500 characters.
+   * @example "Happy birthday."
+   */
+  message?: string | null;
+  /**
+   * The day it is mailed, at 08:00 UTC; at most a year ahead.
+   * @example "2027-01-15"
+   */
+  send_on?: string | null;
+}
+
 /** One line to add. */
 export interface CartLineInput {
   /**
@@ -5658,6 +6001,8 @@ export interface CartLineInput {
   answers?: JsonValue;
   /** The shopper's own note on the line. */
   reference?: string | null;
+  /** Only for a gift card product. */
+  gift?: CartGift | null;
 }
 
 export interface ExpressQuoteInput {
@@ -5691,6 +6036,9 @@ export type QuoteStatus = "ok" | "refused";
 /** Whether a delivery option has a price (contract section 7). */
 export type ShippingStatus = "priced" | "on_request";
 
+/** Whether a way of delivery sends the goods or has the shopper collect them (contract section 29). */
+export type ShippingKind = "ship" | "collect";
+
 /** A way of delivery (contract sections 7 and 19). */
 export interface ShippingOption {
   code: string;
@@ -5704,6 +6052,25 @@ export interface ShippingOption {
   /** Only where the shop set dispatch days. */
   arrives: Arrives | null;
   selected: boolean;
+  kind: ShippingKind;
+  /** For `collect`: where. */
+  place: Place | null;
+  /**
+   * For `collect`: the two dates between which it can be collected. Only where the shop set
+   * dispatch days.
+   */
+  ready: Arrives | null;
+  /**
+   * The days the shopper may choose, `YYYY-MM-DD`, soonest first (`carts.update`
+   * `delivery_day`); only where the rate offers a choice.
+   */
+  days: string[];
+  /**
+   * Why a rate that offers a choice of day lists none: `no_dispatch` (the shop keeps no
+   * working week) or `time_unknown` (something is still needed from the buyer, or the time to
+   * make or send it is not known).
+   */
+  no_days: string | null;
 }
 
 /** What a provider's script needs in the browser (contract section 18, `payment_setup[]`). */
@@ -5808,6 +6175,17 @@ export interface Swap {
   title: string;
 }
 
+/** What a gift card line asks for: what the card is worth and who it is mailed to. */
+export interface LineGift {
+  amount: Money | null;
+  /** Null: the card goes to the buyer. */
+  to_email: string | null;
+  to_name: string | null;
+  message: string | null;
+  /** The day it is mailed, `2027-01-15`. */
+  send_on: string | null;
+}
+
 /**
  * A line of a cart, order or quote (contract sections 7 and 19).
  * One shape for all three, so one part draws them.
@@ -5866,6 +6244,8 @@ export interface Line {
   returned: number | null;
   /** What could be asked for in exchange; set on a sent line of an order only. */
   swaps: Swap[];
+  /** Of a gift card line. */
+  gift: LineGift | null;
 }
 
 /** Why a way of paying is not offered (contract section 25). */
@@ -5894,6 +6274,20 @@ export interface CartCredit {
   available: Money | null;
   applied: Money | null;
   /** Why none can be used, for example `wrong_currency`. */
+  reason: string | null;
+}
+
+/** A gift card held by a basket, or one that paid towards its order. */
+export interface CartGiftCard {
+  /** Send it back in `gift_cards` to keep the card in the basket. */
+  id: string;
+  /** The end of its code. */
+  last4: string;
+  /** What is left on it. */
+  available: Money | null;
+  /** What it pays of this basket or order. */
+  applied: Money | null;
+  /** Why it pays nothing: `blocked`, `expired`, `wrong_currency`, `empty` or `not_needed`. */
   reason: string | null;
 }
 
@@ -6045,6 +6439,11 @@ export interface DeliveryRate {
   min_weight_g: number | null;
   /** Heaviest parcel the rate takes, in grams, itself included. */
   max_weight_g: number | null;
+  /**
+   * Set on a rate the shopper collects themself: where, which is where its tax is worked out.
+   * Offered whatever the destination, and chosen only by asking for it.
+   */
+  collect: Destination | null;
 }
 
 /** Everything the engine needs besides the cart's `currency` and `prices_hidden`. */
@@ -6083,8 +6482,9 @@ export interface CartApproval {
   note: string | null;
   /** What the admin said when declining. */
   message: string | null;
-  /** Who asked: their name, else their email address. */
-  requested_by: string;
+  /** Who asked: their name, null when they gave none. */
+  requested_by: string | null;
+  requested_by_email: string;
   /** The cart changed since it was asked. */
   changed: boolean;
 }
@@ -6163,6 +6563,8 @@ export interface Cart {
   duties_unpaid: boolean;
   use_credit: boolean;
   credit: CartCredit | null;
+  /** The gift cards put in, in the order they pay. */
+  gift_cards: CartGiftCard[];
   discounts: Discount[];
   /** The chosen one has `selected`. */
   shipping_options: ShippingOption[];
@@ -6193,6 +6595,10 @@ export interface Cart {
   drawer: string | null;
   /** Products that go with what is in the cart; only with `include=goes_with`. */
   goes_with: Suggestion[];
+  /** The day the shopper chose, `YYYY-MM-DD`, while it can still be kept. */
+  delivery_day: string | null;
+  /** The last day the parcel may leave to keep `delivery_day`. */
+  dispatch_by: string | null;
 }
 
 /** The reply of `carts.create`. */
@@ -6214,8 +6620,18 @@ export interface CartPatch {
   billing_address?: AddressInput | null;
   /** A `shipping_options[].code`. */
   shipping_option?: string | null;
+  /**
+   * One of the chosen option's `days[]`, `YYYY-MM-DD`; `""` for no particular day. Changing
+   * `shipping_option` forgets it.
+   */
+  delivery_day?: string | null;
   /** Replaces the typed codes. */
   discount_codes?: string[] | null;
+  /**
+   * Replaces the gift cards, at most 3: each a code, or the `id` of one already in the basket.
+   * A gift card code sent in `discount_codes` is added here by itself.
+   */
+  gift_cards?: string[] | null;
   /** Replaces the code from a link; `null` takes it off. */
   link_code?: JsonValue;
   use_credit?: boolean | null;
@@ -6331,10 +6747,12 @@ export interface ApprovalSummary {
    */
   status: string;
   /**
-   * Who asked.
+   * Who asked: their name, null when they gave none.
    * @example "Sam Buyer"
    */
-  requested_by: string;
+  requested_by: string | null;
+  /** @example "buyer@example.com" */
+  requested_by_email: string;
   note: string | null;
   /** What the admin said when declining. */
   message: string | null;
@@ -6342,8 +6760,8 @@ export interface ApprovalSummary {
   changed: boolean;
   /** Units in the cart when asked. */
   items: number;
-  /** The cart's total when asked, in minor units. */
-  total: number;
+  /** The cart's total when asked, tax included. */
+  total: Money;
   /** @example "GBP" */
   currency: string;
   order_id: string | null;
@@ -6382,6 +6800,10 @@ export interface ChosenShipping {
   min_days: number | null;
   max_days: number | null;
   arrives: Arrives | null;
+  /** Whether it is sent or collected. */
+  kind: ShippingKind;
+  /** Where it is collected. */
+  place: Place | null;
 }
 
 /** Store credit on an order or quote, for its owner only (contract section 19). */
@@ -6405,6 +6827,8 @@ export interface Refund {
   status: RefundStatus;
   /** RFC 3339 with the shop's offset. */
   created_at: string;
+  /** It went back to the gift card with this end of code. */
+  to_gift_card: string | null;
 }
 
 /** Units of one line in a shipment or return (contract section 19). */
@@ -6415,11 +6839,15 @@ export interface Quantity {
 
 /** One parcel (contract section 19). */
 export interface Shipment {
+  /** What `orders.ready` and `orders.deliver` name it by. */
+  id: string;
   carrier: string | null;
   tracking_number: string | null;
   tracking_url: string | null;
   /** RFC 3339 with the shop's offset. */
   shipped_at: string;
+  /** When it was said to be ready to collect (`orders.ready`); only for a collected order. */
+  ready_at: string | null;
   lines: Quantity[];
 }
 
@@ -6566,6 +6994,12 @@ export interface Payment {
   poll_after_ms: number | null;
 }
 
+/** What one gift card paid of an order. */
+export interface OrderGiftCard {
+  last4: string;
+  applied: Money | null;
+}
+
 /** The order view (contract section 19). */
 export interface Order {
   id: string;
@@ -6591,9 +7025,12 @@ export interface Order {
   email: string;
   phone: string | null;
   company: CompanyRef | null;
-  /** On an order that was approved, who asked and who placed it: names, else email addresses. */
+  /** On an order that was approved, who asked for it: their name, null when they gave none. */
   requested_by: string | null;
+  requested_by_email: string | null;
+  /** On a company's order, who placed it: their name, null when they gave none. */
   placed_by: string | null;
+  placed_by_email: string | null;
   po_number: string | null;
   note: string | null;
   shipping_address: Address | null;
@@ -6633,6 +7070,13 @@ export interface Order {
   expected_dispatch: string | null;
   /** What the shopper was shown at `pay`, as it was, then the shop's notes for `order`. */
   notes: ShopNote[];
+  /** What gift cards paid; `credit` is the customer's own store credit only. */
+  gift_cards: OrderGiftCard[];
+  /**
+   * The day the shopper chose for delivery or collection, `YYYY-MM-DD`; say it in place of a
+   * span of dates.
+   */
+  delivery_day: string | null;
 }
 
 export interface OrderList {
@@ -6646,11 +7090,12 @@ export interface ExpressAnswer {
   email: string;
   /** Never required from a wallet. */
   phone?: string | null;
-  shipping_address: AddressInput;
+  /** Not read while the cart has a way to collect chosen: the sheet asks for none. */
+  shipping_address?: AddressInput | null;
   /** Kept as it came. */
   billing_address?: AddressInput | null;
-  /** A `shipping_options[].code` of the quote the sheet showed. */
-  shipping_option: string;
+  /** A `shipping_options[].code` of the quote the sheet showed; left out where it showed none. */
+  shipping_option?: string;
 }
 
 /** What `carts.checkout` sends (contract sections 7 and 15). */
@@ -6838,8 +7283,8 @@ export interface QuoteSummary {
   company_name: string | null;
   /** @example "GBP" */
   currency: string;
-  /** Goods as offered, in minor units; null until offered. */
-  offered_total: number | null;
+  /** Goods as offered; null until offered. */
+  offered_total: Money | null;
   /**
    * UTC.
    * @example "2026-01-31T09:00:00"
@@ -7112,6 +7557,16 @@ export interface StaffOrderRow {
   total: number;
   /** @example "2026-01-05T10:00:00+00:00" */
   created_at: string;
+  /**
+   * The day the buyer chose, `YYYY-MM-DD`.
+   * @example "2026-01-09"
+   */
+  delivery_day: string | null;
+  /**
+   * The day it should leave to keep what was promised, `YYYY-MM-DD`.
+   * @example "2026-01-07"
+   */
+  dispatch_by: string | null;
 }
 
 export interface StaffOrderRowList {

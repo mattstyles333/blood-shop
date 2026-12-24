@@ -26,6 +26,8 @@ pub struct Became {
     pub total: i64,
     /// Store credit taken for it.
     pub credit: i64,
+    /// The gift cards that paid, `[{id, last4, applied}]`.
+    pub gifts: str,
     pub payment_due_at: Option<str>,
     pub discounts: Vec<cart.types.Discount>,
     pub taxes: Vec<cart.types.Tax>,
@@ -109,7 +111,14 @@ pub fn with_order(move view: cart.types.Cart, order: Option<Became>) -> cart.typ
     view.shipping_options = move options
     view.delivery_from = .None
     view.total_is_partial = o.total_is_partial && !hidden
+    let paid_by_gift: Vec<GiftPaid> = try { std.json.decode<Vec<GiftPaid>>(o.gifts)? } catch { _ => [] }
+    let cards: Vec<cart.types.CartGiftCard> = []
     let due = o.total.saturating_sub(o.credit)
+    for g in paid_by_gift {
+        due = due.saturating_sub(g.applied)
+        cards.push(cart.types.CartGiftCard { id: g.id.clone(), last4: g.last4.clone(), applied: money(hidden, currency, locale, g.applied) })
+    }
+    view.gift_cards = move cards
     view.totals = cart.types.Totals {
         subtotal: money(hidden, currency, locale, o.subtotal),
         discount: if o.discount_total > 0 { money(hidden, currency, locale, o.discount_total) } else { .None },
@@ -134,4 +143,11 @@ pub fn with_order(move view: cart.types.Cart, order: Option<Became>) -> cart.typ
     view.ready = blockers.len() == 0u64
     view.blockers = blockers
     view
+}
+
+@derive(std.Json)
+priv struct GiftPaid {
+    id: str,
+    last4: str,
+    applied: i64,
 }

@@ -71,14 +71,18 @@ priv fn showing(store: str, at: price.Context, locale: str, products: Vec<AdminP
     let price_at: Map<str, u64> = Map.new()
     let prices = price.products(at, ids)?
     for i in 0u64..ids.len() { price_at.insert(ids[i].clone(), i) }
-    if variants {
-        let wanted: Vec<price.Wanted> = []
-        for p in products {
-            for v in p.variants {
-                price_at.insert(v.id.clone(), ids.len() + wanted.len())
-                wanted.push(price.Wanted { variant_id: v.id.clone(), quantity: 1 })
-            }
+    // A list asks for the variants too where choices carry the price, to say "from" what.
+    let wanted: Vec<price.Wanted> = []
+    for i in 0u64..products.len() {
+        let p = products[i]
+        let nought: bool = match prices[i].unit { .Some(m) => m.amount == 0, .None => false }
+        if !variants && !(p.configurator != .None && nought) { continue }
+        for v in p.variants {
+            price_at.insert(v.id.clone(), ids.len() + wanted.len())
+            wanted.push(price.Wanted { variant_id: v.id.clone(), quantity: 1 })
         }
+    }
+    if !wanted.is_empty() {
         for found in price.rows(at, wanted)? { prices.push(found.clone()) }
     }
     if live is .Some(now) { prices[0u64] = now }
