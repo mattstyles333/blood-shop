@@ -298,17 +298,34 @@ test "a press on another product keeps the prescription and goes to its address"
         if e is .Go(at) { to = at.clone() }
     }
     assert to == "/products/two"
-    assert kept.contains("\"right_sphere\":-7")
+    assert kept.contains("right/sphere")
 }
 
-test "a prescription carried to a product that starts without one is chosen into view" {
+priv fn brought(doc: str, visible: str) -> State {
     let s = ready_state()
     s.ui.attrs.insert("product", "p")
-    s.doc = parsed("{\"steps\":[{\"id\":\"use\",\"kind\":\"choice\",\"options\":[{\"id\":\"none\"},{\"id\":\"rx\"}]},{\"id\":\"way\",\"kind\":\"choice\",\"when\":{\"is\":[\"use\",\"rx\"]}},{\"id\":\"f\",\"kind\":\"form\",\"when\":{\"is\":[\"way\",\"type\"]},\"fields\":[{\"id\":\"right_sphere\",\"kind\":\"number\"}]}]}")
+    s.doc = parsed(doc)
     s.ui.picks.insert("use", ["none"])
     let out = Step { state: move s }
-    let job: str = "{\"at\":1000,\"about\":\"p\\n\\n\\n\",\"used\":[],\"how\":{},\"answers\":{\"f\":{\"right_sphere\":-7}}}"
+    let job: str = "{\"at\":1000,\"about\":\"p\\n\\n\\n\",\"used\":[],\"how\":{},\"answers\":{},\"carried\":[[\"right/sphere\",\"-7.00\",\"Right SPH -7.00\"],[\"right/add\",\"+2.00\",\"Right ADD +2.00\"]]}"
     let body = parsed("{\"kept\":{\"job\":${std.json.encode(job)}}}")
     restore(mut out, web.Message { kind: "reply", now: 2000i64, online: true, seed: "", body: move body })
-    assert out.state.picked("use")[0u64] == "rx" && out.state.picked("way")[0u64] == "type"
+    let Step { state: next, work: _ } = move out
+    let done: State = move next
+    done.reply = parsed("{\"status\":\"priced\",\"complete\":true,\"valid\":true,\"visible_steps\":$visible}")
+    done
+}
+
+test "a carried prescription is placed by eye and field, under another step name, and chosen into view" {
+    let s = brought("{\"steps\":[{\"id\":\"use\",\"kind\":\"multi_choice\",\"options\":[{\"id\":\"none\"},{\"id\":\"rx\"}]},{\"id\":\"other\",\"available\":true,\"kind\":\"form\",\"when\":{\"in\":[\"use\",[\"rx\"]]},\"fields\":[{\"id\":\"sphere\",\"side\":\"right\",\"kind\":\"number\"},{\"id\":\"right_add\",\"kind\":\"number\"}]}]}", "[\"use\",\"other\"]")
+    assert s.value("other.sphere") == "-7.00" && s.value("other.right_add") == "+2.00"
+    assert s.picked("use").len() == 2u64 && missing(s).is_empty()
+}
+
+test "a carried value the choices do not ask for is named, and nothing is added until the shopper goes on" {
+    let s = brought("{\"steps\":[{\"id\":\"rx\",\"available\":true,\"kind\":\"form\",\"fields\":[{\"id\":\"right_sphere\",\"kind\":\"number\"}]}]}", "[\"rx\"]")
+    assert missing(s).len() == 1u64
+    assert view(s).contains("Right ADD +2.00") && view(s).contains("data-do=\"without\"")
+    let after = told(move s, "{\"type\":\"press\",\"data\":{\"do\":\"without\"}}")
+    assert missing(after.state).is_empty()
 }

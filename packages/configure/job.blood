@@ -13,7 +13,7 @@ pub fn leave(mut out: Step, m: web.Message, to: str) -> str {
     for path in s.ui.used { used.push(std.json.encode(path)) }
     let how: Vec<str> = []
     for (step, way) in s.ui.how.entries() { how.push("${std.json.encode(step)}:${std.json.encode(way)}") }
-    stash_job(mut out, m, about(s), used, how, answers(s, false))
+    stash_job(mut out, m, about(s), used, how, answers(s, false), written_down(missing(s)))
     let back: str = web.split(web.part(m.body, "url"), "#")[0u64].clone()
     let parts = web.split(to, "#")
     let page: str = parts[0u64].clone()
@@ -22,9 +22,9 @@ pub fn leave(mut out: Step, m: web.Message, to: str) -> str {
 }
 
 /// `used` and `how` hold written JSON, `held` the answers.
-pub fn stash_job(mut out: Step, m: web.Message, of: str, used: Vec<str>, how: Vec<str>, held: str) {
+pub fn stash_job(mut out: Step, m: web.Message, of: str, used: Vec<str>, how: Vec<str>, held: str, carried: str) {
     let s = out.state.clone()
-    out.work.push(.Stash { key: "job", value: "{\"at\":${m.now},\"about\":${std.json.encode(of)},\"reference\":${std.json.encode(s.ui.reference)},\"quantity\":${std.json.encode(s.ui.quantity)},\"used\":[${joined(used, ",")}],\"how\":{${joined(how, ",")}},\"answers\":$held}" })
+    out.work.push(.Stash { key: "job", value: "{\"at\":${m.now},\"about\":${std.json.encode(of)},\"reference\":${std.json.encode(s.ui.reference)},\"quantity\":${std.json.encode(s.ui.quantity)},\"used\":[${joined(used, ",")}],\"how\":{${joined(how, ",")}},\"answers\":$held,\"carried\":$carried}" })
 }
 
 /// Puts kept entries back over what the document chose, once, into a form nobody has touched.
@@ -64,7 +64,6 @@ priv fn put_back(mut s: State, job: std.json.Value) {
         if !value.is_null() {
             fill(mut s, step, value)
             put_in(mut s.ui.answered, id, true)
-            if web.part(step, "kind") == "form" { bring(mut s, step) }
         }
         let how = web.part(get(job, "how"), id)
         if !how.is_empty() { s.ui.how.insert(id.clone(), how) }
@@ -72,15 +71,6 @@ priv fn put_back(mut s: State, job: std.json.Value) {
     for path in used { put_in(mut s.ui.used, path, true) }
     s.ui.reference = web.part(job, "reference")
     s.ui.quantity = web.part(job, "quantity")
+    place(mut s, get(job, "carried"))
     settle(mut s)
-}
-
-/// Chooses what shows `step`, and what shows that choice: a prescription taken to a product that
-/// starts without one is not left out of sight.
-priv fn bring(mut s: State, step: std.json.Value) {
-    let by = texts(get(step, "when"), "is")
-    if by.len() != 2u64 { return }
-    s.ui.picks.insert(by[0u64].clone(), [by[1u64].clone()])
-    let before = step_of(s, by[0u64].clone())
-    bring(mut s, before)
 }

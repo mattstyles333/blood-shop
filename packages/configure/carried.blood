@@ -1,0 +1,116 @@
+/// A prescription taken from another product: placed by eye and field, whatever its step is
+/// called, and never left out of an order without the shopper being told.
+namespace configure
+
+/// One value: the eye and field it is of, as typed, and as the shopper reads it.
+pub struct Carried {
+    pub key: str,
+    pub value: str,
+    pub words: str,
+}
+
+/// The eye and the rest of the ID, as `products.alternatives` matches fields.
+priv fn key_of(field: std.json.Value) -> str {
+    let name = web.part(field, "id")
+    for eye in ["right", "left"] {
+        let start = "${eye}_"
+        if name.starts_with(start) { return "$eye/${name[start.len()..name.len()]}" }
+    }
+    "${web.part(field, "side")}/$name"
+}
+
+/// What this product's choices, as they stand, would not send.
+pub fn missing(s: State) -> Vec<Carried> {
+    let out: Vec<Carried> = []
+    if s.reply.is_null() { return out }
+    for entry in s.ui.carried {
+        let asks = false
+        for step in steps(s) {
+            if web.part(step, "kind") != "form" || !shown(s, step) { continue }
+            for field in items(step, "fields") {
+                if key_of(field) == entry.key && asked(s, step, field) { asks = true }
+            }
+        }
+        if !asks { out.push(Carried { key: entry.key.clone(), value: entry.value.clone(), words: entry.words.clone() }) }
+    }
+    out
+}
+
+/// What is entered now, to take along, with what was brought here and not yet asked for.
+pub fn gathered(s: State) -> Vec<Carried> {
+    let out = missing(s)
+    for step in steps(s) {
+        if web.part(step, "kind") != "form" || !shown(s, step) || answer_of(s, step) is .None { continue }
+        for field in items(step, "fields") {
+            let value = s.value("${web.part(step, "id")}.${web.part(field, "id")}")
+            if value.is_empty() || !asked(s, step, field) { continue }
+            let eye = match web.part(field, "side") { "right" => said(s, .Right), "left" => said(s, .Left), _ => "" }
+            let shown_as: str = if is_power(web.part(field, "id")) { dioptres(value) } else { value.clone() }
+            let words: str = "$eye ${short(web.part(field, "label"))} $shown_as".trim()
+            out.push(Carried { key: key_of(field), value: value.clone(), words: words })
+        }
+    }
+    out
+}
+
+pub fn written_down(list: Vec<Carried>) -> str {
+    let out: Vec<str> = []
+    for entry in list { out.push("[${std.json.encode(entry.key)},${std.json.encode(entry.value)},${std.json.encode(entry.words)}]") }
+    "[${joined(out, ",")}]"
+}
+
+/// Puts the values into every form that has their field, over what the document chose, and
+/// chooses what shows that form.
+pub fn place(mut s: State, held: std.json.Value) {
+    if !held.is_array() { return }
+    for i in 0u64..held.len() {
+        let .Some(row) = held.at_view(i) else { continue }
+        let .Some(k) = row.at_view(0u64) else { continue }
+        let .Some(v) = row.at_view(1u64) else { continue }
+        let .Some(w) = row.at_view(2u64) else { continue }
+        let entry = Carried { key: k.as_str() ?? "", value: v.as_str() ?? "", words: w.as_str() ?? "" }
+        for step in steps(s) {
+            if web.part(step, "kind") != "form" { continue }
+            let id = web.part(step, "id")
+            for field in items(step, "fields") {
+                if key_of(field) != entry.key { continue }
+                let name = web.part(field, "id")
+                let path = "$id.$name"
+                s.ui.values.insert(path.clone(), entry.value.clone())
+                put_in(mut s.ui.used, path, true)
+                put_in(mut s.ui.answered, id, true)
+                if name == "right_pd" { put_in(mut s.ui.two_pd, id, true) }
+                bring(mut s, step)
+            }
+        }
+        s.ui.carried.push(entry)
+    }
+}
+
+/// Chooses what shows `step`, and what shows that choice. A choice that already does is left as
+/// it is, and a list of choices only grows.
+priv fn bring(mut s: State, step: std.json.Value) {
+    let when = get(step, "when")
+    let one = texts(when, "is")
+    let wanted: Vec<str> = []
+    let by: str = ""
+    if one.len() == 2u64 {
+        by = one[0u64].clone()
+        wanted.push(one[1u64].clone())
+    } else if get(when, "in").is_array() {
+        let pair = get(when, "in")
+        if pair.at_view(0u64) is .Some(x) { by = x.as_str() ?? "" }
+        if pair.at_view(1u64) is .Some(list) {
+            for j in 0u64..list.len() { if list.at_view(j) is .Some(x) { wanted.push(x.as_str() ?? "") } }
+        }
+    }
+    if by.is_empty() || wanted.is_empty() { return }
+    let before = step_of(s, by.clone())
+    let picked = s.picked(by)
+    for option in wanted { if picked.contains(option) { return bring(mut s, before) } }
+    let next: Vec<str> = []
+    if web.part(before, "kind") == "multi_choice" { for option in picked { next.push(option.clone()) } }
+    next.push(wanted[0u64].clone())
+    s.ui.picks.insert(by.clone(), next)
+    bring(mut s, before)
+}
