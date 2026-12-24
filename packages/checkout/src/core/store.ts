@@ -211,7 +211,8 @@ export function createStore(options: Options) {
     // What this page is about to save itself is said by the page, not by the server.
     const saving = new Set(state.queue.flatMap((write) => (write.kind === "patch" ? Object.keys(write.patch) : [])));
     const chosen = (cart: Cart) => cart.shipping_options.find((each) => each.selected)?.code;
-    const goods = (cart: Cart) => stable(cart.lines.map((line) => [line.id, line.quantity, asSeen({ ...line, problems: [] })]));
+    // An unpaid order holds its own goods, which moves what is left in stock.
+    const goods = (cart: Cart) => stable(cart.lines.map((line) => [line.id, line.quantity, asSeen({ ...line, problems: [], availability: null } as unknown as Line)]));
     const due = (cart: Cart) => (cart.total_is_partial ? null : ((cart.totals.due ?? cart.totals.total)?.display ?? null));
     const what: BasketChange["what"] = [];
     if (!saving.has("email") && was.email && (was.email ?? "").toLowerCase() !== (is.email ?? "").toLowerCase()) what.push("email");

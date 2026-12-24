@@ -293,6 +293,8 @@ export function paying(store: StoreParts) {
     try {
       if (!(await checked(fromProvider))) return end(null);
       await Promise.race([store.drain(), sleep(PRESS_LIFE)]);
+      // Found changed while the press was on its way: that is said first.
+      if (state.changed) return end(null);
       let fresh = state.cart;
       if (off || !fresh || Date.now() - at >= PRESS_LIFE) return end("ask_again");
       const same = (is: Cart) => {
@@ -689,6 +691,11 @@ export function paying(store: StoreParts) {
             return note("pay", "ask_again");
           }
           if (cart.open_order && !(await change())) return send(null);
+          if (state.changed) {
+            opened = 0;
+            send(null);
+            return tell({ busy: false });
+          }
           cart = state.cart!;
         }
         const reply = await own.carts.checkout(
