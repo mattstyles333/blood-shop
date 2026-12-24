@@ -13347,6 +13347,8 @@ export type ProblemCode =
   | "internal"
   /** 422 Code refused. Ask for a new code. */
   | "code_refused"
+  /** 422 Code expired. Ask for a new code. */
+  | "code_expired"
   /** 409 The cart changed since you read it.. Read it again and repeat the change. */
   | "version"
   /** 409 Cart already ordered. Reopen the order to change it, or start a new cart. */

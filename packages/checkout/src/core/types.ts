@@ -149,6 +149,15 @@ export interface AddressSearch {
   pick(id: string, signal: AbortSignal): Promise<Partial<AddressInput>>;
 }
 
+/** What somebody else (another tab, the shop) changed in the basket after it was shown here. */
+export interface BasketChange {
+  what: ("email" | "address" | "goods" | "delivery" | "total")[];
+  /** What was to be paid before, where that changed. */
+  was: string | null;
+  /** When it was last noticed. */
+  at: number;
+}
+
 export interface SignInState {
   /** Null for a guest, and until a kept session has been read. */
   customer: Customer | null;
@@ -177,6 +186,8 @@ export interface PaymentState {
   /** The server's sentence about the last try. */
   message: string | null;
   declined: boolean;
+  /** How the `test` provider's payment is to end; null with every real provider. */
+  testOutcome: string | null;
 }
 
 export interface ExpressState {

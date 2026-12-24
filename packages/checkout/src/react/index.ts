@@ -54,9 +54,9 @@ export function useServer(): { url: string; publishableKey: string } {
 
 export function useCart(): UseCart {
   const { store, snapshot } = useShopStore();
-  const { cart, lines, count, totals, amountsCurrent, useCredit, saving, offline, notices } = snapshot;
+  const { cart, lines, count, totals, amountsCurrent, useCredit, saving, offline, notices, changed } = snapshot;
   const { add, setQuantity, remove, updateLine, keepPrice, openLine, lineSaved, lineAnswers, uploadFile, applyCode, removeCode, removeGiftCard, setUseCredit, use, dismiss } = store;
-  return { cart, lines, count, totals, amountsCurrent, useCredit, saving, offline, notices, add, setQuantity, remove, updateLine, keepPrice, openLine, lineSaved, lineAnswers, uploadFile, applyCode, removeCode, removeGiftCard, setUseCredit, use, dismiss, refresh: () => void store.refresh() };
+  return { cart, lines, count, totals, amountsCurrent, useCredit, saving, offline, notices, changed, add, setQuantity, remove, updateLine, keepPrice, openLine, lineSaved, lineAnswers, uploadFile, applyCode, removeCode, removeGiftCard, setUseCredit, use, dismiss, refresh: () => void store.refresh() };
 }
 
 export function useCheckout(): UseCheckout {
@@ -120,7 +120,7 @@ export function usePayment(order?: { id: string; token?: string }): UsePayment {
   }, [store, id, token, busy]);
   useEffect(() => () => void (id && store.payFor()), [store, id]);
   const fieldsRef = useCallback((element: HTMLElement | null) => store.mountFields(element), [store]);
-  return { ...snapshot.payment, choose: store.choose, fieldsRef, pay: store.pay, change: () => void store.changeOrder() };
+  return { ...snapshot.payment, choose: store.choose, chooseTestOutcome: store.chooseTestOutcome, fieldsRef, pay: store.pay, change: () => void store.changeOrder() };
 }
 
 export function useExpress(product?: ExpressProduct): UseExpress {

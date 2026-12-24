@@ -13,6 +13,8 @@ import { failed, lost, type StoreParts } from "./store.ts";
 import type { Cart, ExpressProduct, ExpressState, PaymentState } from "./types.ts";
 
 const PRESS_LIFE = 120000;
+/** A press this soon after the basket changed under it was for what stood there before. */
+const LOOK = 1000;
 /** Seconds after the provider was done at which the order is read; then the order is shown. */
 const POLLS = [1, 2, 4, 8, 15, 30];
 
@@ -30,7 +32,10 @@ export function paying(store: StoreParts) {
     declined: false,
     confirming: false,
     taken: false,
+    outcome: null as string | null,
   };
+  /** How a `test` payment is to end: as chosen on the page, else as the site says. */
+  const outcomeNow = () => now.outcome ?? options.testOutcome?.();
   const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
   const returnUrl = () => options.returnUrl ?? location.href.split("#")[0]!;
   const changed = (more: Partial<typeof now>) => {
@@ -52,9 +57,12 @@ export function paying(store: StoreParts) {
   /** What a press pays: the basket, or that order. */
   const subject = () => (target ? targeted() : state.cart);
   const setupOf = (provider: string | null | undefined) => subject()?.payment_setup.find((each) => each.provider === provider);
-  /** Revolut Pay is a way of its own only beside a card field: the embedded widget draws it itself. */
+  /**
+   * Revolut Pay is a way of its own only beside a card field: the embedded widget draws it itself.
+   * The `test` provider has no button to draw for it.
+   */
   const methods = (): PaymentMethod[] =>
-    (subject()?.payment_methods ?? []).filter((each) => !each.express && !(each.provider === "revolut" && each.kind === "button" && !hasField(setupOf("revolut"))));
+    (subject()?.payment_methods ?? []).filter((each) => !each.express && !(each.kind === "button" && (each.provider === "test" || (each.provider === "revolut" && !hasField(setupOf("revolut"))))));
   /** Card fields first: they are what a page can show at once. */
   const method = () => methods().find((each) => each.code === now.method) ?? methods().find((each) => each.code === "card") ?? methods()[0] ?? null;
 
@@ -225,7 +233,7 @@ export function paying(store: StoreParts) {
     try {
       if (!(await checked(fromProvider))) return end(null);
       const code: PaymentCode = due.amount === 0 ? "none" : chosen!.code;
-      const outcome = options.testOutcome?.();
+      const outcome = outcomeNow();
       const body = { payment_method: code, return_url: returnUrl(), expected_due: due.amount, ...(chosen?.provider === "test" && outcome && { test_outcome: outcome }) };
       const call = { ...orderCall(order.id), idempotencyKey: random() };
       // Paying an order leaves the basket as it is, unless it is the order made of this basket:
@@ -254,6 +262,11 @@ export function paying(store: StoreParts) {
   async function press(fromProvider = false) {
     if (now.busy || now.confirming) return;
     if (owed && !target) return end("ask_again");
+    if (!target && state.changed) {
+      if (Date.now() - state.changed.at < LOOK) return end(null);
+      // Seen and pressed: agreed to.
+      state.changed = null;
+    }
     const waiting = armedNow();
     if (waiting && inField()) return again(waiting);
     armed = null;
@@ -280,6 +293,8 @@ export function paying(store: StoreParts) {
     try {
       if (!(await checked(fromProvider))) return end(null);
       await Promise.race([store.drain(), sleep(PRESS_LIFE)]);
+      // Found changed while the press was on its way: that is said first.
+      if (state.changed) return end(null);
       let fresh = state.cart;
       if (off || !fresh || Date.now() - at >= PRESS_LIFE) return end("ask_again");
       const same = (is: Cart) => {
@@ -292,6 +307,8 @@ export function paying(store: StoreParts) {
       if (fresh.open_order) {
         const ok = await change();
         if (!ok) return end("ask_again");
+        // Another address or sum came back with the basket: that is said first.
+        if (state.changed) return end(null);
         fresh = state.cart!;
         why = same(fresh);
         if (why) return end(why);
@@ -304,7 +321,13 @@ export function paying(store: StoreParts) {
       if (off || owed) return end("ask_again");
       await checkout(fresh, due === 0 ? "none" : (chosen?.code ?? "card"), at);
     } catch (problem) {
-      end((problem as ShopProblem).code ?? "network_error", failed(problem).message);
+      const { code } = problem as ShopProblem;
+      // The basket is not as this page has it, as when another tab ordered it: it is read and shown.
+      if (code === "invalid_state") {
+        await store.read();
+        return end(state.changed ? null : "ask_again");
+      }
+      end(code ?? "network_error", failed(problem).message);
     }
   }
 
@@ -337,7 +360,7 @@ export function paying(store: StoreParts) {
 
   async function checkout(cart: Cart, code: PaymentCode, at: number) {
     const total = cart.totals.total!.amount;
-    const outcome = options.testOutcome?.();
+    const outcome = outcomeNow();
     const chosen = methods().find((each) => each.code === code);
     const body: CheckoutInput = {
       version: cart.version,
@@ -408,7 +431,7 @@ export function paying(store: StoreParts) {
       return end("ask_again");
     }
     if (action.kind !== "widget") return confirm(order.id);
-    let message = payMessage(action, payment!.id, returnUrl(), options.testOutcome?.() ?? "paid", asked);
+    let message = payMessage(action, payment!.id, returnUrl(), outcomeNow() ?? "paid", asked);
     // A way to pay with no fields on the page: its adapter is loaded for this one step.
     if (!run || !box) {
       const setup = subject()?.payment_setup.find((each) => each.provider === action.provider);
@@ -443,7 +466,7 @@ export function paying(store: StoreParts) {
     kept.set("paying", order.id);
     const told = await new Promise<any>((heard) => {
       hear = (each) => (each.is === "ended" || each.is === "failed") && heard(each);
-      run!(submitMessage(waiting.provider, waiting.token, options.testOutcome?.() ?? "paid", order), (each) => hear?.(each), box!);
+      run!(submitMessage(waiting.provider, waiting.token, outcomeNow() ?? "paid", order), (each) => hear?.(each), box!);
     });
     // The field could not send it: nothing was taken, and it is drawn again.
     if (told.is === "failed") {
@@ -546,7 +569,10 @@ export function paying(store: StoreParts) {
       kept.set("paying", null);
       // The order that was on screen is ended with it.
       if (state.order?.id === order.id) state.order = null;
-      if (back.cart) store.adopt(back.cart);
+      if (back.cart) {
+        store.compare(back.cart);
+        store.adopt(back.cart);
+      }
       else await store.read();
       emit();
       return !state.cart?.open_order;
@@ -651,6 +677,13 @@ export function paying(store: StoreParts) {
         } else {
           await store.drain();
           cart = state.cart!;
+          // Changed after the sheet was opened: it does not show that.
+          if (state.changed && state.changed.at > (opened || Date.now() - LOOK)) {
+            opened = 0;
+            send(null);
+            return tell({ busy: false });
+          }
+          state.changed = null;
           // An address was saved and the page shows another, or a part of it emptied.
           if (owed && cart.shipping_address) {
             send(null);
@@ -658,6 +691,11 @@ export function paying(store: StoreParts) {
             return note("pay", "ask_again");
           }
           if (cart.open_order && !(await change())) return send(null);
+          if (state.changed) {
+            opened = 0;
+            send(null);
+            return tell({ busy: false });
+          }
           cart = state.cart!;
         }
         const reply = await own.carts.checkout(
@@ -691,12 +729,19 @@ export function paying(store: StoreParts) {
         if (!secret && !(provider === "test" && payment?.action)) finish(order.id);
       } catch (problem) {
         send(null);
-        tell({ busy: false, message: failed(problem).message });
-        if (!item) await store.read();
+        opened = 0;
+        if (!item) {
+          await store.read();
+          emit();
+        }
+        // What changed is said by the page.
+        tell({ busy: false, message: !item && state.changed ? null : failed(problem).message });
       }
     }
     let order_ = "";
     let basket = true;
+    /** When the sheet on screen first asked for sums; 0: none is open. */
+    let opened = 0;
     async function finish(id: string) {
       order_ = "";
       tell({ busy: false });
@@ -724,6 +769,7 @@ export function paying(store: StoreParts) {
             await ready(adapter, loadMessage(setup, store.locale, name), at);
             heard = async (told) => {
               if (told.is === "quote") {
+                opened ||= Date.now();
                 if (told.address?.country) where = told.address;
                 if (told.rate) rate = told.rate;
                 const mine = ++turn;
@@ -735,6 +781,7 @@ export function paying(store: StoreParts) {
               } else if (told.is === "authorise") await authorise(provider, adapter, at, told);
               else if (told.is === "failed") tell({ busy: false, message: told.message ?? null });
               else if (told.is === "ended" && order_) {
+                opened = 0;
                 const ending = endingOf(provider, told);
                 if (ending === "approved" || ending === "waiting") return finish(order_);
                 const id = order_;
@@ -743,7 +790,10 @@ export function paying(store: StoreParts) {
                 if (basket && (await store.read())) await change();
                 else await shop.orders.cancel(id, {}, orderCall(id)).catch(() => {});
                 tell({ busy: false, message: told.error?.message ?? null });
-              } else if (told.is === "ended") tell({ busy: false });
+              } else if (told.is === "ended") {
+                opened = 0;
+                tell({ busy: false });
+              }
             };
             const drawn = await ready(adapter, message, at, (told) => void heard(told));
             if (!drawn.available) at.remove();
@@ -799,10 +849,14 @@ export function paying(store: StoreParts) {
         busy: now.busy,
         message: now.message,
         declined: now.declined,
+        testOutcome: method()?.provider === "test" ? (outcomeNow() ?? "paid") : null,
       };
     },
     choose(code: PaymentCode) {
       changed({ method: code, message: null, declined: false });
+    },
+    chooseTestOutcome(outcome: string) {
+      changed({ outcome });
     },
     mountFields(next: HTMLElement | null) {
       if (next === element) return;
