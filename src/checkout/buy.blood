@@ -1,0 +1,352 @@
+/// `/checkout/{storefront_id}/buy`: a link that shows what it will buy. A GET writes nothing; the
+/// press of its button makes a cart of its own and opens the checkout on it.
+namespace checkout
+
+/// Who signed in on a buy page: the session's ID and its MAC, before there is any checkout.
+const BUY_COOKIE: str = "bs_buy"
+
+/// The visit of one who came with a link and has none: the storefront's own key, and the session
+/// of a sign-in on this page or at this checkout. `.None` for a storefront that is not open.
+pub fn buy_visit(secret: str, storefront: str, header: str) -> Option<Visit> needs { sql.Db } fails { sql.Error } {
+    let held: Option<Visit> = visit(secret, storefront, header)?
+    let session: str = ""
+    let parts: Vec<str> = cookie(header, BUY_COOKIE).split(".")
+    if parts.len() == 2u64 && sign(secret, "buy:${parts[0u64]}")? == parts[1u64] { session = parts[0u64].clone() }
+    let id: str = "buy:$storefront"
+    if held is .Some(v) {
+        id = v.id.clone()
+        if !v.session_id.is_empty() { session = v.session_id.clone() }
+    }
+    let found = sql"select ${id} as id, f.store_id, f.id as storefront_id, '' as cart_id, '' as order_id,
+            coalesce((select s.id from customer_session s where s.store_id = f.store_id and s.id = $session), '') as session_id,
+            coalesce(rtrim(f.urls[1], '/'), '') || '/' as return_url,
+            coalesce((select k.id from api_key k where k.store_id = f.store_id and k.kind = 'publishable' and k.revoked_at is null
+                    and (k.storefront_id = f.id or (k.storefront_id is null and f.code = 'main'))
+                order by k.storefront_id nulls last, k.id limit 1), '') as key_id,
+            '' as public_key
+        from storefront f where f.id = $storefront and f.status = 'active'".query_opt<Visit>()?
+    let .Some(v) = found else { return .None }
+    if v.key_id.is_empty() { .None } else { .Some(v.clone()) }
+}
+
+@derive(sql.Row)
+priv struct Market {
+    code: str,
+    currency: str,
+    locale: str,
+    tax_inclusive: bool,
+}
+
+/// The market that serves `country`, or the storefront's default.
+priv fn market_of(d: Desk, country: str) -> Option<Market> needs { sql.Db } fails { sql.Error } {
+    sql"select m.code, m.currency, m.locale, m.tax_inclusive from storefront f
+        join storefront_market sm on sm.store_id = f.store_id and sm.storefront_id = f.id
+        join market m on m.store_id = sm.store_id and m.id = sm.market_id and m.status = 'active'
+        where f.store_id = ${d.v.store_id} and f.id = ${d.v.storefront_id}
+        order by (${country} = any(m.countries)) desc, (f.default_market_id = m.id) is true desc, sm.position, m.code
+        limit 1".query_opt<Market>()?
+}
+
+@derive(sql.Row)
+priv struct Named {
+    id: str,
+    handle: str,
+    title: str,
+    kind: str,
+    needs_page: bool,
+    free: Option<i64>,
+}
+
+/// The variant a link names, when this storefront sells it.
+priv fn named(d: Desk, key: str) -> Option<Named> needs { sql.Db } fails { sql.Error } {
+    sql"select v.id, p.handle, p.title, p.kind, p.requires_configuration as needs_page,
+            case when v.stock_policy = 'tracked' then greatest(coalesce((select sum(s.on_hand - s.reserved) from stock s
+                where s.store_id = v.store_id and s.variant_id = v.id), 0), 0)::bigint end as free
+        from variant v join product p on p.store_id = v.store_id and p.id = v.product_id
+        where v.store_id = ${d.v.store_id} and (v.id = $key or v.sku = ${key}::citext) and v.status = 'active' and p.status = 'active'
+            and (p.all_storefronts or exists (select 1 from product_storefront ps
+                where ps.store_id = v.store_id and ps.product_id = p.id and ps.storefront_id = ${d.v.storefront_id}))
+        order by v.id = $key desc limit 1".query_opt<Named>()?
+}
+
+@derive(std.Json)
+priv struct SeenValue {
+    code: str,
+    label: str,
+}
+
+@derive(std.Json)
+priv struct SeenOption {
+    code: str,
+    label: str,
+    values: Vec<SeenValue>,
+}
+
+@derive(std.Json)
+priv struct SeenVariant {
+    id: str,
+    title: str,
+    options: Map<str, str>,
+    price: kit.Price,
+}
+
+@derive(std.Json)
+priv struct SeenPicture {
+    url: str,
+    kind: str,
+    variant_id: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct SeenProduct {
+    title: str,
+    options: Vec<SeenOption>,
+    variants: Vec<SeenVariant>,
+    media: Vec<SeenPicture>,
+}
+
+/// The link's lines as the page shows them, and the ones the button buys.
+priv struct Plan {
+    lines: Vec<cart.view.BuyLine>,
+    buys: Vec<(str, i64)>,
+    hidden: bool,
+}
+
+priv fn option_texts(p: SeenProduct, v: SeenVariant) -> Vec<str> {
+    let out: Vec<str> = []
+    for o in p.options {
+        let .Some(code) = v.options.get_view_str(o.code) else { continue }
+        let chosen: str = code.to_owned()
+        for each in o.values {
+            if each.code == chosen { out.push("${o.label}: ${each.label}") }
+        }
+    }
+    if out.is_empty() && v.title != p.title && v.title != "Default" { out.push(v.title.clone()) }
+    out
+}
+
+/// The variant's own picture, or the product's first.
+priv fn picture_of(p: SeenProduct, variant: str) -> str {
+    let first: str = ""
+    for m in p.media {
+        if m.kind != "image" { continue }
+        if m.variant_id == .Some(variant.clone()) { return m.url.clone() }
+        if m.variant_id is .None && first.is_empty() { first = m.url.clone() }
+    }
+    first
+}
+
+priv fn plan(d: Desk, lang: cart.words.Lang, market: Market, locale: str, wanted: Vec<Wanted>) -> Plan needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let out = Plan { lines: [], buys: [], hidden: false }
+    for w in wanted {
+        let gone = cart.view.BuyLine { title: w.key.clone(), problem: cart.words.word(lang, .BuylinkGone) }
+        let .Some(n) = named(d, w.key)? else {
+            out.lines.push(gone)
+            continue
+        }
+        let reply = send(d, "products.get", [("handle", n.handle.clone())], [("market", market.code.clone()), ("currency", market.currency.clone()), ("locale", locale.clone())], Vec.new(), .None)
+        let .Some(p) = read<SeenProduct>(reply) else {
+            out.lines.push(gone)
+            continue
+        }
+        let found: Option<SeenVariant> = .None
+        for v in p.variants {
+            if v.id == n.id { found = .Some(v.clone()) }
+        }
+        let .Some(v) = found else {
+            out.lines.push(gone)
+            continue
+        }
+        let line = cart.view.BuyLine { title: p.title.clone(), picture: picture_of(p, v.id), details: option_texts(p, v) }
+        let price: kit.Price = v.price.clone()
+        if price.status is kit.PriceStatus.SignIn { out.hidden = true }
+        let sold = Sold {
+            page: n.needs_page || n.kind == "gift_card",
+            // Unpriced for one, with a price from the case size up.
+            priced: !(price.status is kit.PriceStatus.Unpriced) || price.breaks.any({ b => b.unit is .Some(_) }),
+            least: price.min_quantity,
+            out: false,
+            free: n.free,
+        }
+        let buys: i64 = 0i64
+        match may_buy(sold, w.quantity) {
+            .Buy(q) => buys = q,
+            .Only(q) => {
+                buys = q
+                line.problem = cart.words.filled(lang, .BuylinkFew, [("n", "$q")])
+            },
+            .SoldOut => line.problem = cart.words.word(lang, .BuylinkOut),
+            .Least(q) => line.problem = cart.words.filled(lang, .BuylinkLeast, [("n", "$q")]),
+            .Page => line.page = "${d.v.return_url}products/${n.handle}",
+            .Gone => line.problem = cart.words.word(lang, .BuylinkGone),
+        }
+        line.quantity = buys
+        if buys > 0i64 {
+            out.buys.push((v.id.clone(), buys))
+            let unit: Option<cart.types.Money> = price.unit.clone()
+            for step in price.breaks {
+                if step.min_quantity <= buys { unit = step.unit.clone() }
+            }
+            line.unit = match unit {
+                .Some(m) => cart.words.filled(lang, .BuylinkEach, [("x", m.display.clone())]),
+                .None => cart.view.unpriced(lang, if price.status is kit.PriceStatus.SignIn { cart.view.Unpriced.SignIn } else { cart.view.Unpriced.OnRequest }),
+            }
+        }
+        out.lines.push(line)
+    }
+    out
+}
+
+priv fn lines_json(buys: Vec<(str, i64)>) -> str {
+    let out: str = "["
+    let comma: str = ""
+    for (variant, quantity) in buys {
+        out.push("$comma${object([("variant", text(variant.clone())), ("quantity", "$quantity")])}")
+        comma = ","
+    }
+    out.push("]")
+    out
+}
+
+priv fn price_of(d: Desk, market: Market, locale: str, country: str, buys: Vec<(str, i64)>, code: str) -> Option<cart.types.ExpressQuote> needs { kit.Operations } {
+    let body: Vec<(str, str)> = [("lines", lines_json(buys)), ("market", text(market.code)), ("currency", text(market.currency)), ("locale", text(locale))]
+    if !country.is_empty() { body.push(("country", text(country))) }
+    if !code.is_empty() { body.push(("discount_codes", "[${text(code)}]")) }
+    read<cart.types.ExpressQuote>(call(d, "carts.express_quote", [], object(body), .None))
+}
+
+/// The sums of the lines for the buyer's country, and what the code takes off them.
+priv fn priced(d: Desk, lang: cart.words.Lang, market: Market, locale: str, country: str, buys: Vec<(str, i64)>, code: str) -> (Option<cart.view.Sums>, str) needs { kit.Operations } {
+    let .Some(with) = price_of(d, market, locale, country, buys, code) else { return (.None, "") }
+    if with.totals.total is .None { return (.None, "") }
+    let said: str = ""
+    if !code.is_empty() {
+        let gives: i64 = match price_of(d, market, locale, country, buys, "") {
+            .Some(without) => match (without.due, with.due) {
+                (.Some(a), .Some(b)) => a.amount - b.amount,
+                _ => 0i64,
+            },
+            .None => 0i64,
+        }
+        said = if gives > 0i64 {
+            cart.words.filled(lang, .BuylinkCode, [("code", code.clone()), ("x", engine.money_display(gives, with.currency, locale))])
+        } else {
+            cart.words.filled(lang, .BuylinkNocode, [("code", code.clone())])
+        }
+    }
+    (.Some(cart.view.Sums { totals: with.totals.clone(), tax_included: market.tax_inclusive, locale: locale.clone() }), said)
+}
+
+/// What the query says, read once.
+priv struct Asked {
+    lines: LinkRead,
+    code: str,
+    country: str,
+    locale: str,
+}
+
+priv fn link_asked(query: str) -> Asked {
+    let list: Vec<(str, str)> = fields(query)
+    let country: str = std.text.ascii_upper_str(value(list, "country"))
+    Asked {
+        lines: read_link(list),
+        code: value(list, "discount").trim().clone(),
+        country: if country.len() == 2u64 { country } else { "" },
+        locale: value(list, "locale"),
+    }
+}
+
+/// The page, with `door` and what to say of a refused press.
+priv fn shown(d: Desk, query: str, door: Option<cart.view.BuyDoor>, refused: cart.view.Refusal, status: u16) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let ask = link_asked(query)
+    let .Some(market) = market_of(d, ask.country)? else { return gone() }
+    let locale: str = if ask.locale.is_empty() { market.locale.clone() } else { ask.locale.clone() }
+    let found = site(d, locale)?
+    if found is .None { locale = market.locale.clone() }
+    let again: Option<cart.view.Site> = match found { .Some(s) => Option.Some(s.clone()), .None => site(d, locale)? }
+    let .Some(at) = again else { return gone() }
+    let lang = cart.words.Lang.of(locale)
+    let view = cart.view.BuyView { action: "${base_path(d.v.storefront_id)}/buy?$query" }
+    view.refusal = refused.clone()
+    let code: u16 = status
+    match ask.lines {
+        .TooMany => {
+            view.refusal = cart.view.Refusal { detail: cart.words.word(lang, .BuylinkMany) }
+            code = 400u16
+        },
+        .Bad => {
+            view.refusal = cart.view.Refusal { detail: cart.words.word(lang, .BuylinkBad) }
+            code = 400u16
+        },
+        .Lines(wanted) => {
+            let made = plan(d, lang, market, locale, wanted)?
+            view.lines = made.lines.clone()
+            if made.hidden {
+                view.door = if d.v.session_id.is_empty() { match door.clone() { .Some(at_door) => at_door.clone(), .None => cart.view.BuyDoor.Ask } } else { cart.view.BuyDoor.NotApproved }
+            } else if !made.buys.is_empty() {
+                let (sums, said) = priced(d, lang, market, locale, ask.country, made.buys, ask.code)
+                view.sums = sums
+                view.code = said
+            }
+        },
+    }
+    Reply { status: code, html: cart.view.buy_page(lang, at, view) }
+}
+
+@derive(std.Json)
+priv struct MadeCart {
+    id: str,
+}
+
+@derive(std.Json)
+priv struct NewBuy {
+    cart: MadeCart,
+}
+
+/// The button: a new cart, whatever basket the visitor had, and the checkout opened on it.
+priv fn press(d: Desk, query: str, public_url: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let ask = link_asked(query)
+    let .Some(market) = market_of(d, ask.country)? else { return gone() }
+    let .Lines(wanted) = ask.lines else { return shown(d, query, .None, cart.view.Refusal {}, 200u16)? }
+    let locale: str = if ask.locale.is_empty() { market.locale.clone() } else { ask.locale.clone() }
+    let made = plan(d, cart.words.Lang.of(locale), market, locale, wanted)?
+    if made.hidden || made.buys.is_empty() { return shown(d, query, .None, cart.view.Refusal {}, 200u16)? }
+    let body: Vec<(str, str)> = [("lines", lines_json(made.buys)), ("market", text(market.code)), ("currency", text(market.currency)), ("locale", text(locale))]
+    if !ask.code.is_empty() { body.push(("discount_codes", "[${text(ask.code)}]")) }
+    let reply = call(d, "carts.create", [], object(body), .None)
+    let .Some(new) = read<NewBuy>(reply) else { return shown(d, query, .None, refusal(reply), reply.status)? }
+    match link(d.v.store_id, d.v.storefront_id, new.cart.id, d.v.session_id, "", public_url)? {
+        .Some(url) => redirect(url),
+        // A storefront with its own checkout: its basket page, as a mail's link does.
+        .None => redirect("${d.v.return_url}cart?cart=${new.cart.id}"),
+    }
+}
+
+/// Signing in on the page itself, so that the shopper stays with what the link showed.
+priv fn door(d: Desk, query: str, form: Vec<(str, str)>, public_url: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let email: str = value(form, "email").trim().clone()
+    let sent: kit.Reply = if value(form, "do") == "email" {
+        call(d, "auth.request_code", [], object([("email", text(email))]), .None)
+    } else {
+        call(d, "auth.sign_in", [], object([("email", text(email)), ("code", text(value(form, "code").trim().clone()))]), .None)
+    }
+    if value(form, "do") == "email" {
+        if !ok(sent) { return shown(d, query, .None, refusal(sent), sent.status)? }
+        return shown(d, query, .Some(cart.view.BuyDoor.Code(email)), cart.view.Refusal {}, 200u16)?
+    }
+    let .Some(signed) = read<Signed>(sent) else { return shown(d, query, .Some(cart.view.BuyDoor.Code(email)), refusal(sent), sent.status)? }
+    let session = sql"select id from customer_session where store_id = ${d.v.store_id} and token_hash = digest(${signed.token}, 'sha256')".scalar<str>()?
+    let secure: str = if public_url.starts_with("https:") { "; Secure" } else { "" }
+    let base = base_path(d.v.storefront_id)
+    Reply {
+        status: 303u16, location: "$base/buy?$query",
+        set_cookie: "$BUY_COOKIE=$session.${sign(d.secret, "buy:$session")?}; Path=$base/buy; Max-Age=86400; HttpOnly; SameSite=Lax$secure",
+    }
+}
+
+/// The buy page, or a press on it.
+pub fn buy(d: Desk, ask: Ask, public_url: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    if !ask.post { return shown(d, ask.query, .None, cart.view.Refusal {}, 200u16)? }
+    if value(ask.form.fields, "do").is_empty() { return press(d, ask.query, public_url)? }
+    door(d, ask.query, ask.form.fields, public_url)?
+}

@@ -56,6 +56,15 @@ invoices as PDF and what is still needed. Mail previews keep the storefront's li
 
 A shop that runs on something else needs one page: [examples/other-shop](../examples/other-shop).
 
+### Buy links
+
+`/checkout/<storefront>/buy?lines=SKU:2,OTHER&discount=SAVE10` shows what will be bought and one
+"Go to checkout" button: for mails, posts, agents and the no-script `href` of a `data-shop-add`
+button. `variant=var_…:3` names a variant by ID; `country` and `locale` choose prices and words. At
+most 20 lines. A GET writes nothing. The press makes a cart of its own, so a basket the visitor
+already had stays as it was. A product that needs choosing, and a gift card, get a link to their
+page. Where prices are hidden the visitor signs in on the same page.
+
 ## Forms and hooks
 
 Every action is a `<form method="post">` that works without JavaScript. `data-op` names the
