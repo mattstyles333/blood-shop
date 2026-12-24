@@ -1,7 +1,7 @@
 // Written by tools/generate.sh from the server's OpenAPI document. Do not edit.
 
 import type { CallOptions, Operation } from "../index.ts";
-import type { AddressBookEntry, AdminCartCreate, AdminCartLines, AdminCartMade, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKey, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntry, AuditEntryList, BasketDetail, BasketList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerPut, CustomerRecord, DiscountUseList, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, FileRecordList, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, Issued, LineAnswers, MailStopList, MailWording, MailWordingList, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageView, MessageViewList, MoneyEntryList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PastOrder, PastOrderPut, PastOrderRecordList, PayInput, Payment, PaymentRecord, PaymentRecordList, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceSeenList, PriceStatusNow, PrivateAccessList, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, RefundRecord, RefundRecordList, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummary, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, Settings, SettingsInput, ShipInput, ShipmentRecord, ShipmentRecordList, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StockAlert, StockAlertInput, StockAlertRecord, StockAlertRecordList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDelivery, WebhookDeliveryList, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret, Wording } from "./types.ts";
+import type { AddressBookEntry, AdminCartCreate, AdminCartLines, AdminCartMade, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKey, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntry, AuditEntryList, BasketDetail, BasketList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerPut, CustomerRecord, DiscountUseList, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, FileRecordList, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, Issued, LineAnswers, MailStopList, MailWording, MailWordingList, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageView, MessageViewList, MoneyEntryList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PastOrder, PastOrderPut, PastOrderRecordList, PayInput, Payment, PaymentRecord, PaymentRecordList, PaymentSession, PaymentSessionInput, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceSeenList, PriceStatusNow, PrivateAccessList, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, RefundRecord, RefundRecordList, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummary, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, Settings, SettingsInput, ShipInput, ShipmentRecord, ShipmentRecordList, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StaffUnordered, StockAlert, StockAlertInput, StockAlertRecord, StockAlertRecordList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDelivery, WebhookDeliveryList, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret, Wording } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -2328,7 +2328,7 @@ export interface Shop {
      * decline refuses the attempt: it can still be approved after. A paid or closed one stays.
      *
      * `POST /v1/test_payments/{id}`. No key needed.
-     * @param id the payment's ID.
+     * @param id the payment's ID, or the token of a payment session.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
@@ -2700,6 +2700,86 @@ export interface Shop {
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     request_quote(id: string, body: QuoteRequest, options?: CallOptions): Promise<QuoteCreated>;
+  };
+  payment: {
+    /**
+     * The provider's order behind a card field (`payment_setup[].card_form` is `field`), for what
+     * the basket leaves to pay. Taken once nothing but payment is missing. One per basket: asked
+     * again it answers the same token while the sum is the same. It places no order and reserves
+     * nothing; draw the field with `token`, then send its `id` to `carts.checkout`, and submit
+     * the card only when that answers `payment.action.kind` `submit`.
+     *
+     * `POST /v1/carts/{id}/payment_session`. Any key of the store. Needs the cart token. Also reads the customer token.
+     * @param id the cart.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `cart_not_ready` (409 Cart not ready). Correct what `fields` lists, then check out again.
+     * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `not_offered` (409 Not offered). This is not available here; choose another way.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `payment_in_progress` (409 Payment in progress). Call payments.get with the order's payment.id until it settles (or read the order until being_checked is false), then send the request again.
+     * Refuses: `unavailable` (503 Unavailable). Retry shortly.
+     */
+    sessions_create(id: string, body: PaymentSessionInput, options?: CallOptions): Promise<PaymentSession>;
+    /**
+     * Card payments taken for a basket that became no order (event `payment.unordered`), newest
+     * first, at most 100.
+     *
+     * `GET /v1/admin/payment_sessions`. Needs the secret key.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     */
+    sessions_list(options?: CallOptions): Promise<StaffUnordered[]>;
+    /**
+     * Gives back, whole, money taken without an order. Call again while it answers `refunding`.
+     *
+     * `POST /v1/admin/payment_sessions/{id}/refund`. Needs the secret key.
+     * @param id the payment session.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `unavailable` (503 Unavailable). Retry shortly.
+     */
+    sessions_refund(id: string, options?: CallOptions): Promise<StaffUnordered>;
+    /**
+     * Every attempt to pay, newest first.
+     *
+     * `GET /v1/admin/payments`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     */
+    records_list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** Only these. One or several of `created`, `requires_action`, `authorised`, `paid`, `failed`, `cancelled`, comma separated. */
+      status?: string;
+      /** An order's ID. */
+      order?: string;
+      /** Such as `stripe`. */
+      provider?: string;
+      /** At least this, in minor units. */
+      amount_min?: number;
+      /** At most this, in minor units. */
+      amount_max?: number;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** Changed at or after this moment. */
+      updated_since?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<PaymentRecordList>;
+    /**
+     * One of `payment_records.list`.
+     *
+     * `GET /v1/admin/payments/{id}`. Needs the secret key.
+     * @param id its ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    records_get(id: string, options?: CallOptions): Promise<PaymentRecord>;
   };
   quotes: {
     /**
@@ -3114,47 +3194,6 @@ export interface Shop {
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
     get(id: string, options?: CallOptions): Promise<BasketDetail>;
-  };
-  payment: {
-    /**
-     * Every attempt to pay, newest first.
-     *
-     * `GET /v1/admin/payments`. Needs the secret key.
-     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
-     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
-     */
-    records_list(query?: {
-      /** page size, 1 to 100, default 20. */
-      limit?: number;
-      /** `page.next_cursor` of the page before. */
-      cursor?: string;
-      /** Only these. One or several of `created`, `requires_action`, `authorised`, `paid`, `failed`, `cancelled`, comma separated. */
-      status?: string;
-      /** An order's ID. */
-      order?: string;
-      /** Such as `stripe`. */
-      provider?: string;
-      /** At least this, in minor units. */
-      amount_min?: number;
-      /** At most this, in minor units. */
-      amount_max?: number;
-      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
-      created_since?: string;
-      /** Made at or before this moment. */
-      created_until?: string;
-      /** Changed at or after this moment. */
-      updated_since?: string;
-      /** One of `created`, `oldest`; the first is the default. */
-      sort?: string;
-    }, options?: CallOptions): Promise<PaymentRecordList>;
-    /**
-     * One of `payment_records.list`.
-     *
-     * `GET /v1/admin/payments/{id}`. Needs the secret key.
-     * @param id its ID.
-     * Refuses: `not_found` (404 Not found). Check the path and the ID.
-     */
-    records_get(id: string, options?: CallOptions): Promise<PaymentRecord>;
   };
   refunds: {
     /**
@@ -3858,6 +3897,13 @@ export const operations: Record<string, Record<string, Operation>> = {
     admin_lines: {"method":"POST","path":"/v1/admin/carts/{id}/lines","body":"json","idempotent":true},
     request_quote: {"method":"POST","path":"/v1/carts/{id}/quote","body":"json","tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
   },
+  payment: {
+    sessions_create: {"method":"POST","path":"/v1/carts/{id}/payment_session","body":"json","tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
+    sessions_list: {"method":"GET","path":"/v1/admin/payment_sessions"},
+    sessions_refund: {"method":"POST","path":"/v1/admin/payment_sessions/{id}/refund","idempotent":true},
+    records_list: {"method":"GET","path":"/v1/admin/payments","query":true},
+    records_get: {"method":"GET","path":"/v1/admin/payments/{id}"},
+  },
   quotes: {
     get: {"method":"GET","path":"/v1/quotes/{id}","tokens":["quote","customer"],"needs":[["quote"],["customer"]]},
     update: {"method":"PATCH","path":"/v1/quotes/{id}","body":"json","tokens":["quote","customer"],"needs":[["quote"],["customer"]]},
@@ -3900,10 +3946,6 @@ export const operations: Record<string, Record<string, Operation>> = {
   baskets: {
     list: {"method":"GET","path":"/v1/admin/baskets","query":true},
     get: {"method":"GET","path":"/v1/admin/baskets/{id}"},
-  },
-  payment: {
-    records_list: {"method":"GET","path":"/v1/admin/payments","query":true},
-    records_get: {"method":"GET","path":"/v1/admin/payments/{id}"},
   },
   refunds: {
     list: {"method":"GET","path":"/v1/admin/refunds","query":true},

@@ -1,0 +1,299 @@
+/// Payment sessions (contract section 33c): the provider's order behind a card field, made before
+/// the shop order. `carts.checkout` binds it to the order's payment, and from then on the payment
+/// is looked after as any other. Money taken in one that no order was bound to is recorded here.
+namespace payment
+
+/// What `payment_sessions.create` answers from.
+pub struct Session {
+    pub id: str,
+    pub token: str,
+    pub expires_at: str,
+}
+
+@derive(sql.Row)
+priv struct SessionRow {
+    id: str,
+    provider: str,
+    state: str,
+    amount: i64,
+    currency: str,
+    ref: str,
+    left_s: i64,
+    expires_at: str,
+}
+
+priv fn session_row(store: str, id: str) -> Option<SessionRow> needs { sql.Db } fails { sql.Error } {
+    sql"select id, provider, state, amount, currency, coalesce(provider_ref, '') as ref,
+            floor(extract(epoch from expires_at - now()))::bigint as left_s,
+            to_char(expires_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as expires_at
+        from payment_session where store_id = $store and id = $id".query_opt<SessionRow>()?
+}
+
+/// The basket's session, made when it has none, and claimed for 60 s. `.None`: another request
+/// holds it.
+priv fn claim_of_cart(store: str, cart_id: str, provider: str, amount: i64, currency: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    // Money taken without an order is the basket's session until it is bound or given back.
+    let taken = sql"select id from payment_session where store_id = $store and cart_id = $cart_id and state in ('captured', 'refunding')
+        order by created_at desc limit 1".scalar_opt<str>()?
+    if taken is .Some(id) { return .Some(id) }
+    let _ = sql"insert into payment_session (store_id, cart_id, provider, amount, currency)
+        values ($store, $cart_id, $provider, $amount, $currency) on conflict (store_id, cart_id) where state = 'open' do nothing".exec()?
+    sql"update payment_session set leased_until = now() + interval '60 seconds'
+        where store_id = $store and cart_id = $cart_id and state = 'open' and (leased_until is null or leased_until < now())
+        returning id".scalar_opt<str>()?
+}
+
+priv fn free_session(store: str, id: str) needs { sql.Db } {
+    try {
+        let _ = sql"update payment_session set leased_until = null, updated_at = now() where store_id = $store and id = $id".exec()?
+    } catch {
+        _ => (),
+    }
+}
+
+priv fn end_session(store: str, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update payment_session set state = 'closed', leased_until = null, updated_at = now()
+        where store_id = $store and id = $id and state in ('open', 'ending')".exec()?
+}
+
+/// Money was taken and no order stands for it: written once, with its event. A bound session is
+/// its payment's business.
+priv fn keep_taken(store: str, id: str, amount: i64) needs { sql.Db } fails { sql.Error } {
+    let first = sql"update payment_session set state = 'captured', captured_amount = $amount, captured_at = now(), leased_until = null, updated_at = now()
+        where store_id = $store and id = $id and state in ('open', 'ending', 'closed')".exec()?
+    if first > 0 { kit.emit_for(store, "payment.unordered", "payment_session", id, kit.empty_object())? }
+}
+
+priv fn record_taken(store: str, id: str, amount: i64) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"payment_without_order\",\"session\":\"$id\"}")
+    kit.tx { _ => {
+        try { keep_taken(store, id, amount)? } catch { e => return .Err(kit.db_error(e)) }
+        .Ok(())
+    } }?
+}
+
+priv fn silent_provider() -> http.Answered { kit.refuse("unavailable", "The payment provider did not answer; try again.") }
+
+priv fn token_of(found: Found) -> Option<str> {
+    let .Some(action) = found.action else { return .None }
+    action.token.clone()
+}
+
+priv fn read_order_of(provider: str, store: str, ref: str) -> Found needs { Provider } fails { http.Answered } {
+    let read: Option<Found> = try {
+        Provider.read(provider, store, ref)?
+    } catch {
+        ProviderError {} => fail silent_provider(),
+    }
+    let .Some(found) = read else { fail silent_provider() }
+    found
+}
+
+priv fn close_order_of(provider: str, store: str, ref: str) -> Found needs { Provider } fails { http.Answered } {
+    try { Provider.close(provider, store, ref)? } catch { ProviderError {} => fail silent_provider() }
+}
+
+priv fn paid_already() -> http.Answered {
+    kit.refuse("conflict", "A card payment of this basket was taken without an order. The shop has been told.")
+}
+
+/// What a claimed session gives the page, or `.None` when it ended and another has to be made.
+priv fn use_session(store: str, row: SessionRow, amount: i64, currency: str) -> Option<Session> needs { sql.Db, sql.pg.Pg, kit.Ctx, Provider, std.sys.Stdio } fails { sql.Error, http.Answered } {
+    let same: bool = row.amount == amount && row.currency == currency
+    if row.ref.len() == 0u64 {
+        // Never made, or its answer was lost: the page never had a token, so nothing can be paid there.
+        try {
+            let made = Provider.create(row.provider, CreateAsk {
+                store_id: store.clone(), payment_id: row.id.clone(), amount, currency: currency.clone(), method: .Some(.Card),
+                test_outcome: .Some(.Widget), due_at: .Some(in_an_hour()?), field: true,
+            })?
+            let _ = sql"update payment_session set provider_ref = ${made.ref}, amount = $amount, currency = $currency,
+                expires_at = now() + interval '1 hour', next_at = now() + interval '1 minute' where store_id = $store and id = ${row.id}".exec()?
+            let .Some(token) = token_of(made) else { fail silent_provider() }
+            let .Some(now) = session_row(store, row.id)? else { fail kit.not_found() }
+            return .Some(Session { id: row.id.clone(), token, expires_at: now.expires_at.clone() })
+        } catch {
+            ProviderError {} => fail silent_provider(),
+            http.Answered { answer } => fail http.Answered { answer: move answer },
+            e => fail kit.db_error(e),
+        }
+    }
+    let found = read_order_of(row.provider, store, row.ref)?
+    match reuse(found.said, same, row.left_s) {
+        .Keep => {
+            let .Some(token) = token_of(found) else { fail silent_provider() }
+            .Some(Session { id: row.id.clone(), token, expires_at: row.expires_at.clone() })
+        },
+        .Over => {
+            end_session(store, row.id)?
+            .None
+        },
+        .Replace => {
+            let after = close_order_of(row.provider, store, row.ref)?
+            if after.said is Said.Captured { amount: took, .. } {
+                record_taken(store, row.id, took)?
+                fail paid_already()
+            }
+            end_session(store, row.id)?
+            .None
+        },
+        .Taken => {
+            if found.said is Said.Captured { amount: took, .. } { record_taken(store, row.id, took)? }
+            fail paid_already()
+        },
+        .Busy => fail kit.refuse("payment_in_progress", "A payment of this basket is being worked on; try again shortly."),
+    }
+}
+
+priv fn in_an_hour() -> str needs { sql.Db } fails { sql.Error } {
+    sql"select to_char((now() + interval '1 hour') at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')".scalar<str>()?
+}
+
+/// The session of a basket for `amount`: the one it has when that still fits, else a new provider
+/// order. One per basket. The caller has checked access and worked the amount out.
+pub fn open_session(store: str, cart_id: str, provider: str, amount: i64, currency: str) -> Session needs { sql.Db, sql.pg.Pg, kit.Ctx, Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    if !Desk.enter() { fail too_busy() }
+    defer Desk.leave()
+    need_no_transaction()?
+    // A session that ended is followed by one new one.
+    for _ in 0u64..2u64 {
+        let claimed: Option<str> = kit.tx { tx => {
+            provide { sql.InTx(tx) } {
+                try { .Ok(claim_of_cart(store, cart_id, provider, amount, currency)?) } catch { e => .Err(kit.db_error(e)) }
+            }
+        } }?
+        let .Some(id) = claimed else { fail kit.refuse("unavailable", "This basket's payment is being prepared; try again.") }
+        try {
+            let .Some(row) = session_row(store, id)? else { fail kit.not_found() }
+            // Taken money waits for this basket: the same session, which checkout binds.
+            if row.state != "open" {
+                if row.state != "captured" || row.amount != amount || row.currency != currency { fail paid_already() }
+                let token = provide { Adapters(Desk.settings()) } { token_of(read_order_of(row.provider, store, row.ref)?) ?? "" }
+                return Session { id: row.id.clone(), token, expires_at: row.expires_at.clone() }
+            }
+            let made: Option<Session> = provide { Adapters(Desk.settings()) } { use_session(store, row, amount, currency)? }
+            free_session(store, id)
+            if made is .Some(session) { return Session { id: session.id.clone(), token: session.token.clone(), expires_at: session.expires_at.clone() } }
+        } catch {
+            http.Answered { answer } => {
+                free_session(store, id)
+                fail http.Answered { answer: move answer }
+            },
+            e => fail kit.db_error(e),
+        }
+    }
+    fail silent_provider()
+}
+
+/// In the checkout transaction: the order's payment takes over the session's provider order.
+/// False when the session is not this basket's, not for this sum, or being worked on.
+pub fn bind_session(store: str, id: str, cart_id: str, order: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let bound = sql"update payment_session s set state = 'bound', payment_id = p.id, updated_at = now()
+        from payment p
+        where s.store_id = $store and s.id = $id and s.cart_id = $cart_id and s.state in ('open', 'captured')
+            and s.provider_ref is not null and (s.leased_until is null or s.leased_until < now())
+            and p.store_id = s.store_id and p.order_id = $order and p.status = 'created' and p.provider = s.provider
+            and p.amount = s.amount and p.currency = s.currency".exec()?
+    if bound == 0 { return false }
+    let _ = sql"update payment p set provider_ref = s.provider_ref, method = 'card' from payment_session s
+        where p.store_id = $store and p.order_id = $order and s.store_id = p.store_id and s.id = $id and s.payment_id = p.id".exec()?
+    true
+}
+
+/// The basket became an order another way: its open session is closed by the runner.
+pub fn drop_sessions(store: str, cart_id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update payment_session set state = 'ending', next_at = now() where store_id = $store and cart_id = $cart_id and state = 'open'".exec()?
+}
+
+/// Reads one session no order was bound to, records money taken in it, and closes it when it is
+/// being dropped or its hour is over. For the runner and webhooks.
+pub fn look_session(store: str, id: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    if !Desk.enter() { fail too_busy() }
+    defer Desk.leave()
+    try {
+        let claimed = sql"update payment_session set leased_until = now() + interval '60 seconds', next_at = now() + interval '1 minute'
+            where store_id = $store and id = $id and state in ('open', 'ending', 'closed') and (leased_until is null or leased_until < now())".exec()?
+        if claimed == 0 { return }
+        let .Some(row) = session_row(store, id)? else { return }
+        defer free_session(store, id)
+        if row.ref.len() == 0u64 {
+            end_session(store, id)?
+            return
+        }
+        provide { Adapters(Desk.settings()) } {
+            let found = read_order_of(row.provider, store, row.ref)?
+            if found.said == .NeedsAction && (row.state == "ending" || row.left_s <= 0i64) {
+                found = close_order_of(row.provider, store, row.ref)?
+            }
+            match found.said {
+                Said.Captured { amount, .. } => record_taken(store, id, amount)?,
+                Said.Closed | Said.Expired | Said.Declined { .. } => end_session(store, id)?,
+                _ => {},
+            }
+        }
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer: move answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+/// A session the runner has to read.
+@derive(sql.Row)
+pub struct DueSession {
+    pub store_id: str,
+    pub id: str,
+}
+
+/// Open and dropped sessions not read for a minute. All stores: for the job runner only.
+pub fn due_sessions(limit: i64) -> Vec<DueSession> needs { sql.Db } fails { sql.Error } {
+    sql"update payment_session set next_at = now() + interval '1 minute' where id in (
+            select id from payment_session where state in ('open', 'ending') and next_at <= now() order by next_at limit $limit for no key update skip locked)
+        returning store_id, id".query_as<DueSession>()?
+}
+
+/// Gives back, whole, money taken without an order. Safe to call again: the refund is looked for
+/// first and carries the session's ID as its key. Answers the session's state.
+pub fn refund_session(store: str, id: str) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    if !Desk.enter() { fail too_busy() }
+    defer Desk.leave()
+    need_no_transaction()?
+    try {
+        let _ = sql"update payment_session set state = 'refunding', leased_until = now() + interval '60 seconds'
+            where store_id = $store and id = $id and state in ('captured', 'refunding') and (leased_until is null or leased_until < now())".exec()?
+        let .Some(row) = session_row(store, id)? else { fail kit.not_found() }
+        if row.state == "refunded" { return "refunded" }
+        if row.state != "refunding" { fail kit.refuse("invalid_state", "No money of this session waits to be given back.") }
+        defer free_session(store, id)
+        let amount: i64 = sql"select captured_amount from payment_session where store_id = $store and id = $id".scalar<i64>()?
+        let said: RefundSaid = provide { Adapters(Desk.settings()) } {
+            try {
+                let known: Option<RefundSaid> = .None
+                for one in Provider.read_refund(row.provider, store, row.ref, id, "")? {
+                    if one.said != .Failed { known = .Some(one.said) }
+                }
+                match known {
+                    .Some(said) => said,
+                    .None => Provider.refund(row.provider, RefundAsk { store_id: store.clone(), refund_id: id.clone(), payment_ref: row.ref.clone(), amount, currency: row.currency.clone() })?.said,
+                }
+            } catch {
+                ProviderError {} => fail silent_provider(),
+            }
+        }
+        match said {
+            .Done => {
+                let _ = sql"update payment_session set state = 'refunded', updated_at = now() where store_id = $store and id = $id".exec()?
+                kit.emit_for(store, "payment.unordered_refunded", "payment_session", id, kit.empty_object())?
+                "refunded"
+            },
+            // Ask again: the same call reads it.
+            .Pending | .Unknown => "refunding",
+            .Failed => {
+                let _ = sql"update payment_session set state = 'captured' where store_id = $store and id = $id".exec()?
+                fail kit.refuse("conflict", "The provider refused the refund.")
+            },
+        }
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer: move answer },
+        e => fail kit.db_error(e),
+    }
+}

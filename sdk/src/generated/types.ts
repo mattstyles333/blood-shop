@@ -6345,6 +6345,11 @@ export interface PaymentSetup {
   public_key: string | null;
   /** Address of the provider's script. */
   script: string | null;
+  /**
+   * How card is drawn: `widget`, the provider's own form and button, or `field`, a card field
+   * under the shop's Pay button, which needs a payment session. None where it does not apply.
+   */
+  card_form: string | null;
 }
 
 /** The reply of `carts.express_quote`, which stores nothing (contract section 18). */
@@ -7262,7 +7267,7 @@ export type PaymentStatus = "created" | "requires_action" | "authorised" | "paid
 export type PaymentError = "declined" | "insufficient_funds" | "authentication_failed" | "card_expired" | "cancelled_by_shopper" | "timed_out" | "provider_error";
 
 /** What the browser must do next (contract sections 7 and 18). */
-export type ActionKind = "none" | "redirect" | "poll" | "widget";
+export type ActionKind = "none" | "redirect" | "poll" | "widget" | "submit";
 
 /** `payment.action`, one flat object (contract section 18). */
 export interface PaymentAction {
@@ -7405,6 +7410,46 @@ export interface OrderList {
   page: PageInfo;
 }
 
+export interface PaymentSessionInput {
+  /**
+   * Only `card`.
+   * @example "card"
+   */
+  payment_method: string;
+  /** Pay with store credit first; left out, the cart's `use_credit`. */
+  use_credit?: boolean | null;
+}
+
+/** What a card field is drawn with. */
+export interface PaymentSession {
+  /**
+   * Sent to `carts.checkout` as `payment_session`.
+   * @example "pss_0123456789abcdef"
+   */
+  id: string;
+  /** @example "revolut" */
+  provider: string;
+  /**
+   * Opens the provider's field for this sum.
+   * @example "a1b2c3d4"
+   */
+  token: string;
+  /** What will be taken, in minor units. */
+  amount: number;
+  /** @example "GBP" */
+  currency: string;
+  /**
+   * As `payment_setup[].mode`.
+   * @example "sandbox"
+   */
+  mode: string;
+  /**
+   * After this a new one is needed. RFC 3339, UTC.
+   * @example "2026-01-05T11:00:00Z"
+   */
+  expires_at: string;
+}
+
 /** What a wallet hands over once the shopper authorised (contract section 18, path 1). */
 export interface ExpressAnswer {
   /** @example "ada@example.com" */
@@ -7442,6 +7487,11 @@ export interface CheckoutInput {
   return_url?: string | null;
   /** `test` only: `paid`, `redirect`, `declined` or `timeout`. */
   test_outcome?: string | null;
+  /**
+   * The `id` of `payment_sessions.create`, when its card field is what pays.
+   * @example "pss_0123456789abcdef"
+   */
+  payment_session?: string | null;
   /** An express wallet's answer; needs a `payment_method` with `express: true`. */
   express?: ExpressAnswer | null;
 }
@@ -8308,6 +8358,32 @@ export interface ReleaseInput {
    * @example 2999
    */
   captured?: number | null;
+}
+
+/** Money a provider took for a basket that has no order. */
+export interface StaffUnordered {
+  /** @example "pss_0123456789abcdef" */
+  id: string;
+  /** @example "crt_0123456789abcdef" */
+  cart_id: string;
+  /** @example "revolut" */
+  provider: string;
+  /**
+   * The provider's ID of the order that took the money.
+   * @example "6516e61c-d279-a454-a837-bc52ce55ed49"
+   */
+  provider_ref: string;
+  /**
+   * `captured`: to be refunded, or taken by the basket's next checkout. `refunding`, `refunded`.
+   * @example "captured"
+   */
+  state: string;
+  /** Minor units. */
+  amount: number;
+  /** @example "GBP" */
+  currency: string;
+  /** @example "2026-01-05T10:00:00+00:00" */
+  captured_at: string;
 }
 
 export interface NoteInput {
