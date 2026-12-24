@@ -51,7 +51,7 @@ pub fn update(move state: State, m: web.Message) -> Step {
 }
 
 priv fn attrs(mut s: State, given: std.json.Value) {
-    let held: Map<str, str> = Map.new()
+    let held: Table<str> = Table {}
     for name in ["product", "variant", "line", "order", "need", "layout", "quantity", "token", "signin"] {
         let value = web.part(given, name)
         if !value.is_empty() { held.insert(name.clone(), value) }
@@ -176,11 +176,11 @@ priv fn load(mut out: Step, m: web.Message, same: bool) {
 /// What the shopper entered, taken into a fresh state.
 priv fn carry(mut to: State, from: State) {
     let u = from.ui
-    u.values.for_each { k, v => to.ui.values.insert(k.clone(), v.clone()) }
-    u.picks.for_each { k, v => to.ui.picks.insert(k.clone(), v.clone()) }
-    u.how.for_each { k, v => to.ui.how.insert(k.clone(), v.clone()) }
-    u.files.for_each { k, v => to.ui.files.insert(k.clone(), v.clone()) }
-    u.file_names.for_each { k, v => to.ui.file_names.insert(k.clone(), v.clone()) }
+    for (k, v) in u.values.entries() { to.ui.values.insert(k, v) }
+    for (k, v) in u.picks.entries() { to.ui.picks.insert(k, v) }
+    for (k, v) in u.how.entries() { to.ui.how.insert(k, v) }
+    for (k, v) in u.files.entries() { to.ui.files.insert(k, v) }
+    for (k, v) in u.file_names.entries() { to.ui.file_names.insert(k, v) }
     to.ui.two_pd = u.two_pd.clone()
     to.ui.same = u.same.clone()
     to.ui.later = u.later.clone()
@@ -377,7 +377,7 @@ priv fn picked_file(mut out: Step, m: web.Message, step: str, path: str) {
     out.state.ui.values.insert("pick#$step", m.seed.clone())
     touched(mut out.state, step, step)
     // The browser says `C:\fakepath\name`.
-    let parts = std.text.split(path, "\\")
+    let parts = web.split(path, "\\")
     let name = parts[parts.len() - 1u64].clone()
     if name.is_empty() {
         let _ = out.state.ui.file_names.remove(step)
@@ -417,7 +417,7 @@ priv fn no_file(mut s: State, step: str, why: str) {
 /// The files picked that no basket has yet.
 priv fn waiting(s: State) -> Vec<str> {
     let out: Vec<str> = []
-    s.ui.file_names.for_each { step, _ => if !s.ui.files.contains(step) { out.push(step.clone()) } }
+    for (step, _) in s.ui.file_names.entries() { if !s.ui.files.contains(step) { out.push(step.clone()) } }
     out
 }
 
@@ -460,7 +460,7 @@ priv fn uploaded(mut out: Step, m: web.Message, kind: str, status: i64, body: st
         return
     }
     let rest: str = kind[7u64..kind.len()].clone()
-    let parts = std.text.split(rest, "|")
+    let parts = web.split(rest, "|")
     let step = parts[0u64].clone()
     // Of a file picked since, only the newest counts.
     let pick: str = if rest.len() > step.len() { rest[step.len() + 1u64..rest.len()].clone() } else { "" }
@@ -482,7 +482,7 @@ priv fn left(mut out: Step, path: str, value: str) {
     } else if path == "reference" {
         out.state.ui.reference = value.clone()
     } else {
-        let parts = std.text.split(path, ".")
+        let parts = web.split(path, ".")
         let id = parts[0u64].clone()
         let written: str = value.clone()
         if parts.len() == 2u64 {
@@ -500,7 +500,7 @@ priv fn left(mut out: Step, path: str, value: str) {
 pub fn with_sign(n: str) -> str {
     let negative = n.starts_with("-")
     let size: str = if negative { n[1u64..n.len()].clone() } else { n.clone() }
-    let parts = std.text.split(size, ".")
+    let parts = web.split(size, ".")
     let places: str = if parts.len() == 2u64 { parts[1u64].clone() } else { "" }
     while places.len() < 2u64 { places.push("0") }
     let zero = number(size) ?? "0"
@@ -526,7 +526,7 @@ priv fn pressed(mut out: Step, m: web.Message) {
                 with_sign("-$now")
             }
             out.state.ui.values.insert(path.clone(), next)
-            let parts = std.text.split(path, ".")
+            let parts = web.split(path, ".")
             touched(mut out.state, parts[0u64], path)
             price(mut out, m)
         },
@@ -727,7 +727,7 @@ priv fn refused(mut out: Step, m: web.Message, status: i64, body: std.json.Value
     for name in ["errors", "fields"] {
         for item in items(body, name) {
             let at: str = web.part(item, "field")
-            let cut = std.text.split(at, "answers.")
+            let cut = web.split(at, "answers.")
             out.state.ui.faults.insert(cut[cut.len() - 1u64].clone(), web.part(item, "message"))
         }
     }
@@ -842,7 +842,7 @@ priv fn priced_reply(mut out: Step, m: web.Message, status: i64, body: str) {
 
 priv fn replied(mut out: Step, m: web.Message) {
     let id = web.part(m.body, "id")
-    let parts = std.text.split(id, ":")
+    let parts = web.split(id, ":")
     let status = web.whole(m.body, "status")
     let raw = web.part(m.body, "body")
     let body = parsed(raw)
