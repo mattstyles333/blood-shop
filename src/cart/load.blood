@@ -186,6 +186,20 @@ pub fn gather(id: str, head: HeadRow, move lines: Vec<LineRow>, held_codes: Vec<
         let limited_to: Set<str> = Set.new()
         for d in facts.discounts {
             for held in d.applies_to { limited_to.insert(held.clone()) }
+            for held in d.gets { limited_to.insert(held.clone()) }
+        }
+        for zone in facts.zones {
+            for rate in zone.rates {
+                for item in rate.for_items {
+                    for held in item.ids { limited_to.insert(held.clone()) }
+                }
+            }
+        }
+        let open = head.status == "open"
+        if open {
+            for gift in offered_gifts(id, facts.discounts.clone()) {
+                if !lines.any({ l => l.id == gift.id }) { lines.push(gift.clone()) }
+            }
         }
         let goods = read(head.company_id.clone(), head.currency.clone(), head.storefront_id.clone(), id, lines, pricing, limited_to, shown)?
         let tax_names: Map<i64, str> = Map.new()
@@ -268,7 +282,7 @@ pub fn gather(id: str, head: HeadRow, move lines: Vec<LineRow>, held_codes: Vec<
         }
         let hidden = !goods.sees
         let notes = shop_notes(store, head.storefront_id, locale)?
-        Facts {
+        let built = Facts {
             head: row_head,
             country,
             tax_inclusive: head.tax_inclusive,
@@ -297,6 +311,7 @@ pub fn gather(id: str, head: HeadRow, move lines: Vec<LineRow>, held_codes: Vec<
             quote: quote_of_cart(store, id)?,
             approval: if head.company_id is .Some(_) { approval_of(store, id, head.version)? } else { .None },
         }
+        if open { settled(built) } else { built }
     } catch {
         http.Answered { answer } => fail http.Answered { answer },
         e => fail kit.db_error(e),
