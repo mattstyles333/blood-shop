@@ -5,6 +5,7 @@
 import { useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
+import { forget, saved } from "../../../../sdk/src/cart/net.ts";
 import { useStore } from "../react/index.ts";
 import type { Store } from "../core/types.ts";
 import { variables } from "../ui/brand.ts";
@@ -73,16 +74,18 @@ function Elements() {
   return <>{shown.map((one) => createPortal(<Frame one={one} />, one.element, String(one.at)))}</>;
 }
 
-/** Puts the hosted page's basket where the store looks for it. */
+/**
+ * Puts the hosted page's basket where the store looks for it. Another basket than the one kept is a
+ * new visit: what an earlier one left (an order being paid, a sign-in) goes first, or it would be
+ * shown in its place.
+ */
 function take({ key, cart, cartToken }: Config) {
   if (!cart || !cartToken) return;
-  const prefix = `bs.${key.slice(-12)}.`;
-  try {
-    localStorage.setItem(`${prefix}id`, cart);
-    localStorage.setItem(`${prefix}token`, cartToken);
-  } catch {
-    // Without storage the store keeps nothing either; the page then shows an empty basket.
-  }
+  const kept = saved(key);
+  if (kept.get("id") !== cart) forget(key, kept);
+  // Without storage the store keeps nothing either; the page then shows an empty basket.
+  kept.set("id", cart);
+  kept.set("token", cartToken);
 }
 
 /** The first element's shop and language are the page's. */
