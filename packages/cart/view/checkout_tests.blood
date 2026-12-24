@@ -175,6 +175,24 @@ test "words: a message already written for a shopper stands" {
     assert shopper_words(cart.words.Lang.En, r, "GB").of("email") == .Some("Enter a complete email address.")
 }
 
+test "store credit and codes on the pay step post back to the checkout, not the basket" {
+    let c = checkout_cart(.En)
+    c.credit = .Some(cart.types.CartCredit { available: .Some(gbp(.En, 2000)) })
+    let h: str = pay_page(.En, sample_site(), PayView { cart: c, return_url: "#back" })
+    assert h.contains("action=\"#checkout\"")
+    assert h.contains("name=\"use_credit\"") && !h.contains("action=\"#cart\"")
+}
+
+test "a code over several lines says its sum without naming one" {
+    let one = cart.types.Discount { code: .Some("TEN"), title: "Ten", source: .Typed, applied: true, amount: .Some(gbp(.En, 1000)), line_ids: ["a"] }
+    let two = cart.types.Discount { line_ids: ["a", "b"], ..one.clone() }
+    let post = Post { action: "#", operation: "carts.update" }
+    let titles: Vec<(str, str)> = [("a", "Rowan"), ("b", "Ash")]
+    assert codes(.En, CodesView { post: post.clone(), discounts: [one], titles: titles.clone() }).render().contains("saved you £10.00 on Rowan.")
+    let said: str = codes(.En, CodesView { post: post, discounts: [two], titles: titles }).render()
+    assert said.contains("−£10.00") && !said.contains("on Rowan")
+}
+
 test "a shopper who collects is asked who, not where to" {
     let c = checkout_cart(.En)
     let place = cart.types.Place { name: "Our shop", address: cart.types.PlaceAddress { line1: "1 Example Street", city: "Hoylake", country: "GB" }, hours: .Some("Mon to Fri") }
