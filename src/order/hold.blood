@@ -1,0 +1,182 @@
+/// Held money: confirming, capturing, releasing and the runner's part.
+namespace order
+
+@derive(sql.Row)
+priv struct HoldRow {
+    payment_id: str,
+    open: i64,
+    pending: bool,
+    capture_when_sent: bool,
+}
+
+@derive(sql.Row)
+priv struct AskRow {
+    store_id: str,
+    order_id: str,
+    payment_id: str,
+    kind: str,
+    amount: i64,
+    status: str,
+    provider: str,
+    ref: str,
+    currency: str,
+}
+
+/// The order's hold that has money left, if any.
+priv fn open_hold(store: str, order: str) -> Option<HoldRow> needs { sql.Db } fails { sql.Error } {
+    sql"select h.payment_id, h.amount - h.captured - h.released as open,
+            exists (select 1 from payment_capture c where c.store_id = h.store_id and c.payment_id = h.payment_id and c.status = 'pending') as pending,
+            h.capture_when_sent
+        from payment_hold h join payment p on p.store_id = h.store_id and p.id = h.payment_id
+        where h.store_id = $store and h.order_id = $order and h.ends_at is not null and p.status in ('held', 'paid')
+            and h.captured + h.released < h.amount order by h.payment_id limit 1".query_opt<HoldRow>()?
+}
+
+fn money_is_held(store: str, order: str) -> bool needs { sql.Db } fails { sql.Error } {
+    Option.is_some(open_hold(store, order)?)
+}
+
+/// The provider holds the sum: the order is confirmed and nothing is written as paid.
+fn flow_hold(store: str, order: str, payment_id: str) -> str needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let o = lock_rows(store, order)?
+    let first = sql"update payment set status = 'held', action = null where store_id = $store and order_id = $order and id = $payment_id
+        and status in ('created', 'requires_action', 'authorised')".exec()?
+    if first == 0 { return "already held" }
+    // The test provider holds for 7 days.
+    let _ = sql"update payment_hold set ends_at = now() + interval '7 days' where store_id = $store and payment_id = $payment_id".exec()?
+    if o.status == "pending_payment" && o.hold == .None { confirm_held(store, order)? }
+    after_ledger(store, order)?
+    "held"
+}
+
+priv fn ask_hold(store: str, order: str, payment_id: str, kind: str, amount: i64, key: Option<str>) -> str needs { sql.Db } fails { sql.Error } {
+    sql"insert into payment_capture (store_id, order_id, payment_id, kind, amount, key)
+        values ($store, $order, $payment_id, $kind, $amount, $key) returning id".scalar<str>()?
+}
+
+/// A capture or release asked by staff; the same key is the same ask.
+fn start_ask(store: str, order: str, kind: str, amount: Option<i64>, key: str) -> str needs { sql.Db } fails { sql.Error, http.Answered } {
+    let o = lock_rows(store, order)?
+    let before = sql"select id from payment_capture where store_id = $store and key = $key and order_id = $order and kind = $kind".scalar_opt<str>()?
+    if before is .Some(id) { return id }
+    let .Some(h) = open_hold(store, order)? else { fail kit.refuse("invalid_state", "No money is held for this order.") }
+    if h.pending { fail kit.refuse("conflict", "A capture or release is still on its way.") }
+    if kind == "release" { return ask_hold(store, order, h.payment_id, kind, h.open, .Some(key.clone()))? }
+    let .Some(take) = capture_amount(amount, h.open, credit.owed(store, order, o.currency)?) else {
+        fail kit.refuse("invalid_input", "Above what is held and owed.")
+    }
+    ask_hold(store, order, h.payment_id, kind, take, .Some(key.clone()))?
+}
+
+/// The rest goes back when the order is cancelled. A capture on its way is waited for.
+fn release_on_cancel(store: str, order: str) needs { sql.Db } fails { sql.Error, http.Answered } {
+    let .Some(h) = open_hold(store, order)? else { return }
+    if h.pending { fail kit.refuse("conflict", "A capture or release is still on its way.") }
+    let _ = ask_hold(store, order, h.payment_id, "release", h.open, .None)?
+}
+
+/// A parcel takes its share; the runner sends it, so a failure never stops the parcel.
+fn capture_parcel(store: str, order: str, shipment: str) needs { sql.Db } fails { sql.Error } {
+    let .Some(h) = open_hold(store, order)? else { return }
+    if !h.capture_when_sent { return }
+    let parcel = sql"select coalesce(sum(l.total * s.quantity / l.quantity), 0)::bigint from shipment_line s
+        join order_line l on l.store_id = s.store_id and l.id = s.order_line_id
+        where s.store_id = $store and s.shipment_id = $shipment".scalar<i64>()?
+    let waiting = sql"select coalesce(sum(amount), 0)::bigint from payment_capture where store_id = $store and order_id = $order
+        and kind = 'capture' and status = 'pending'".scalar<i64>()?
+    let owed = sql"select order_owed(store_id, id, currency) from orders where store_id = $store and id = $order".scalar<i64>()?
+    let take = parcel_share(parcel, units_left(store, order)? == 0, h.open - waiting, owed - waiting)
+    if take > 0 { let _ = ask_hold(store, order, h.payment_id, "capture", take, .None)? }
+}
+
+priv fn ask_row(store: str, id: str) -> Option<AskRow> needs { sql.Db } fails { sql.Error } {
+    sql"select c.store_id, c.order_id, c.payment_id, c.kind, c.amount, c.status, p.provider, coalesce(p.provider_ref, '') as ref, p.currency
+        from payment_capture c join payment p on p.store_id = c.store_id and p.id = c.payment_id
+        where c.store_id = $store and c.id = $id".query_opt<AskRow>()?
+}
+
+/// Writes the provider's answer once.
+priv fn settle_ask(store: str, id: str, done: bool) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let .Some(row) = ask_row(store, id)? else { return }
+    let order: str = row.order_id.clone()
+    let _ = lock_rows(store, order)?
+    let status: str = if done { "done" } else { "failed" }
+    if sql"update payment_capture set status = $status where store_id = $store and id = $id and status = 'pending'".exec()? == 0 { return }
+    let payment_id: str = row.payment_id.clone()
+    if !done {
+        if row.kind == "capture" { kit.emit_for(store, "payment.capture_failed", "order", order, kit.empty_object())? }
+        return
+    }
+    if row.kind == "capture" {
+        let _ = sql"update payment set status = 'paid', captured_amount = captured_amount + ${row.amount}, captured_currency = ${row.currency}
+            where store_id = $store and id = $payment_id".exec()?
+        let _ = sql"insert into money_entry (store_id, order_id, payment_id, capture_id, kind, amount, currency)
+            values ($store, $order, $payment_id, $id, 'payment', ${row.amount}, ${row.currency})".exec()?
+        let _ = sql"update payment_hold set captured = captured + ${row.amount} where store_id = $store and payment_id = $payment_id".exec()?
+        kit.emit_for(store, "payment.captured", "order", order, kit.empty_object())?
+    } else {
+        let _ = sql"update payment_hold set released = amount - captured where store_id = $store and payment_id = $payment_id".exec()?
+        let _ = sql"update payment set status = 'cancelled' where store_id = $store and id = $payment_id and status = 'held'".exec()?
+    }
+    after_ledger(store, order)?
+}
+
+priv fn read_step(tx: u64, store: str, id: str) -> Result<Option<AskRow>, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { sql.InTx(tx) } {
+        try { .Ok(ask_row(store, id)?) } catch { e => .Err(kit.db_error(e)) }
+    }
+}
+
+priv fn settle_step(tx: u64, store: str, id: str, done: bool) -> Result<bool, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { sql.InTx(tx) } {
+        try {
+            settle_ask(store, id, done)?
+            .Ok(done)
+        } catch {
+            http.Answered { answer } => .Err(http.Answered { answer: move answer }),
+            e => .Err(kit.db_error(e)),
+        }
+    }
+}
+
+/// Sends one pending ask to its provider, outside any transaction, and writes the answer.
+fn send_ask(store: str, id: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let found = kit.tx({ tx => read_step(tx, store, id) })?
+    let .Some(row) = found else { return }
+    if row.status != "pending" { return }
+    // No answer: the runner asks again with the same key.
+    let .Some(done) = payment.hold_send(store, row.provider, row.ref, id, row.kind, row.amount) else { return }
+    let _ = kit.tx({ tx => settle_step(tx, store, id, done) })?
+}
+
+@derive(sql.Row)
+priv struct DueAsk {
+    store_id: str,
+    id: str,
+}
+
+/// Pending asks, holds about to end (`payment.hold_ending`, once) and holds that have ended.
+fn run_holds() -> u64 needs { sql.Db, sql.pg.Pg, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
+    let ending = sql"update payment_hold set warned_at = now() where warned_at is null and captured + released < amount
+        and ends_at - interval '2 days' <= now() returning store_id, order_id as id".query_as<DueAsk>()?
+    for e in ending { kit.emit_for(e.store_id, "payment.hold_ending", "order", e.id, kit.empty_object())? }
+    // The provider has let an ended hold go by itself.
+    let _ = sql"update payment_hold h set released = amount - captured where captured + released < amount and ends_at <= now()
+        and not exists (select 1 from payment_capture c where c.store_id = h.store_id and c.payment_id = h.payment_id and c.status = 'pending')".exec()?
+    let due = sql"update payment_capture set next_at = now() + interval '1 minute' where id in (
+            select id from payment_capture where status = 'pending' and next_at <= now() order by next_at limit 20 for no key update skip locked)
+        returning store_id, id".query_as<DueAsk>()?
+    let did: u64 = 0u64
+    for d in due {
+        did += 1u64
+        provide { kit.Request(kit.Caller { store_id: .Some(d.store_id.clone()) }, kit.Held {}, "", "", 0u64, job_counts(), 0u64, kit.new_sending()) } {
+            let own: payment.Settings = payment.store_settings(payment.Desk.base(), d.store_id)?
+            provide { payment.StoreDesk(own) } {
+                if (try send_ask(d.store_id, d.id)) is .Err(_) {
+                    std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"job\",\"job\":\"payment_capture\",\"capture\":${std.json.encode(d.id)}}")
+                }
+            }
+        }
+    }
+    did
+}

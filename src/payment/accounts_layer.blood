@@ -140,6 +140,28 @@ priv fn keep_account(store: str, provider: str, input: ProviderInput, base: Sett
     shown(provider, base, current_accounts(store)?)
 }
 
+priv fn test_account(setting: CaptureSetting) -> ProviderAccount {
+    ProviderAccount {
+        provider: "test", source: "installation", public_key: "", secret_key_last4: "", webhook_secret_last4: "", mode: .Test,
+        capture: setting.capture.clone(), capture_when_sent: setting.capture == "later" && setting.capture_when_sent, can_hold: true,
+        methods: [], card_form: .None, set_at: .None,
+    }
+}
+
+priv fn keep_capture(store: str, input: ProviderInput) -> ProviderAccount needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let capture: str = input.capture ?? "automatic"
+    if capture != "automatic" && capture != "later" { fail kit.invalid([kit.field_error("capture", "invalid", "`automatic` or `later`.")]) }
+    let sent: bool = input.capture_when_sent ?? true
+    try {
+        let _ = sql"insert into payment_capture_setting (store_id, provider, capture, capture_when_sent) values ($store, 'test', $capture, $sent)
+            on conflict (store_id, provider) do update set capture = $capture, capture_when_sent = $sent".exec()?
+        kit.emit("payment_provider.set", "payment_provider", "test", kit.empty_object())?
+        test_account(capture_setting(store, "test")?)
+    } catch {
+        e => fail kit.db_error(e),
+    }
+}
+
 priv fn domain_state(settings: Settings, host: str) -> str needs { Desk } {
     if online_provider(settings) != "stripe" { return "unknown" }
     match Desk.domain_active(settings, host) {
@@ -168,11 +190,13 @@ pub layer AccountsApi.Live: AccountsApi needs { sql.Db, sql.pg.Pg, kit.Ctx, Desk
         let store = kit.need_scope("read")?
         let accounts = accounts_of(store)?
         let base = Desk.base()
-        ProviderAccounts { data: [shown("stripe", base, accounts), shown("revolut", base, accounts)] }
+        let tried: CaptureSetting = try { capture_setting(store, "test")? } catch { e => fail kit.db_error(e) }
+        ProviderAccounts { data: [shown("stripe", base, accounts), shown("revolut", base, accounts), test_account(tried)] }
     }
 
     fn payment_providers_put(provider: str, input: ProviderInput) -> ProviderAccount fails { http.Answered } {
         let store = kit.need_scope("manage")?
+        if provider == "test" { return keep_capture(store, input)? }
         known(provider)?
         try {
             keep_account(store, provider, input, Desk.base())?

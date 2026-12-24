@@ -52,7 +52,7 @@ pub struct RefundClaim {
 fn claim_payment(store: str, id: str) -> Option<PaymentClaim> needs { sql.Db } fails { sql.Error } {
     sql"update payment set leased_until = now() + interval '60 seconds'
         where store_id = $store and id = $id and (leased_until is null or leased_until < now())
-        returning leased_until::text as until, order_id, provider, status, amount, currency, coalesce(provider_ref, '') as ref,
+        returning leased_until::text as until, order_id, provider, case when status = 'held' then 'paid' else status end as status, amount, currency, coalesce(provider_ref, '') as ref,
             floor(extract(epoch from now() - sent_at))::bigint as sent_age, sends::bigint as sends,
             (unrecorded_at is not null or extra_open) as marked,
             (select to_char(o.payment_due_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') from orders o
@@ -69,7 +69,7 @@ fn claim_payment(store: str, id: str) -> Option<PaymentClaim> needs { sql.Db } f
 fn look_payment(store: str, id: str, force: bool) -> Option<(PaymentClaim, bool)> needs { sql.Db } fails { sql.Error } {
     let due = sql"update payment set read_at = now() where store_id = $store and id = $id
         and ($force or read_at is null or read_at <= now() - interval '3 seconds')".exec()? == 1
-    let row = sql"select '' as until, order_id, provider, status, amount, currency, coalesce(provider_ref, '') as ref,
+    let row = sql"select '' as until, order_id, provider, case when status = 'held' then 'paid' else status end as status, amount, currency, coalesce(provider_ref, '') as ref,
             floor(extract(epoch from now() - sent_at))::bigint as sent_age, sends::bigint as sends,
             (unrecorded_at is not null or extra_open) as marked, null::text as due_at,
             floor(extract(epoch from now() - created_at))::bigint as age_s,
@@ -281,7 +281,7 @@ fn order_now(store: str, order_id: str, payment_id: str) -> OrderNow needs { sql
 }
 
 fn payment_status(store: str, id: str) -> str needs { sql.Db } fails { sql.Error } {
-    sql"select status from payment where store_id = $store and id = $id".scalar<str>()?
+    sql"select case when status = 'held' then 'paid' else status end from payment where store_id = $store and id = $id".scalar<str>()?
 }
 
 /// Whether another payment row already stands for this order at the provider.
@@ -299,7 +299,7 @@ fn keep_payment(store: str, id: str, until: str, ref: str, method: str, action: 
         action = case when $status in ('created', 'requires_action', 'authorised') then coalesce(nullif($action, '')::jsonb, action) else action end,
         error_code = case when $status in ('created', 'requires_action', 'authorised') then coalesce(nullif($error, ''), error_code) else error_code end,
         extra_open = coalesce(nullif($loose, '')::boolean, extra_open),
-        status = $status
+        status = case when status = 'held' then status else $status end
         where store_id = $store and id = $id".exec()?
 }
 
@@ -342,7 +342,7 @@ fn status_of(text: str) -> cart.types.PaymentStatus {
     match text {
         "created" => .Created,
         "requires_action" => .RequiresAction,
-        "authorised" => .Authorised,
+        "authorised" | "held" => .Authorised,
         "paid" => .Paid,
         "failed" => .Failed,
         _ => .Cancelled,
@@ -389,12 +389,14 @@ priv struct NowRow {
     captured_amount: i64,
     captured_currency: Option<str>,
     age_s: i64,
+    later: bool,
 }
 
 /// The payment as `decide` wants it. Call it under the payment's lock (`after` holds it).
 fn read_now(store: str, payment_id: str) -> Option<PaymentNow> needs { sql.Db } fails { sql.Error } {
-    let row = sql"select status, amount, captured_amount, captured_currency, floor(extract(epoch from now() - created_at))::bigint as age_s
+    let row = sql"select case when status = 'held' then 'paid' else status end as status,
+            exists (select 1 from payment_hold h where h.store_id = $store and h.payment_id = payment.id) as later, amount, captured_amount, captured_currency, floor(extract(epoch from now() - created_at))::bigint as age_s
         from payment where store_id = $store and id = $payment_id".query_opt<NowRow>()?
     let .Some(r) = row else { return .None }
-    .Some(PaymentNow { status: status_of(r.status), amount: r.amount, captured_amount: r.captured_amount, captured_currency: r.captured_currency.clone(), age_s: r.age_s })
+    .Some(PaymentNow { status: status_of(r.status), amount: r.amount, captured_amount: r.captured_amount, captured_currency: r.captured_currency.clone(), age_s: r.age_s, later: r.later })
 }

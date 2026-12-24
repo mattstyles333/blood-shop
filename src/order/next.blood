@@ -50,6 +50,14 @@ priv fn lines_named(o: cart.types.Order, ids: Vec<str>) -> Vec<str> {
     out
 }
 
+/// The provider holds the money, or has given part of a held sum: nothing is asked of the shopper.
+priv fn secured(o: cart.types.Order) -> bool {
+    match o.payment {
+        .Some(p) => p.error_code is .None && (p.status == .Authorised || p.status == .Paid),
+        .None => false,
+    }
+}
+
 pub fn next_of(o: cart.types.Order) -> Next {
     let lang: cart.words.Lang = cart.words.Lang.of(o.locale)
     let steps: Vec<cart.types.NextStep> = [dated(lang, one_step(.Placed, .Done, cart.words.word(lang, .SPlaced), ""), .Some((o.placed_at ?? o.created_at.clone()).clone()))]
@@ -65,7 +73,7 @@ pub fn next_of(o: cart.types.Order) -> Next {
     }
     // Nothing moves while the price or the money is waited for.
     let held: bool = o.being_checked || o.status == .AwaitingConfirmation || o.status == .PendingPayment
-        || (o.status == .Confirmed && o.payment_status == .Unpaid)
+        || (o.status == .Confirmed && o.payment_status == .Unpaid && !secured(o))
     money_steps(lang, o, mut steps)
     let waiting: bool = held
     if details_step(lang, o, held, mut steps) { waiting = true }
@@ -94,7 +102,7 @@ priv fn money_steps(lang: cart.words.Lang, o: cart.types.Order, mut steps: Vec<c
         steps.push(one_step(.Pay, .Later, cart.words.word(lang, .SPay), ""))
         return
     }
-    let unpaid: bool = o.status == .PendingPayment || (o.status == .Confirmed && o.payment_status == .Unpaid)
+    let unpaid: bool = o.status == .PendingPayment || (o.status == .Confirmed && o.payment_status == .Unpaid && !secured(o))
     let more: bool = o.needs.any({ n => n.operation == "orders.pay" })
     if !unpaid && !more { return }
     let checking: bool = match o.payment {

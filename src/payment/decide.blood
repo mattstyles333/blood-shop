@@ -24,6 +24,8 @@ pub struct PaymentNow {
     pub captured_currency: Option<str> = .None,
     /// Seconds since the payment was made, for when to look again.
     pub age_s: i64 = 0i64,
+    /// The money is to be held, not taken.
+    pub later: bool = false,
 }
 
 /// What is to be done about a payment.
@@ -39,6 +41,8 @@ pub enum Decision {
     /// Record it; `hold = amount_mismatch`.
     WrongAmount { amount: i64, currency: str },
     WrongCurrency { amount: i64, currency: str },
+    /// The provider holds the whole sum of an order that waits: confirm it, take nothing.
+    Hold,
     /// The payment is `failed`.
     Declined { error: cart.types.PaymentError },
     /// The payment is `cancelled`.
@@ -100,7 +104,16 @@ pub fn decide(order: OrderNow, pay: PaymentNow, said: Said) -> Decision {
             _ => .Closed,
         },
         // An older read never takes a payment back from `paid`, or reopens an ended one.
-        Said.Waits | Said.NeedsAction | Said.Authorised | Said.Unknown => {
+        Said.Authorised => {
+            if pay.later && is_live(pay.status) && order.status == .PendingPayment && !order.held && pay.amount == order.owed {
+                .Hold
+            } else if is_live(pay.status) {
+                again
+            } else {
+                .NothingNew
+            }
+        },
+        Said.Waits | Said.NeedsAction | Said.Unknown => {
             if is_live(pay.status) { again } else { .NothingNew }
         },
     }
@@ -118,7 +131,7 @@ pub fn to_close(order: OrderNow, own: str, status: cart.types.PaymentStatus, dec
     if !waits && nothing_ended && is_live(status) { return .Some(own.clone()) }
     let .Some(other) = order.other_live else { return .None }
     let settled: bool = match decision {
-        .Record { .. } | .Confirm { .. } | .Late { .. } | .WrongAmount { .. } | .WrongCurrency { .. } => true,
+        .Hold | .Record { .. } | .Confirm { .. } | .Late { .. } | .WrongAmount { .. } | .WrongCurrency { .. } => true,
         _ => !waits,
     }
     if settled { .Some(other.clone()) } else { .None }

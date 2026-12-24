@@ -6743,6 +6743,9 @@ export interface ProviderAccount {
   mode: ProviderMode;
   /** @example "automatic" */
   capture: string;
+  capture_when_sent: boolean;
+  /** Whether `capture: later` can be set. */
+  can_hold: boolean;
   /**
    * Empty offers all.
    * @example ["card","page"]
@@ -6775,7 +6778,8 @@ export interface ProviderInput {
   /** Left out: as before, or `test`. */
   mode?: ProviderMode | null;
   /**
-   * Only `automatic`: the money is taken as the order is placed.
+   * `automatic`: the money is taken as the order is placed. `later`: it is held and captured
+   * later, only where `can_hold`.
    * @example "automatic"
    */
   capture?: string | null;
@@ -6784,6 +6788,8 @@ export interface ProviderInput {
    * @example ["card","page"]
    */
   methods?: string[] | null;
+  /** With `later`: a parcel marked sent captures its share. Left out: true. */
+  capture_when_sent?: boolean | null;
   /**
    * Revolut only: `widget`, its embedded checkout, or `field`, its card field under the
    * shop's own Pay button. Left out: as before, or as the server is set.
@@ -9927,6 +9933,8 @@ export interface CarrierInput {
 
 /** One row of staff's order list. */
 export interface StaffOrderRow {
+  /** The last capture of held money was refused. */
+  capture_failed: boolean;
   /** @example "ord_0123456789abcdef" */
   id: string;
   number: string | null;
@@ -10070,6 +10078,11 @@ export interface StaffOrder {
    */
   reversed: StaffReversed[];
   notes: StaffNote[];
+  /** Minor units still held by the provider. */
+  amount_held: number;
+  /** Minor units taken from a held sum. */
+  amount_captured: number;
+  hold_ends_at: string | null;
 }
 
 /** The price of a line that was on request. */
@@ -10220,6 +10233,14 @@ export interface ReleaseInput {
    * @example 2999
    */
   captured?: number | null;
+}
+
+export interface CaptureInput {
+  /**
+   * Minor units; left out: all that is held and owed.
+   * @example 500
+   */
+  amount?: number | null;
 }
 
 /** Money a provider took for a basket that has no order. */

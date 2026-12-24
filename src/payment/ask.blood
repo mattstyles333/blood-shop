@@ -14,6 +14,7 @@ fn outcome_word(outcome: TestOutcome) -> str {
         .Declined => "declined",
         .Timeout => "timeout",
         .Widget => "widget",
+        .CaptureFails => "capture_fails",
     }
 }
 
@@ -23,6 +24,7 @@ priv fn outcome_of(text: str) -> Option<TestOutcome> {
         "redirect" => .Some(.Redirect),
         "declined" => .Some(.Declined),
         "timeout" => .Some(.Timeout),
+        "capture_fails" => .Some(.CaptureFails),
         "widget" => .Some(.Widget),
         _ => .None,
     }
@@ -112,9 +114,10 @@ priv fn create_at(settings: Settings, store: str, go: Go, claim: PaymentClaim, s
         return_url: if asked_back.len() > 0u64 { .Some(returning(asked_back, order, go.id)) } else { .None },
         due_at: claim.due_at.clone(),
         field: method == .Some(cart.types.PaymentCode.Card) && settings.revolut_card_field,
+        later: to_hold(store, go.id),
     }
     try {
-        let made = Provider.create(provider, ask)?
+        let made = if ask.later { Provider.authorize(provider, ask)? } else { Provider.create(provider, ask)? }
         let now: Found = read_back(provider, store, made.ref) ?? made
         let seen: Vec<Found> = [sane(now.clone())]
         // A resend: an earlier one may have made an order too.

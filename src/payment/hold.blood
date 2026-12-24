@@ -1,0 +1,36 @@
+/// Holding money at checkout and taking it later: the store's setting and the provider calls.
+namespace payment
+
+@derive(sql.Row)
+pub struct CaptureSetting {
+    pub capture: str,
+    pub capture_when_sent: bool,
+}
+
+/// Only these can hold money so far.
+pub fn can_hold(provider: str) -> bool { provider == "test" }
+
+/// What the store set for a provider; `automatic` when nothing was set.
+pub fn capture_setting(store: str, provider: str) -> CaptureSetting needs { sql.Db } fails { sql.Error } {
+    let found = sql"select capture, capture_when_sent from payment_capture_setting where store_id = $store and provider = $provider".query_opt<CaptureSetting>()?
+    found ?? CaptureSetting { capture: "automatic", capture_when_sent: true }
+}
+
+/// Whether this payment is to be held, not taken.
+fn to_hold(store: str, payment_id: str) -> bool needs { sql.Db } {
+    try { sql"select exists (select 1 from payment_hold where store_id = $store and payment_id = $payment_id)".scalar<bool>()? } catch { _ => false }
+}
+
+/// Asks the provider to take (`capture`) or give up (`release`) held money. `key` makes a repeat
+/// act once. `None`: no answer, so it is asked again. `Some(false)`: refused.
+pub fn hold_send(store: str, provider: str, ref: str, key: str, kind: str, amount: i64) -> Option<bool> needs { sql.Db, sql.pg.Pg, Desk, std.sys.Clock, std.sys.Stdio } {
+    let settings = Desk.settings()
+    provide { Adapters(settings) } {
+        try {
+            if kind == "capture" { Provider.capture(provider, store, ref, key, amount)? } else { Provider.void(provider, store, ref, key)? }
+            .Some(true)
+        } catch {
+            ProviderError { refused, status } => if refused { .Some(false) } else { .None },
+        }
+    }
+}
