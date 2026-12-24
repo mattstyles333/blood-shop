@@ -2599,6 +2599,38 @@ export interface PriceListInput {
   configurator_prices?: ConfiguratorPriceInput[];
 }
 
+/** A quantity rule. */
+export interface QuantityRule {
+  /** @example "case-of-five" */
+  key: string;
+  sku: string | null;
+  product: string | null;
+  price_list: string | null;
+  min: number | null;
+  max: number | null;
+  step: number;
+}
+
+export interface QuantityRuleList {
+  data: QuantityRule[];
+  page: PageInfo;
+}
+
+/** A rule as the request says it: `sku` or `product`, and at least one of `min`, `max`, `step`. */
+export interface QuantityRuleInput {
+  /** A variant's SKU. */
+  sku?: string | null;
+  /** A product's handle. */
+  product?: string | null;
+  /** A price list's code: the rule then counts only for buyers that list is for. */
+  price_list?: string | null;
+  /** @example 5 */
+  min?: number | null;
+  max?: number | null;
+  /** @example 5 */
+  step?: number | null;
+}
+
 /** A file, without its content. */
 export interface FileInfo {
   /**
@@ -3087,6 +3119,55 @@ export interface AddressBookEntry {
   address: AddressInput;
   is_default_shipping?: boolean;
   is_default_billing?: boolean;
+}
+
+/** A branch. */
+export interface Location {
+  /** @example "cloc_06c3w8kqjz0000000000000000" */
+  id: string;
+  /** @example "Harrogate practice" */
+  name: string;
+  shipping_address: Address;
+  invoice_address: Address | null;
+  terms_days: number | null;
+  vat_number: string | null;
+  /**
+   * `active` or `archived`.
+   * @example "active"
+   */
+  status: string;
+  /**
+   * Customer IDs of the members tied to it.
+   * @example "cus_06c3w8kqjz0000000000000000"
+   */
+  buyers: string[];
+}
+
+export interface LocationList {
+  data: Location[];
+  page: PageInfo;
+}
+
+/** A branch as the request says it. */
+export interface LocationInput {
+  /** @example "Harrogate practice" */
+  name: string;
+  /** Where its goods go. */
+  shipping_address: AddressInput;
+  /** Where its invoices go; left out, to the company. */
+  invoice_address?: AddressInput | null;
+  /**
+   * Days to pay on account; left out, the company's. The company needs a currency.
+   * @example 30
+   */
+  terms_days?: number | null;
+  /** Printed on its invoices; left out, the company's. */
+  vat_number?: string | null;
+  /**
+   * The members who buy for this branch. A member named on any branch buys for those only; a
+   * member named on none, for any.
+   */
+  buyers?: string[];
 }
 
 /** A place stock is held. */
@@ -7036,6 +7117,8 @@ export interface Cart {
   storefront: string;
   customer: CustomerRef | null;
   company: Company | null;
+  /** The branch of the company it is bought for, where the company has branches. */
+  company_location_id: string | null;
   email: string | null;
   phone: string | null;
   first_name: string | null;
@@ -7133,6 +7216,11 @@ export interface CartPatch {
    * `shipping_option` forgets it.
    */
   delivery_day?: string | null;
+  /**
+   * Which branch of the company acted for this is for: sets the delivery address to the
+   * branch's, and the invoice address to the branch's own or the company's.
+   */
+  company_location_id?: string | null;
   /** Replaces the typed codes. */
   discount_codes?: string[] | null;
   /**
@@ -7558,6 +7646,8 @@ export interface Order {
   /** On a company's order, who placed it: their name, null when they gave none. */
   placed_by: string | null;
   placed_by_email: string | null;
+  /** The branch of the company it was bought for. */
+  company_location_id: string | null;
   po_number: string | null;
   note: string | null;
   shipping_address: Address | null;

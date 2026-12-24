@@ -1224,6 +1224,23 @@ themselves, so a viewer or somebody with only a link cannot order on account in 
   member with an `order_limit` orders in the company's currency only (contract section 12) is the
   cart's and checkout's to enforce: `memberships` gives `order_limit` and `currency`.
 
+### Branches and quantity rules
+
+A company may have branches (`/v1/admin/companies/{id}/locations`): a delivery address, an invoice
+address, days to pay and a VAT number of its own, and the members who buy for it. A member named on
+any branch buys for those only; a member named on none, for any. The SQL function
+`company_location_of` is the one answer to "which branch is this for": the one chosen where the
+buyer may, else their first by name where they are tied, else none. Choosing a branch
+(`company_location_id` on a cart) writes its addresses into the cart. Days to pay are the branch's,
+else the company's; the currency and the credit limit stay the company's, so the limit counts every
+branch together. A company without branches is as it was. Company admins do not manage branches.
+
+Quantity rules (`/v1/admin/quantity_rules/{key}`) set a minimum, maximum and step for a variant or a
+product, for all or for the buyers of a price list. One rule counts per line: a list's before
+everyone's, the higher list first, then a variant's before its product's; a product's rule counts its
+lines together (`src/price/quantity.blood`). A broken rule is a basket blocker with the nearest
+allowed numbers; adding a line is not refused. Product reads do not show the rules yet.
+
 ## Idempotency keys
 
 The server takes `Idempotency-Key` on every POST made with a key, except sign-in, `configure`, MCP
