@@ -6612,6 +6612,8 @@ export interface Order {
   discounts: Discount[];
   credit: OrderCredit | null;
   refunded: Money | null;
+  /** After a refund: what the order still costs, which is what the shop holds once all due is sent. */
+  kept: Money | null;
   refunds: Refund[];
   shipments: Shipment[];
   returns: Return[];
