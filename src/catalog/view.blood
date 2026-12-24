@@ -24,6 +24,42 @@ priv fn price_of(s: Showing, id: str) -> kit.Price {
     s.no_price.clone()
 }
 
+/// The lowest price above nought of the product's active variants, of those that were asked.
+priv fn cheapest_of(s: Showing, p: AdminProduct) -> kit.Price {
+    let prices: Vec<kit.Price> = []
+    for v in p.variants {
+        if v.status == ProductStatus.Active { prices.push(price_of(s, v.id)) }
+    }
+    lowest(prices, s.no_price.clone())
+}
+
+pub fn lowest(prices: Vec<kit.Price>, otherwise: kit.Price) -> kit.Price {
+    let found: kit.Price = otherwise.clone()
+    let best: i64 = 0
+    for p in prices {
+        if p.unit is .Some(m) && m.amount > 0 && (best == 0 || m.amount < best) {
+            best = m.amount + 0
+            found = p.clone()
+        }
+    }
+    found
+}
+
+/// A product with choices is never shown as costing nothing: where its own price is nought the
+/// choices carry it, so it reads `from` the product's cheapest configuration, else `on_request`.
+pub fn never_nought(move own: kit.Price, cheapest: kit.Price, configurable: bool) -> kit.Price {
+    if !configurable { return own }
+    let nought: bool = match own.unit { .Some(m) => m.amount == 0, .None => false }
+    if !nought { return own }
+    let out: kit.Price = price.bare_price(kit.PriceStatus.OnRequest, own.tax is kit.PriceTax.Included)
+    out.min_quantity = own.min_quantity
+    if cheapest.unit is .Some(m) && m.amount > 0 {
+        out.status = kit.PriceStatus.From
+        out.unit = .Some(m.clone())
+    }
+    out
+}
+
 priv fn lead_of(p: AdminProduct) -> Option<LeadDays> {
     match (p.lead_min_days, p.lead_max_days) {
         (.Some(min), .Some(max)) => .Some(LeadDays { min, max }),
@@ -225,7 +261,7 @@ pub fn card(s: Showing, p: AdminProduct, attributes: bool) -> ProductCard {
         brand: p.brand.clone(),
         kind: p.kind.clone(),
         image,
-        price: price_of(s, p.id),
+        price: never_nought(price_of(s, p.id), cheapest_of(s, p), p.configurator != .None),
         availability: product_availability(s, p),
         options: shown_options(s, p),
         configurable: p.configurator != .None,
@@ -273,7 +309,7 @@ pub fn product_view(s: Showing, p: AdminProduct, collections: Vec<CollectionLink
             options: v.options.clone(),
             attributes: shown_attributes(s, v.attributes),
             weight_g: v.weight_g,
-            price: price_of(s, v.id),
+            price: never_nought(price_of(s, v.id), lowest([price_of(s, p.id), cheapest_of(s, p)], s.no_price.clone()), p.configurator != .None),
             availability: variant_availability(s, p, v),
         })
     }
@@ -293,7 +329,7 @@ pub fn product_view(s: Showing, p: AdminProduct, collections: Vec<CollectionLink
         options: shown_options(s, p),
         variants,
         media,
-        price: price_of(s, p.id),
+        price: never_nought(price_of(s, p.id), cheapest_of(s, p), p.configurator != .None),
         availability: product_availability(s, p),
         collections: collections.clone(),
         configurable: p.configurator != .None,
