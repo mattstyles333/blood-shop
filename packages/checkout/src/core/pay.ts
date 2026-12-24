@@ -132,8 +132,9 @@ export function paying(store: StoreParts) {
     // An order page draws once its order has answered `submit`.
     if (target) return null;
     const basket = cart as Cart;
-    if (basket.status !== "open" || basket.open_order) return null;
+    // Bound to no order: they stay, with what is typed, while an order of another tab holds the basket.
     if (early()) return { key: earlyKey(), message: async () => fieldMessage(setup, store.locale, "") };
+    if (basket.status !== "open" || basket.open_order) return null;
     if (!statusOf(basket, { loading: false, confirming: false, done: false, unsaved: false, quotes: false }).ready) return null;
     return {
       key: stable({ cart: basket.id, due, use_credit: basket.use_credit, locale: store.locale }),
@@ -294,7 +295,10 @@ export function paying(store: StoreParts) {
       if (!(await checked(fromProvider))) return end(null);
       await Promise.race([store.drain(), sleep(PRESS_LIFE)]);
       // Found changed while the press was on its way: that is said first.
-      if (state.changed) return end(null);
+      if (state.changed) {
+        await giveBack();
+        return end(null);
+      }
       let fresh = state.cart;
       if (off || !fresh || Date.now() - at >= PRESS_LIFE) return end("ask_again");
       const same = (is: Cart) => {
@@ -385,6 +389,7 @@ export function paying(store: StoreParts) {
           // The session may be over with the refusal: the field is asked for anew.
           if (session && !early()) undraw();
           await store.read();
+          await giveBack();
           return end(refused === "price_changed" ? "total_changed" : refused === "version" ? "ask_again" : refused, detail);
         }
         state.offline = true;
@@ -553,6 +558,14 @@ export function paying(store: StoreParts) {
     emit();
   }
 
+  /**
+   * After a press that another tab's unpaid order stopped: a card field drawn for the basket went
+   * with that order, so it is ended now and the next press finds the field.
+   */
+  async function giveBack() {
+    if (state.cart?.open_order && inField() && !early() && (await change())) undraw();
+  }
+
   /** Ends an unpaid order, which gives the basket back. False: it could not be. */
   async function change(): Promise<boolean> {
     const cart = state.cart;
@@ -586,16 +599,29 @@ export function paying(store: StoreParts) {
   /** The order a page asked for by its id, beside the basket's own. */
   let wants: string | null = null;
 
+  /** A link's token is kept once the shop has taken it: one cut short does not replace a good one. */
+  async function openOrder(id: string, token?: string): Promise<Order> {
+    if (!token || token === tokenOf(id)) return shop.orders.get(id, orderCall(id));
+    const at = store.time();
+    try {
+      const order = await shop.orders.get(id, { tokens: { order: token } });
+      if (at === store.time()) keepOrder(id, token);
+      return order;
+    } catch (problem) {
+      if (lost(problem) || !tokenOf(id)) throw problem;
+      return shop.orders.get(id, orderCall(id));
+    }
+  }
+
   async function show(id?: string, token?: string) {
     if (!id) return;
     wants = id;
-    if (token) keepOrder(id, token);
     state.orderLoading = true;
     state.orderError = null;
     emit();
     const at = store.time();
     try {
-      const order = await shop.orders.get(id, orderCall(id));
+      const order = await openOrder(id, token);
       if (at === store.time()) state.order = order;
     } catch (problem) {
       if (at === store.time()) state.orderError = failed(problem);

@@ -90,6 +90,8 @@ type Moved = { was: Line["was"]; problem: Line["problems"][number] };
 /** The kept keys are `cart.js`'s (`bs.<key>.id`, `.token`, `.customer`), so both see one basket. */
 const PATIENCE = 20000;
 const MOST = 9999;
+/** The longest wait between two tries: short while somebody looks, so that a press after an outage is saved in time. */
+const longest = () => (document.visibilityState === "hidden" ? 30000 : 5000);
 
 export const lost = (problem: unknown) => !(problem instanceof ShopProblem) || problem.status === 0 || problem.status >= 500 || problem.code === "idempotency_in_flight";
 
@@ -216,9 +218,12 @@ export function createStore(options: Options) {
     const due = (cart: Cart) => (cart.total_is_partial ? null : ((cart.totals.due ?? cart.totals.total)?.display ?? null));
     const what: BasketChange["what"] = [];
     if (!saving.has("email") && was.email && (was.email ?? "").toLowerCase() !== (is.email ?? "").toLowerCase()) what.push("email");
-    if (!saving.has("shipping_address") && was.shipping_address && stable(was.shipping_address) !== stable(is.shipping_address)) what.push("address");
+    if (!saving.has("shipping_address") && stable(was.shipping_address) !== stable(is.shipping_address)) what.push("address");
     if (goods(was) !== goods(is)) what.push("goods");
-    if (!saving.has("shipping_option") && chosen(was) && chosen(was) !== chosen(is)) what.push("delivery");
+    const moved = !saving.has("shipping_option") && chosen(was) && chosen(was) !== chosen(is);
+    // Only a page that shows the day has one chosen; this one shows none.
+    const day = !saving.has("shipping_option") && !saving.has("delivery_day") && was.delivery_day && was.delivery_day !== is.delivery_day;
+    if (moved || day) what.push("delivery");
     const before = state.changed?.was ?? due(was);
     if (before && due(is) !== before) what.push("total");
     if (!what.length) return;
@@ -320,7 +325,7 @@ export function createStore(options: Options) {
         const at = time;
         if (state.stale && !(await read())) {
           await pause(wait);
-          wait = Math.min(wait * 2, 30000);
+          wait = Math.min(wait * 2, longest());
           continue;
         }
         const write = state.queue[0];
@@ -349,7 +354,7 @@ export function createStore(options: Options) {
             state.offline = true;
             emit();
             await pause(wait);
-            wait = Math.min(wait * 2, 30000);
+            wait = Math.min(wait * 2, longest());
             continue;
           }
           const { code, detail } = problem as ShopProblem;
@@ -940,7 +945,7 @@ export function createStore(options: Options) {
     async cancel(): Promise<Result> {
       if (!state.order) return { ok: false, code: "not_found", message: "", fields: {} };
       try {
-        state.order = (await shop.orders.cancel(state.order.id, {}, pay.orderCall(state.order.id))).order;
+        state.order = (await shop.orders.cancel(state.order.id, { refund: "full" }, pay.orderCall(state.order.id))).order;
         emit();
         return { ok: true };
       } catch (problem) {
@@ -1075,6 +1080,7 @@ export function createStore(options: Options) {
     addEventListener("storage", stored);
     addEventListener("online", online);
     addEventListener("pageshow", shown);
+    document.addEventListener("visibilitychange", seen);
     campaign = arrived(location.href, kept);
     try {
       state.moved = JSON.parse(kept.get("moved") ?? "{}");
@@ -1125,6 +1131,8 @@ export function createStore(options: Options) {
     wake?.();
     heard();
   };
+  /** Looked at again: what waits is tried now, not at the end of a hidden page's long wait. */
+  const seen = () => document.visibilityState === "visible" && wake?.();
   const shown = (event: PageTransitionEvent) => event.persisted && (pay.returned(), heard());
   function stop() {
     started = false;
@@ -1132,6 +1140,7 @@ export function createStore(options: Options) {
     removeEventListener("storage", stored);
     removeEventListener("online", online);
     removeEventListener("pageshow", shown);
+    document.removeEventListener("visibilitychange", seen);
   }
 
   return Object.assign(store, { start });

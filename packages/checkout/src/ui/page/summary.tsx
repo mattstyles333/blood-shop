@@ -115,7 +115,12 @@ export function Summary({ amount }: { amount: string | null }) {
   const full = cart.cart;
   if (!full) return null;
   const image = only?.line?.image;
-  const under = only ? chosen(only.line) || only.line?.variant_title || "" : "";
+  // Without a photo, as a gift card, the line stands as text: no empty box above it.
+  const photo = image?.url ?? only?.image;
+  const name = only ? (only.line?.product?.title ?? only.title) : say("items.short", { n: cart.count });
+  const what = only ? chosen(only.line) || only.line?.variant_title : "";
+  // A product with one variant may give it its own name: said once.
+  const under = what === name ? "" : what;
   return (
     <>
       <header className="bsc-head">
@@ -124,7 +129,7 @@ export function Summary({ amount }: { amount: string | null }) {
       <h1 className="bsc-sr">{say("checkout")}</h1>
       <div className="bsc-pair" data-one={only ? "" : undefined}>
         {only ? (
-          <Picture src={image?.url ?? only.image} srcset={image?.srcset} sizes="(min-width:880px) 45vw, 100vw" alt={image?.alt ?? ""} eager />
+          photo && <Picture src={photo} srcset={image?.srcset} sizes="(min-width:880px) 45vw, 100vw" alt={image?.alt ?? ""} eager />
         ) : (
           <div className="bsc-strip" aria-hidden="true">
             {lines.slice(0, 5).map((row) => (
@@ -133,7 +138,7 @@ export function Summary({ amount }: { amount: string | null }) {
           </div>
         )}
         <button type="button" className="bsc-name" aria-expanded={open} onClick={() => setOpen(!open)}>
-          <span>{only ? (only.line?.product?.title ?? only.title) : say("items.short", { n: cart.count })}</span>
+          <span>{name}</span>
           <svg aria-hidden="true" viewBox="0 0 24 24" width="24" height="24">
             <path d="m5 9 7 7 7-7" fill="none" stroke="currentColor" strokeWidth="2.2" />
           </svg>
