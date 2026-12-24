@@ -115,7 +115,7 @@ priv fn quote_offer(lang: cart.words.Lang, site: Site, c: cart.types.Cart) -> ca
 
 priv fn signed_out(c: cart.types.Cart) -> Option<str> {
     for b in c.blockers {
-        if b.code == "sign_in_required" { return .Some(b.message.clone()) }
+        if b.code == "sign_in_required" || b.code == "account_not_approved" { return .Some(b.message.clone()) }
     }
     .None
 }
@@ -187,9 +187,10 @@ priv fn methods(lang: cart.words.Lang, site: Site, v: PayView) -> Vec<cart.html.
                 cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(cart.words.word(lang, .CardNext))]),
             ]))
             out.push(cart.html.el("div", [cart.html.attr("class", "jsonly"), cart.html.attr("data-part", "payment")], [
-                cart.html.el("div", [cart.html.flag("data-widget")], []),
                 recap(lang, cart_sums(c)),
                 shop_notes(c.notes.clone(), cart.types.NotePlace.Pay, PAY_NOTES),
+                card_slot(lang, c.payment_methods.clone(), c.payment_setup.clone(), c.totals.due.clone(), c.locale, cart.wallet.Payer { email: c.email.clone() ?? "", billing: match c.billing_address { .Some(a) => .Some(a.clone()), .None => c.shipping_address.clone() } }),
+                refused_card(lang),
                 place(lang, c, pay, .Card, .Go),
                 place(lang, c, cart.words.word(lang, .PayPage), .Page, .Text),
             ]))
@@ -204,6 +205,25 @@ priv fn methods(lang: cart.words.Lang, site: Site, v: PayView) -> Vec<cart.html.
     out
 }
 
+/// Where `pay.js` draws the card fields, with the messages its provider's adapter is sent. An
+/// empty box when nobody draws any: the button then leads to the provider's page.
+pub fn card_slot(lang: cart.words.Lang, methods: Vec<cart.types.PaymentMethod>, setups: Vec<cart.types.PaymentSetup>, due: Option<cart.types.Money>, locale: str, payer: cart.wallet.Payer) -> cart.html.Html {
+    let attrs: Vec<cart.html.Attr> = [cart.html.flag("data-widget")]
+    if cart.wallet.inline_provider(methods) is .Some(provider) && due is .Some(money) {
+        for s in setups {
+            if s.provider != provider { continue }
+            let card: Option<str> = cart.wallet.inline_card(s.clone(), locale, money.clone(), cart.wallet.Payer { email: payer.email.clone(), billing: payer.billing.clone() })
+            if card is .Some(message) {
+                attrs.push(cart.html.attr("data-pay", provider.clone()))
+                attrs.push(cart.html.attr("data-load", cart.wallet.inline_load(s.clone(), locale)))
+                attrs.push(cart.html.attr("data-card", message))
+                attrs.push(cart.html.attr("data-waiting", "${cart.words.word(lang, .PendMsg)} ${cart.words.word(lang, .PendDont)}"))
+            }
+        }
+    }
+    cart.html.el("div", attrs, [])
+}
+
 /// The pay page. The form carries what the shopper saw: a different total refuses the order.
 pub fn pay_page(lang: cart.words.Lang, site: Site, v: PayView) -> str {
     let c: cart.types.Cart = v.cart.clone()
@@ -212,7 +232,7 @@ pub fn pay_page(lang: cart.words.Lang, site: Site, v: PayView) -> str {
     let body: Vec<cart.html.Html> = [refused(lang, v.refusal.clone())]
     if !v.waiting.is_empty() { body.push(waiting_list(lang, site, v.waiting.clone())) }
     for part in asked_by(lang, c, v.asked_it) { body.push(part.clone()) }
-    if v.failed is .Some(e) { body.push(notice(.Bad, .Some(cart.words.word(lang, .FailH)), [para(pay_error(lang, e))])) }
+    if v.failed is .Some(e) { body.push(asked(notice(.Bad, .Some(cart.words.word(lang, .FailH)), [para(pay_error(lang, e))]))) }
     if v.reopening { body.push(cart.html.el("p", [cart.html.attr("class", "sync"), cart.html.attr("role", "status")], [cart.html.text(cart.words.word(lang, .Reopen))])) }
     let done: Vec<Done> = [
         Done { label: cart.words.word(lang, .Email), value: c.email.clone() ?? "", step: "contact" },

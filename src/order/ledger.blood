@@ -142,9 +142,7 @@ priv fn tell_money(store: str, order: str) needs { sql.Db } fails { sql.Error } 
             union all
             select 'order_paid', $order where exists (select 1 from money_entry m
                     where m.store_id = $store and m.order_id = $order and m.kind = 'payment' and m.created_at = now())
-                and 0 >= (select coalesce(sum(case when m.kind in ('charge', 'refund') then m.amount else -m.amount end), 0)
-                    from money_entry m join orders o on o.store_id = m.store_id and o.id = m.order_id and o.currency = m.currency
-                    where m.store_id = $store and m.order_id = $order)
+                and 0 >= (select order_owed(store_id, id, currency) from orders where store_id = $store and id = $order)
                 and exists (select 1 from orders where store_id = $store and id = $order and placed_at < now() and status <> 'cancelled')
         )
         select n.kind, n.subject, o.email::text as email, o.locale, o.storefront_id
@@ -209,11 +207,6 @@ priv fn on_terms(store: str, order: str) -> bool needs { sql.Db } fails { sql.Er
 }
 
 /// The refunds still pending of an order, in one currency.
-priv fn pending_in(store: str, order: str, currency: str) -> i64 needs { sql.Db } fails { sql.Error } {
-    sql"select coalesce(sum(r.amount), 0)::bigint from refund r join payment p on p.store_id = r.store_id and p.id = r.payment_id
-        where r.store_id = $store and r.order_id = $order and r.status = 'pending' and p.captured_currency = $currency".scalar<i64>()?
-}
-
 priv fn refund_pending(store: str, order: str) -> bool needs { sql.Db } fails { sql.Error } {
     sql"select exists (select 1 from refund where store_id = $store and order_id = $order and status = 'pending')".scalar<bool>()?
 }
@@ -226,7 +219,7 @@ fn charge_left(store: str, order: str, currency: str) -> i64 needs { sql.Db } fa
 
 /// What the shop owes and has not yet sent.
 fn excess_in(store: str, order: str, currency: str) -> i64 needs { sql.Db } fails { sql.Error } {
-    std.num.max(0 - credit.owed(store, order, currency)? - pending_in(store, order, currency)?, 0)
+    std.num.max(0 - credit.owed(store, order, currency)?, 0)
 }
 
 /// The need `refund_due` in one currency. On terms it is `refund_unsent` itself, also while the
@@ -281,8 +274,7 @@ pub fn after_ledger(store: str, order: str, documents: bool = true) needs { sql.
         let currency = s.currency.clone()
         let facts = sql"select o.terms_due_at is not null and o.status <> 'cancelled' as on_terms,
                 o.status = 'cancelled' as cancelled, o.status <> 'awaiting_confirmation' as charged,
-                coalesce((select sum(case when m.kind in ('charge', 'refund') then m.amount else -m.amount end) from money_entry m
-                    where m.store_id = o.store_id and m.order_id = o.id and m.currency = o.currency), 0)::bigint as owed,
+                order_owed(o.store_id, o.id, o.currency) as owed,
                 exists (select 1 from money_entry m where m.store_id = o.store_id and m.order_id = o.id
                     and m.kind in ('payment', 'refund') group by m.currency
                     having sum(case when m.kind = 'payment' then m.amount else -m.amount end) > 0) as kept,
@@ -300,7 +292,7 @@ pub fn after_ledger(store: str, order: str, documents: bool = true) needs { sql.
             let _ = sql"update orders set payment_status = $status where store_id = $store and id = $order".exec()?
         }
         if shipped_units(store, order)? > 0 && units_left(store, order)? == 0 && credit.owed(store, order, currency)? <= 0 && intakes_done(store, order)? {
-            let _ = sql"update orders set status = 'completed', completed_at = now()
+            let _ = sql"update orders set status = 'completed', completed_at = coalesce(completed_at, now())
                 where store_id = $store and id = $order and status = 'confirmed' and hold is null".exec()?
         }
     }

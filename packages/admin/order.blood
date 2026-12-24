@@ -20,6 +20,14 @@ pub fn left(s: StaffOrder, id: str) -> i64 {
     0i64
 }
 
+/// Units of a line taken off.
+fn off(s: StaffOrder, id: str) -> i64 {
+    for i in 0u64..s.lines.len() {
+        if s.lines[i].line_id == id { return s.lines[i].cancelled }
+    }
+    0i64
+}
+
 /// A reply that is one order; `None` for anything else.
 pub fn staff_order(b: str) -> Option<StaffOrder> {
     let s = read_staff_order(parsed(b))
@@ -55,7 +63,7 @@ pub fn order_screen(mut a: App, mut turn: Turn, id: str) -> Screen {
     body.push(actions(s))
     body.push(needs_view(s))
     let items: Vec<cart.html.Html> = []
-    for i in 0u64..s.order.lines.len() { items.push(line_view(s.order.lines[i], left(s, s.order.lines[i].id), s.order.tax_included)) }
+    for i in 0u64..s.order.lines.len() { items.push(line_view(s.order.lines[i], left(s, s.order.lines[i].id), off(s, s.order.lines[i].id), s.order.tax_included)) }
     body.push(section("items", "Items", items))
     body.push(private_view(mut a, mut turn, id, s.order))
     body.push(el("div", [cls("two")], [
@@ -82,7 +90,7 @@ fn status_facts(s: StaffOrder) -> cart.html.Html {
     el("dl", [], rows)
 }
 
-fn line_view(line: Line, unsent: i64, tax_included: bool) -> cart.html.Html {
+fn line_view(line: Line, unsent: i64, gone: i64, tax_included: bool) -> cart.html.Html {
     let amount: Vec<cart.html.Html> = [line_amount(line, tax_included)]
     if !tax_included { amount.push(el("small", [], [t("without tax")])) }
     let bits: Vec<str> = []
@@ -92,6 +100,7 @@ fn line_view(line: Line, unsent: i64, tax_included: bool) -> cart.html.Html {
     bits.push(if each.is_empty() { "No price yet" } else { "$each each" })
     if (line.shipped ?? 0i64) > 0i64 { bits.push("${line.shipped ?? 0i64} sent") }
     if unsent > 0i64 { bits.push("$unsent to send") }
+    if gone > 0i64 { bits.push("$gone taken off") }
     if (line.returned ?? 0i64) > 0i64 { bits.push("${line.returned ?? 0i64} returned") }
     let kids: Vec<cart.html.Html> = [
         el("div", [cls("line-head")], [tag("h3", "${line.quantity} × ${title_of(line)}"), el("span", [cls("num")], amount)]),
@@ -324,6 +333,12 @@ fn returns_view(s: StaffOrder) -> cart.html.Html {
         let now: str = s.order.returns[i].status.clone()
         let acts: Vec<cart.html.Html> = []
         for verb in return_verbs(now) { acts.push(action(words(verb), "return:$verb:${s.order.returns[i].id}", "")) }
+        let instead: Vec<str> = []
+        for x in s.order.returns[i].instead { instead.push("${x.quantity} × ${x.title}") }
+        if !instead.is_empty() {
+            let what: str = if now == "requested" { "asks for" } else { "exchanged for" }
+            units.push("$what ${std.text.join(instead, ", ")}")
+        }
         rows.push([t(std.text.join(units, "; ")), state(now), el("span", [cls("row")], acts)])
     }
     section("returns", "Returns", [table("Returns", [Column { head: "Items" }, Column { head: "State" }, Column { head: "Action" }], rows, "Nothing here yet.")])

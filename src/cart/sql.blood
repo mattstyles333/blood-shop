@@ -383,10 +383,24 @@ priv struct ServedRow {
 /// The countries of the markets a storefront sells to; `front` and `market` empty mean all.
 pub fn countries_served(store: str, front: str, market: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
     let rows = sql"select distinct c as code from market m, unnest(m.countries) c
-        where m.store_id = $store and (${market} = '' or m.id = ${market})
+        where m.store_id = $store and (${market} = '' or m.id = ${market}) and (${market} <> '' or m.status = 'active')
             and (${front} = '' or exists (select 1 from storefront_market sm
                 where sm.store_id = m.store_id and sm.storefront_id = ${front} and sm.market_id = m.id))
         order by 1".query_as<ServedRow>()?
+    let out: Vec<str> = []
+    for r in rows { out.push(r.code.clone()) }
+    out
+}
+
+/// The open markets of a storefront that deliver to `country`, `current` aside: those that name
+/// it first (the default first), then those that name no country.
+pub fn markets_serving(store: str, front: str, current: str, country: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select m.code from storefront f
+        join storefront_market sm on sm.store_id = f.store_id and sm.storefront_id = f.id
+        join market m on m.store_id = sm.store_id and m.id = sm.market_id
+        where f.store_id = $store and f.id = $front and m.status = 'active' and m.id <> $current
+            and (${country} = any(m.countries) or cardinality(m.countries) = 0)
+        order by cardinality(m.countries) = 0, (f.default_market_id = m.id) is true desc, sm.position, m.code".query_as<ServedRow>()?
     let out: Vec<str> = []
     for r in rows { out.push(r.code.clone()) }
     out

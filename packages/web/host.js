@@ -144,7 +144,10 @@ function fetched(url, hash) {
   return module;
 }
 
-/** Instantiates the file, refused when it is not the one asked for. Gives `text -> text | null`. */
+/**
+ * Instantiates the file, refused when it is not the one asked for. Gives `text -> text | null`, and
+ * `undefined` when it trapped: a new instance then stands, with nothing in its memory.
+ */
 async function engine(url, hash) {
   const module = await fetched(url, hash);
   let x, input, output;
@@ -164,7 +167,7 @@ async function engine(url, hash) {
     } catch (error) {
       reportError(error);
       boot(); // A trapped instance is never used again.
-      return null;
+      return undefined;
     }
   };
 }
@@ -189,6 +192,13 @@ async function engine(url, hash) {
  * in the page's own HTML or from `first`. It stays as it is until the app draws, and `start` gets
  * its `data-state` as `drawn`.
  */
+/** Loads a brand's font file for the page, once; a family the page has a face of is left alone. */
+export function face(family, url) {
+  const name = (text) => text.split(",")[0].replace(/["']/g, "").trim();
+  const wanted = name(family);
+  if (wanted && ![...D.fonts].some((each) => name(each.family) === wanted)) D.fonts.add(new FontFace(wanted, `url(${JSON.stringify(url)})`, { display: "swap" }));
+}
+
 export function start(config) {
   const kept = store("localStorage", config.prefix);
   const stashed = store("sessionStorage", config.prefix);
@@ -198,6 +208,11 @@ export function start(config) {
   const exposed = {};
   let run, dead, state = "", loading, sheet = "", box, live, root, host, own, open = [];
   let keyed = false;
+  let restarts = 0;
+  // Which instance stands, the keyed writes it has not read the answer of, and those a trapped one left.
+  let age = 0;
+  const unheard = new Set();
+  const again = new Map();
 
   // The element is looked for again each time: a framework may draw the page's tag late, or twice.
   const make = () => D.body.appendChild((own = D.createElement(config.tag)));
@@ -205,7 +220,9 @@ export function start(config) {
   function adopt(from) {
     const view = from.querySelector(".app");
     if (!view) return;
-    sheet ||= from.querySelector("style")?.textContent ?? "";
+    // The drawn look stands over the placeholder `css`, never over the app's own.
+    const drawn = from.querySelector("style")?.textContent;
+    if (drawn && (!sheet || sheet === config.css)) sheet = drawn;
     box = view;
   }
   function mount(to) {
@@ -270,6 +287,18 @@ export function start(config) {
     const message = { ...more, type, url: location.href, now: Date.now(), online: navigator.onLine, seed: hex(crypto.getRandomValues(new Uint8Array(16))), kept: stashed.into(kept.into({})) };
     const answer = run(state + "\n" + JSON.stringify(message));
     done?.();
+    // A state that starts with `@` is a mark: the app keeps it in the memory the trap took. It
+    // starts again, told what the mark says was lost; not for ever, should the start lead back.
+    if (answer === undefined && (state[0] === "@" || restarts)) {
+      const lost = Number(state.split(" ")[1]);
+      state = "";
+      age++;
+      for (const write of unheard) again.set(write.sig, write);
+      unheard.clear();
+      Object.values(waits).forEach(clearTimeout);
+      for (const fn of listeners.restart ?? []) fn();
+      return type !== "start" && restarts++ < 2 ? begin(lost) : stop();
+    }
     if (answer == null) return;
     const one = answer.indexOf("\n");
     const two = answer.indexOf("\n", one + 1);
@@ -280,6 +309,22 @@ export function start(config) {
     for (const each of draws) carry(each);
     if (two >= 0) draw(answer.slice(two + 1));
     for (const each of work) if (each[0] !== "style") carry(each);
+  }
+
+  /** No more restarts: the element says so as the app worded it, and presses go where the page works without. */
+  function stop() {
+    run = undefined;
+    dead = true;
+    if (!exposed.broke) return;
+    const at = box.querySelector(".d-body") ?? box;
+    at.prepend(parse(exposed.broke));
+    at.firstElementChild.scrollIntoView({ block: "nearest" });
+  }
+
+  /** The first message, and the one after the app's memory was lost. */
+  function begin(reloaded) {
+    const said = config.el || config.observed ? { ...config.start, attrs: attributes() } : config.start;
+    send("start", { start: said, drawn: changed ? "" : (box.dataset.state ?? ""), lang: D.documentElement.lang, reloaded });
   }
 
   function draw(html) {
@@ -328,7 +373,7 @@ export function start(config) {
       if (at && at !== D.body && at !== host && !host.contains(at)) return;
       const el = box.querySelector(a);
       el?.toggleAttribute("data-quiet", !keyed);
-      el?.focus({ preventScroll: !el.matches("h3,a,[data-scroll]") });
+      el?.focus({ preventScroll: !el.matches("h3,a,[data-scroll],[aria-invalid],[aria-invalid] *") });
     } else if (kind === "show") {
       open = b ? [a] : open.filter((at) => at !== a);
       show(a, b);
@@ -338,6 +383,7 @@ export function start(config) {
       if (a) setTimeout(() => (live.textContent = a), 100);
     } else if (kind === "tell") channel?.postMessage(a);
     else if (kind === "style") style(a);
+    else if (kind === "font") face(a, b);
     else if (kind === "pay") {
       const at = b?.box ? box.querySelector(`[data-pay-box="${CSS.escape(b.box)}"]`) : null;
       config.adapters?.[a]?.(b, (result) => send("pay", { name: a, result }), at);
@@ -345,6 +391,18 @@ export function start(config) {
   }
 
   async function request(id, method, url, headers, body, limit) {
+    const born = age;
+    let write;
+    if (headers["Idempotency-Key"]) {
+      // The same write once more after a restart goes as it went: the server answers it and does not
+      // redo it. The `version` it names does not count: the app has read a newer one since.
+      const sig = `${method} ${url} ${body.replace(/"version":\d+,?/, "")}`;
+      write = again.get(sig) ?? { sig, key: headers["Idempotency-Key"], body };
+      again.delete(sig);
+      headers["Idempotency-Key"] = write.key;
+      body = write.body;
+      unheard.add(write);
+    }
     const stop = new AbortController();
     const timer = setTimeout(() => stop.abort(), limit);
     let status = 0;
@@ -358,11 +416,15 @@ export function start(config) {
     } finally {
       clearTimeout(timer);
     }
+    // An instance that is gone asked: the one that stands numbers its requests afresh.
+    if (born !== age) return;
     send("reply", { id, status, body: text });
+    unheard.delete(write);
   }
 
   /** POSTs the file picked in the field `name`, as it is. */
   async function upload(id, url, headers, name) {
+    const born = age;
     const file = box.querySelector(`input[type=file][name="${CSS.escape(name)}"]`)?.files[0];
     let status = 0;
     let body = "";
@@ -375,10 +437,11 @@ export function start(config) {
     } catch {
       // Nothing came back.
     }
-    send("reply", { id, status, body });
+    if (born === age) send("reply", { id, status, body });
   }
 
   async function download(id, url, headers, name) {
+    const born = age;
     let status = 0;
     let body = "";
     try {
@@ -394,7 +457,7 @@ export function start(config) {
     } catch {
       // Nothing came back.
     }
-    send("reply", { id, status, body });
+    if (born === age) send("reply", { id, status, body });
   }
 
   /** What an element and those around it say: `data-*`, the nearest winning. */
@@ -538,8 +601,7 @@ export function start(config) {
         // It was not reloaded by us.
       }
       const waiting = queue.splice(0);
-      const said = config.el || config.observed ? { ...config.start, attrs: attributes() } : config.start;
-      send("start", { start: said, drawn: changed ? "" : (box.dataset.state ?? ""), lang: D.documentElement.lang, reloaded });
+      begin(reloaded);
       for (const [type, more, done] of waiting) send(type, more, done);
     })();
     return loading;
@@ -556,6 +618,10 @@ export function start(config) {
   addEventListener("offline", () => run && send("offline"));
   addEventListener("pageshow", (event) => event.persisted && run && send("back"));
   addEventListener("hashchange", () => run && send("url"));
+  // Who is looking changed, or the page says to read again: here, or in another tab.
+  const refresh = () => run && send("refresh");
+  D.addEventListener("shop:refresh", refresh);
+  addEventListener("storage", (event) => event.key === `${config.prefix}customer` && refresh());
   addEventListener("keydown", () => (keyed = true), true);
   addEventListener("pointerdown", () => (keyed = false), true);
 

@@ -84,14 +84,6 @@ export interface PayPage {
   email?: string;
   name?: string;
   billing?: Record<string, string>;
-  /** The `test` provider only: how the shopper chose that the payment ends. */
-  outcome?: () => string;
-}
-
-export interface CardField {
-  /** Pays with what is typed. A decline leaves everything typed and shows the reason. */
-  submit(): Promise<Ending>;
-  remove(): void;
 }
 
 export interface PayAdapter {
@@ -107,8 +99,6 @@ export interface PayAdapter {
    * `order` makes or answers the payment on the press.
    */
   button(box: HTMLElement, method: Method, page: PayPage, order: () => Promise<Payment>, ended: (ending: Ending) => void): Promise<{ remove(): void }>;
-  /** Card fields in `box` for an order that exists (`kind` `fields`). */
-  card(box: HTMLElement, payment: Payment, page: PayPage): Promise<CardField>;
   /** The provider's own window for a payment that waits (`action.kind` `widget`). */
   confirm(payment: Payment, page: PayPage): Promise<Ending>;
 }

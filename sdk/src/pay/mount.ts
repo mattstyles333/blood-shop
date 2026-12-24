@@ -304,52 +304,135 @@ export async function hosted(el: HTMLElement) {
 }
 
 /**
- * The card fields of an order that waits in the page: `box` is the server's `[data-card]` inside
- * the order's "pay again" form. Without them the button posts that form, and the ordinary way pays.
+ * One press to pay: card fields right where the shopper presses, before any order exists. `box` is
+ * the server's `[data-card]`; its messages go to the provider's adapter as they are, and the form
+ * it is in is posted for what comes next (`src/checkout/inline.blood`). A provider with its own
+ * button (it asks `authorise`) takes the place of ours.
  */
-export async function cardFields(box: HTMLElement) {
+export async function inline(box: HTMLElement): Promise<void> {
   const form = box.closest("form");
-  const { card: provider, payment: id, token, mode, key, script, amount, currency, due, declined, waiting } = box.dataset;
-  if (!form || !provider || !id || box.dataset["mounted"]) return;
+  const { pay: provider, load, card, waiting } = box.dataset;
+  const block = form?.querySelector<HTMLElement>("[data-refused]");
+  if (!form || !provider || !load || !card || box.dataset["mounted"]) return;
   box.dataset["mounted"] = "1";
-  const setup: Setup = { provider, mode: mode ?? "", public_key: key ?? null, script: script ?? null };
+  const ours = [...form.querySelectorAll<HTMLButtonElement>("button[type=submit],button:not([type])")].filter((each) => !each.closest("noscript"));
+  // Our "Pay", and the way to the provider's page.
+  const main = ours.find((each) => each.value === "card") ?? ours[0];
+  const other = ours.find((each) => each !== main && each.value === "page");
+  let busy = true;
+  let ask = 0;
+  let run: (data: any, tell: (told: any) => void, box: HTMLElement) => void;
+  const said = teller(box);
+  const free = () => {
+    busy = false;
+    main?.removeAttribute("aria-disabled");
+  };
+  const hold = () => {
+    busy = true;
+    main?.setAttribute("aria-disabled", "true");
+  };
+  const post = async (more: Record<string, string>) => {
+    const data = new URLSearchParams(new FormData(form) as any);
+    for (const [name, value] of Object.entries(more)) data.set(name, value);
+    const reply = await fetch(form.action, { method: "POST", body: data, credentials: "same-origin" });
+    return reply.json();
+  };
+  const send = (data: any) => run(data, told, box);
+  /** The server's page takes this one's place: a new total, or something to put right. */
+  const show = (html: string) => {
+    const next = new DOMParser().parseFromString(html, "text/html").querySelector(".page");
+    if (!next) return location.reload();
+    send({ do: "remove", box: "card" });
+    document.querySelector(".page")!.replaceWith(next);
+    const to = next.querySelector<HTMLElement>("[data-errors]") ?? next.querySelector<HTMLElement>("h1");
+    to?.focus();
+    to?.scrollIntoView({ block: "start" });
+    const fresh = next.querySelector<HTMLElement>("[data-card]");
+    if (fresh) void inline(fresh);
+    const express = next.querySelector<HTMLElement>("[data-express]");
+    if (express) void hosted(express);
+  };
+  const press = async () => {
+    try {
+      const reply = await post({ inline: "1", payment_method: "card", told: JSON.stringify({ ask }) });
+      if (reply.tell) return send(reply.tell);
+      if (ask) send({ do: "answer", box: "card", ask });
+      if (reply.go) return location.assign(reply.go);
+      show(reply.page);
+    } catch {
+      // What became of the press is not known here: the page as the server has it now.
+      location.reload();
+    }
+  };
+  const told = async (got: any) => {
+    if (got.is === "checked") {
+      if (got.error) return free();
+      return press();
+    }
+    if (got.is === "authorise") {
+      ask = got.ask;
+      hold();
+      return press();
+    }
+    // A `submit` that threw: the order exists, and the server's page knows what became of it.
+    if (got.is === "failed") return got.do === "check" ? free() : location.reload();
+    if (got.is !== "ended") return;
+    const { is: _, box: __, ...ending } = got;
+    const reply = await post({ op: "payment.ended", provider, told: JSON.stringify(ending) }).catch(() => ({ waiting: true }));
+    if (reply.go) return location.assign(reply.go);
+    // Not known yet: nothing more can be pressed.
+    if (reply.waiting) {
+      for (const each of [main, other]) if (each) each.hidden = true;
+      return said.say(waiting ?? "");
+    }
+    const version = form.querySelector<HTMLInputElement>("[name=version]");
+    if (version && reply.version) version.value = reply.version;
+    const template = block?.nextElementSibling as HTMLTemplateElement | undefined;
+    if (reply.declined && block && template) {
+      block.replaceChildren(template.content.cloneNode(true));
+      block.scrollIntoView({ block: "nearest" });
+    }
+    free();
+  };
   try {
-    const adapter = await adapterFor(location.origin, setup);
-    const field = await adapter.card(box, { id, status: "needs_action", action: { kind: "widget", provider, mode: mode ?? null, public_key: key ?? null, token: token ?? null } }, {
-      api: location.origin,
-      setup,
-      locale: document.documentElement.lang,
-      shown: due ?? "",
-      due: amount && currency ? { amount: Number(amount), currency } : undefined,
-      returnUrl: location.href,
-      outcome: () => String(new FormData(form).get("test_outcome") ?? ""),
+    const mod = await import(`${location.origin}/pay-${encodeURIComponent(provider)}.js`);
+    run = mod.inline;
+    await new Promise<void>((done, failed) => {
+      setTimeout(failed, LOAD_MS);
+      run(JSON.parse(load), (got) => (got.is === "ready" ? done() : failed()), box);
     });
-    const said = teller(box);
-    // Right above the button: the server's alert, and the block that goes into it.
-    const refused = form.querySelector<HTMLElement>("[data-refused]");
-    const block = refused?.nextElementSibling as HTMLTemplateElement | undefined;
-    let busy = false;
-    form.addEventListener("submit", async (event) => {
+    let own = false;
+    await new Promise<void>((done, failed) => {
+      setTimeout(failed, LOAD_MS);
+      run(JSON.parse(card), (got) => {
+        if (got.is === "ready") {
+          own = !!got.own;
+          done();
+        } else if (got.is === "failed") failed();
+        else void told(got);
+      }, box);
+    });
+    if (own && main) main.hidden = true;
+    free();
+    form.addEventListener("submit", (event) => {
+      if ((event.submitter as HTMLButtonElement | null) === other) return;
       event.preventDefault();
       // `checkout.js` would take this as the page's one post.
       event.stopPropagation();
-      if (busy) return;
-      busy = true;
+      if (busy || own) return;
+      hold();
+      ask = 0;
       said.say("");
-      refused?.replaceChildren();
-      const ending = await field.submit().catch(() => "closed" as const);
-      if (ending === "approved") return location.reload();
-      // Not known yet: nothing more can be pressed.
-      if (ending === "waiting") return said.say(waiting ?? "");
-      if (ending === "declined") {
-        if (refused && block) {
-          refused.replaceChildren(block.content.cloneNode(true));
-          refused.scrollIntoView({ block: "nearest" });
-        } else said.say(declined ?? "");
-      }
-      busy = false;
+      block?.replaceChildren();
+      send({ do: "check", box: "card" });
     });
   } catch {
-    // Blocked, slow or broken: the button posts the form.
+    // Blocked, slow or broken: the same button leads to the provider's page.
+    said.remove();
+    box.replaceChildren();
+    if (main && other) {
+      main.value = "page";
+      other.hidden = true;
+    }
   }
 }

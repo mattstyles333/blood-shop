@@ -18,12 +18,10 @@ priv fn retried(code: str) -> bool {
     }
 }
 
-/// What is kept between two messages: one line, its parts divided by control characters that no
-/// server text holds.
+/// What is kept between two messages, in the file's memory (`web.keep`).
 pub struct App {
-    /// `cart.wire`'s own line, empty before the machine starts.
-    pub machine: str = "",
-    pub slim: str = "",
+    /// None before the machine starts.
+    pub machine: Option<cart.state.State> = .None,
     pub api: str = "",
     pub key: str = "",
     pub locale: str = "",
@@ -51,6 +49,10 @@ pub struct App {
     pub entered: str = "",
     /// The tag's `base` as written, after a `=`; "" without the attribute.
     pub base: str = "",
+    /// The tag's `signin`: where its "Sign in" leads; "" for the account page.
+    pub signin: str = "",
+    /// The calls that wait for the basket to be read again.
+    pub rereads: str = "",
     pub notice: str = "",
     pub refusal: str = "",
     pub announced: str = "",
@@ -66,40 +68,7 @@ pub struct App {
     pub making: bool = false,
 }
 
-priv fn bit(b: bool) -> str { if b { "1" } else { "0" } }
-
-pub fn App.write(a: App) -> str {
-    let parts: Vec<str> = [
-        a.machine.clone(), a.slim.clone(), a.api.clone(), a.key.clone(), a.locale.clone(), a.market.clone(), a.url.clone(), a.create.clone(),
-        a.html.clone(), a.empty.clone(), a.row.clone(), a.texts.clone(), a.cart.clone(), a.names.clone(), a.adds.clone(), a.order.clone(),
-        a.notice.clone(), a.refusal.clone(), a.announced.clone(), "${a.pressed}", "${a.heard}", "${a.tries}",
-        "${bit(a.ordered)}${bit(a.broken)}${bit(a.leaving)}${bit(a.unsaid)}${bit(a.open)}${bit(a.making)}",
-        a.asked.clone(), a.wallet.clone(), a.entered.clone(), a.base.clone(),
-    ]
-    // The marks of this text and of the lists inside it are never a shop's words, and it is one line.
-    let bare: Vec<str> = []
-    for i in 0u64..parts.len() { bare.push(parts[i].replace("\u{1}", "").replace("\n", " ")) }
-    std.text.join(bare, "\u{1}")
-}
-
 priv fn number(s: str) -> i64 { std.num.parse_i64(s) ?? 0i64 }
-
-pub fn App.read(state: str) -> App {
-    let p: Vec<str> = state.split("\u{1}")
-    if p.len() != 27u64 { return App {} }
-    let flags: [u8] = p[22u64]
-    if flags.len != 6u64 { return App {} }
-    App {
-        machine: p[0u64].clone(), slim: p[1u64].clone(), api: p[2u64].clone(), key: p[3u64].clone(), locale: p[4u64].clone(),
-        market: p[5u64].clone(), url: p[6u64].clone(), create: p[7u64].clone(), html: p[8u64].clone(), empty: p[9u64].clone(),
-        row: p[10u64].clone(), texts: p[11u64].clone(), cart: p[12u64].clone(), names: p[13u64].clone(), adds: p[14u64].clone(),
-        order: p[15u64].clone(), notice: p[16u64].clone(), refusal: p[17u64].clone(), announced: p[18u64].clone(),
-        pressed: number(p[19u64]), heard: number(p[20u64]), tries: number(p[21u64]),
-        ordered: flags[0u64] == 49u8, broken: flags[1u64] == 49u8, leaving: flags[2u64] == 49u8,
-        unsaid: flags[3u64] == 49u8, open: flags[4u64] == 49u8, making: flags[5u64] == 49u8,
-        asked: p[23u64].clone(), wallet: p[24u64].clone(), entered: p[25u64].clone(), base: p[26u64].clone(),
-    }
-}
 
 // ---- small lists kept as text ----
 
@@ -302,6 +271,7 @@ priv fn carry(mut a: App, mut t: Turn, e: cart.state.Effect) {
         .ForgetSession => {
             t.customer = ""
             t.work.push(.Forget("customer"))
+            t.work.push(.Emit { name: "signin", detail: "{}" })
         },
         .Pay(order) => t.work.push(.Emit { name: "checkout", detail: "{\"order\":${std.json.encode(order.order.id)},\"order_token\":${std.json.encode(order.order_token)}}" }),
         .ShowOrder { order, token } => show_order(mut a, mut t, order, token),
@@ -314,44 +284,34 @@ priv fn carry(mut a: App, mut t: Turn, e: cart.state.Effect) {
     }
 }
 
-/// One event to the machine, written as `cart.wire` reads it. False when it could not take it.
-priv fn feed(mut a: App, mut t: Turn, event: str) -> bool {
-    let came: Option<cart.wire.Frame> = try {
-        .Some(cart.wire.frame(a.machine, a.slim, event)?)
-    } catch {
-        cart.read.Bad { .. } => .None,
-        std.json.Bad { .. } => .None,
-    }
-    let .Some(f) = came else { return false }
-    a.machine = cart.wire.state(f.state)
-    if f.keep != "same" { a.slim = f.slim.clone() }
-    for i in 0u64..f.effects.len() { carry(mut a, mut t, f.effects[i].clone()) }
+/// One event to the machine. False when there is no machine yet.
+priv fn feed(mut a: App, mut t: Turn, move event: cart.state.Event) -> bool {
+    let held: Option<cart.state.State> = move a.machine
+    a.machine = .None
+    let .Some(before) = move held else { return false }
+    let (next, effects) = cart.state.step(move before, move event)
+    a.machine = .Some(move next)
+    for i in 0u64..effects.len() { carry(mut a, mut t, effects[i].clone()) }
     true
 }
 
-priv fn machine_of(a: App) -> Option<cart.state.State> {
-    if a.machine.is_empty() { return .None }
-    try {
-        let server: Option<cart.types.Cart> = cart.wire.held(a.slim)?
-        .Some(cart.wire.in_state(std.json.Value.parse(a.machine)?, move server)?)
-    } catch {
-        cart.read.Bad { .. } => .None,
-        std.json.Bad { .. } => .None,
-    }
+priv fn saved(a: App) -> bool {
+    match a.machine { .Some(s) => cart.state.saved(s), .None => true }
 }
 
-priv fn saved(a: App) -> bool {
-    match machine_of(a) { .Some(s) => cart.state.saved(s), .None => true }
+/// What a `start` is told as `reloaded` when this memory is lost.
+priv fn lost(a: App) -> i64 {
+    let .Some(s) = a.machine else { return 0i64 }
+    if s.checkout_out || !(s.paying is .Idle) { return 4i64 }
+    if cart.state.saved(s) { 0i64 } else { 3i64 }
 }
 
 /// A new machine for the kept cart, or for none.
 priv fn begin(mut a: App, mut t: Turn, reloaded: i64) {
-    let id: str = if t.id.is_empty() { "null" } else { std.json.encode(t.id) }
-    a.machine = ""
-    a.slim = ""
-    let _ = feed(mut a, mut t, "[\"new\",${std.json.encode(t.seed)},$id,$reloaded]")
-    let _ = feed(mut a, mut t, "[\"tick\",${t.now}]")
-    if !t.online { let _ = feed(mut a, mut t, "[\"online\",false]") }
+    let id: Option<str> = if t.id.is_empty() { .None } else { .Some(t.id.clone()) }
+    a.machine = .Some(cart.state.State.new(t.seed.clone(), move id, cart.wire.reloaded_of(reloaded)))
+    let _ = feed(mut a, mut t, .Tick(t.now))
+    if !t.online { let _ = feed(mut a, mut t, .Online(false)) }
 }
 
 priv fn fresh(mut a: App) {
@@ -362,11 +322,18 @@ priv fn fresh(mut a: App) {
 priv fn notice(mut a: App, code: str, message: str) { a.notice = "$code\u{3}$message" }
 
 /// One change the shopper asked for.
-priv fn press(mut a: App, mut t: Turn, event: str, changes: bool) {
+priv fn press(mut a: App, mut t: Turn, move event: cart.state.Event, changes: bool) {
     fresh(mut a)
     if changes { a.unsaid = true }
-    let _ = feed(mut a, mut t, "[\"tick\",${t.now}]")
-    if !feed(mut a, mut t, event) { notice(mut a, "check_basket", "") }
+    let _ = feed(mut a, mut t, .Tick(t.now))
+    if !feed(mut a, mut t, move event) { notice(mut a, "check_basket", "") }
+}
+
+/// What the page asked in words that cannot be read.
+priv fn unread(mut a: App, mut t: Turn) {
+    fresh(mut a)
+    let _ = feed(mut a, mut t, .Tick(t.now))
+    notice(mut a, "check_basket", "")
 }
 
 /// To the hosted checkout, once all is saved, for a press that still waits.
@@ -401,8 +368,10 @@ priv fn to_checkout(mut a: App, mut t: Turn) {
     t.work.push(.Emit { name: "checkout", detail: shown })
     a.pressed = t.now
     // A change that waits, after a sign-in refusal say, is tried again.
-    if !saved(a) { let _ = feed(mut a, mut t, "[\"refresh\"]") }
+    if !saved(a) { let _ = feed(mut a, mut t, .Refresh) }
 }
+
+priv fn given(s: str) -> Option<str> { if s.is_empty() { .None } else { .Some(s.clone()) } }
 
 priv fn add(mut a: App, mut t: Turn, sku: str, variant: str, quantity: i64, answers: str, reference: str, title: str, picture: str) {
     a.ordered = false
@@ -419,10 +388,11 @@ priv fn add(mut a: App, mut t: Turn, sku: str, variant: str, quantity: i64, answ
     }
     if !reference.is_empty() { line = "$line,\"reference\":${std.json.encode(reference)}" }
     if !title.is_empty() || !picture.is_empty() { a.names = put_row(a.names, key, "$title\t$picture") }
-    let sent: str = if answers.is_empty() { line.clone() } else { "$line,\"answers\":${std.json.encode(answers)}" }
-    press(mut a, mut t, "[\"add\",{$sent}]", true)
+    press(mut a, mut t, .Add(cart.state.NewLine {
+        sku: given(sku), variant: given(variant), quantity: quantity, answers: given(answers), reference: given(reference),
+    }), true)
     // The rows this press made are said to be added when the server takes them.
-    if machine_of(a) is .Some(s) {
+    if a.machine is .Some(s) {
         for row in cart.state.shown(s).adding {
             if found(a.adds, row.id) is .None { a.adds = put_row(a.adds, row.id, "{$line}") }
         }
@@ -433,7 +403,7 @@ priv fn add(mut a: App, mut t: Turn, sku: str, variant: str, quantity: i64, answ
 priv fn settle(mut a: App, mut t: Turn, taken: bool) {
     if a.adds.is_empty() { return }
     let waiting: Vec<str> = []
-    if machine_of(a) is .Some(s) {
+    if a.machine is .Some(s) {
         for row in cart.state.shown(s).adding {
             waiting.push(row.id.clone())
             for earlier in row.aliases { waiting.push(earlier.clone()) }
@@ -452,7 +422,7 @@ priv fn settle(mut a: App, mut t: Turn, taken: bool) {
 
 /// The row that takes the focus when `gone` leaves.
 priv fn after_removal(a: App, gone: str) -> str {
-    let .Some(s) = machine_of(a) else { return HEAD }
+    let .Some(s) = a.machine else { return HEAD }
     let ids: Vec<str> = []
     for l in cart.state.shown(s).lines { if l.quantity > 0i64 || l.id == gone { ids.push(l.id.clone()) } }
     for i in 0u64..ids.len() {
@@ -465,12 +435,12 @@ priv fn after_removal(a: App, gone: str) -> str {
 
 priv fn remove(mut a: App, mut t: Turn, line: str) {
     let next: str = after_removal(a, line)
-    press(mut a, mut t, "[\"remove\",${std.json.encode(line)}]", true)
+    press(mut a, mut t, .Remove(line.clone()), true)
     t.work.push(.Focus(next))
 }
 
 priv fn typed(mut a: App, mut t: Turn, line: str, value: str) {
-    press(mut a, mut t, "[\"typed\",${std.json.encode(line)},${std.json.encode(value)}]", true)
+    press(mut a, mut t, .TypedQuantity { line: line.clone(), text: value.clone() }, true)
 }
 
 priv fn open(mut a: App, mut t: Turn) {
@@ -499,6 +469,8 @@ priv fn pressed(mut a: App, mut t: Turn, m: web.Message) {
         if quantity < 1i64 { return }
         add(mut a, mut t, web.of(m.body, "data", "shopAdd"), "", quantity, configuration, "", web.of(m.body, "data", "shopTitle"), web.of(m.body, "data", "shopImage"))
         open(mut a, mut t)
+    } else if has(m, "data", "signin") {
+        sign_in(a, mut t, web.of(m.body, "data", "signin") == "account")
     } else if has(m, "data", "checkout") {
         to_checkout(mut a, mut t)
     } else if has(m, "data", "answers") {
@@ -506,12 +478,13 @@ priv fn pressed(mut a: App, mut t: Turn, m: web.Message) {
     } else if has(m, "data", "step") {
         let line: str = web.of(m.body, "data", "line")
         let by: i64 = if web.of(m.body, "data", "step") == "-1" { -1i64 } else { 1i64 }
-        let .Some(s) = machine_of(a) else { return }
-        for l in cart.state.shown(s).lines {
-            if l.id != line { continue }
-            let next: i64 = l.quantity + by
-            if next >= 1i64 { press(mut a, mut t, "[\"qty\",${std.json.encode(line)},$next]", true) }
+        let next: i64 = 0i64
+        if a.machine is .Some(s) {
+            for l in cart.state.shown(s).lines {
+                if l.id == line { next = l.quantity + by }
+            }
         }
+        if next >= 1i64 { press(mut a, mut t, .SetQuantity { line: line.clone(), quantity: next }, true) }
     } else {
         let href: str = web.part(m.body, "href")
         if href.starts_with("#line-") {
@@ -586,20 +559,19 @@ priv fn submitted(mut a: App, mut t: Turn, m: web.Message) {
         },
         "carts.update" => {
             if name == "use_credit" {
-                let on: str = if value == "true" { "true" } else { "false" }
-                press(mut a, mut t, "[\"field\",\"use_credit\",$on]", true)
+                press(mut a, mut t, .Change(.UseCredit(value == "true")), true)
             } else if name == "remove_code" {
-                press(mut a, mut t, "[\"field\",\"remove_code\",${std.json.encode(value)}]", true)
+                press(mut a, mut t, .Change(.RemoveCode(value.clone())), true)
             } else if has(m, "fields", "discount_codes") {
                 let code: str = web.of(m.body, "fields", "discount_codes").trim().clone()
-                if !code.is_empty() { press(mut a, mut t, "[\"field\",\"add_code\",${std.json.encode(code)}]", true) }
+                if !code.is_empty() { press(mut a, mut t, .Change(.AddCode(code.clone())), true) }
             } else {
                 to_checkout(mut a, mut t)
             }
         },
         "carts.reopen" => {
             let order: str = open_order(a)
-            if !order.is_empty() { press(mut a, mut t, "[\"reopen\",${std.json.encode(order)}]", false) }
+            if !order.is_empty() { press(mut a, mut t, .Reopen(order.clone()), false) }
         },
         // "Continue to payment" of a waiting order, and what this file does not know.
         _ => to_checkout(mut a, mut t),
@@ -638,7 +610,14 @@ priv fn drawer_reply(mut a: App, mut t: Turn, status: i64, body: str) {
             a.texts = listed(list)
             let css: str = web.part(got, "css")
             t.work.push(.Style("$css$HOST_CSS"))
+            if got.get_view("fonts") is .Some(fonts) {
+                for i in 0u64..fonts.len() {
+                    let .Some(font) = fonts.at_view(i) else { continue }
+                    t.work.push(.Font { family: web.part(font, "family"), url: web.part(font, "url") })
+                }
+            }
             t.work.push(.Expose { name: "texts", value: shown })
+            t.work.push(.Expose { name: "broke", value: std.json.encode(cart.html.broke(word(a, "broke"), word(a, "reload"))) })
             if a.open { open(mut a, mut t) }
             return
         }
@@ -705,7 +684,7 @@ priv fn machine_reply(mut a: App, mut t: Turn, id: str, status: i64, text: str) 
     }
     let stale: bool = false
     if got is .Some(c) {
-        if machine_of(a) is .Some(s) && s.server is .Some(now) { stale = now.id == c.id && c.version < now.version }
+        if a.machine is .Some(s) && s.server is .Some(now) { stale = now.id == c.id && c.version < now.version }
     }
 
     a.heard = t.now
@@ -727,11 +706,9 @@ priv fn machine_reply(mut a: App, mut t: Turn, id: str, status: i64, text: str) 
         let message: str = member_text(body, "detail")
         a.refusal = if title.is_empty() || message.is_empty() { "" } else { "$message\u{3}$title" }
     }
-    if !feed(mut a, mut t, "[\"reply\",$ticket,\"$name\",$body]") {
-        // The machine could not take it: said, and asked for again.
-        notice(mut a, "check_basket", "")
-        let _ = feed(mut a, mut t, "[\"reply\",$ticket,\"unreached\",null]")
-    }
+    let came: std.json.Value = try { std.json.Value.parse(body)? } catch { std.json.Bad { .. } => std.json.Value.Null }
+    let answer: cart.state.Reply = try { cart.wire.reply(name, came)? } catch { cart.read.Bad { .. } => cart.state.Reply.Unreadable }
+    if !feed(mut a, mut t, .Reply { ticket: ticket, reply: move answer }) { notice(mut a, "check_basket", "") }
 
     // The page follows the machine: a cart it has not saved, or has left, is not this page's.
     if got is .Some(c) && !stale && c.id == t.id {
@@ -776,9 +753,13 @@ priv fn link_reply(mut a: App, mut t: Turn, id: str, status: i64, text: str) {
 // ---- drawing ----
 
 priv fn cell(a: App, amount: cart.state.Amount, currency: str, locale: str) -> Cell {
+    // Signed out on a shop that shows prices to buyers only, none is "on request".
+    let unsaid: str = if a.cart.contains("\"prices_hidden\":true") {
+        if a.cart.contains("\"account_not_approved\"") { "wait_price" } else { "signin_price" }
+    } else { "on_request" }
     match amount {
         .Is(n) => Cell.Is(engine.money_display(n, currency, locale)),
-        .None => Cell.Is(word(a, "on_request")),
+        .None => Cell.Is(word(a, unsaid)),
         .Checking => Cell.Checking,
     }
 }
@@ -831,10 +812,9 @@ priv fn picture(a: App, t: Turn) -> (str, str) {
     let notes: Vec<Note> = []
     let seen: Vec<str> = []
     let entries: Vec<(str, str, str, str)> = []
-    let machine: Option<cart.state.State> = machine_of(a)
     let settled: bool = true
     let adding: bool = false
-    if machine is .Some(s) {
+    if a.machine is .Some(s) {
         settled = cart.state.saved(s)
         // Before the first read the machine knows of no cart: the server's drawer stands.
         if !(s.cart_id is .Some(_) && s.server is .None) {
@@ -949,6 +929,24 @@ priv fn written(said: std.json.Value) -> str {
     match all.get_view("base") { .Some(x) => "=${x.as_str() ?? ""}", .None => "" }
 }
 
+priv fn attribute(said: std.json.Value, name: str) -> str {
+    let .Some(all) = said.get_view("attrs") else { return "" }
+    match all.get_view(name) { .Some(x) => x.as_str() ?? "", .None => "" }
+}
+
+/// To the page's sign-in, or the shop's account page with the way back. Who is signed in goes to
+/// the account page: there the company's invite or approval is.
+priv fn sign_in(a: App, mut t: Turn, known: bool) {
+    if !known { t.work.push(.Emit { name: "signin", detail: "{}" }) }
+    if !known && !a.signin.is_empty() {
+        t.work.push(.Go(a.signin.clone()))
+        return
+    }
+    let to: str = "${based(a) ?? ""}/account?return_url="
+    std.enc.push_percent(mut to, a.url, std.enc.PercentSet.Component)
+    t.work.push(.Go(to))
+}
+
 /// The tag as it is now: a framework may change it at any time.
 priv fn look(mut a: App, mut t: Turn, m: web.Message) {
     // Said at the start, and again when they change.
@@ -956,6 +954,10 @@ priv fn look(mut a: App, mut t: Turn, m: web.Message) {
         "start" => match m.body.get_view("start") { .Some(x) => written(x), .None => { return } },
         "attrs" => written(m.body),
         _ => { return },
+    }
+    a.signin = match m.kind {
+        "start" => match m.body.get_view("start") { .Some(x) => attribute(x, "signin"), .None => "" },
+        _ => attribute(m.body, "signin"),
     }
     if given == a.base { return }
     a.base = unmarked(given)
@@ -997,7 +999,10 @@ priv fn base_reply(mut a: App, mut t: Turn, id: str, status: i64) {
 
 /// One message in, the state, the work and the drawer out.
 pub fn update(state: str, m: web.Message) -> str {
-    let a: App = App.read(state)
+    let (handle, found): (u64, Option<App>) = web.held(state)
+    // A mark that names nothing: this memory is not the one it was made in. Only a start begins.
+    if found.is_none() && !state.is_empty() && m.kind != "start" { return web.answer(state, [], .None) }
+    let a: App = match move found { .Some(x) => move x, .None => App {} }
     let t = Turn {
         now: m.now, online: m.online, seed: m.seed.clone(),
         kept_base: m.kept("base") ?? "", id: m.kept("id") ?? "", token: m.kept("token") ?? "", customer: m.kept("customer") ?? "",
@@ -1046,11 +1051,14 @@ pub fn update(state: str, m: web.Message) -> str {
             else if id == "new" { made(mut a, mut t, status, body) }
             else if id.starts_with("base ") { base_reply(mut a, mut t, id, status) }
             else if id.starts_with("link ") { link_reply(mut a, mut t, id, status, body) }
-            else if id.starts_with("m ") { machine_reply(mut a, mut t, id, status, body) }
+            else if id.starts_with("m ") {
+                machine_reply(mut a, mut t, id, status, body)
+                reread_done(mut a, mut t)
+            }
         },
         "timer" => {
             if web.part(m.body, "name") == "drawer" { ask_drawer(mut a, mut t) } else {
-                let _ = feed(mut a, mut t, "[\"tick\",${t.now}]")
+                let _ = feed(mut a, mut t, .Tick(t.now))
                 settle(mut a, mut t, false)
             }
         },
@@ -1059,16 +1067,16 @@ pub fn update(state: str, m: web.Message) -> str {
                 a.tries = 0i64
                 ask_drawer(mut a, mut t)
             }
-            let _ = feed(mut a, mut t, "[\"online\",true]")
+            let _ = feed(mut a, mut t, .Online(true))
         },
-        "offline" => { let _ = feed(mut a, mut t, "[\"online\",false]") },
+        "offline" => { let _ = feed(mut a, mut t, .Online(false)) },
         "back" => {
             // Back from the checkout.
             a.leaving = false
             a.pressed = 0i64
             again(mut a, mut t)
         },
-        "tabs" => again(mut a, mut t),
+        "tabs" | "refresh" => again(mut a, mut t),
         "call" => called(mut a, mut t, m),
         _ => {},
     }
@@ -1091,25 +1099,32 @@ pub fn update(state: str, m: web.Message) -> str {
         // What `cart.css` hangs the colours and the font on.
         drawn = .Some("<div class=\"sc\">$html</div>")
     }
-    if !a.machine.is_empty() && (!saved(a) || t.now - a.heard < WATCH || a.pressed > 0i64) {
+    if a.machine.is_some() && (!saved(a) || t.now - a.heard < WATCH || a.pressed > 0i64) {
         t.work.push(.Wait { name: "tick", ms: 1000i64 })
     }
-    web.answer(a.write(), t.work.clone(), drawn)
+    let code: i64 = lost(a)
+    web.answer(web.keep(handle, move a, code), t.work.clone(), drawn)
 }
 
 priv fn App.drawerless(a: App) -> bool { !a.key.is_empty() && a.empty.is_empty() }
 
+priv fn reread_done(mut a: App, mut t: Turn) {
+    if a.rereads.is_empty() { return }
+    for n in a.rereads.split(" ") { answered(mut t, n, "null") }
+    a.rereads = ""
+}
+
 /// Another tab changed something, or the page was shown again.
 priv fn again(mut a: App, mut t: Turn) {
-    let .Some(s) = machine_of(a) else { return }
+    let .Some(s) = a.machine else { return }
     let ours: str = s.cart_id ?? ""
     // Gone in another tab while something waits here: the machine finds that out itself.
     if t.id != ours && (!t.id.is_empty() || cart.state.saved(s)) {
         unshow(mut a, mut t)
-        let id: str = if t.id.is_empty() { "null" } else { std.json.encode(t.id) }
-        let _ = feed(mut a, mut t, "[\"switch\",$id]")
+        let id: Option<str> = if t.id.is_empty() { .None } else { .Some(t.id.clone()) }
+        let _ = feed(mut a, mut t, .SwitchCart(move id))
     } else {
-        let _ = feed(mut a, mut t, "[\"refresh\"]")
+        let _ = feed(mut a, mut t, .Refresh)
     }
 }
 
@@ -1143,9 +1158,9 @@ priv fn take(mut a: App, mut t: Turn, id: str, token: str) {
     a.pressed = 0i64
     if other {
         unshow(mut a, mut t)
-        let _ = feed(mut a, mut t, "[\"switch\",${std.json.encode(id)}]")
+        let _ = feed(mut a, mut t, .SwitchCart(.Some(id.clone())))
     } else {
-        let _ = feed(mut a, mut t, "[\"refresh\"]")
+        let _ = feed(mut a, mut t, .Refresh)
     }
     t.work.push(.Tell("changed"))
 }
@@ -1221,7 +1236,7 @@ priv fn called(mut a: App, mut t: Turn, m: web.Message) {
         // What `pay.js`, which draws the wallets, asks of the basket.
         "sheet" => {
             let open: bool = yes_at(args, 0u64)
-            let _ = feed(mut a, mut t, "[\"sheet\",$open]")
+            let _ = feed(mut a, mut t, .Sheet(open))
         },
         "pay" => {
             let .Some(details) = args.at_view(0u64) else { return }
@@ -1229,21 +1244,38 @@ priv fn called(mut a: App, mut t: Turn, m: web.Message) {
             a.wallet = "$n"
             fresh(mut a)
             a.unsaid = true
-            let _ = feed(mut a, mut t, "[\"tick\",${t.now}]")
-            let _ = feed(mut a, mut t, "[\"pay\",${details.encode()}]")
+            let _ = feed(mut a, mut t, .Tick(t.now))
+            let press: Option<cart.state.PayPress> = try { .Some(cart.wire.in_press(details.clone())?) } catch { cart.read.Bad { .. } => .None }
+            if press is .Some(p) { let _ = feed(mut a, mut t, .Pay(p.clone())) }
             // Nothing went out: the machine refused the press and said why.
             if !sends_checkout(t) {
                 answered(mut t, a.wallet.clone(), "{\"ok\":false,\"body\":{}}")
                 a.wallet = ""
-                let _ = feed(mut a, mut t, "[\"cancelpay\"]")
+                let _ = feed(mut a, mut t, .CancelPay)
             }
         },
-        "ended" => { let _ = feed(mut a, mut t, "[\"ended\"]") },
+        "ended" => { let _ = feed(mut a, mut t, .PaymentEnded) },
         "reopen" => {
             let .Some(order) = args.at_view(0u64) else { return }
-            press(mut a, mut t, "[\"reopen\",${order.encode()}]", false)
+            if order.as_str() is .Some(id) { press(mut a, mut t, .Reopen(id.clone()), false) } else { unread(mut a, mut t) }
         },
-        "refresh" => press(mut a, mut t, "[\"refresh\"]", false),
+        "refresh" => press(mut a, mut t, .Refresh, false),
+        // Someone signed in, or the page says prices have changed: the sign-in's basket, if it
+        // names one, becomes this one. Answered when the basket has been read.
+        "reread" => {
+            a.rereads = "${a.rereads} ${number_at(args, 1u64)}".trim().clone()
+            let basket: str = if args.at_view(0u64) is .Some(x) { x.encode() } else { "" }
+            let given: Option<std.json.Value> = try { .Some(std.json.Value.parse(basket)?) } catch { std.json.Bad { .. } => .None }
+            if given is .Some(v) && !web.part(v, "id").is_empty() && !web.part(v, "token").is_empty() {
+                take(mut a, mut t, web.part(v, "id"), web.part(v, "token"))
+            }
+            if t.id.is_empty() { reread_done(mut a, mut t) }
+        },
+        "signed_out" => {
+            t.customer = ""
+            forget(mut a, mut t)
+            begin(mut a, mut t, 0i64)
+        },
         // A product's order, paid by a wallet: the basket it replaces is done with.
         "placed" => {
             let .Some(order) = args.at_view(0u64) else { return }

@@ -2,8 +2,9 @@
 namespace people
 
 /// Code mails and wrong tries an hour from one client, on top of the limits of each address: in
-/// this server's memory, and none where no client is known.
-pub const CODE_MAILS_A_CLIENT: u64 = 20u64
+/// this server's memory, and none where no client is known. A client may have the code mails of
+/// this many addresses.
+pub const ADDRESSES_A_CLIENT: u64 = 4u64
 pub const WRONG_A_CLIENT: u64 = 60u64
 
 priv fn slow_down(name: str, detail: str) -> http.Answered needs { kit.Ctx } {
@@ -18,8 +19,8 @@ pub fn too_many_codes(wait: i64) -> http.Answered {
     http.Answered { answer: refused.answer.with_header("Retry-After", "$wait") }
 }
 
-pub fn limit_code_mail() needs { kit.Ctx } fails { http.Answered } {
-    if !kit.within("code_mail", kit.Ctx.client(), CODE_MAILS_A_CLIENT, 3600u64) { fail slow_down("code_mail", "Too many codes asked for: try again later.") }
+pub fn limit_code_mail(most: i64) needs { kit.Ctx } fails { http.Answered } {
+    if !kit.within("code_mail", kit.Ctx.client(), most.to_u64() * ADDRESSES_A_CLIENT, 3600u64) { fail slow_down("code_mail", "Too many codes asked for: try again later.") }
 }
 
 /// Before a typed code is looked at: a client that has had its wrong tries gets no more.
@@ -60,12 +61,12 @@ priv fn request_faults(input: CodeRequest) -> Vec<engine.ProblemField> needs { p
 }
 
 /// Makes the code row and says what to mail; 429 when the address has had its mails.
-priv fn make_code(tx: u64, store: str, front: str, input: CodeRequest, email: str, request_id: str) -> Option<mail.Letter> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+priv fn make_code(tx: u64, store: str, front: str, input: CodeRequest, email: str, request_id: str, most: i64) -> Option<mail.Letter> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     provide { sql.InTx(tx) } {
         try {
             lock_email(store, email)?
             drop_old_codes(store, email)?
-            if !may_send(sent_in_the_hour(store, email)?) { fail too_many_codes(send_wait(store, email)?) }
+            if !may_send(sent_in_the_hour(store, email)?, most) { fail too_many_codes(send_wait(store, email, most)?) }
             let closed = sql"select sign_up = 'invite_only' from storefront where store_id = $store and id = $front".scalar<bool>()?
             let known = customer_by_email(store, email)? is .Some(_)
             let invited = company.invites_for(store, email)?.len() > 0u64
@@ -149,8 +150,9 @@ pub fn request_code(input: CodeRequest) -> CodeSent needs { payment.Desk, sql.Db
     // Before the hourly limit and the code, so that a slow relay costs nobody either.
     reserve_send()?
     defer mail.Mailer.release()
-    limit_code_mail()?
-    let letter: Option<mail.Letter> = kit.tx { tx => try make_code(tx, store, front, input, email, request_id) }?
+    let most: i64 = mail.Mailer.codes_an_hour()
+    limit_code_mail(most)?
+    let letter: Option<mail.Letter> = kit.tx { tx => try make_code(tx, store, front, input, email, request_id, most) }?
     sent_reply(request_id, letter)
 }
 
@@ -337,11 +339,12 @@ priv fn open_session(store: str, front: str, row: CodeRow, cart_id: Option<str>,
             values ($store, $id, $firm, decode($token_hash, 'hex'), now() + interval '60 days')".exec()?
         let cart = cart_at_sign_in(store, front, id, firm, cart_id)?
         let .Some(customer) = find_customer(store, id)? else { fail kit.refuse("internal", "The customer was not saved.") }
+        let invites = company.invites_for(store, row.email)?
         let needs_list = profile_needs(store, customer.profile.text)?
         if approved.len() > 1u64 {
             needs_list.push(PersonNeed { code: "choose_company", message: "Choose which company you are buying for.", field: .None, operation: "me.select_company" })
         }
-        let invites = company.invites_for(store, row.email)?
+        for n in invite_needs(invites.map({ i => i.company_name.clone() })) { needs_list.push(n.clone()) }
         SignedIn { token, customer, created, companies, active_company: active, invites, needs: needs_list, cart }
     } catch {
         http.Answered { answer } => fail http.Answered { answer },
@@ -365,6 +368,10 @@ pub fn sign_in(input: SignInInput) -> SignedIn needs { sql.Db, sql.pg.Pg, kit.Ct
     let by_code = input.email is .Some(_) && input.code is .Some(_)
     if by_code == (input.link is .Some(_)) {
         fail kit.invalid([kit.field_error("code", "required", "Send email and code, or link.")])
+    }
+    // Without its ID the basket in hand would be left behind unsaid, and an older one answered.
+    if input.cart_id is .None && !kit.Ctx.held().cart.is_empty() {
+        fail kit.invalid([kit.field_error("cart_id", "required", "`Cart-Token` was sent without `cart_id`: send the basket's ID too, or no `Cart-Token`.")])
     }
     // A link cannot be guessed: it keeps working for an office whose typed codes are used up.
     if by_code { limit_wrong_tries()? }

@@ -97,8 +97,10 @@ pub layer FulfilApi.Live: FulfilApi needs { payment.Desk, sql.Db, sql.pg.Pg, kit
             if order.status != "confirmed" && order.status != "completed" { fail kit.refuse("conflict", "Nothing of this order can be returned.") }
             let wanted: Vec<(str, i64)> = []
             for l in input.lines { wanted.push((l.line_id.clone(), l.quantity)) }
+            let swaps: Vec<(str, i64)> = []
+            for s in input.replace_with ?? [] { swaps.push((s.variant.clone(), s.quantity)) }
             try {
-                ask_return(store, id, wanted, input.reason.clone())?
+                ask_return(store, id, wanted, input.reason.clone(), swaps)?
             } catch {
                 http.Answered { answer } => fail http.Answered { answer },
                 e => fail kit.db_error(e),
@@ -266,11 +268,55 @@ priv fn return_step(id: str, from: str, to: str, restock: Vec<str>, note: Option
         let changed = kit.replay() is .None
         if changed {
             let _ = lock_order_row(store, order)?
-            if to == "received" { receive_return(store, order, id, restock, note)? } else { move_return(store, order, id, from, to, note, message.clone())? }
+            if to == "received" {
+                receive_return(store, order, id, restock, note)?
+                exchange_received(store, order, id)?
+            } else {
+                if to == "closed" { exchange_dropped(store, order, id)? }
+                move_return(store, order, id, from, to, note, message.clone())?
+            }
         }
         staff_done(store, order, changed)?
     } catch {
         http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+/// `returns.approve`, also of an exchange: made under a savepoint, which a dry run takes back.
+priv fn approved(id: str, input: ReturnApproveInput) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    kit.need_scope("write")?
+    let message = buyer_message(input.message.clone())?
+    if (input.refund_now || input.dry_run) && input.replace_with is .None {
+        fail kit.invalid([kit.field_error("replace_with", "required", "`dry_run` and `refund_now` go with `replace_with`.")])
+    }
+    try {
+        let order = order_of_return(store, id)?
+        let made = kit.replay()
+        let changed = made is .None || made == .Some("dry_run")
+        if !changed { return staff_done(store, order, false)? }
+        let _ = lock_order_row(store, order)?
+        let _ = sql"savepoint exchange_try".exec()?
+        if input.replace_with is .Some(wanted) {
+            approve_exchange(store, order, id, wanted.clone(), input.refund_now, (input.note ?? "").clone())?
+        } else {
+            // A wish that was not taken up is not shown as agreed.
+            let _ = sql"update return_request set replace_with = null where store_id = $store and id = $id and status = 'requested'".exec()?
+        }
+        move_return(store, order, id, "requested", "approved", input.note.clone(), message.clone())?
+        let after = staff_done(store, order, true)?
+        if input.dry_run {
+            let _ = sql"rollback to savepoint exchange_try".exec()?
+            kit.Ctx.made("dry_run")
+            kit.Ctx.hold_audit(true)
+        }
+        after
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        engine.BadMoneyInput {} => fail kit.refuse("invalid_input", "The sums of this order cannot be worked out."),
+        std.Overflow {} => fail kit.refuse("invalid_input", "Those amounts are too large."),
+        files.MoveRefused { reason } => fail files.move_answer(files.MoveRefused { reason }),
         e => fail kit.db_error(e),
     }
 }
@@ -289,9 +335,8 @@ pub layer ReturnsApi.Live: ReturnsApi needs { payment.Desk, sql.Db, sql.pg.Pg, k
         }
     }
 
-    fn returns_approve(id: str, input: ReturnAnswerInput) -> cart.types.Order fails { http.Answered } {
-        let message = buyer_message(input.message.clone())?
-        return_step(id, "requested", "approved", [], input.note.clone(), message)?
+    fn returns_approve(id: str, input: ReturnApproveInput) -> cart.types.Order fails { http.Answered } {
+        approved(id, input)?
     }
 
     fn returns_reject(id: str, input: ReturnAnswerInput) -> cart.types.Order fails { http.Answered } {

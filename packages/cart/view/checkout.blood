@@ -79,11 +79,11 @@ pub fn checkout_page(lang: cart.words.Lang, site: Site, c: cart.types.Cart, titl
     let s: Sums = cart_sums(c)
     let aside = cart.html.el("aside", [cart.html.attr("id", "summary"), cart.html.attr("aria-labelledby", "sum-h")], [
         cart.html.el("h2", [cart.html.attr("id", "sum-h")], [cart.html.text(cart.words.word(lang, .Summary))]),
-        mini_lines(lang, c.lines.clone(), if c.prices_hidden { Unpriced.SignIn } else { Unpriced.OnRequest }, site.entered.clone()),
+        mini_lines(lang, c.lines.clone(), why_unpriced(c), site.entered.clone()),
         totals(lang, cart_sums(c)),
         cart.html.el("p", [], [cart.html.el("a", [cart.html.attr("href", site.cart_url)], [cart.html.text(cart.words.word(lang, .EditCart))])]),
     ])
-    page(lang, site, PageView { title: title.clone(), body: after_errors(body, c.notes.clone()), aside: .Some(aside), top: .Some(peek(lang, s, units(c), "summary")), step: step, err: err })
+    page(lang, site, PageView { title: title.clone(), body: after_errors(lang, body, c.notes.clone(), step <= 1u64 || (step == 2u64 && c.customer is .Some(_))), aside: .Some(aside), top: .Some(peek(lang, s, units(c), "summary")), step: step, err: err })
 }
 
 /// The email step.
@@ -151,6 +151,8 @@ pub struct AddressView {
     pub address: Option<cart.types.Address> = .None,
     pub saved: Vec<cart.types.SavedAddress> = [],
     pub refusal: Refusal = Refusal {},
+    /// The country is served in another market: ask, or say what would be lost.
+    pub moving: Option<MoveAsk> = .None,
 }
 
 priv fn held(a: Option<cart.types.Address>, field: str) -> str {
@@ -246,6 +248,7 @@ pub fn address_page(lang: cart.words.Lang, site: Site, v: AddressView) -> str {
     let body: Vec<cart.html.Html> = [
         refused(lang, v.refusal.clone()),
         done_list(lang, site, [email_done(lang, v.cart)], false),
+        match v.moving { .Some(m) => move_box(lang, site, m), .None => cart.html.none() },
         form(site.post(site.checkout_url, "carts.update"), "", inside),
     ]
     checkout_page(lang, site, v.cart, cart.words.word(lang, .AddressH), 2u64, body, v.refusal.any())
@@ -291,13 +294,13 @@ priv fn option_choice(lang: cart.words.Lang, o: cart.types.ShippingOption, why: 
 /// The delivery page: the options, and on to paying.
 pub fn delivery_page(lang: cart.words.Lang, site: Site, v: DeliveryView) -> str {
     let c: cart.types.Cart = v.cart.clone()
-    let why: Unpriced = if c.prices_hidden { Unpriced.SignIn } else { Unpriced.OnRequest }
+    let why: Unpriced = why_unpriced(c)
     let body: Vec<cart.html.Html> = [
         refused(lang, v.refusal.clone()),
         done_list(lang, site, [email_done(lang, c), ship_done(lang, c)], false),
     ]
     if c.shipping_options.is_empty() {
-        body.push(notice(.Bad, .Some(cart.words.word(lang, .ENodeliverH)), [para(cart.words.word(lang, .ENodeliver))]))
+        body.push(asked(notice(.Bad, .Some(cart.words.word(lang, .ENodeliverH)), [para(cart.words.word(lang, .ENodeliver))])))
         let post = site.post(site.checkout_url, "carts.get")
         post.hidden.push(("step", "address"))
         body.push(form(post, "", [button(Button { label: cart.words.word(lang, .AddressEdit) })]))
@@ -313,4 +316,86 @@ pub fn delivery_page(lang: cart.words.Lang, site: Site, v: DeliveryView) -> str 
         button(Button { label: cart.words.word(lang, if c.needs_confirmation { .ContinueOn } else { .ContinuePay }) }),
     ]))
     checkout_page(lang, site, c, cart.words.word(lang, .DeliveryH), 3u64, body, v.refusal.any())
+}
+
+/// What a move to another market is asked about.
+pub struct MoveAsk {
+    /// The market's code.
+    pub market: str,
+    /// The country the shopper chose, by name.
+    pub country: str,
+    /// What would be lost, a sentence each.
+    pub losses: Vec<str> = [],
+}
+
+/// What a cart would lose by becoming `after`: lines that cannot be bought there, codes that no
+/// longer apply, prices kept for signed-in buyers.
+pub fn move_losses(lang: cart.words.Lang, before: cart.types.Cart, after: cart.types.Cart) -> Vec<str> {
+    let out: Vec<str> = []
+    if after.prices_hidden && !before.prices_hidden { out.push(cart.words.word(lang, .MoveSignin)) }
+    for l in after.lines {
+        for p in l.problems {
+            if p.code == "price_changed" { continue }
+            let held: bool = false
+            for was in before.lines {
+                if was.id == l.id {
+                    for q in was.problems { if q.code == p.code { held = true } }
+                }
+            }
+            if !held { out.push("${l.title}: ${p.message}") }
+        }
+    }
+    for d in before.discounts {
+        if !d.applied || d.source == cart.types.DiscountSource.Automatic { continue }
+        let .Some(code) = d.code else { continue }
+        let kept: bool = false
+        for now in after.discounts {
+            if now.applied && now.code == .Some(code.clone()) { kept = true }
+        }
+        if !kept { out.push(cart.words.filled(lang, .MoveCode, [("code", code.clone())])) }
+    }
+    out
+}
+
+/// The question above the address form, with its own button: it works without script.
+priv fn move_box(lang: cart.words.Lang, site: Site, m: MoveAsk) -> cart.html.Html {
+    let post = site.post(site.checkout_url, "carts.update")
+    post.hidden.push(("do", "move"))
+    post.hidden.push(("market", m.market.clone()))
+    let inside: Vec<cart.html.Html> = [para(cart.words.word(lang, .MoveMsg))]
+    if !m.losses.is_empty() {
+        inside.push(para(cart.words.word(lang, .MoveLose)))
+        let items: Vec<cart.html.Html> = []
+        for said in m.losses { items.push(cart.html.el("li", [], [cart.html.text(said.clone())])) }
+        inside.push(cart.html.el("ul", [cart.html.attr("class", "dots")], items))
+    }
+    inside.push(form(post, "", [button(Button { label: cart.words.word(lang, .MoveGo) })]))
+    asked(notice(.Warn, .Some(cart.words.filled(lang, .MoveH, [("country", m.country.clone())])), inside))
+}
+
+/// Words for a shopper at a field, in place of those written for a program. `country` is the
+/// address's, for a postcode's example.
+pub fn shopper_words(lang: cart.words.Lang, r: Refusal, country: str) -> Refusal {
+    let fields: Vec<engine.ProblemField> = []
+    for f in r.fields {
+        let said = f.clone()
+        if f.code == "required" || f.message.starts_with("Required:") {
+            let parts = std.text.split(f.path.clone(), ".")
+            said.message = match parts[parts.len() - 1u64].clone() {
+                "first_name" => cart.words.word(lang, .EFirstName),
+                "last_name" => cart.words.word(lang, .ELastName),
+                "line1" => cart.words.word(lang, .ELine1),
+                "city" => cart.words.word(lang, .ECity),
+                "email" => cart.words.word(lang, .EEmail),
+                "region" => cart.words.word(lang, .EState),
+                "postcode" => {
+                    let like: str = match cart.address.country(lang, country).postcode { .Some(p) => p.example.clone(), .None => "" }
+                    if like.is_empty() { cart.words.word(lang, .EFill) } else { cart.words.filled(lang, .EPostcodeLike, [("x", like)]) }
+                },
+                _ => cart.words.word(lang, .EFill),
+            }
+        }
+        fields.push(move said)
+    }
+    Refusal { fields: fields, title: r.title.clone(), detail: r.detail.clone(), typed: r.typed.clone() }
 }

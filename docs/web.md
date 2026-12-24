@@ -37,8 +37,38 @@ Views escape what they write: use `cart.html` or anything that does.
 
 ## State
 
-The host keeps one line of text between calls and never reads it. Encode what you need into it
-(no newline). Empty means: just started. Nothing else survives between calls.
+Between two calls the host keeps one line of text and never reads more of it than its first mark.
+Empty means: just started. An app keeps its state one of two ways.
+
+**In the line**, as the counter does: encode what you need into it (no newline). It survives a
+trap, and every message pays for writing and reading it.
+
+**In the file's memory**, as the drawer and the lens form do. `web.held(line)` takes the state out of its box (a
+`std.hot` handle, so no `unsafe` and no pointer), `web.keep(handle, state, lost)` puts it back and
+gives the line `@<box> <lost>`. Each app on a page has its own instance, so elements and tabs do
+not share a box. Nothing is written or parsed between two messages; only what must outlive the
+page goes to storage (`Keep`, `Stash`).
+
+A trap leaves nothing half done: the box is empty while the app runs, and the host throws the
+instance away. When the line starts with `@`, the host then sends `start` again with `reloaded`
+set to `<lost>`, the number the app would want to hear for what was in memory (the drawer: 3 when
+changes were not saved, 4 when a checkout may be out; the lens form: 0, it starts from the
+page's attributes, and what was typed is lost). A mark that names no box is answered with
+nothing until a `start`.
+
+What the host does around a restart:
+
+- A write with an `Idempotency-Key` whose answer the app had not read is kept: the same method,
+  address and body (whatever `version` it names) sent again goes with the first key and body, so
+  the server gives its first answer and nothing is done twice.
+- A reply to a request of the instance before is dropped, and its timers are cleared.
+- The `restart` listeners are called, so `cart.js` rejects the page's pending `token()`, `use()` and
+  wallet `pay()`.
+- It restarts twice at most. At the third trap the element shows what the app exposed as `broke`
+  (a sentence and a link that reloads the page, in the shop's language; the lens form words it at
+  `start`, the drawer from the texts its first reply brings), and presses
+  behave as where wasm cannot run: the drawer's Checkout then asks for the hosted checkout of the
+  kept basket itself (`cart.js`).
 
 ## Messages
 
@@ -103,7 +133,8 @@ none. `start` gets the element's attributes as `attrs`; a change of one in `obse
 `<template shadowrootmode="open"><style>…</style><div class="app" data-state="…">…` inside the
 element is shown by the browser before any script; `config.first(element)` can fetch the same text
 instead. The host leaves it until the app draws and gives `data-state` to `start` as `drawn`, so
-that the app starts where the server left off. A press made before the wasm is there is kept and
+that the app starts where the server left off. The lens form's `data-state` is the configurator
+document it was drawn from, and nothing else. A press made before the wasm is there is kept and
 told after `start`.
 
 ## Drawing
@@ -131,3 +162,16 @@ the app before the button is shown (`api.ready()`), or the first press comes too
 ## Limits
 
 `host.js` is at most 5,000 bytes brotli, minified.
+
+## Who is signed in
+
+A storefront's own sign-in page tells the ready parts through `window.shop.cart` of `/cart.js`, never
+by writing storage itself:
+
+- `signed_in(reply)`: the whole reply of `POST /v1/auth/sessions`, or the token. Takes over
+  `reply.cart`, reads the basket and every `<shop-configurator>` again; resolves when the basket is read.
+- `signed_out()`: forgets the token and the customer's basket.
+- `customer()`: the kept token or null.
+- `refresh()`: after `POST /v1/me/company/select` or an approval by staff.
+
+`shop:signin` is fired on the element when a shopper presses "Sign in" or a session has ended.
