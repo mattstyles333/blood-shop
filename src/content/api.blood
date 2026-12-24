@@ -40,14 +40,25 @@ pub service Api {
     /// - `handle`: the product's handle.
     /// - `limit`: page size, 1 to 100, default 20.
     /// - `cursor`: `page.next_cursor` of the page before.
+    /// - `has_photo`: true for reviews with photos only, false for those without.
     @http.get(path: "/products/{handle}/reviews")
-    fn products_reviews(handle: str, limit: Option<u64>, cursor: Option<str>) -> ReviewList fails { http.Answered }
+    fn products_reviews(handle: str, has_photo: Option<bool>, limit: Option<u64>, cursor: Option<str>) -> ReviewList fails { http.Answered }
 
     /// Reviews a product, once per customer. The review is pending until staff publish it.
     /// Refuses: sign_in_required, not_found, conflict, invalid_input.
     /// - `handle`: the product's handle.
     @http.post(path: "/products/{handle}/reviews")
     fn reviews_create(handle: str, input: ReviewInput) -> Review fails { http.Answered }
+
+    /// Adds a photo to the signed-in customer's own review: up to three, while it is pending, so
+    /// that staff see every photo before anyone else does. The body is the file: JPEG, PNG or
+    /// WebP, up to 15 MB, typed by its content. It is kept at most 1920 pixels wide, without the
+    /// place and camera a file may carry. The same photo twice is one.
+    /// Refuses: sign_in_required, not_found, conflict, invalid_input, payload_too_large, unavailable.
+    /// - `id`: the review's ID, as `reviews.create` gave it.
+    @http.post(path: "/me/reviews/{id}/photos", max_body: 15728640)
+    @http.raw_body(body)
+    fn me_add_review_photo(id: str, body: [u8]) -> Review fails { http.Answered }
 
     /// All pages, drafts too, by handle.
     /// - `storefront`: only the rows of this storefront.
@@ -164,7 +175,21 @@ pub service Api {
     @http.delete(path: "/admin/reviews/{id}/reply")
     fn reviews_unreply(id: str) -> AdminReview fails { http.Answered }
 
-    /// Takes up to 500 reviews from another system, published. One already held, by `source` and
+    /// One photo of a review, published or not.
+    /// Refuses: not_found.
+    /// - `id`: the review's ID.
+    /// - `photo`: the photo's ID.
+    @http.get(path: "/admin/reviews/{id}/photos/{photo}")
+    fn reviews_photo(id: str, photo: str) -> http.Response fails { http.Answered }
+
+    /// Removes one photo of a review for good.
+    /// Refuses: not_found.
+    /// - `id`: the review's ID.
+    /// - `photo`: the photo's ID.
+    @http.delete(path: "/admin/reviews/{id}/photos/{photo}")
+    fn reviews_remove_photo(id: str, photo: str) -> AdminReview fails { http.Answered }
+
+    /// Takes up to 500 reviews from another system, published. Photos cannot be brought along. One already held, by `source` and
     /// `source_id`, is left as it is. A fault anywhere writes nothing.
     /// Refuses: invalid_input.
     @http.post(path: "/admin/reviews/import")

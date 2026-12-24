@@ -1,12 +1,12 @@
 /// Runs the content operations, and adds them to the server.
 namespace content
 
-priv fn answer(mut at: http.At<Api.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+priv fn answer(mut at: http.At<Api.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Stdio } {
     provide { Api.Live } { Api.handle(mut at) }
 }
 
 /// Adds the domain to the server. `src/app/wiring.blood` calls it.
-pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Stdio } {
     kit.serve<Api.Routes>(mut w, { () -> http.ApiContract => Api.contract() }, { () -> Vec<kit.OpDoc> => Api.docs() }, []) { mut at => answer(mut at) }
 }
 
@@ -105,7 +105,16 @@ priv fn moderate(id: str, status: str, event: str) -> AdminReview needs { sql.Db
     }
 }
 
-pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+/// A review for shoppers, its photos at the server's public address.
+priv fn placed(move review: Review, origin: str) -> Review {
+    for i in 0u64..review.photos.len() {
+        let url: str = "$origin${review.photos[i].url}"
+        review.photos[i].url = url
+    }
+    review
+}
+
+pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Stdio } {
     fn pages_list(kind: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<PageCard> fails { http.Answered } {
         let store = kit.need_store()?
         let zone = kit.Ctx.zone()
@@ -182,7 +191,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         RedirectTarget { to_path: .Some(to_path), code: .Some(code) }
     }
 
-    fn products_reviews(handle: str, limit: Option<u64>, cursor: Option<str>) -> ReviewList fails { http.Answered } {
+    fn products_reviews(handle: str, has_photo: Option<bool>, limit: Option<u64>, cursor: Option<str>) -> ReviewList fails { http.Answered } {
         let store = kit.need_store()?
         let zone = kit.Ctx.zone()
         let front = kit.need_storefront()?
@@ -190,7 +199,14 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         let after = kit.cursor_key(cursor)?
         try {
             let .Some(product) = sold_product(store, front.id, handle)? else { fail missing("No product has this handle.") }
-            let rows = product_reviews(store, product, after, size + 1u64, zone)?
+            let photo: str = match has_photo {
+                .Some(true) => "true",
+                .Some(false) => "false",
+                .None => "",
+            }
+            let base = asset.origin()
+            let rows: Vec<Review> = []
+            for r in product_reviews(store, product, photo, after, size + 1u64, zone)? { rows.push(placed(r.clone(), base)) }
             let listed = kit.page(move rows, size, |r: Review| r.id.clone())
             ReviewList { rating: rating_of(store, product)?, data: listed.data.clone(), page: listed.page.clone() }
         } catch {
@@ -230,6 +246,33 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
             http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),
         }
+    }
+
+    fn me_add_review_photo(id: str, body: [u8]) -> Review fails { http.Answered } {
+        let store = kit.need_store()?
+        let customer = kit.need_customer()?
+        let zone = kit.Ctx.zone()
+        let done = kit.replay()
+        if done == .None {
+            if body.len > kit.MAX_UPLOAD_BYTES { fail kit.refuse("payload_too_large", "A photo is at most 15 MB.") }
+            let .Some(kind) = asset.picture_type(body) else {
+                fail kit.invalid([kit.field_error("body", "file_type", "Send a JPEG, PNG or WebP photo as the body.")])
+            }
+            try {
+                kit.hold_person(store, customer)?
+                let .Some(status) = lock_own_review(store, customer, id)? else { fail missing("You have no review with this ID.") }
+                if photo_refusal(status, count_photos(store, id)?) is .Some(why) { fail kit.refuse("conflict", why) }
+                let kept = asset.cleaned(body, kind, PHOTO_WIDTH)?
+                insert_photo(store, id, kept)?
+            } catch {
+                http.Answered { answer } => fail http.Answered { answer },
+                e => fail kit.db_error(e),
+            }
+        }
+        kit.Ctx.made(id)
+        let found = try { find_review(store, id, zone)? } catch { e => fail kit.db_error(e) }
+        let .Some(review) = found else { fail missing("You have no review with this ID.") }
+        placed(review.clone(), asset.origin())
     }
 
     fn pages_admin_list(storefront: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<AdminPage> fails { http.Answered } {
@@ -438,6 +481,9 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
                 parts.push(sql"r.product_id = (select id from product where store_id = $store and handle = $p)")
             }
             if kit.given_value(given, "has_reply") is .Some(flag) { parts.push(sql"(r.reply_text is not null) = ${flag}::boolean") }
+            if kit.given_value(given, "has_photo") is .Some(flag) {
+                parts.push(sql"exists (select 1 from review_photo f where f.store_id = r.store_id and f.review_id = r.id) = ${flag}::boolean")
+            }
             if kit.given_value(given, "rating") is .Some(n) { parts.push(sql"r.rating = ${n}::bigint") }
             let found = kit.list_page(given, "review r", move parts, limit)?
             let data: Vec<AdminReview> = []
@@ -465,6 +511,26 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
 
     fn reviews_unreply(id: str) -> AdminReview fails { http.Answered } {
         answered_with(id, .None)?
+    }
+
+    fn reviews_photo(id: str, photo: str) -> http.Response fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let found = try { photo_file(store, id, photo)? } catch { e => fail kit.db_error(e) }
+        let .Some(file) = found else { fail missing("This review has no such photo.") }
+        let PhotoFile { content_type, content } = move file
+        asset.photo_reply(content_type, move content, "private, no-store")
+    }
+
+    fn reviews_remove_photo(id: str, photo: str) -> AdminReview fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            if !delete_photo(store, id, photo)? { fail missing("This review has no such photo.") }
+            let .Some(review) = find_admin_review(store, id)? else { fail missing("No review has this ID.") }
+            review
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
     }
 
     fn reviews_import(input: ReviewImport) -> ReviewImported fails { http.Answered } {

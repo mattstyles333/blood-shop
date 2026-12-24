@@ -655,6 +655,9 @@ priv fn serve_scoped(plan: Plan, mut req: http.Request, move who: kit.Caller, ap
                 }
                 if refused is .Some(res) { return Done { res: move res, store } }
             }
+            if plan.operation == "me.add_review_photo" && who.customer_id == .None {
+                return Done { res: kit.problem_response(kit.problem("sign_in_required", "Sign in first.")), store }
+            }
             held.key = kit.hash(key)?
             let path: str = std.bytes.to_str(req.path()) ?? ""
             let query: str = std.bytes.to_str(req.query()) ?? ""
@@ -1083,7 +1086,7 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
             let res = kit.problem_response(kit.problem("payload_too_large", "The body is over $limit bytes."))
             return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
         }
-        if (routes[at].operation == "files.create" || routes[at].operation == "imports.create" || routes[at].operation == "assets.create") && req.header("authorization") == .None {
+        if (routes[at].operation == "files.create" || routes[at].operation == "imports.create" || routes[at].operation == "assets.create" || routes[at].operation == "me.add_review_photo") && req.header("authorization") == .None {
             let res = kit.problem_response(kit.problem("invalid_key", "Send Authorization: Bearer with a key of this store."))
             return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
         }
@@ -1091,7 +1094,7 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
         let bytes: u64 = if chunked { transport_cap(limit) } else { declared }
         if bytes <= UNCOUNTED { return http.ExchangeHeadVerdict.Proceed }
         let now: u64 = std.sys.Clock.now() / 1000000u64
-        let upload = routes[at].operation == "files.create" || routes[at].operation == "assets.create"
+        let upload = routes[at].operation == "files.create" || routes[at].operation == "assets.create" || routes[at].operation == "me.add_review_photo"
         let import: bool = routes[at].operation == "imports.create"
         let new = Hold { slot: meta.conn_id.slot, request: meta.request_id, bytes, until_ms: now + REQUEST_MS + 5000u64, upload, client, import }
         let fits: bool = std.sync.Shared.with_mutex(bodies, |mut held: Vec<Hold>| -> bool { admit(mut held, new, now) })
