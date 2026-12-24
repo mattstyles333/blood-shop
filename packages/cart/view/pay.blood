@@ -236,10 +236,13 @@ pub fn pay_page(lang: cart.words.Lang, site: Site, v: PayView) -> str {
     if v.reopening { body.push(cart.html.el("p", [cart.html.attr("class", "sync"), cart.html.attr("role", "status")], [cart.html.text(cart.words.word(lang, .Reopen))])) }
     let done: Vec<Done> = [
         Done { label: cart.words.word(lang, .Email), value: c.email.clone() ?? "", step: "contact" },
-        Done { label: cart.words.word(lang, .ShipTo), value: match c.shipping_address { .Some(a) => one_line(lang, a.clone()), .None => "" }, step: "address" },
     ]
+    let send: bool = !gift_only(c)
+    if send {
+        done.push(Done { label: cart.words.word(lang, .ShipTo), value: match c.shipping_address { .Some(a) => one_line(lang, a.clone()), .None => "" }, step: "address" })
+    }
     for o in c.shipping_options {
-        if o.selected {
+        if o.selected && send {
             let value: str = match o.amount { .Some(m) => "${o.name} · ${delivery_price(lang, m)}", .None => o.name.clone() }
             done.push(Done { label: cart.words.word(lang, .Delivery), value: value, step: "delivery" })
         }
@@ -249,6 +252,7 @@ pub fn pay_page(lang: cart.words.Lang, site: Site, v: PayView) -> str {
     body.push(done_list(lang, site, done, c.open_order is .Some(_)))
     if c.duties_unpaid { body.push(notice(.Neutral, .None, [para(cart.words.word(lang, .Duties))])) }
     body.push(credit_of(lang, site, c))
+    body.push(codes(lang, CodesView { post: site.post(site.cart_url, "carts.update"), discounts: c.discounts.clone(), gifts: c.gift_cards.clone(), locale: c.locale.clone(), id: "code-pay" }))
     if v.reopening {
         body.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(cart.words.word(lang, .ReopenHint))]))
     } else if signed_out(c) is .Some(why) {

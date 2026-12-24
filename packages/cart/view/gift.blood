@@ -1,0 +1,39 @@
+/// Gift cards as the basket, the checkout and the order show them.
+namespace cart.view
+
+/// Nothing to send: only gift cards, which go by email.
+pub fn gift_only(c: cart.types.Cart) -> bool {
+    !c.lines.is_empty() && c.lines.all({ l => l.gift.is_some() })
+}
+
+/// What a card that pays nothing says of itself.
+priv fn unused(lang: cart.words.Lang, reason: str) -> str {
+    let key: cart.words.Key = match reason {
+        "blocked" => .GiftBlocked,
+        "expired" => .GiftExpired,
+        "wrong_currency" => .GiftWrongCurrency,
+        "empty" => .GiftEmpty,
+        _ => .GiftNotNeeded,
+    }
+    cart.words.word(lang, key)
+}
+
+/// One card held by the basket: what it pays and what is left on it, or why it pays nothing.
+pub fn gift_card(lang: cart.words.Lang, post: Post, card: cart.types.CartGiftCard, locale: str) -> cart.html.Html {
+    let name: str = cart.words.filled(lang, .GiftCard, [("n", card.last4.clone())])
+    let said: str = ""
+    let class: str = "code no"
+    if card.reason is .Some(why) {
+        said = unused(lang, why)
+    } else if card.applied is .Some(paid) {
+        class = "code"
+        said = match card.available {
+            .Some(had) => cart.words.filled(lang, .GiftPays, [("x", paid.display.clone()), ("left", engine.money_display(had.amount - paid.amount, had.currency, locale))]),
+            .None => "−${paid.display}",
+        }
+    }
+    cart.html.el("div", [cart.html.attr("class", class), cart.html.attr("data-gift", card.last4.clone())], [
+        cart.html.el("p", [], [cart.html.el("b", [], [cart.html.text(name)]), cart.html.text(" $said")]),
+        form(post, "", [button(Button { label: cart.words.word(lang, .Remove), look: .Text, sends: .Some(("remove_gift", card.id.clone())), object: name.clone() })]),
+    ])
+}
