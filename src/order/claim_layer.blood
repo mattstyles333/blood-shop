@@ -1,0 +1,313 @@
+/// The implementation of [[ClaimsApi]], and what a claim does to the order.
+namespace order
+
+@derive(sql.Row)
+priv struct OwnReason {
+    code: str,
+    words: str,
+}
+
+/// The reasons of a store.
+pub fn claim_reasons(store: str) -> Vec<ReasonDef> needs { sql.Db } fails { sql.Error } {
+    let own: Vec<ReasonDef> = []
+    for r in sql"select code, words from claim_reason where store_id = $store order by code".query_as<OwnReason>()? {
+        own.push(ReasonDef { code: r.code.clone(), words: r.words.clone() })
+    }
+    claim_reasons_of(own)
+}
+
+priv fn claim_fault(field: str, code: str, message: str) -> http.Answered {
+    kit.invalid([kit.field_error(field, code, message)])
+}
+
+@derive(sql.Row)
+priv struct ClaimRoom {
+    id: str,
+    sent: i64,
+    claimed: i64,
+}
+
+/// Records a claim. The caller has locked the order.
+pub fn open_claim(store: str, order: str, input: ClaimInput, by: str) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let words: str = (input.words ?? "").trim().clone()
+    let faults = claim_faults(input.lines.len(), words, input.files.len())
+    if !faults.is_empty() { fail kit.invalid(faults) }
+    let reason: str = input.reason.clone()
+    if !claim_reasons(store)?.any({ r => r.code == reason }) { fail claim_fault("reason", "unknown", "This shop has no such reason.") }
+    // A unit is paid out once: what came back or is asked back counts as claimed. A claim answered
+    // with a return is counted through that return, so a rejected one frees its units.
+    let rows = sql"select l.id, l.shipped_quantity::bigint as sent, (l.returned_quantity + coalesce((select sum(c.quantity) from claim_line c
+                join claim k on k.store_id = c.store_id and k.id = c.claim_id
+                where c.store_id = l.store_id and c.order_line_id = l.id and coalesce(k.answer, '') not in ('refused', 'return')), 0)
+                + coalesce((select sum(r.quantity) from return_line r
+                join return_request q on q.store_id = r.store_id and q.id = r.return_id
+                where r.store_id = l.store_id and r.order_line_id = l.id and q.status in ('requested', 'approved')), 0))::bigint as claimed
+        from order_line l where l.store_id = $store and l.order_id = $order".query_as<ClaimRoom>()?
+    let asked: Map<str, i64> = Map.new()
+    for l in input.lines {
+        let line: str = l.line_id.clone()
+        if l.quantity < 1i64 { fail claim_fault("lines", "out_of_range", "Claim at least one unit of a line.") }
+        if !rows.any({ r => r.id == line }) { fail claim_fault("lines", "unknown", "This order has no line $line.") }
+        asked.insert(line.clone(), (asked.get(line) ?? 0i64) + l.quantity)
+    }
+    for r in rows {
+        let quantity: i64 = asked.get(r.id) ?? 0i64
+        if quantity > claim_room(r.sent, r.claimed) {
+            if r.sent == 0i64 { fail claim_fault("lines", "out_of_range", "This has not been sent yet.") }
+            fail claim_fault("lines", "out_of_range", "Only ${claim_room(r.sent, r.claimed)} of this can be claimed.")
+        }
+    }
+    let id = sql"insert into claim (store_id, order_id, reason, words, opened_by) values ($store, $order, $reason, nullif($words, ''), $by) returning id".scalar<str>()?
+    for r in rows {
+        let quantity: i64 = asked.get(r.id) ?? 0i64
+        if quantity == 0i64 { continue }
+        let line: str = r.id.clone()
+        let _ = sql"insert into claim_line (store_id, claim_id, order_id, order_line_id, quantity)
+            values ($store, $id, $order, $line, $quantity::int)".exec()?
+    }
+    for file in input.files {
+        let held = sql"insert into claim_file (store_id, claim_id, order_id, file_id)
+            select $store, $id, $order, f.id from file f
+            where f.store_id = $store and f.id = $file and f.order_id = $order and f.content is not null
+            on conflict do nothing".exec()?
+        if held == 0i64 && sql"select count(*) from claim_file where store_id = $store and claim_id = $id and file_id = $file".scalar<i64>()? == 0i64 {
+            fail claim_fault("files", "unknown", "This order has no file $file.")
+        }
+    }
+    kit.emit("order.claim_opened", "order", order, kit.empty_object())?
+}
+
+@derive(sql.Row)
+priv struct Claimed {
+    line_id: str,
+    quantity: i64,
+    ordered: i64,
+    total: i64,
+    gift_card: bool,
+    /// Units of the line already paid out, by a return or an earlier claim.
+    before: i64,
+}
+
+priv fn claimed_lines(store: str, id: str) -> Vec<Claimed> needs { sql.Db } fails { sql.Error } {
+    sql"select c.order_line_id as line_id, c.quantity::bigint as quantity, l.quantity::bigint as ordered, l.total,
+            l.kind = 'gift_card' as gift_card, (l.returned_quantity + coalesce((select sum(p.quantity) from claim_line p
+                join claim k on k.store_id = p.store_id and k.id = p.claim_id
+                where p.store_id = c.store_id and p.order_line_id = l.id and k.answer in ('refund', 'replacement')), 0))::bigint as before
+        from claim_line c join order_line l on l.store_id = c.store_id and l.id = c.order_line_id
+        where c.store_id = $store and c.claim_id = $id order by l.position, l.id".query_as<Claimed>()?
+}
+
+/// The order that replaces the claimed units at no charge: the same buyer, address and way of
+/// delivery, a basket of its own, no money. Its stock is held before it is numbered.
+priv fn replacement(store: str, order: str, lines: Vec<Claimed>) -> str needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    if lines.any({ l => l.gift_card }) { fail kit.refuse("invalid_state", "A gift card is not replaced: refund it.") }
+    let cart_id = sql"insert into cart select (jsonb_populate_record(c, jsonb_build_object('id', new_id('cart'), 'status', 'expired',
+                'order_id', null, 'gift_cards', '[]'::jsonb, 'use_credit', false, 'created_at', now(), 'updated_at', now(), 'expires_at', now()))).*
+        from cart c join orders o on o.store_id = c.store_id and o.cart_id = c.id
+        where o.store_id = $store and o.id = $order returning id".scalar<str>()?
+    let made = sql"insert into orders select (jsonb_populate_record(o, jsonb_build_object('id', new_id('ord'), 'number', null,
+                'cart_id', $cart_id::text, 'cart_version', 1, 'quote_id', null, 'status', 'pending_payment', 'hold', null, 'payment_status', 'paid',
+                'fulfilment_status', 'unfulfilled', 'subtotal', 0, 'discount_total', 0, 'shipping_total', 0, 'shipping_tax', 0,
+                'tax_total', 0, 'total', 0, 'total_is_partial', false, 'refunded_total', 0, 'refund_unsent', 0, 'discounts', '[]'::jsonb,
+                'taxes', '[]'::jsonb, 'rule_uses', '[]'::jsonb, 'terms_due_at', null, 'note', null, 'attribution', null,
+                'placed_at', null, 'payment_due_at', now(), 'next_at', null, 'leased_until', null, 'cancelled_at', null,
+                'cancel_reason', null, 'completed_at', null, 'version', 1, 'created_at', now(), 'updated_at', now(), 'express', false,
+                'marketing_consent', false, 'delivery_day', null, 'dispatch_by', null, 'replaces_order_id', o.id))).*
+        from orders o where o.store_id = $store and o.id = $order returning id".scalar<str>()?
+    for l in lines {
+        let (line, quantity) = (l.line_id.clone(), l.quantity)
+        let copy = sql"insert into order_line select (jsonb_populate_record(l, jsonb_build_object('id', new_id('oln'),
+                    'order_id', $made::text, 'cart_id', $cart_id::text, 'cart_line_id', null, 'quantity', $quantity::int, 'unit_amount', 0,
+                    'line_charge_amount', 0, 'discount_amount', 0, 'tax_amount', 0, 'total', 0, 'shipped_quantity', 0,
+                    'returned_quantity', 0, 'cancelled_quantity', 0, 'gift', null))).*
+            from order_line l where l.store_id = $store and l.id = $line returning id".scalar<str>()?
+        let _ = sql"insert into private_answer (store_id, owner_type, owner_id, field, value, purge_at)
+            select store_id, 'order_line', $copy, field, value, purge_at from private_answer
+            where store_id = $store and order_line_id = $line".exec()?
+    }
+    let short = stock.reserve(store, made, stock_lines(store, made)?)?
+    if !short.is_empty() { fail kit.refuse("conflict", "There is not enough stock for a replacement.") }
+    place_order(store, made)?
+    // Confirmed only once it has its number.
+    let _ = sql"update orders set status = 'confirmed', payment_due_at = null where store_id = $store and id = $made".exec()?
+    made
+}
+
+@derive(sql.Row)
+priv struct OpenClaim {
+    order_id: str,
+    status: str,
+    reason: str,
+}
+
+/// Answers a claim. The caller has locked its order.
+priv fn answer_claim(store: str, order: str, id: str, input: ClaimAnswerInput, message: Option<str>, key: str) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered, engine.BadMoneyInput, engine.RefundTooLarge } {
+    let found = sql"select order_id, status, reason from claim where store_id = $store and id = $id for no key update".query_one<OpenClaim>()?
+    if found.status != "open" { fail kit.refuse("conflict", "This claim is answered.") }
+    let answer: str = input.answer.clone()
+    let lines = claimed_lines(store, id)?
+    let new_order: Option<str> = .None
+    let return_id: Option<str> = .None
+    if input.amount is .Some(_) && answer != "refund" { fail claim_fault("amount", "invalid", "`amount` goes with `refund`.") }
+    if answer == "replacement" {
+        new_order = .Some(replacement(store, order, lines)?)
+    } else if answer == "refund" {
+        let amount: i64 = match input.amount {
+            .Some(a) => a,
+            .None => {
+                let worth: i64 = 0i64
+                for l in lines { worth += unit_share(l.total, l.ordered, l.before, l.quantity) }
+                worth
+            },
+        }
+        if amount <= 0i64 { fail claim_fault("amount", "out_of_range", "Say an amount above 0.") }
+        refund_order(store, order, RefundInput { amount: .Some(amount), r#for: .Some("goods") }, key)?
+    } else if answer == "return" {
+        // The return takes over these units: the claim must stop holding them first.
+        let _ = sql"update claim set answer = 'return', status = 'answered' where store_id = $store and id = $id".exec()?
+        let wanted: Vec<(str, i64)> = []
+        for l in lines { wanted.push((l.line_id.clone(), l.quantity)) }
+        let asked = ask_return(store, order, wanted, "Claim: ${found.reason}", [])?
+        move_return(store, order, asked, "requested", "approved", .None, message.clone())?
+        return_id = .Some(asked)
+    } else if answer == "refused" {
+        if message is .None { fail claim_fault("message", "required", "Say why, for the buyer.") }
+    } else {
+        fail claim_fault("answer", "invalid", "Use replacement, refund, return or refused.")
+    }
+    let _ = sql"update claim set status = 'answered', answer = $answer, message = $message, replacement_order_id = $new_order,
+            return_id = $return_id, updated_at = now() where store_id = $store and id = $id".exec()?
+    kit.emit("order.claim_answered", "order", order, kit.empty_object())?
+}
+
+@derive(sql.Row)
+priv struct SummaryRow {
+    id: str,
+    order_id: str,
+    order_number: Option<str>,
+    status: str,
+    reason: str,
+    answer: Option<str>,
+    created_at: str,
+}
+
+priv fn claims_by_id(store: str, ids: str, order: sql.Query) -> Vec<ClaimSummary> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select k.id, k.order_id, o.number::text as order_number, k.status, k.reason, k.answer,
+            to_char(k.created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as created_at
+        from claim k join orders o on o.store_id = k.store_id and o.id = k.order_id
+        where k.store_id = $store and k.id = any(string_to_array($ids, ',')) order by ${order}".query_as<SummaryRow>()?
+    let out: Vec<ClaimSummary> = []
+    for r in rows {
+        out.push(ClaimSummary { id: r.id.clone(), order_id: r.order_id.clone(), order_number: r.order_number.clone(), status: r.status.clone(), reason: r.reason.clone(), answer: r.answer.clone(), created_at: r.created_at.clone() })
+    }
+    out
+}
+
+/// Opens a claim on an order that has sent something.
+pub fn claim_order(store: str, order: str, input: ClaimInput, by: str) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let o = lock_order_row(store, order)?
+    if o.status != "confirmed" && o.status != "completed" { fail kit.refuse("conflict", "Nothing of this order can be claimed.") }
+    open_claim(store, order, input, by)?
+}
+
+priv fn answered(id: str, input: ClaimAnswerInput) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_scope("write")?
+    let key = kit.need_key()?
+    let message = buyer_message(input.message.clone())?
+    try {
+        let found = sql"select order_id from claim where store_id = $store and id = $id".scalar_opt<str>()?
+        let .Some(order) = found else { fail kit.not_found() }
+        if kit.replay() is .None {
+            let _ = lock_order_row(store, order)?
+            answer_claim(store, order, id, input, message, key)?
+            after_change(store, order)?
+        }
+        kit.Ctx.made(order)
+        read_for_staff(order)?
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        engine.BadMoneyInput {} => fail kit.refuse("invalid_input", "The sums of this order cannot be worked out."),
+        engine.RefundTooLarge {} => fail kit.refuse("invalid_input", "Above what was received."),
+        e => fail kit.db_error(e),
+    }
+}
+
+pub layer ClaimsApi.Live: ClaimsApi needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn claims_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<ClaimSummary> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let given = kit.need_list("claims", req, cursor)?
+        try {
+            let found = kit.list_page(given, "claim k", [sql"k.store_id = $store"], limit)?
+            kit.List { data: claims_by_id(store, found.ids, kit.list_order(given))?, page: found.page.clone() }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn orders_open_claim(id: str, input: ClaimInput) -> cart.types.Order fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            if kit.replay() is .None { claim_order(store, id, input, "staff")? }
+            kit.Ctx.made(id)
+            read_for_staff(id)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn claims_answer(id: str, input: ClaimAnswerInput) -> cart.types.Order fails { http.Answered } {
+        answered(id, input)?
+    }
+
+    fn claim_reasons_list() -> kit.List<ClaimReason> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try { kit.page(shown_reasons(store)?, 100u64, |r: ClaimReason| r.code.clone()) } catch { e => fail kit.db_error(e) }
+    }
+
+    fn claim_reasons_put(code: str, input: ClaimReasonInput) -> ClaimReason fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        if !is_carrier_code(code) { fail claim_fault("code", "invalid", "A code is lower case letters, digits and `_`, at most 40.") }
+        let words: str = input.words.trim().clone()
+        if words.len() == 0u64 || words.char_count() > 80u64 { fail claim_fault("words", "out_of_range", "1 to 80 characters.") }
+        kit.Ctx.made(code)
+        try {
+            let _ = sql"insert into claim_reason (store_id, code, words) values ($store, $code, $words)
+                on conflict (store_id, code) do update set words = excluded.words, updated_at = now()".exec()?
+            kit.emit_for(store, "claim_reason.updated", "claim_reason", code, kit.empty_object())?
+        } catch {
+            e => fail kit.db_error(e),
+        }
+        ClaimReason { code: code.clone(), words, built_in: false }
+    }
+
+    fn claim_reasons_delete(code: str) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            let gone = sql"delete from claim_reason where store_id = $store and code = $code".exec()?
+            if gone == 0i64 { fail kit.not_found() }
+            kit.emit_for(store, "claim_reason.deleted", "claim_reason", code, kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+}
+
+priv fn shown_reasons(store: str) -> Vec<ClaimReason> needs { sql.Db } fails { sql.Error } {
+    let own = sql"select code, words from claim_reason where store_id = $store".query_as<OwnReason>()?
+    let out: Vec<ClaimReason> = []
+    for r in claim_reasons(store)? {
+        out.push(ClaimReason { code: r.code.clone(), words: r.words.clone(), built_in: !own.any({ o => o.code == r.code }) })
+    }
+    out
+}
+
+priv fn claims_answer_route(mut at: http.At<ClaimsApi.Routes>) -> http.Response needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { ClaimsApi.Live } { ClaimsApi.handle(mut at) }
+}
+
+/// Adds claims to the server.
+pub fn mount_claims(mut w: kit.Walk) needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<ClaimsApi.Routes>(mut w, { () -> http.ApiContract => ClaimsApi.contract() }, { () -> Vec<kit.OpDoc> => ClaimsApi.docs() }, []) { mut at => claims_answer_route(mut at) }
+}

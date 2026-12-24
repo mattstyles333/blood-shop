@@ -1,0 +1,111 @@
+/// Claims for staff: the queue, the answers and the reasons.
+namespace order
+
+/// What to claim: which units, why, and what shows it.
+@derive(std.Json, kit.Shape)
+pub struct ClaimInput {
+    pub lines: Vec<LineUnits>,
+    /// A code of `claim_reasons`: `damaged`, `faulty`, `missing`, `wrong`, or the shop's own.
+    @kit.Shape(example: "damaged")
+    pub reason: str,
+    @kit.Shape(example: "The left hinge arrived snapped.")
+    pub words: Option<str> = .None,
+    /// Photos: files uploaded for this order (`files.create`).
+    @kit.Shape(example: "[\"file_01\"]")
+    pub files: Vec<str> = [],
+}
+
+/// The answer to a claim.
+@derive(std.Json, kit.Shape)
+pub struct ClaimAnswerInput {
+    /// `replacement` (a new order at no charge), `refund`, `return` (asked back and approved) or
+    /// `refused`.
+    @kit.Shape(example: "replacement")
+    pub answer: str,
+    /// For the buyer, on their order page. A refusal needs it.
+    @kit.Shape(example: "A new pair leaves tomorrow.")
+    pub message: Option<str> = .None,
+    /// With `refund`, minor units; left out, what the claimed units were charged.
+    pub amount: Option<i64> = .None,
+}
+
+/// One row of the claim queue.
+@derive(std.Json, kit.Shape)
+pub struct ClaimSummary {
+    @kit.Shape(example: "clm_01")
+    pub id: str,
+    @kit.Shape(example: "ord_01")
+    pub order_id: str,
+    @kit.Shape(example: "1001")
+    pub order_number: Option<str>,
+    /// `open` or `answered`.
+    @kit.Shape(example: "open")
+    pub status: str,
+    @kit.Shape(example: "damaged")
+    pub reason: str,
+    @kit.Shape(example: "replacement")
+    pub answer: Option<str>,
+    @kit.Shape(example: "2026-01-05T09:00:00Z")
+    pub created_at: str,
+}
+
+/// A reason a claim can give.
+@derive(std.Json, kit.Shape)
+pub struct ClaimReason {
+    @kit.Shape(example: "damaged")
+    pub code: str,
+    @kit.Shape(example: "Arrived broken")
+    pub words: str,
+    /// True when it comes with the release and the shop has not reworded it.
+    pub built_in: bool,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct ClaimReasonInput {
+    @kit.Shape(example: "Arrived broken")
+    pub words: str,
+}
+
+/// Claims, for staff.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1/admin", summary: "Claims")
+pub service ClaimsApi {
+    /// The store's claims, newest first.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    /// List: claims.
+    /// Refuses: bad_request, invalid_input.
+    @http.get(path: "/claims")
+    @http.request(req)
+    fn claims_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<ClaimSummary> fails { http.Answered }
+
+    /// Records a claim a shopper made by phone or mail.
+    /// - `id`: the order.
+    /// Refuses: not_found, invalid_input, conflict.
+    @http.post(path: "/orders/{id}/claims")
+    fn orders_open_claim(id: str, input: ClaimInput) -> cart.types.Order fails { http.Answered }
+
+    /// Answers an open claim. A replacement is an order of its own at no charge, which holds stock
+    /// and is shipped like any other; it never counts as a sale. A refund goes the way of
+    /// `orders.refund`.
+    /// - `id`: the claim.
+    /// Refuses: not_found, invalid_input, invalid_state, conflict.
+    @http.post(path: "/claims/{id}/answer")
+    fn claims_answer(id: str, input: ClaimAnswerInput) -> cart.types.Order fails { http.Answered }
+
+    /// The reasons a claim can give: the release's and the shop's own, by code.
+    @http.get(path: "/claim_reasons")
+    fn claim_reasons_list() -> kit.List<ClaimReason> fails { http.Answered }
+
+    /// Adds a reason, or rewords one under its code.
+    /// - `code`: lower case letters, digits and `_`, at most 40.
+    /// Refuses: invalid_input.
+    @http.put(path: "/claim_reasons/{code}")
+    fn claim_reasons_put(code: str, input: ClaimReasonInput) -> ClaimReason fails { http.Answered }
+
+    /// Takes away the shop's own entry; a reason of the release is then as it came.
+    /// - `code`: its code.
+    /// Refuses: not_found.
+    @http.delete(path: "/claim_reasons/{code}")
+    fn claim_reasons_delete(code: str) fails { http.Answered }
+}

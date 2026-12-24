@@ -16,12 +16,14 @@ priv fn line_fault(code: str, message: str) -> http.Answered {
 }
 
 /// Records a return of `wanted` (line ID and units). The caller has locked the order.
-pub fn ask_return(store: str, order: str, wanted: Vec<(str, i64)>, reason: str, swaps: Vec<(str, i64)>) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+pub fn ask_return(store: str, order: str, wanted: Vec<(str, i64)>, reason: str, swaps: Vec<(str, i64)>) -> str needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
     let faults = asking_faults(wanted.len(), reason)
     if !faults.is_empty() { fail kit.invalid(faults) }
     let rows = sql"select l.id, (l.shipped_quantity - l.returned_quantity - coalesce((select sum(r.quantity) from return_line r
                 join return_request q on q.store_id = r.store_id and q.id = r.return_id
-                where r.store_id = l.store_id and r.order_line_id = l.id and q.status in ('requested', 'approved')), 0))::bigint as room, l.shipped_quantity::bigint as sent
+                where r.store_id = l.store_id and r.order_line_id = l.id and q.status in ('requested', 'approved')), 0) - coalesce((select sum(c.quantity) from claim_line c
+                join claim k on k.store_id = c.store_id and k.id = c.claim_id
+                where c.store_id = l.store_id and c.order_line_id = l.id and coalesce(k.answer, '') not in ('refused', 'return')), 0))::bigint as room, l.shipped_quantity::bigint as sent
         from order_line l where l.store_id = $store and l.order_id = $order".query_as<ReturnRoom>()?
     let asked: Map<str, i64> = Map.new()
     for pair in wanted {
@@ -48,6 +50,7 @@ pub fn ask_return(store: str, order: str, wanted: Vec<(str, i64)>, reason: str, 
     wish_swaps(store, id, swaps)?
     tell_buyer(store, order, mail.Kind.ReturnAsked, id)?
     kit.emit("order.return_requested", "order", order, kit.empty_object())?
+    id
 }
 
 /// The order a return belongs to. 404 when the store has no such return.
@@ -74,14 +77,22 @@ priv struct BackRow {
     stocked: bool,
 }
 
+priv fn condition_of(conditions: Vec<LineCondition>, line: str) -> Option<str> {
+    for c in conditions { if c.line_id == line { return .Some(c.condition.clone()) } }
+    .None
+}
+
 /// The goods are back: counts them on their lines and puts those in `restock` on the shelf.
-pub fn receive_return(store: str, order: str, id: str, restock: Vec<str>, note: Option<str>) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+pub fn receive_return(store: str, order: str, id: str, restock: Vec<str>, conditions: Vec<LineCondition>, note: Option<str>) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
     move_return(store, order, id, "approved", "received", note, .None)?
     let rows = sql"select r.order_line_id as line_id, r.quantity::bigint as quantity, l.variant_id is not null as stocked
         from return_line r join order_line l on l.store_id = r.store_id and l.id = r.order_line_id
         where r.store_id = $store and r.return_id = $id order by r.order_line_id".query_as<BackRow>()?
     for line in restock {
         if !rows.any({ r => r.line_id == line }) { fail kit.invalid([kit.field_error("restock", "unknown", "This return has no line $line.")]) }
+    }
+    for c in conditions {
+        if !rows.any({ r => r.line_id == c.line_id }) { fail kit.invalid([kit.field_error("conditions", "unknown", "This return has no line ${c.line_id}.")]) }
     }
     let takes: Vec<stock.StockTake> = []
     for r in rows {
@@ -91,7 +102,12 @@ pub fn receive_return(store: str, order: str, id: str, restock: Vec<str>, note: 
             where x.store_id = $store and x.return_id = $id and x.order_line_id = $line
                 and o.store_id = x.store_id and o.id = x.order_line_id".exec()?
         let _ = sql"update order_line set returned_quantity = returned_quantity + $quantity::int where store_id = $store and id = $line".exec()?
-        if !restock.any({ l => l == line }) { continue }
+        let condition: Option<str> = condition_of(conditions, line)
+        let .Some(back) = restocks(condition.clone(), restock.any({ l => l == line })) else {
+            fail kit.invalid([kit.field_error("conditions", "invalid", "Use resellable, damaged or missing; only a resellable line goes back into stock.")])
+        }
+        if condition is .Some(c) { let _ = sql"update return_line set condition = $c where store_id = $store and return_id = $id and order_line_id = $line".exec()? }
+        if !back { continue }
         let _ = sql"update return_line set restock = true where store_id = $store and return_id = $id and order_line_id = $line".exec()?
         if r.stocked { takes.push(stock.StockTake { order_line_id: line, quantity }) }
     }

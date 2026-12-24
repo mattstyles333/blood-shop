@@ -118,6 +118,8 @@ pub fn refund_rows(store: str, order: str, zone: str) -> Vec<RefundRow> needs { 
 pub struct HangingRow {
     pub shipments: str,
     pub returns: str,
+    pub claims: str,
+    pub replaces: Option<str>,
     pub intakes: str,
     pub payment: Option<str>,
 }
@@ -140,6 +142,14 @@ pub fn hanging_of(store: str, order: str, zone: str) -> HangingRow needs { sql.D
                             order by l.order_line_id), '[]') from return_line l
                         where l.store_id = r.store_id and l.return_id = r.id)) order by r.id), '[]')
                 from return_request r where r.store_id = $store and r.order_id = $order)::text as returns,
+            (select coalesce(jsonb_agg(jsonb_build_object('id', k.id, 'status', k.status, 'reason', k.reason, 'reason_words', k.reason,
+                    'words', k.words, 'answer', k.answer, 'message', k.message, 'replacement_order_id', k.replacement_order_id, 'return_id', k.return_id,
+                    'lines', (select coalesce(jsonb_agg(jsonb_build_object('line_id', l.order_line_id, 'quantity', l.quantity)
+                            order by l.order_line_id), '[]') from claim_line l where l.store_id = k.store_id and l.claim_id = k.id),
+                    'files', (select coalesce(jsonb_agg(f.file_id order by f.file_id), '[]') from claim_file f
+                        where f.store_id = k.store_id and f.claim_id = k.id)) order by k.id), '[]')
+                from claim k where k.store_id = $store and k.order_id = $order)::text as claims,
+            (select replaces_order_id from orders where store_id = $store and id = $order) as replaces,
             (select coalesce(jsonb_agg(jsonb_build_object('line_id', i.line_id, 'status', case when i.status = 'awaiting_item' and i.tracking_number is not null then 'on_its_way' else i.status end,
                     'instructions', coalesce(i.instructions, ''), 'carrier', i.carrier, 'tracking_number', i.tracking_number,
                     'tracking_url', i.tracking_url, 'label_url', i.label_url, 'received_at', shop_time(i.received_at, ${zone}))

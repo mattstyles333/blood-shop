@@ -625,14 +625,33 @@ priv fn money_back(lang: cart.words.Lang, list: Vec<cart.types.Refund>) -> cart.
 /// Units of a line that can still be sent back: sent, not yet back and not already asked for.
 priv fn returnable(o: cart.types.Order, line: cart.types.Line) -> i64 {
     let room: i64 = (line.shipped ?? 0i64) - (line.returned ?? 0i64)
-    let list: Vec<cart.types.Return> = o.returns.clone()
-    for r in list {
+    room - open_returns(o.clone(), line.id.clone()) - claimed(o, line.id.clone())
+}
+
+/// Units of a line that a return still under way names.
+priv fn open_returns(o: cart.types.Order, line: str) -> i64 {
+    let units: i64 = 0i64
+    for r in o.returns {
         if r.status != .Requested && r.status != .Approved { continue }
         for q in r.lines {
-            if q.line_id == line.id { room -= q.quantity }
+            if q.line_id == line { units += q.quantity }
         }
     }
-    room
+    units
+}
+
+/// Units of a line that a claim holds; a refused one holds none, and one answered with a return
+/// is counted through that return.
+priv fn claimed(o: cart.types.Order, line: str) -> i64 {
+    let units: i64 = 0i64
+    for k in o.claims {
+        let answer: str = k.answer.clone() ?? ""
+        if answer == "refused" || answer == "return" { continue }
+        for q in k.lines {
+            if q.line_id == line { units += q.quantity }
+        }
+    }
+    units
 }
 
 /// Asks to send something back (`orders.request_return`): how many of each line, and why.
@@ -651,7 +670,8 @@ priv fn return_form(lang: cart.words.Lang, site: Site, v: OrderView) -> cart.htm
             units += room
         }
     }
-    let missing: Option<str> = v.refusal.of("lines")
+    // The claim form names `lines` too: only the form that was posted shows the error.
+    let missing: Option<str> = if v.refusal.said("claim_reason").is_empty() { v.refusal.of("lines") } else { .None }
     for l in lines {
         let room: i64 = returnable(o.clone(), l.clone())
         if room < 1i64 { continue }
@@ -682,6 +702,63 @@ priv fn return_form(lang: cart.words.Lang, site: Site, v: OrderView) -> cart.htm
     let open: Vec<cart.html.Attr> = []
     if asked { open.push(cart.html.flag("open")) }
     cart.html.el("details", open, [cart.html.el("summary", [], [cart.html.text(cart.words.word(lang, .ReturnStart))]), cart.html.join(before), form(post, "", inside)])
+}
+
+/// A reason in the shopper's language, unless the shop worded it.
+priv fn reason_said(lang: cart.words.Lang, code: str, words: str) -> str {
+    if code == "damaged" && words == "Damaged" { return cart.words.word(lang, .ClaimDamaged) }
+    if code == "faulty" && words == "Faulty" { return cart.words.word(lang, .ClaimFaulty) }
+    if code == "missing" && words == "Missing" { return cart.words.word(lang, .ClaimMissing) }
+    if code == "wrong" && words == "Wrong item" { return cart.words.word(lang, .ClaimWrong) }
+    words.clone()
+}
+
+/// What was reported as wrong, and what the shop answered.
+priv fn claims_said(lang: cart.words.Lang, o: cart.types.Order) -> cart.html.Html {
+    let out: Vec<cart.html.Html> = []
+    for k in o.claims {
+        let key: cart.words.Key = match k.answer.clone() ?? "" {
+            "replacement" => .ClaimReplacement,
+            "refund" => .ClaimRefund,
+            "return" => .ClaimReturn,
+            "refused" => .ClaimRefused,
+            _ => .ClaimOpen,
+        }
+        let said: str = "${reason_said(lang, k.reason.clone(), k.reason_words.clone())}: ${cart.words.word(lang, key)}"
+        out.push(para(said))
+        if k.message is .Some(m) { out.push(para(m.clone())) }
+    }
+    cart.html.join(out)
+}
+
+/// Says something arrived wrong (`orders.claim`): how many of each line, why, and a photo.
+priv fn claim_form(lang: cart.words.Lang, site: Site, v: OrderView) -> cart.html.Html {
+    let o: cart.types.Order = v.order.clone()
+    if o.claim_reasons.is_empty() { return cart.html.none() }
+    let lines: Vec<cart.types.Line> = o.lines.clone()
+    let inside: Vec<cart.html.Html> = []
+    for l in lines {
+        let room: i64 = returnable(o.clone(), l.clone())
+        if room < 1i64 { continue }
+        let name: str = "claim.${l.id}"
+        let options: Vec<(str, str)> = []
+        for n in 0i64..(room + 1i64) { options.push(("$n", "$n")) }
+        let what: str = match l.variant_title { .Some(t) => "${l.title} – $t", .None => l.title.clone() }
+        inside.push(field(lang, Field { id: "claim-${l.id}", name: name.clone(), label: cart.words.filled(lang, .ClaimUnits, [("t", what)]), control: Control.Select { options }, value: v.refusal.said(name), required: false, error: if v.refusal.said("claim_reason").is_empty() { .None } else { v.refusal.of("lines") } }))
+    }
+    if inside.is_empty() { return cart.html.none() }
+    let reasons: Vec<(str, str)> = []
+    for r in o.claim_reasons { reasons.push((r.code.clone(), reason_said(lang, r.code.clone(), r.words.clone()))) }
+    inside.push(field(lang, Field { id: "claim-reason", name: "claim_reason", label: cart.words.word(lang, .ClaimWhy), control: Control.Select { options: reasons }, value: v.refusal.said("claim_reason") }))
+    inside.push(field(lang, Field { id: "claim-words", name: "words", label: cart.words.word(lang, .ClaimWords), value: v.refusal.said("words"), required: false, error: v.refusal.of("words") }))
+    inside.push(cart.html.el("p", [], [
+        cart.html.el("label", [cart.html.attr("for", "claim-photo")], [cart.html.text(cart.words.word(lang, .ClaimPhoto))]),
+        cart.html.el("input", [cart.html.attr("id", "claim-photo"), cart.html.attr("type", "file"), cart.html.attr("name", "photo"), cart.html.attr("accept", "image/*")], []),
+    ]))
+    inside.push(button(Button { label: cart.words.word(lang, .ClaimSend), look: .Quiet }))
+    let post = site.post(v.order_url, "orders.claim")
+    post.files = true
+    cart.html.el("details", [], [cart.html.el("summary", [], [cart.html.text(cart.words.word(lang, .ClaimH))]), form(post, "", inside)])
 }
 
 /// When an order still to be sent should leave, and ways on: the order's own address, which
@@ -1024,6 +1101,8 @@ pub fn order_page(lang: cart.words.Lang, site: Site, v: OrderView) -> str {
         body.push(money_back(lang, o.refunds.clone()))
         body.push(papers(lang, v))
         body.push(return_form(lang, site, v))
+        body.push(claims_said(lang, o.clone()))
+        body.push(claim_form(lang, site, v))
         body.push(delivery_to(lang, v))
         body.push(ways_on(lang, site, v))
         if o.status == .Completed || o.payment_status == .Refunded { body.push(reorder(lang, site, v)) }
