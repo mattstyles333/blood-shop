@@ -14,20 +14,35 @@ pub struct Card {
     pub blocked: bool,
 }
 
-/// The code of this generation of a card.
-pub fn code_of(secret: str, account: str, generation: i64) -> str needs { sql.Db } fails { sql.Error } {
-    code_from_hex(kit.hmac(secret, "gift_card:$account:$generation")?)
+/// The code of this generation of a card, inside a request.
+pub fn code_here(account: str, generation: i64) -> str needs { kit.Ctx, sql.Db } fails { sql.Error } {
+    code_from_hex(kit.gift_card_mac(account, generation)?)
 }
 
-/// Makes the code of the card's current generation the one that opens it, and answers it.
-pub fn set_code(store: str, account: str, secret: str) -> str needs { sql.Db } fails { sql.Error } {
-    let generation = sql"select generation::bigint from credit_account where store_id = $store and id = $account for no key update".scalar<i64>()?
-    let code = code_of(secret, account, generation)?
+priv fn generation_of(store: str, account: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select generation::bigint from credit_account where store_id = $store and id = $account for no key update".scalar<i64>()?
+}
+
+priv fn keep_code(store: str, account: str, code: str) needs { sql.Db } fails { sql.Error } {
     let bytes: [u8] = code
     let tail: Vec<u8> = []
     for i in 12u64..bytes.len { tail.push(bytes[i]) }
     let last4: str = std.bytes.to_str(tail) ?? ""
     let _ = sql"update credit_account set code_hash = digest(${code}, 'sha256'), last4 = $last4 where store_id = $store and id = $account".exec()?
+}
+
+/// Makes the code of the card's current generation the one that opens it, and answers it. The
+/// runner's, with the secret it holds.
+pub fn set_code(store: str, account: str, secret: str) -> str needs { sql.Db } fails { sql.Error } {
+    let code = code_from_hex(kit.gift_card_mac_with(secret, account, generation_of(store, account)?)?)
+    keep_code(store, account, code)?
+    code
+}
+
+/// `set_code` inside a request.
+pub fn set_code_here(store: str, account: str) -> str needs { kit.Ctx, sql.Db } fails { sql.Error } {
+    let code = code_here(account, generation_of(store, account)?)?
+    keep_code(store, account, code)?
     code
 }
 

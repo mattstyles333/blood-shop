@@ -144,11 +144,10 @@ pub layer GiftCardApi.Live: GiftCardApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.
     fn gift_cards_create(input: GiftCardInput) -> GiftCardMade fails { http.Answered } {
         let store = kit.need_scope("write")?
         let _ = kit.need_key()?
-        let secret = kit.Ctx.token_secret()
         try {
             if kit.replay() is .Some(made) {
                 let row = one_card(store, made)?
-                let code: Option<str> = if row.generation == 1 { .Some(shown_code(code_of(secret, made, 1)?)) } else { .None }
+                let code: Option<str> = if row.generation == 1 { .Some(shown_code(code_here(made, 1)?)) } else { .None }
                 return GiftCardMade { card: read_card(store, made)?, code }
             }
             let faults = input_faults(input)?
@@ -160,7 +159,7 @@ pub layer GiftCardApi.Live: GiftCardApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.
                 returning id".scalar<str>()?
             let _ = sql"insert into credit_entry (store_id, account_id, kind, amount, actor, reason)
                 values ($store, $id, 'issue', ${input.amount}, 'staff', ${input.reason})".exec()?
-            let code = set_code(store, id, secret)?
+            let code = set_code_here(store, id)?
             queue_gift(store, id)?
             kit.emit("gift_card.issued", "gift_card", id, kit.empty_object())?
             kit.Ctx.made(id)
@@ -193,7 +192,6 @@ pub layer GiftCardApi.Live: GiftCardApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.
     fn gift_cards_resend(id: str, input: GiftCardResend) -> GiftCard fails { http.Answered } {
         let store = kit.need_scope("write")?
         let _ = kit.need_key()?
-        let secret = kit.Ctx.token_secret()
         try {
             if kit.replay() is .Some(made) { return read_card(store, made)? }
             if input.to_email is .Some(email) && !email.contains("@") { fail kit.invalid([kit.field_error("to_email", "invalid", "Enter a complete email address.")]) }
@@ -203,7 +201,7 @@ pub layer GiftCardApi.Live: GiftCardApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.
             let _ = sql"update credit_account set generation = generation + 1, send_on = null,
                     to_email = coalesce(${input.to_email}, to_email), locale = coalesce(locale, 'en')
                 where store_id = $store and id = $id".exec()?
-            let _ = set_code(store, id, secret)?
+            let _ = set_code_here(store, id)?
             queue_gift(store, id)?
             kit.emit("gift_card.resent", "gift_card", id, kit.empty_object())?
             kit.Ctx.made(id)
