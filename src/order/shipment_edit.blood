@@ -73,7 +73,13 @@ pub fn edit_parcel(store: str, order: LockedOrder, shipment: str, input: Shipmen
         fill_parcel(store, lock_order_row(store, id)?, shipment, pairs)?
     }
     if input.carrier is .Some(_) || input.tracking_number is .Some(_) || input.tracking_url is .Some(_) {
-        let said: Option<str> = match input.carrier.clone() { .Some(c) => .Some(c), .None => match row.carrier_code.clone() { .Some(c) => .Some(c), .None => row.carrier.clone() } }
+        // A carrier deleted since is known by the name the parcel kept, not by its old code.
+        let listed: Vec<CarrierDef> = carriers(store)?
+        let kept: Option<str> = match row.carrier_code.clone() {
+            .Some(c) => if find_carrier(listed, c.clone()) is .Some(_) { .Some(c) } else { row.carrier.clone() },
+            .None => row.carrier.clone(),
+        }
+        let said: Option<str> = match input.carrier.clone() { .Some(c) => .Some(c), .None => kept }
         let number: Option<str> = match input.tracking_number.clone() { .Some(n) => .Some(n), .None => row.tracking_number.clone() }
         let moved: bool = input.carrier is .Some(_) || input.tracking_number is .Some(_)
         // A link made for the old number would lead to another parcel.
@@ -113,6 +119,11 @@ pub fn track_parcel(store: str, order: str, shipment: str, input: TrackingInput)
     let faults = tracking_faults(input.clone())
     if faults.len() > 0u64 { fail kit.invalid(faults) }
     let row = parcel_of(store, order, shipment)?
+    // A sender's retry is answered as the first time, whatever has happened to the parcel since.
+    if input.external_id is .Some(external) {
+        let known = sql"select exists (select 1 from shipment_event where store_id = $store and shipment_id = $shipment and external_id = $external)".scalar<bool>()?
+        if known { return }
+    }
     if row.status == "cancelled" { fail kit.refuse("conflict", "This parcel is cancelled.") }
     let count = sql"select count(*) from shipment_event where store_id = $store and shipment_id = $shipment".scalar<i64>()?
     if count >= 200i64 { fail kit.refuse("conflict", "A parcel takes 200 events.") }
