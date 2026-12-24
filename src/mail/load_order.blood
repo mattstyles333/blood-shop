@@ -241,6 +241,15 @@ priv fn sold_facts(store: str, order: str, address: str, secret: str, live: bool
         group by c.id, c.last4 order by c.last4".query_as<GiftUsed>()?
     let gift_used: Vec<(str, i64)> = []
     for g in cards { gift_used.push((g.last4.clone(), g.amount)) }
+    // A confirmed order that waits for the buyer says what its held cards will pay.
+    let held_pays: i64 = 0
+    let waits = sql"select status = 'pending_payment' and placed_at is not null from orders where store_id = $store and id = $order".scalar<bool>()?
+    if waits {
+        for part in credit.gifts_waiting(store, order, o.currency, engine.smallest_charge(o.currency))? {
+            gift_used.push((part.last4.clone(), part.amount))
+            held_pays += part.amount
+        }
+    }
     let collect: Vec<str> = []
     if o.collected {
         for line in place_of(store, order)?.split("\n") { collect.push(line.clone()) }
@@ -248,7 +257,7 @@ priv fn sold_facts(store: str, order: str, address: str, secret: str, live: bool
     let ready: Option<str> = if o.day is .Some(_) || o.collected { .None } else { ready_said(o.ready.clone()) }
     Loaded.Ready(Facts.OrderPlaced { order: OrderFacts {
         number: o.number.clone(), page: page_of(store, order, secret)?, currency: o.currency.clone(), items: move lines, sums,
-        credit_used: .Some(o.credit_used), paid: .Some(o.paid), due: .Some(o.due), ship_to: move ship_to, collect: move collect,
+        credit_used: .Some(o.credit_used), paid: .Some(o.paid), due: .Some(o.due - held_pays), ship_to: move ship_to, collect: move collect,
         po: o.po.clone(), invoiced: o.invoiced, send_in: move send_in, gift_used: move gift_used, ready: ready,
         day: match o.day.clone() { .Some(d) => .Some((d, o.collected)), .None => .None },
     } }, address.clone())

@@ -763,6 +763,11 @@ priv fn waiting_body(lang: cart.words.Lang, site: Site, v: OrderView) -> Vec<car
     let post = site.post(v.order_url, "orders.pay")
     post.hidden.push(("return_url", v.order_url.clone()))
     if o.totals.due is .Some(m) { post.hidden.push(("expected_due", "${m.amount}")) }
+    // The held gift cards pay all of it: agreeing takes no payment.
+    if nothing_due(o.clone()) {
+        out.push(form(post, "", [recap(lang, order_sums(o)), button(Button { label: cart.words.word(lang, .AgreeFree) })]))
+        return out
+    }
     // Without JavaScript only the provider's own page can take the money.
     let sends: Option<(str, str)> = page_field(o.payment_methods.clone()).map({ move code => ("payment_method", code.clone()) })
     let inside: Vec<cart.html.Html> = [
@@ -777,11 +782,17 @@ priv fn waiting_body(lang: cart.words.Lang, site: Site, v: OrderView) -> Vec<car
     out
 }
 
+priv fn nothing_due(o: cart.types.Order) -> bool {
+    match o.totals.due { .Some(m) => m.amount == 0i64, .None => false }
+}
+
 /// Beside paying now: order on account, where the company may, or say no.
 priv fn other_answers(lang: cart.words.Lang, site: Site, v: OrderView) -> Vec<cart.html.Html> {
     let o: cart.types.Order = v.order.clone()
     let out: Vec<cart.html.Html> = []
-    if offers(o.payment_methods.clone(), .Invoice) {
+    if nothing_due(o.clone()) {
+        // The one button above orders it.
+    } else if offers(o.payment_methods.clone(), .Invoice) {
         let post = site.post(v.order_url, "orders.pay")
         post.hidden.push(("payment_method", "invoice"))
         if o.totals.due is .Some(m) { post.hidden.push(("expected_due", "${m.amount}")) }

@@ -234,10 +234,18 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
         .None => .None,
     }
     let sums = sums_of(store, head.id, head.currency)?
+    // Held gift cards pay when the buyer agrees to a confirmed price; they are shown what is left.
+    let waiting: Vec<credit.GiftPart> = if !staff && waits_on_buyer(store, head.id)? {
+        credit.gifts_waiting(store, head.id, head.currency, engine.smallest_charge(head.currency))?
+    } else {
+        []
+    }
+    let owed_after: i64 = sums.owed
+    for part in waiting { owed_after -= part.amount }
     let parts = parts_of(store, head)?
     let locale: str = head.locale.clone()
     let steps = sold_steps(store, head)?
-    let out = order_view(head, parts, Ledger { owed: sums.owed, credit_applied: sums.credit_applied }, Reader { credit_balance: balance })
+    let out = order_view(head, parts, Ledger { owed: owed_after, credit_applied: sums.credit_applied }, Reader { credit_balance: balance })
     let refunds: Vec<cart.types.Refund> = []
     for r in refund_rows(store, out.id, zone)? {
         refunds.push(refund_view(r.amount, r.currency, locale, r.to_credit, r.done, r.created_at, r.gift_card))
@@ -246,6 +254,9 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
     let paid: Vec<cart.types.OrderGiftCard> = []
     for g in gift_rows(store, out.id, head.currency)? {
         paid.push(cart.types.OrderGiftCard { last4: g.last4.clone(), applied: .Some(kit.money(g.applied, head.currency, locale)) })
+    }
+    for part in waiting {
+        paid.push(cart.types.OrderGiftCard { last4: part.last4.clone(), applied: .Some(kit.money(part.amount, head.currency, locale)) })
     }
     out.gift_cards = move paid
     if out.refunds.len() > 0u64 {
