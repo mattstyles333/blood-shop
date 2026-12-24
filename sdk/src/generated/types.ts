@@ -6978,6 +6978,13 @@ export interface Need {
    */
   missing: string[];
   input: ResolvedStep | null;
+  /**
+   * The second way to answer this same need: a photo or PDF in place of typing. While it is
+   * open, send `answers.<or_input.id>` as a file; either way settles the need.
+   */
+  or_input: ResolvedStep | null;
+  /** When the shopper's answer came. Null while the need is wanted, and when staff waived it. */
+  answered_at: string | null;
 }
 
 /** Where one payment is (contract section 4). */

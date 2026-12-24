@@ -9,18 +9,31 @@ fn page_of(status: u16, html: str) -> Reply { Reply { status, html: html.clone()
 pub fn site(d: Desk, locale: str) -> Option<cart.view.Site> needs { sql.Db, kit.Operations } fails { sql.Error } {
     let .Some(shop) = read<Shop>(send(d, "store.get", [], [("locale", locale.clone())], Vec.new(), .None)) else { return .None }
     let base = base_path(d.v.storefront_id)
+    // The shop's own addresses lead to the storefront, not to this server.
+    let at = front(d.v)?
+    let policies: Vec<cart.types.Policy> = []
+    for p in shop.policies {
+        policies.push(cart.types.Policy { code: p.code, title: p.title.clone(), url: store.on_storefront(at.url, at.page_base, p.url) })
+    }
+    let brand: cart.types.Brand = shop.brand.clone()
+    if brand.logo is .Some(logo) {
+        let shown: cart.types.Logo = logo.clone()
+        shown.url = store.on_storefront(at.url, "", logo.url)
+        brand.logo = .Some(move shown)
+    }
     .Some(cart.view.Site {
         name: shop.name.clone(),
-        brand: .Some(shop.brand.clone()),
+        brand: .Some(move brand),
         email: shop.contact.email.clone(),
         phone: shop.contact.phone.clone(),
         address: shop.contact.address.clone(),
-        policies: shop.policies.clone(),
+        policies,
         css: "/checkout.css",
         script: .Some("/checkout.js"),
         cart_url: "$base/cart",
         checkout_url: base,
         shop_url: d.v.return_url.clone(),
+        home_url: if at.url.is_empty() { "" } else { store.on_storefront(at.url, at.page_base, "/") },
         hidden: [("t", sign(d.secret, "form:${d.v.id}")?)],
         name_op: true,
         mail: shop.sends_mail,

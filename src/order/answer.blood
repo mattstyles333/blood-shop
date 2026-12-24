@@ -238,11 +238,7 @@ pub fn answer_line(order: str, line: str, sent: str, who: Answerer) needs { sql.
     }
     save_line(store, line, object_text(keep), shown)?
 
-    let settled: Vec<str> = []
-    for name in names {
-        if pd_left.contains(name) { continue }
-        for step in settled_by(name, pairs) { settled.push(step.clone()) }
-    }
+    let settled = closes(names, pd_left, pairs)
     ask_for_pd(store, order, line, pd_left)?
     settle_needs(store, order, line, settled, "answered")?
 }
@@ -252,6 +248,13 @@ pub fn waive_step(order: str, line: str, step: str) needs { sql.Db, kit.Ctx } fa
     let store = kit.need_store()?
     if !open_steps(store, order, line)?.any({ f => f == step }) { fail kit.refuse("conflict", "Nothing open is asked here.") }
     settle_needs(store, order, line, [step.clone()], "waived")?
+    // A file the form is read from is the same need (`one_need`): it goes with it.
+    let _ = sql"update order_need set status = 'waived', answered_at = now(), updated_at = now()
+        where store_id = $store and order_id = $order and line_id = $line and status = 'open' and field in (
+            select s ->> 'read_from' from order_line l
+                join configurator_version v on v.store_id = l.store_id and v.id = l.configurator_version_id
+                cross join lateral jsonb_array_elements(v.doc -> 'steps') s
+            where l.store_id = $store and l.id = $line and s ->> 'id' = $step)".exec()?
 }
 
 /// The shopper's `tracking` for their own parcel to the shop, while the item is awaited. It moves
