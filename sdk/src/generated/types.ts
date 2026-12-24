@@ -10510,6 +10510,113 @@ export interface ReturnReasonReport {
   rows: ReasonRow[];
 }
 
+export interface ExportInput {
+  /**
+   * The list, as its path names it: `orders` for `GET /v1/admin/orders`.
+   * @example "orders"
+   */
+  resource: string;
+  /** The list's own query parameters, such as `{"status":"confirmed"}`. */
+  filter?: JsonValue;
+  /**
+   * `csv` (default) or `jsonl`.
+   * @example "csv"
+   */
+  format?: string | null;
+  /** Adds the private answers of each order (prescriptions and the like). Needs `private`. */
+  private?: boolean;
+}
+
+export interface Export {
+  /** @example "exp_01" */
+  id: string;
+  /** @example "orders" */
+  resource: string;
+  /** @example "csv" */
+  format: string;
+  private: boolean;
+  /**
+   * `waiting`, `done` or `failed`.
+   * @example "done"
+   */
+  status: string;
+  /** Why it failed. */
+  reason: string | null;
+  rows: number;
+  /**
+   * Where to fetch the file, without a key, until `expires_at`. A private export shows it only
+   * to a key with `private`.
+   */
+  url: string | null;
+  /** @example "2026-12-23T09:00:00Z" */
+  created_at: string;
+  expires_at: string | null;
+}
+
+export interface BulkInput {
+  /**
+   * The records, as their path names them: `products`.
+   * @example "products"
+   */
+  resource: string;
+  /** The records by ID or natural key; or give `filter`. */
+  ids?: string[] | null;
+  /** The list's own query parameters; `{}` is every record. */
+  filter?: JsonValue;
+  /** The top-level fields to set, as the record's own `PATCH` or `PUT` takes them. */
+  set: JsonValue;
+}
+
+export interface BulkRecord {
+  /** @example "tee" */
+  ref: string;
+  /** The record as it read at the preview. */
+  before: JsonValue;
+  /** Why the preview found the change would be refused. */
+  would_refuse: JsonValue;
+  /**
+   * `done`, `unchanged`, `refused`, or `changed`: somebody changed the record after the
+   * preview, so it was left alone.
+   */
+  status: string | null;
+  problem: JsonValue;
+}
+
+export interface BulkChange {
+  /** @example "blk_01" */
+  id: string;
+  /** @example "products" */
+  resource: string;
+  /**
+   * `preparing` the preview, `ready` to run, `running`, `done`, `cancelled` or `failed`.
+   * @example "ready"
+   */
+  status: string;
+  reason: string | null;
+  set: JsonValue;
+  /** The change this one undoes. */
+  undo_of: string | null;
+  total: number;
+  /** Rows the preview has looked at. */
+  checked: number;
+  would_be_refused: number;
+  done: number;
+  unchanged: number;
+  refused: number;
+  /** Rows left alone because they changed after the preview. */
+  changed: number;
+  /** The first ten records. */
+  examples: BulkRecord[];
+  /** @example "2026-12-23T09:00:00Z" */
+  created_at: string;
+  finished_at: string | null;
+}
+
+export interface BulkRecordList {
+  data: BulkRecord[];
+  page: PageInfo;
+}
+
 /** One row of `baskets.list`. */
 export interface Basket {
   /** @example "cart_01" */

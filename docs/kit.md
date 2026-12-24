@@ -1573,6 +1573,26 @@ that is the order shown. A `stock` line is `POST /stock` under the level's lock,
 `on_hand` already is that. Other resources without a `PUT` fail with the call to use. The
 `warnings` of a written line's reply are kept on its result; an `unchanged` line has none.
 
+## Exports and bulk change (`src/bulk`)
+
+Both work on any admin list through the store's own operations, run by the job that runs imports
+(`bulk.turn`), as the key or person that started them.
+
+- An export takes the list's own query parameters in `filter`, so a new filter needs nothing here.
+  A list that `read` alone may not see is added to the check in `exports_create`.
+- A bulk change needs a `GET` and a `PATCH` or `PUT` of one record with `write`, and a record
+  named by its path alone: pages and menus, named by handle and storefront, are refused. A field
+  goes into `set` only as the `GET` answers it at the top level; where the two shapes differ (a
+  gift card's `status`) the row is refused.
+- Preview runs each write in a transaction it takes back. The run locks the row, compares what the
+  record reads as with the preview, writes and marks in one transaction.
+- A `PUT` sends the record as read, without the members it answers `unknown_field` for. The write
+  is refused when any field not in `set` then reads otherwise. So a `GET` shape that drops
+  something its `PUT` would clear is refused, not lost.
+- A record a bulk change wrote has an audit row with the change's ID as its request.
+- A customer's erasure deletes the store's export files and the kept values of customers,
+  companies and gift cards (`bulk.forget`).
+
 ## What an agent reads: the guide, the blueprint, the checkup and MCP
 
 - `GET /llms.txt` and `/v1/guide` (Markdown), `/v1/blueprint`, `/v1/admin/checkup` and `bloodshop doctor <store>`. Pure text in `src/agent`; `src/app/agent.blood` gathers the facts by running operations with the caller's key.

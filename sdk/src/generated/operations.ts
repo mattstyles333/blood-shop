@@ -1,7 +1,7 @@
 // Written by tools/generate.sh from the server's OpenAPI document. Do not edit.
 
 import type { CallOptions, Operation } from "../index.ts";
-import type { AddressBookEntry, AdminCartCreate, AdminCartLines, AdminCartMade, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKey, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntry, AuditEntryList, BasketDetail, BasketList, BestSellerReport, Blueprint, CancelInput, Carrier, CarrierInput, CarrierList, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerMerge, CustomerMerged, CustomerNew, CustomerPut, CustomerRecord, DiscountReport, DiscountUseList, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FieldDefinition, FieldDefinitionList, FieldInput, FileInfo, FileRecordList, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, HostedStore, HostedStoreInput, HostedStoreList, HostedStorePatch, Import, ImportList, ImportResultList, InstallationHealth, IntakeInput, InviteRequest, Issued, LabelChange, LeftReport, LineAnswers, Location, LocationInput, LocationList, LowStockReport, MailStopList, MailWording, MailWordingList, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageView, MessageViewList, MoneyEntryList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NewStore, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, OwnerInput, PageCardList, PageInput, PastOrder, PastOrderPut, PastOrderRecordList, PayInput, Payment, PaymentRecord, PaymentRecordList, PaymentSession, PaymentSessionInput, PersonalData, PrescriptionChange, PrescriptionEntry, PrescriptionRule, PrescriptionRuleSet, PrescriptionWithValues, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceSeenList, PriceStatusNow, PrivateAccessList, Product, ProductInput, ProductList, ProfileChange, ProviderAccount, ProviderAccounts, ProviderCheck, ProviderInput, QuantityRule, QuantityRuleInput, QuantityRuleList, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, RecordLabels, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, RefundRecord, RefundRecordList, RefundReport, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReasonReport, ReturnReceiveInput, ReturnSummary, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, SavedPrescription, SavedPrescriptions, SearchReport, Sending, SendingInput, SessionsEnded, Settings, SettingsInput, ShipInput, ShipmentEdit, ShipmentRecord, ShipmentRecordList, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StaffUnordered, StockAlert, StockAlertInput, StockAlertRecord, StockAlertRecordList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, TagChange, TagUseList, TagsChanged, TaxReport, TestInput, TestResult, TrackingInput, Translation, TranslationEntryList, TranslationInput, UnsoldReport, WalletDomain, WalletDomainInput, WalletDomains, WebhookDelivery, WebhookDeliveryList, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret, Wording } from "./types.ts";
+import type { AddressBookEntry, AdminCartCreate, AdminCartLines, AdminCartMade, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKey, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntry, AuditEntryList, BasketDetail, BasketList, BestSellerReport, Blueprint, BulkChange, BulkInput, BulkRecordList, CancelInput, Carrier, CarrierInput, CarrierList, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerMerge, CustomerMerged, CustomerNew, CustomerPut, CustomerRecord, DiscountReport, DiscountUseList, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, Export, ExportInput, ExpressQuote, ExpressQuoteInput, FieldDefinition, FieldDefinitionList, FieldInput, FileInfo, FileRecordList, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, HostedStore, HostedStoreInput, HostedStoreList, HostedStorePatch, Import, ImportList, ImportResultList, InstallationHealth, IntakeInput, InviteRequest, Issued, LabelChange, LeftReport, LineAnswers, Location, LocationInput, LocationList, LowStockReport, MailStopList, MailWording, MailWordingList, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageView, MessageViewList, MoneyEntryList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NewStore, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, OwnerInput, PageCardList, PageInput, PastOrder, PastOrderPut, PastOrderRecordList, PayInput, Payment, PaymentRecord, PaymentRecordList, PaymentSession, PaymentSessionInput, PersonalData, PrescriptionChange, PrescriptionEntry, PrescriptionRule, PrescriptionRuleSet, PrescriptionWithValues, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceSeenList, PriceStatusNow, PrivateAccessList, Product, ProductInput, ProductList, ProfileChange, ProviderAccount, ProviderAccounts, ProviderCheck, ProviderInput, QuantityRule, QuantityRuleInput, QuantityRuleList, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, RecordLabels, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, RefundRecord, RefundRecordList, RefundReport, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReasonReport, ReturnReceiveInput, ReturnSummary, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, SavedPrescription, SavedPrescriptions, SearchReport, Sending, SendingInput, SessionsEnded, Settings, SettingsInput, ShipInput, ShipmentEdit, ShipmentRecord, ShipmentRecordList, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StaffUnordered, StockAlert, StockAlertInput, StockAlertRecord, StockAlertRecordList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, TagChange, TagUseList, TagsChanged, TaxReport, TestInput, TestResult, TrackingInput, Translation, TranslationEntryList, TranslationInput, UnsoldReport, WalletDomain, WalletDomainInput, WalletDomains, WebhookDelivery, WebhookDeliveryList, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret, Wording } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -3908,6 +3908,92 @@ export interface Shop {
       limit?: number;
     }, options?: CallOptions): Promise<ReturnReasonReport>;
   };
+  exports: {
+    /**
+     * Writes a list, with its own filters, to a file in the background. Poll the export for the
+     * link, which works for 24 hours. A CSV cell that starts like a formula is led by `'`.
+     *
+     * `POST /v1/admin/exports`. Needs the secret key.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    create(body: ExportInput, options?: CallOptions): Promise<Export>;
+    /**
+     * One export.
+     *
+     * `GET /v1/admin/exports/{id}`. Needs the secret key.
+     * @param id the export.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(id: string, options?: CallOptions): Promise<Export>;
+    /**
+     * The file of a finished export; the link is the only proof it asks.
+     *
+     * `GET /v1/export_files/{token}`. No key needed.
+     * @param token from the export's `url`.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    file(token: string, options?: CallOptions): Promise<Response>;
+  };
+  bulk: {
+    /**
+     * Prepares a change to many records: which they are and what would be refused. Nothing is
+     * written until it is run. Each record is changed by its own `PATCH` or `PUT`, with that
+     * call's checks and events. At most 10000 records.
+     *
+     * `POST /v1/admin/bulk_changes`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    create(body: BulkInput, options?: CallOptions): Promise<BulkChange>;
+    /**
+     * One bulk change and how far it is.
+     *
+     * `GET /v1/admin/bulk_changes/{id}`. Needs the secret key.
+     * @param id the change.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(id: string, options?: CallOptions): Promise<BulkChange>;
+    /**
+     * Its records.
+     *
+     * `GET /v1/admin/bulk_changes/{id}/records`. Needs the secret key.
+     * @param id the change.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    records(id: string, query?: {
+      /** `done`, `unchanged`, `refused`, `changed` or `would_be_refused`. */
+      status?: string;
+      limit?: number;
+      cursor?: string;
+    }, options?: CallOptions): Promise<BulkRecordList>;
+    /**
+     * Runs a change that is `ready`, on the records of its preview. One that changed since is
+     * left alone and reported as `changed`.
+     *
+     * `POST /v1/admin/bulk_changes/{id}/run`. Needs the secret key.
+     * @param id the change.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    run(id: string, options?: CallOptions): Promise<BulkChange>;
+    /**
+     * Stops a change; what is written stays.
+     *
+     * `POST /v1/admin/bulk_changes/{id}/cancel`. Needs the secret key.
+     * @param id the change.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    cancel(id: string, options?: CallOptions): Promise<BulkChange>;
+    /**
+     * Prepares the change back for the records a finished change wrote; run it like any other.
+     *
+     * `POST /v1/admin/bulk_changes/{id}/undo`. Needs the secret key.
+     * @param id the change to undo.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    undo(id: string, options?: CallOptions): Promise<BulkChange>;
+  };
   baskets: {
     /**
      * Every basket, the one changed last first. `value` adds up its lines at the prices last
@@ -4894,6 +4980,19 @@ export const operations: Record<string, Record<string, Operation>> = {
     searches: {"method":"GET","path":"/v1/admin/reports/searches","query":true},
     baskets_left: {"method":"GET","path":"/v1/admin/reports/baskets_left","query":true},
     returns: {"method":"GET","path":"/v1/admin/reports/returns","query":true},
+  },
+  exports: {
+    create: {"method":"POST","path":"/v1/admin/exports","body":"json","idempotent":true},
+    get: {"method":"GET","path":"/v1/admin/exports/{id}"},
+    file: {"method":"GET","path":"/v1/export_files/{token}","response":"raw"},
+  },
+  bulk: {
+    create: {"method":"POST","path":"/v1/admin/bulk_changes","body":"json","idempotent":true},
+    get: {"method":"GET","path":"/v1/admin/bulk_changes/{id}"},
+    records: {"method":"GET","path":"/v1/admin/bulk_changes/{id}/records","query":true},
+    run: {"method":"POST","path":"/v1/admin/bulk_changes/{id}/run","idempotent":true},
+    cancel: {"method":"POST","path":"/v1/admin/bulk_changes/{id}/cancel","idempotent":true},
+    undo: {"method":"POST","path":"/v1/admin/bulk_changes/{id}/undo","idempotent":true},
   },
   baskets: {
     list: {"method":"GET","path":"/v1/admin/baskets","query":true},
