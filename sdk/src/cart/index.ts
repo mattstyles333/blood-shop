@@ -11,7 +11,7 @@
  */
 import { express } from "./express.ts";
 import { start } from "./host.js";
-import { asker, saved } from "./net.ts";
+import { asker, saved, random } from "./net.ts";
 
 export interface CartOptions {
   url: string;
@@ -72,9 +72,19 @@ function make_(options: CartOptions) {
       if (more?.name === "token" || more?.name === "use") answer(n, null);
       else if (more?.name === "pay") answer(n, { ok: false, body: {} });
       else if (more?.name === "add" || more?.data?.shopAdd) console.warn("cart.js: the basket could not be loaded, so nothing was added");
+      // The drawer's own checkout is the app's: without it, the hosted one of the kept basket.
+      if (more?.href === "#checkout") return void hosted();
       return more?.href;
     },
   });
+
+  async function hosted() {
+    const id = kept.get("id");
+    if (!id) return;
+    const back = JSON.stringify({ return_url: location.href.split("#")[0] });
+    const { body } = await asker(api, options.key, kept, locale)("POST", `/v1/carts/${id}/checkout_link`, back, random());
+    if (body?.url) location.assign(body.url);
+  }
 
   let said: string | null = null;
   new MutationObserver(() => {
@@ -85,14 +95,19 @@ function make_(options: CartOptions) {
 
   // The calls that answer: the app says the number back.
   let asked = 0;
-  const waiting = new Map<number, (value: any) => void>();
+  const waiting = new Map<number, [done: (value: any) => void, fail: (why: Error) => void]>();
   function answer(n: number, value: unknown) {
-    waiting.get(n)?.(value);
+    waiting.get(n)?.[0](value);
     waiting.delete(n);
   }
   app.on("warn", (said: string) => console.warn(said));
   app.on("answered", ({ n, value }: { n: number; value: unknown }) => answer(n, value));
-  const ask = <T>(call: (n: number) => void) => new Promise<T>((done) => (waiting.set(++asked, done), call(asked)));
+  const ask = <T>(call: (n: number) => void) => new Promise<T>((done, fail) => (waiting.set(++asked, [done, fail]), call(asked)));
+  // The app started afresh and has forgotten what it was asked.
+  app.on("restart", () => {
+    for (const [, fail] of waiting.values()) fail(new Error("cart.js: the basket restarted, so this was not answered"));
+    waiting.clear();
+  });
 
   // Wallet buttons, which make carts of their own.
   const kept = saved(options.key);
