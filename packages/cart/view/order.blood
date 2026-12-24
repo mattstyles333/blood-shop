@@ -248,8 +248,30 @@ priv fn parcels(lang: cart.words.Lang, list: Vec<cart.types.Shipment>) -> cart.h
         if s.carrier is .Some(c) { said.push(c.clone()) }
         if s.tracking_number is .Some(n) { said.push(n.clone()) }
         if !said.is_empty() { out.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(std.text.join(said, " · "))])) }
+        if !s.events.is_empty() { out.push(heard(lang, s.events.clone())) }
     }
     cart.html.join(out)
+}
+
+/// What was heard of a parcel, newest first.
+priv fn heard(lang: cart.words.Lang, events: Vec<cart.types.TrackingEvent>) -> cart.html.Html {
+    let rows: Vec<cart.html.Html> = []
+    for i in 0u64..events.len() {
+        let e = events[events.len() - 1u64 - i].clone()
+        let said: Vec<str> = [cart.words.date_time(lang, e.at.clone(), .None)]
+        let key: cart.words.Key = match e.state {
+            "out_for_delivery" => .ParcelOutForDelivery,
+            "delivered" => .ParcelDelivered,
+            "failed" => .ParcelFailed,
+            "returned" => .ParcelReturned,
+            _ => .ParcelInTransit,
+        }
+        said.push(cart.words.word(lang, key))
+        if e.words is .Some(w) { said.push(w.clone()) }
+        if e.place is .Some(p) { said.push(p.clone()) }
+        rows.push(cart.html.el("li", [], [cart.html.text(std.text.join(said, " · "))]))
+    }
+    cart.html.el("ul", [cart.html.attr("class", "hint")], rows)
 }
 
 priv fn read_back(lang: cart.words.Lang, list: Vec<(str, Vec<(str, str)>)>) -> cart.html.Html {
@@ -666,12 +688,9 @@ priv fn return_form(lang: cart.words.Lang, site: Site, v: OrderView) -> cart.htm
 /// works after this checkout ends, and the shop.
 priv fn ways_on(lang: cart.words.Lang, site: Site, v: OrderView) -> cart.html.Html {
     let out: Vec<cart.html.Html> = []
-    // A collected order is not sent: its own words say when to come.
-    if !nothing_coming(v.order.clone()) && v.order.delivery_day is .None && collected_at(v.order.clone()) is .None && (v.order.fulfilment_status == .Unfulfilled || v.order.fulfilment_status == .InProgress) {
-        // A day to send by means nothing while something is still waited for.
-        let waiting: bool = match v.order.delivery_estimate.clone() { .Some(e) => e.after.is_some(), .None => false }
-        if v.order.expected_dispatch is .Some(d) && !waiting {
-            out.push(para(cart.words.filled(lang, .SendsOn, [("d", cart.words.date(lang, d.clone(), .None))])))
+    for step in v.order.next_steps {
+        if (step.code == .Make || step.code == .Dispatch) && step.date.is_some() {
+            if step.display is .Some(said) { out.push(para(said.clone())) }
         }
     }
     let links: Vec<cart.html.Html> = []
@@ -826,52 +845,17 @@ priv fn other_answers(lang: cart.words.Lang, site: Site, v: OrderView) -> Vec<ca
     out
 }
 
-/// Whether anything is made for this order: something chosen or made to order, or the shopper's
-/// own item worked on.
-priv fn made(o: cart.types.Order) -> bool {
-    let intakes: Vec<cart.types.Intake> = o.intakes.clone()
-    if !intakes.is_empty() { return true }
-    let lines: Vec<cart.types.Line> = o.lines.clone()
-    for l in lines {
-        if l.configuration is .Some(_) { return true }
-        if l.lead_days is .Some(lead) {
-            if lead.max > 0u32 { return true }
-        }
-    }
-    false
-}
-
-/// What is said above the track: on its way while parcels are, complete once delivered, and
-/// neither while a return is open.
+/// What is said above the track: that a parcel is on its way or waiting, or that the order is
+/// complete; nothing while a return is open.
 priv fn progress(lang: cart.words.Lang, o: cart.types.Order) -> cart.html.Html {
-    let returns: Vec<cart.types.Return> = o.returns.clone()
-    for r in returns {
-        if r.status != .Closed && r.status != .Rejected { return cart.html.none() }
+    let list: Vec<cart.types.NextStep> = o.next_steps.clone()
+    if list.any({ s => (s.code == .Return || s.code == .Exchange) && s.state != .Done }) { return cart.html.none() }
+    for s in list {
+        if s.code == .ReadyToCollect && s.state == .Now { return notice(.Good, .Some(s.title.clone()), []) }
+        let said: bool = (s.code == .OnWay && s.state == .Now) || ((s.code == .Delivered || s.code == .Collected) && s.state == .Done)
+        if said && !s.detail.is_empty() { return notice(.Good, .None, [para(s.detail.clone())]) }
     }
-    let shipments: Vec<cart.types.Shipment> = o.shipments.clone()
-    let carrier: str = ""
-    for s in shipments {
-        if s.carrier is .Some(c) { carrier = c.clone() }
-    }
-    if collected_at(o) is .Some(_) {
-        return match o.fulfilment_status {
-            .Shipped => if waiting_at_place(o) {
-                notice(.Good, .Some(cart.words.word(lang, .CollectDone)), [])
-            } else {
-                cart.html.none()
-            },
-            .Delivered => notice(.Good, .None, [para(cart.words.word(lang, if o.status == .Completed { .CompletedMsg } else { .CollectGot }))]),
-            _ => cart.html.none(),
-        }
-    }
-    let said: str = match o.fulfilment_status {
-        .Shipped => if carrier.is_empty() { cart.words.word(lang, .OnWay) } else { cart.words.filled(lang, .OnWayWith, [("c", carrier.clone())]) },
-        .PartShipped => cart.words.word(lang, .OnWayPart),
-        .Delivered => if o.status == .Completed { cart.words.word(lang, .CompletedMsg) } else { "" },
-        _ => "",
-    }
-    if said.is_empty() { return cart.html.none() }
-    notice(.Good, .None, [para(said)])
+    cart.html.none()
 }
 
 /// Only gift cards: they are mailed, so there is no parcel to follow.
@@ -879,42 +863,23 @@ priv fn nothing_to_send(o: cart.types.Order) -> bool {
     !o.lines.is_empty() && o.lines.all({ l => l.gift.is_some() })
 }
 
-/// Where a placed order is. Only a parcel that arrived reads as delivered: an order staff closed
-/// while it was only shipped keeps "Sent" as its last done step.
+/// Where a placed order is, as the server says it.
 fn track(lang: cart.words.Lang, o: cart.types.Order) -> cart.html.Html {
     if nothing_to_send(o.clone()) { return cart.html.none() }
-    // What a line still lacks, typed by the shopper or by staff from a photo, holds up the work.
-    let open: bool = false
-    let wanted: Vec<cart.types.Need> = o.needs.clone()
-    for n in wanted {
-        if n.status != .Answered && n.line_id is .Some(_) { open = true }
-    }
-    let names: Vec<cart.words.Key> = [.SPlaced]
-    if open { names.push(.SNeed) }
-    names.push(if made(o.clone()) { .SMake } else { .SPrepare })
-    let collect: bool = collected_at(o) is .Some(_)
-    names.push(if collect { .CollectDone } else { .SSent })
-    names.push(if collect { .CollectGot } else { .SDelivered })
-    let make: u64 = if open { 2u64 } else { 1u64 }
-    // Steps before `done` are past; `now` is the current one.
-    let (done, now) = match o.fulfilment_status {
-        .Unfulfilled => (1u64, 1u64),
-        .InProgress => if open { (1u64, 1u64) } else { (make, make) },
-        .PartShipped => (make + 1u64, make + 1u64),
-        // A parcel made for collecting is still being prepared until it is said to be ready.
-        .Shipped => if collect && !waiting_at_place(o) { (make, make) } else { (make + 2u64, 99u64) },
-        .Delivered => (make + 3u64, 99u64),
-        .Returned => (make + 3u64, 99u64),
-    }
     let items: Vec<cart.html.Html> = []
-    let at: u64 = 0u64
-    for key in names {
+    let current: bool = false
+    for s in o.next_steps {
+        // Money, returns and refunds have their own blocks on this page.
+        if s.code == .Pay || s.code == .Return || s.code == .Exchange || s.code == .Refund { continue }
         let attrs: Vec<cart.html.Attr> = []
-        if at < done { attrs.push(cart.html.attr("class", "past")) }
-        if at == now { attrs.push(cart.html.attr("aria-current", "step")) }
-        items.push(cart.html.el("li", attrs, [cart.html.text(cart.words.word(lang, key))]))
-        at += 1u64
+        if s.state == .Done { attrs.push(cart.html.attr("class", "past")) }
+        if s.state == .Now && !current {
+            attrs.push(cart.html.attr("aria-current", "step"))
+            current = true
+        }
+        items.push(cart.html.el("li", attrs, [cart.html.text(s.title)]))
     }
+    if items.is_empty() { return cart.html.none() }
     cart.html.el("ol", [cart.html.attr("class", "track")], items)
 }
 
