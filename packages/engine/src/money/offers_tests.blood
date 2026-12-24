@@ -1,0 +1,103 @@
+/// Tiers, buy X get Y, gifts and rates by value or product, worked by hand. See `money_shown` for
+/// the order of the numbers.
+namespace engine
+
+fn offer_tiers(kind: DiscountKind) -> Discount {
+    let d = money_off("t", kind, 0)
+    d.tiers = [Tier { quantity: 2, value: 1000 }, Tier { quantity: 3, value: 1500 }]
+    d
+}
+
+test "the highest tier reached applies, and the next one is named" {
+    let c = money_cart(false, [money_item("a", 1000, 2, "zero")])
+    c.discounts = [offer_tiers(.TierPercent)]
+    let two = total_cart(c)?
+    assert two.discount == 200 && two.discounts[0u64].next_units == .Some(1) && two.discounts[0u64].next_value == .Some(1500)
+    c.lines = [money_item("a", 1000, 3, "zero")]
+    let three = total_cart(c)?
+    assert three.discount == 450 && three.discounts[0u64].next_units == .None
+    c.lines = [money_item("a", 1000, 1, "zero")]
+    let one = total_cart(c)?
+    assert one.discount == 0 && one.refused[0u64].reason is .BelowMinimum && one.refused[0u64].missing_units == .Some(1)
+    // Tiers of amounts, spread by value: 1500 over 2000 and 1000
+    c.lines = [money_item("a", 1000, 2, "zero"), money_item("b", 1000, 1, "zero")]
+    c.discounts = [offer_tiers(.TierAmount)]
+    assert money_shown(c)? == "3000 1500 500 100 2100 | 1000/500"
+}
+
+test "two for one frees the cheaper one across lines, and half price halves it" {
+    let c = money_cart(false, [money_item("a", 3000, 1, "zero"), money_item("b", 1999, 1, "zero")])
+    let d = money_off("d", .QuantityFree, 1)
+    d.min_quantity = .Some(2)
+    c.discounts = [d.clone()]
+    assert money_shown(c)? == "4999 1999 500 100 3600 | 3000/0"
+    d.off_bp = 5000
+    c.discounts = [d]
+    // 999.5 rounds up
+    assert money_shown(c)? == "4999 1000 500 100 4599 | 3000/999"
+}
+
+test "buy one, get another kind of thing" {
+    let c = money_cart(false, [money_item("frame", 3000, 2, "zero"), money_item("case", 500, 1, "zero")])
+    let d = money_off("d", .QuantityFree, 1)
+    d.min_quantity = .Some(2)
+    d.applies_to = ["frame"]
+    d.gets = ["case"]
+    c.discounts = [d]
+    assert money_shown(c)? == "6500 500 500 100 6600 | 6000/0"
+    c.lines = [money_item("frame", 3000, 1, "zero"), money_item("case", 500, 1, "zero")]
+    let short = total_cart(c)?
+    assert short.discount == 0 && short.refused[0u64].missing_units == .Some(1)
+}
+
+fn offer_gift_cart(units: i64) -> CartFacts {
+    let gift = money_item("g", 700, 1, "std")
+    gift.gift_of = .Some("g")
+    let c = money_cart(false, [money_item("a", 1000, units, "std"), gift])
+    let d = money_off("g", .Gift, 1)
+    d.min_quantity = .Some(2)
+    c.discounts = [d]
+    c
+}
+
+test "a gift is free while its condition holds and out of the sums when it falls away" {
+    let held = total_cart(offer_gift_cart(2))?
+    assert held.subtotal == 2700 && held.discount == 700 && held.lines[1u64].total == .Some(0) && held.lines[1u64].tax == .Some(0)
+    assert held.total == 3000 && !held.total_is_partial && held.discounts[0u64].amount == 700
+    let fallen = total_cart(offer_gift_cart(1))?
+    assert fallen.subtotal == 1000 && fallen.lines[1u64].total == .None && !fallen.total_is_partial
+}
+
+test "a gift follows combines" {
+    let c = offer_gift_cart(2)
+    let code = money_off("c", .Percent, 1000)
+    code.code = .Some("TEN")
+    c.codes = ["TEN"]
+    c.discounts.push(code)
+    let apart = total_cart(c)?
+    assert apart.discount == 200 && apart.lines[1u64].total == .None && apart.refused[0u64].reason is .NotCombinable
+    c.discounts[0u64].combines = true
+    c.discounts[1u64].combines = true
+    let together = total_cart(c)?
+    assert together.discount == 900 && together.lines[1u64].total == .Some(0)
+}
+
+test "a rate is offered only for goods worth its range" {
+    let c = money_cart(false, [money_item("a", 1000, 2, "zero")])
+    c.zones[0u64].rates[0u64].min_value = .Some(2001)
+    let below = total_cart(c)?
+    assert below.delivery_options.is_empty() && below.not_deliverable
+    c.zones[0u64].rates[0u64].min_value = .Some(2000)
+    c.zones[0u64].rates[0u64].max_value = .Some(2000)
+    assert total_cart(c)?.shipping == 500
+}
+
+test "lines take their own rate price: the dearest, or the sum" {
+    let rate = DeliveryRate { code: "r", currency: "GBP", amount: .Some(500), free_from: .None, min_weight_g: .None, max_weight_g: .None,
+        for_items: [ItemRate { ids: ["lens"], amount: 200 }, ItemRate { ids: ["case"], amount: 100 }] }
+    assert rate_price(rate, [["lens"]])? == .Some(200)
+    assert rate_price(rate, [["lens"], ["frame"], ["frame"]])? == .Some(500)
+    assert rate_price(rate, [["lens"], ["case"]])? == .Some(200)
+    rate.add_up = true
+    assert rate_price(rate, [["lens"], ["lens"], ["case"], ["frame"]])? == .Some(800)
+}

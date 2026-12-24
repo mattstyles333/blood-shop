@@ -5,7 +5,7 @@ namespace engine
 const SUBSET_LIMIT: u64 = 8
 
 priv fn refuse_discount(d: Discount, reason: DiscountRefusal) -> RefusedDiscount {
-    RefusedDiscount { id: .Some(d.id.clone()), code: d.code.clone(), title: .Some(d.title.clone()), reason: reason }
+    RefusedDiscount { id: .Some(d.id.clone()), code: d.code.clone(), title: .Some(d.title.clone()), reason: reason, kind: .Some(d.kind) }
 }
 
 /// The ids of the discounts `picked`, in order.
@@ -144,7 +144,10 @@ pub fn total_cart(facts: CartFacts) -> CartTotals fails { std.Overflow, BadMoney
                 .None => { eligible.push(i) },
                 .Some(reason) => {
                     let told = refuse_discount(facts.discounts[i], reason)
-                    if reason is .BelowMinimum { told.missing = shortfall(facts.discounts[i], basis.goods.view_of())? }
+                    if reason is .BelowMinimum {
+                        told.missing = shortfall(facts.discounts[i], basis.goods.view_of())?
+                        told.missing_units = units_short(facts.discounts[i], basis.goods.view_of())?
+                    }
                     refused.push(move told)
                 },
             }
@@ -158,6 +161,13 @@ pub fn total_cart(facts: CartFacts) -> CartTotals fails { std.Overflow, BadMoney
         }
     }
 
+    // A gift takes nothing off the goods, so it is not weighed against the other discounts.
+    let gifts: Vec<u64> = []
+    let weighed: Vec<u64> = []
+    for i in eligible {
+        if facts.discounts[i].kind is .Gift { gifts.push(i) } else { weighed.push(i) }
+    }
+    eligible = weighed
     let none: Vec<u64> = []
     let plain = price_with(facts, basis, none.view_of())?
     let undiscounted = plain.total
@@ -217,6 +227,33 @@ pub fn total_cart(facts: CartFacts) -> CartTotals fails { std.Overflow, BadMoney
         chosen_combines = false
     }
 
+    // A gift comes with no other discount, or with ones that combine when it combines too.
+    let together: bool = chosen_combines || chosen.is_empty()
+    let given: Vec<u64> = chosen.clone()
+    let kept_back: Vec<u64> = []
+    for i in gifts {
+        if !basis.goods.any({ g => g.gift_of == .Some(facts.discounts[i].id.clone()) }) { continue }
+        if chosen.is_empty() || (together && facts.discounts[i].combines) { given.push(i) } else { kept_back.push(i) }
+    }
+    if given.len() > chosen.len() {
+        best = price_with(facts, basis, given.view_of())?
+    }
+    for i in kept_back {
+        let told = refuse_discount(facts.discounts[i], .NotCombinable)
+        told.more = .Some(0)
+        refused.push(move told)
+    }
+    for n in 0..best.discounts.len() {
+        for d in facts.discounts {
+            if d.id == best.discounts[n].id {
+                let (units, value) = next_step(d, basis.goods.view_of())?
+                best.discounts[n].next_units = units
+                best.discounts[n].next_value = value
+                break
+            }
+        }
+    }
+
     // The discount that took the most: the one named to those that lost to it.
     let winner: Option<str> = .None
     let most: i64 = 0
@@ -270,7 +307,10 @@ pub fn total_cart(facts: CartFacts) -> CartTotals fails { std.Overflow, BadMoney
                 told.kept = winner.clone()
                 told.more = beaten.lookup(id)
             },
-            .Some(.BelowMinimum) => told.missing = shortfall(facts.discounts[i], basis.goods.view_of())?,
+            .Some(.BelowMinimum) => {
+                told.missing = shortfall(facts.discounts[i], basis.goods.view_of())?
+                told.missing_units = units_short(facts.discounts[i], basis.goods.view_of())?
+            },
             _ => {},
         }
         refused.push(move told)

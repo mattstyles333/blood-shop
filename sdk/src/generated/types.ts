@@ -3290,6 +3290,44 @@ export interface RuleCodeState {
   ends_at: string | null;
 }
 
+/** A rate's price for some products. */
+export interface RuleItemRate {
+  /**
+   * Product handles.
+   * @example ["lens"]
+   */
+  products: string[];
+  /**
+   * Collection handles.
+   * @example ["small-parcels"]
+   */
+  collections: string[];
+  /**
+   * Price in minor units.
+   * @example 195
+   */
+  amount: number;
+}
+
+/** A rate's price for some products. */
+export interface RuleItemRateInput {
+  /**
+   * Product handles.
+   * @example ["lens"]
+   */
+  products?: string[];
+  /**
+   * Collection handles.
+   * @example ["small-parcels"]
+   */
+  collections?: string[];
+  /**
+   * Price in minor units.
+   * @example 195
+   */
+  amount: number;
+}
+
 /** The postal address of a place to collect from. */
 export interface PlaceAddress {
   /** @example "1 Example Street" */
@@ -3416,6 +3454,26 @@ export interface RuleZoneRate {
    */
   max_weight_g: number | null;
   /**
+   * Least goods, after discounts, that it is offered for.
+   * @example 0
+   */
+  min_value: number | null;
+  /**
+   * Most goods, after discounts, that it is offered for.
+   * @example 10000
+   */
+  max_value: number | null;
+  /**
+   * Prices for some products or collections in place of `amount`, which the other lines pay. A
+   * line takes the first that names it; the zone's `add_up` says how different prices meet.
+   */
+  for_items: RuleItemRate[];
+  /**
+   * Working days before it is sent, added to `min_days` and `max_days` (or `ready_days`).
+   * @example 1
+   */
+  handling_days: number | null;
+  /**
    * Fewest delivery days.
    * @example 2
    */
@@ -3499,6 +3557,26 @@ export interface RuleZoneRateInput {
    */
   max_weight_g?: number | null;
   /**
+   * Least goods, after discounts, that it is offered for.
+   * @example 0
+   */
+  min_value?: number | null;
+  /**
+   * Most goods, after discounts, that it is offered for.
+   * @example 10000
+   */
+  max_value?: number | null;
+  /**
+   * Prices for some products or collections in place of `amount`, which the other lines pay. A
+   * line takes the first that names it; the zone's `add_up` says how different prices meet.
+   */
+  for_items?: RuleItemRateInput[];
+  /**
+   * Working days before it is sent, added to `min_days` and `max_days` (or `ready_days`).
+   * @example 1
+   */
+  handling_days?: number | null;
+  /**
    * Fewest delivery days.
    * @example 2
    */
@@ -3565,6 +3643,11 @@ export interface RuleZone {
    * @example false
    */
   duties_unpaid: boolean;
+  /**
+   * Lines that take different `for_items` prices pay their sum, not the dearest.
+   * @example false
+   */
+  add_up: boolean;
   /** The zone's rates. */
   rates: RuleZoneRate[];
 }
@@ -3601,6 +3684,11 @@ export interface RuleZoneInput {
    * @example false
    */
   duties_unpaid?: boolean;
+  /**
+   * Lines that take different `for_items` prices pay their sum, not the dearest.
+   * @example false
+   */
+  add_up?: boolean;
   /** The zone's rates. */
   rates?: RuleZoneRateInput[];
 }
@@ -3716,6 +3804,20 @@ export interface RuleTargetsInput {
   groups?: string[];
 }
 
+/** One step of a tiered discount. */
+export interface RuleTier {
+  /**
+   * Units from which it holds.
+   * @example 2
+   */
+  quantity: number;
+  /**
+   * Basis points or minor units, by the discount's kind.
+   * @example 1000
+   */
+  value: number;
+}
+
 /** A discount. */
 export interface RuleDiscount {
   /**
@@ -3734,12 +3836,13 @@ export interface RuleDiscount {
    */
   title: string;
   /**
-   * `percent`, `amount`, `free_shipping` or `quantity_free`.
+   * `percent`, `amount`, `free_shipping`, `quantity_free`, `tier_percent`, `tier_amount` or
+   * `gift`.
    * @example "percent"
    */
   kind: string;
   /**
-   * Basis points, minor units or free units, by `kind`.
+   * Basis points, minor units, free units or gift units, by `kind`; 0 for a tiered one.
    * @example 1000
    */
   value: number;
@@ -3792,6 +3895,20 @@ export interface RuleDiscount {
    * @example false
    */
   combines: boolean;
+  /** The steps of a tiered discount. */
+  tiers: RuleTier[];
+  /**
+   * `quantity_free`: what comes off each reward unit, in basis points.
+   * @example 10000
+   */
+  off: number;
+  /** `quantity_free`: what the reward is, when it is not among what is bought. */
+  gets: RuleTargets;
+  /**
+   * `gift`: the SKU given.
+   * @example "CASE-BLK"
+   */
+  gift: string | null;
   /**
    * `active` or `disabled`.
    * @example "active"
@@ -3832,12 +3949,13 @@ export interface RuleDiscountInput {
    */
   title: string;
   /**
-   * `percent`, `amount`, `free_shipping` or `quantity_free`.
+   * `percent`, `amount`, `free_shipping`, `quantity_free`, `tier_percent`, `tier_amount` or
+   * `gift`.
    * @example "percent"
    */
   kind: string;
   /**
-   * Basis points, minor units or free units, by `kind`.
+   * Basis points, minor units, free units or gift units, by `kind`; 0 for a tiered one.
    * @example 1000
    */
   value?: number;
@@ -3881,10 +3999,30 @@ export interface RuleDiscountInput {
    */
   per_customer_limit?: number | null;
   /**
-   * May be added to others that also combine.
+   * May be added to others that also combine. A gift is left out when a discount that does
+   * not combine applies, or when it does not combine itself and any other applies.
    * @example false
    */
   combines?: boolean;
+  /** `tier_percent`, `tier_amount`: the steps, fewest units first; the highest reached applies. */
+  tiers?: RuleTier[];
+  /**
+   * `quantity_free`: what comes off each reward unit, in basis points; 10000 is free, 5000 is
+   * half price.
+   * @example 10000
+   */
+  off?: number;
+  /**
+   * `quantity_free`: left empty, `value` units of each `min_quantity` bought are the reward,
+   * cheapest first (2 for 1 is `value` 1, `min_quantity` 2). Given, each `min_quantity` units
+   * of `applies_to` earn `value` units of these.
+   */
+  gets?: RuleTargetsInput;
+  /**
+   * `gift`: the SKU added free while `min_quantity` or `min_subtotal` of `applies_to` holds.
+   * @example "CASE-BLK"
+   */
+  gift?: string | null;
   /**
    * `active` or `disabled`.
    * @example "active"
@@ -3923,6 +4061,44 @@ export interface RuleCode {
 
 export interface RuleCodeList {
   data: RuleCode[];
+  page: PageInfo;
+}
+
+/** One order's use of a discount. */
+export interface RuleUsedBy {
+  /** @example "ord_01HZ" */
+  order_id: string;
+  /**
+   * The order's number.
+   * @example 1001
+   */
+  number: number;
+  /**
+   * The shopper's email address.
+   * @example "sam@example.com"
+   */
+  email: string;
+  /**
+   * The code entered; null for a discount that applies by itself.
+   * @example "SPRING10"
+   */
+  code: string | null;
+  /**
+   * What it saved, in minor units of `currency`.
+   * @example 500
+   */
+  amount: number;
+  /** @example "GBP" */
+  currency: string;
+  /**
+   * Format: date-time.
+   * @example "2027-01-31T10:00:00Z"
+   */
+  at: DateTime;
+}
+
+export interface RuleUsedByList {
+  data: RuleUsedBy[];
   page: PageInfo;
 }
 
@@ -6530,6 +6706,8 @@ export interface Line {
   item: string | null;
   /** The shop's own facts of a custom line, on an order read by staff or a secret key only. */
   data: JsonValue;
+  /** An offer added this line free. It follows the offer: it cannot be changed or removed. */
+  free_gift: boolean;
 }
 
 /** Why a way of paying is not offered (contract section 25). */
@@ -6605,6 +6783,8 @@ export interface Discount {
   min_subtotal: Money | null;
   /** Still needed, with `below_minimum`. */
   missing: Money | null;
+  /** What an offer of units gives or still asks for, in the cart's language. */
+  note: string | null;
   kept: Kept | null;
 }
 
@@ -6678,10 +6858,20 @@ export interface PricingLine {
   weight_g: number;
   ships: boolean;
   ladder: PricingTier[];
+  /** The gift discount that added it. */
+  gift_of: string | null;
 }
 
 /** What a discount does. */
-export type DiscountKind = "percent" | "amount" | "free_shipping" | "quantity_free";
+export type DiscountKind = "percent" | "amount" | "free_shipping" | "quantity_free" | "tier_percent" | "tier_amount" | "gift";
+
+/** One step of a tiered discount. */
+export interface Tier {
+  /** Units of the covered lines from which this step holds. */
+  quantity: number;
+  /** Basis points or minor units, by the discount's kind. */
+  value: number;
+}
 
 /**
  * A discount the cart already has or gets by itself. Its limits and use counts stay on the
@@ -6704,6 +6894,18 @@ export interface PricingDiscount {
   ends_at: number | null;
   combines: boolean;
   usable: boolean;
+  /** As `engine.Discount.tiers`, `off_bp` and `gets`. */
+  tiers: Tier[];
+  off_bp: number;
+  gets: string[];
+}
+
+/** A rate's price for some products or collections. */
+export interface ItemRate {
+  /** Product, variant or collection ids. */
+  ids: string[];
+  /** Price in minor units, as `DeliveryRate.amount`. */
+  amount: number;
 }
 
 /** One way of delivering within a zone. */
@@ -6728,6 +6930,14 @@ export interface DeliveryRate {
    * Offered whatever the destination, and chosen only by asking for it.
    */
   collect: Destination | null;
+  /** Least goods, after discounts, that the rate is offered for, itself included. */
+  min_value: number | null;
+  /** Most goods, after discounts, that the rate is offered for, itself included. */
+  max_value: number | null;
+  /** Prices for some products in place of `amount`; a line takes the first that names it. */
+  for_items: ItemRate[];
+  /** What is charged when lines take different prices: the sum of them, not the dearest. */
+  add_up: boolean;
 }
 
 /** Everything the engine needs besides the cart's `currency` and `prices_hidden`. */
