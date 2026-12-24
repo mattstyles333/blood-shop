@@ -50,20 +50,73 @@ priv fn summary_of(step: Step, answer: Answer) -> Option<engine.SummaryRow> {
     })
 }
 
-/// Typing a prescription or attaching it is not something bought: that choice's row goes wherever
-/// the prescription has a row of its own.
-priv fn without_how(doc: Doc, summary: Vec<engine.SummaryRow>) -> Vec<engine.SummaryRow> {
-    let how: Set<str> = Set.new()
+/// A prescription typed, sent as a file or sent later is one question, read back as one row.
+/// Typed: the values. Otherwise one row named as the question, on the form's step, with a value
+/// once the file is here. Never a row for how it is given. Applies to a new summary and to one an
+/// order stored earlier; a second pass changes nothing.
+pub fn one_row(doc: Doc, summary: Vec<engine.SummaryRow>) -> Vec<engine.SummaryRow> {
+    let rows: Vec<engine.SummaryRow> = []
+    for row in summary { rows.push(row.clone()) }
     for form in doc.steps {
         if !form.optical || form.read_from.is_empty() { continue }
         let .Some(at) = find_step(doc.steps, form.read_from) else { continue }
         let .Some(cond) = doc.steps[at].when else { continue }
         let .Chosen { step, .. } = cond.expr else { continue }
-        if summary.any({ row => row.step == form.id || row.step == form.read_from }) { how.insert(step.clone()) }
+        rows = as_one(doc, form.id, form.read_from, step, move rows)
     }
-    let kept: Vec<engine.SummaryRow> = []
-    for row in summary { if !how.contains(row.step) { kept.push(row.clone()) } }
-    kept
+    rows
+}
+
+priv fn as_one(doc: Doc, form: str, file: str, how: str, move summary: Vec<engine.SummaryRow>) -> Vec<engine.SummaryRow> {
+    let typed: Option<engine.SummaryRow> = .None
+    let sent: Option<engine.SummaryRow> = .None
+    let asked: Option<str> = .None
+    for row in summary {
+        if row.step == form { typed = .Some(row.clone()) }
+        if row.step == file { sent = .Some(row.clone()) }
+        if row.step == how { asked = .Some(row.label.clone()) }
+    }
+    if typed is .None && sent is .None { return summary }
+    // Values are there to read: they stay, with the file beside them where they were typed from one.
+    let values: bool = match typed {
+        .Some(row) => !row.deferred,
+        .None => false,
+    }
+    let label: str = match asked {
+        .Some(label) => label.clone(),
+        .None => match find_step(doc.steps, how) { .Some(i) => doc.steps[i].label.clone(), .None => "" },
+    }
+    let value: Option<str> = match typed {
+        .Some(row) => row.value.clone(),
+        .None => .None,
+    }
+    let secret: bool = false
+    let at: str = ""
+    // A file of a form that is not asked waits for nobody.
+    let waits: bool = typed.is_some()
+    if sent is .Some(row) {
+        if !row.deferred && value is .None { value = .Some("File attached") }
+        secret = row.private
+        at = row.step.clone()
+        waits = waits || row.deferred
+    }
+    if typed is .Some(row) {
+        secret = secret || row.private
+        at = row.step.clone()
+    }
+    let one: engine.SummaryRow = engine.SummaryRow { step: at, label, value, private: secret, deferred: waits }
+    let out: Vec<engine.SummaryRow> = []
+    let placed: bool = false
+    for row in summary {
+        if row.step == how { continue }
+        if values || (row.step != form && row.step != file) {
+            out.push(row.clone())
+        } else if !placed {
+            out.push(one.clone())
+            placed = true
+        }
+    }
+    out
 }
 
 /// `unit`, `line_charge` and `line_total`, or `.None` on overflow.
@@ -266,7 +319,7 @@ pub fn configure(
         status: status,
         visible_steps: visible,
         problems: problems,
-        summary: without_how(doc, summary),
+        summary: one_row(doc, summary),
         price_lines: s.lines.clone(),
         unit: unit,
         line_charge: line_charge,

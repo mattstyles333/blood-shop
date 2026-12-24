@@ -97,6 +97,59 @@ priv fn form_rows(mut out: Vec<files.AnswerRow>, step: engine.configure.Step, he
     }
 }
 
+/// How the answers of a form that may be read from a file are read back.
+priv struct Given {
+    /// Steps that get no row: the question of how it is given, and the answer another one says.
+    unsaid: Set<str>,
+    /// Steps whose row is named as that question.
+    named: Map<str, str>,
+    /// Steps whose row stands under the form's ID.
+    under: Map<str, str>,
+}
+
+/// One prescription is one row, as the engine's summary has it: typed values, or the file, or
+/// "To be sent later". A file or "later" is named as the question of how it is given.
+priv fn given_once(doc: engine.configure.Doc, answers: std.json.Value, purged: Vec<str>) -> Given {
+    let out: Given = Given { unsaid: Set.new(), named: Map.new(), under: Map.new() }
+    for form in doc.steps {
+        if !form.optical || form.read_from.is_empty() { continue }
+        let how: str = ""
+        let question: str = ""
+        for file in doc.steps {
+            if file.id != form.read_from { continue }
+            let .Some(cond) = file.when else { continue }
+            let .Chosen { step, .. } = cond.expr else { continue }
+            how = step.clone()
+        }
+        for each in doc.steps { if each.id == how { question = each.label.clone() } }
+        let typed: Option<bool> = put_off(answers, form.id)
+        let sent: Option<bool> = put_off(answers, form.read_from)
+        let kept: bool = listed(purged, form.id) || listed(purged, form.read_from)
+        if how.is_empty() || (typed is .None && sent is .None && !kept) { continue }
+        out.unsaid.insert(how.clone())
+        // Values to read keep their own names, and so does a file they were typed from.
+        if typed == .Some(false) || listed(purged, form.id) { continue }
+        if sent == .Some(false) || listed(purged, form.read_from) {
+            out.unsaid.insert(form.id.clone())
+            out.named.insert(form.read_from.clone(), question.clone())
+            out.under.insert(form.read_from.clone(), form.id.clone())
+        } else if typed is .Some(_) {
+            out.unsaid.insert(form.read_from.clone())
+            out.named.insert(form.id.clone(), question.clone())
+        } else {
+            out.named.insert(form.read_from.clone(), question.clone())
+            out.under.insert(form.read_from.clone(), form.id.clone())
+        }
+    }
+    out
+}
+
+/// `.None` where `step` has no answer, else whether it says "later".
+priv fn put_off(answers: std.json.Value, step: str) -> Option<bool> {
+    let .Some(found) = answers.get_view(step) else { return .None }
+    .Some(found.to_owned().get_view("defer") is .Some(_))
+}
+
 /// The rows of `answers`, in the document's order. `doc` is in the shopper's language already,
 /// `purged` names the steps whose answer is no longer kept, `names` the files by ID and `mine` those
 /// the reader may download.
@@ -105,7 +158,11 @@ pub fn answer_rows(
     names: Map<str, str>, mine: Set<str>,
 ) -> Vec<files.AnswerRow> {
     let out: Vec<files.AnswerRow> = []
+    let given: Given = given_once(doc, answers, purged)
     for step in doc.steps {
+        if given.unsaid.contains(step.id) { continue }
+        let label: str = match given.named.get_view_str(step.id) { .Some(asked) => asked.to_owned(), .None => step.label.clone() }
+        let at: str = match given.under.get_view_str(step.id) { .Some(form) => form.to_owned(), .None => step.id.clone() }
         // A purged file keeps its row, without a name.
         let emptied: bool = step.kind == .File && match answers.get_view(step.id) {
             .Some(v) => match names.get_view_str(text_of(v.to_owned())) { .Some(n) => n.to_owned() == "", .None => false },
@@ -113,14 +170,14 @@ pub fn answer_rows(
         }
         if emptied || listed(purged, step.id) {
             let gone: str = said(locale, "No longer kept", "N’est plus conservé", "Nicht mehr gespeichert")
-            out.push(files.AnswerRow { step: step.id.clone(), label: step.label.clone(), kind: "text", value: .Some(gone) })
+            out.push(files.AnswerRow { step: at.clone(), label: label.clone(), kind: "text", value: .Some(gone) })
             continue
         }
         let .Some(found) = answers.get_view(step.id) else { continue }
         let held: std.json.Value = found.to_owned()
         if held.get_view("defer") is .Some(_) {
             let later: str = said(locale, "To be sent later", "À envoyer plus tard", "Wird nachgereicht")
-            out.push(files.AnswerRow { step: step.id.clone(), label: step.label.clone(), kind: "later", value: .Some(later) })
+            out.push(files.AnswerRow { step: at.clone(), label: label.clone(), kind: "later", value: .Some(later) })
             continue
         }
         match step.kind {
@@ -130,13 +187,13 @@ pub fn answer_rows(
                 let name: str = match names.get_view_str(id) { .Some(n) => n.to_owned(), .None => said(locale, "File received", "Fichier reçu", "Datei erhalten") }
                 let url: Option<str> = if mine.contains(id) { .Some("/v1/me/files/$id") } else { .None }
                 out.push(files.AnswerRow {
-                    step: step.id.clone(), label: step.label.clone(), kind: "file", value: .Some(name.clone()),
+                    step: at.clone(), label: label.clone(), kind: "file", value: .Some(name.clone()),
                     file: .Some(files.AnswerFile { name, url }),
                 })
             },
             .Choice => {
                 let value: str = option_label(step, text_of(held))
-                out.push(files.AnswerRow { step: step.id.clone(), label: step.label.clone(), kind: "choice", value: .Some(value) })
+                out.push(files.AnswerRow { step: at.clone(), label: label.clone(), kind: "choice", value: .Some(value) })
             },
             .MultiChoice => {
                 let labels: Vec<str> = []
@@ -145,12 +202,33 @@ pub fn answer_rows(
                 }
                 if labels.is_empty() { continue }
                 let value: str = std.text.join(labels, ", ")
-                out.push(files.AnswerRow { step: step.id.clone(), label: step.label.clone(), kind: "choice", value: .Some(value) })
+                out.push(files.AnswerRow { step: at.clone(), label: label.clone(), kind: "choice", value: .Some(value) })
             },
-            .Text => out.push(files.AnswerRow { step: step.id.clone(), label: step.label.clone(), kind: "text", value: .Some(text_of(held)) }),
+            .Text => out.push(files.AnswerRow { step: at.clone(), label: label.clone(), kind: "text", value: .Some(text_of(held)) }),
         }
     }
     out
+}
+
+@derive(sql.Row)
+priv struct SoldSetup {
+    configurator_id: str,
+    doc: str,
+}
+
+/// The summary an order line stored, read by today's rule of one row for a prescription
+/// ([[engine.configure.one_row]]), by the configurator version it was sold with. `.None` for the
+/// version leaves it as stored.
+pub fn sold_summary(store: str, version: str, locale: str, move summary: Vec<engine.SummaryRow>) -> Vec<engine.SummaryRow> needs { sql.Db } fails { sql.Error } {
+    if !summary.any({ row => row.private }) { return summary }
+    let held: Option<SoldSetup> = sql"select configurator_id, doc::text as doc from configurator_version
+        where store_id = $store and id = $version".query_opt<SoldSetup>()?
+    let .Some(setup) = held else { return summary }
+    let doc: Option<engine.configure.Doc> = try { .Some(engine.configure.parse(setup.doc)?) } catch { _ => .None }
+    let .Some(doc) = doc else { return summary }
+    let words = text.overlay(store, text.Kind.Configurator, [setup.configurator_id.clone()], locale)?
+    translate(mut doc, words, setup.configurator_id)
+    engine.configure.one_row(doc, summary)
 }
 
 @derive(sql.Row)
