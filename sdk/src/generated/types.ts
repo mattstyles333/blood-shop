@@ -411,6 +411,9 @@ export interface NoteSettingInput {
   tone?: NoteTone;
 }
 
+/** Which pages the server's own checkout address serves. */
+export type CheckoutUi = "classic" | "react";
+
 /** What the storefront reads first: its own name, look and offer. */
 export interface Store {
   /**
@@ -479,6 +482,11 @@ export interface Store {
    * @example ["GB","IE"]
    */
   address_search: string[];
+  /**
+   * Which pages the server's own checkout serves.
+   * @example "classic"
+   */
+  checkout_ui: CheckoutUi;
 }
 
 export type StorefrontStatus = "active" | "disabled";
@@ -1447,6 +1455,11 @@ export interface Settings {
   /** The mails that are off until the shop turns them on. */
   mail: MailSettings;
   /**
+   * Which pages the server's own checkout serves.
+   * @example "classic"
+   */
+  checkout_ui: CheckoutUi;
+  /**
    * Colours of `brand` the pages shade until they read.
    * @example [{"path":"brand.accent","code":"contrast","message":"accent #ffee00 on paper #ffffff has a contrast of 1.2:1 and needs 4.5:1: the pages use #7a7100."}]
    */
@@ -1503,6 +1516,11 @@ export interface SettingsInput {
   invoices?: InvoiceSettingsInput | null;
   /** Left out, what was set stays. */
   mail?: MailSettingsInput | null;
+  /**
+   * Which pages the server's own checkout serves; left out, it stays as it is.
+   * @example "react"
+   */
+  checkout_ui?: CheckoutUi | null;
 }
 
 export type ProductKind = "goods" | "made_to_order" | "service" | "gift_card";
@@ -1688,6 +1706,22 @@ export interface Facet {
   values: FacetValue[];
 }
 
+/** Why one result of a search stands where it does. */
+export interface SearchExplained {
+  /** @example "prod_01" */
+  product_id: string;
+  /**
+   * Its place among the pinned products, from 1; else `null`. The place counts only when the
+   * results are sorted by relevance.
+   */
+  pinned: number | null;
+  /**
+   * The words of the search it holds, in its own text or a label.
+   * @example "goggles"
+   */
+  matched: string[];
+}
+
 export interface ProductList {
   data: ProductCard[];
   page: PageInfo;
@@ -1698,6 +1732,8 @@ export interface ProductList {
    * @example "swimming goggles"
    */
   searched_for: string | null;
+  /** `null` unless a member of staff asked with `explain=true`. */
+  explain: SearchExplained[] | null;
 }
 
 /** The two dates between which goods arrive, or are ready to collect. */
@@ -6136,6 +6172,26 @@ export interface Rating {
 /** A review waits as `pending` until staff publish or hide it. */
 export type ReviewStatus = "pending" | "published" | "hidden";
 
+/** The shop's reply to a review. */
+export interface ReviewReply {
+  /**
+   * What the shop says.
+   * @example "Thank you, enjoy them."
+   */
+  text: string;
+  /**
+   * The name it is signed with.
+   * @example "Alex at the shop"
+   */
+  by: string;
+  /**
+   * When it was last written.
+   * Format: date-time.
+   * @example "2026-01-06T09:00:00Z"
+   */
+  at: DateTime;
+}
+
 /** A customer's review. It carries no email and no surname. */
 export interface Review {
   /**
@@ -6176,6 +6232,13 @@ export interface Review {
    * @example "2026-01-05T09:00:00Z"
    */
   created_at: DateTime;
+  /**
+   * Where an imported review comes from.
+   * @example "trustpilot"
+   */
+  source: string | null;
+  /** The shop's reply. */
+  reply: ReviewReply | null;
 }
 
 /** The list envelope with the product's score. */
@@ -6479,11 +6542,113 @@ export interface AdminReview {
    * @example "2026-01-05T09:00:00Z"
    */
   created_at: DateTime;
+  /**
+   * Where an imported review comes from.
+   * @example "trustpilot"
+   */
+  source: string | null;
+  /**
+   * Its ID where it comes from.
+   * @example "100004512"
+   */
+  source_id: string | null;
+  /** The shop's reply. */
+  reply: ReviewReply | null;
 }
 
 export interface AdminReviewList {
   data: AdminReview[];
   page: PageInfo;
+}
+
+/** A reply as staff write it. */
+export interface ReviewReplyInput {
+  /**
+   * 1 to 2000 characters.
+   * @example "Thank you, enjoy them."
+   */
+  text: string;
+  /**
+   * The name it is signed with, 1 to 60 characters; the shopper sees it.
+   * @example "Alex at the shop"
+   */
+  by: string;
+}
+
+/** A review from another system, without the two words that name it. */
+export interface ReviewRecord {
+  /**
+   * The product's handle.
+   * @example "aviator"
+   */
+  product: string;
+  /**
+   * The name shown with it, 1 to 60 characters.
+   * @example "Sam"
+   */
+  author: string;
+  /**
+   * 1 to 5.
+   * @example 5
+   */
+  rating: number;
+  /**
+   * A heading.
+   * @example "Very happy"
+   */
+  title?: string | null;
+  /**
+   * The text.
+   * @example "Arrived quickly and fits well."
+   */
+  body?: string;
+  /**
+   * Whether the other system saw a purchase.
+   * @example true
+   */
+  verified?: boolean;
+  /**
+   * When it was written there.
+   * Format: date-time.
+   * @example "2025-03-01T10:00:00Z"
+   */
+  written_at: DateTime;
+}
+
+/** One review of an import. */
+export interface ImportedReview {
+  /**
+   * Where it comes from, shown with it: 1 to 60 characters, no `/`.
+   * @example "trustpilot"
+   */
+  source: string;
+  /**
+   * Its ID there, 1 to 200 characters.
+   * @example "100004512"
+   */
+  source_id: string;
+  /** The review. */
+  review: ReviewRecord;
+}
+
+/** Up to 500 reviews from another system. */
+export interface ReviewImport {
+  /** The reviews. */
+  reviews: ImportedReview[];
+}
+
+/** What an import of reviews came to. */
+export interface ReviewImported {
+  /**
+   * Reviews made.
+   * @example 2
+   */
+  written: number;
+  /**
+   * Reviews the store already held.
+   * @example 0
+   */
+  unchanged: number;
 }
 
 /** One thing the browser can say. */
@@ -10666,72 +10831,6 @@ export interface LowStockReport {
   rows: LowStockRow[];
 }
 
-/** Goods with a cost in one currency. Sums of different currencies are never added up. */
-export interface StockValueSum {
-  /**
-   * The currency the goods were bought in.
-   * @example "GBP"
-   */
-  currency: string;
-  /**
-   * Variants counted here.
-   * @example 12
-   */
-  variants: number;
-  /** @example 340 */
-  units: number;
-  /**
-   * Units times last cost, in minor units of `currency`. Rounded once per place.
-   * @example 72250
-   */
-  value: number;
-  /**
-   * Those of `variants` that no purchase order has brought yet: they count at the supplier's
-   * present price.
-   * @example 3
-   */
-  variants_at_supplier_price: number;
-}
-
-/** The goods of one place. */
-export interface StockValuePlace {
-  /**
-   * Location code.
-   * @example "main"
-   */
-  location: string;
-  /** @example "Main" */
-  name: string;
-  /** One for each currency. */
-  values: StockValueSum[];
-  /**
-   * Variants on the shelf here whose cost nobody knows; in no value.
-   * @example 2
-   */
-  variants_without_cost: number;
-  /** @example 15 */
-  units_without_cost: number;
-}
-
-export interface StockValueReport {
-  /**
-   * What this report counts and leaves out, in words.
-   * @example "What this report counts and leaves out, in words."
-   */
-  counts: string;
-  /** Places with goods on the shelf, by code. */
-  places: StockValuePlace[];
-  /** All places together, one for each currency. A variant in two places is one variant. */
-  totals: StockValueSum[];
-  /**
-   * Variants in any place whose cost nobody knows.
-   * @example 2
-   */
-  variants_without_cost: number;
-  /** @example 15 */
-  units_without_cost: number;
-}
-
 export interface SearchRow {
   /** @example "monocle" */
   word: string;
@@ -10795,6 +10894,113 @@ export interface ReturnReasonReport {
   /** @example "What this report counts, in words." */
   counts: string;
   rows: ReasonRow[];
+}
+
+export interface ExportInput {
+  /**
+   * The list, as its path names it: `orders` for `GET /v1/admin/orders`.
+   * @example "orders"
+   */
+  resource: string;
+  /** The list's own query parameters, such as `{"status":"confirmed"}`. */
+  filter?: JsonValue;
+  /**
+   * `csv` (default) or `jsonl`.
+   * @example "csv"
+   */
+  format?: string | null;
+  /** Adds the private answers of each order (prescriptions and the like). Needs `private`. */
+  private?: boolean;
+}
+
+export interface Export {
+  /** @example "exp_01" */
+  id: string;
+  /** @example "orders" */
+  resource: string;
+  /** @example "csv" */
+  format: string;
+  private: boolean;
+  /**
+   * `waiting`, `done` or `failed`.
+   * @example "done"
+   */
+  status: string;
+  /** Why it failed. */
+  reason: string | null;
+  rows: number;
+  /**
+   * Where to fetch the file, without a key, until `expires_at`. A private export shows it only
+   * to a key with `private`.
+   */
+  url: string | null;
+  /** @example "2026-12-23T09:00:00Z" */
+  created_at: string;
+  expires_at: string | null;
+}
+
+export interface BulkInput {
+  /**
+   * The records, as their path names them: `products`.
+   * @example "products"
+   */
+  resource: string;
+  /** The records by ID or natural key; or give `filter`. */
+  ids?: string[] | null;
+  /** The list's own query parameters; `{}` is every record. */
+  filter?: JsonValue;
+  /** The top-level fields to set, as the record's own `PATCH` or `PUT` takes them. */
+  set: JsonValue;
+}
+
+export interface BulkRecord {
+  /** @example "tee" */
+  ref: string;
+  /** The record as it read at the preview. */
+  before: JsonValue;
+  /** Why the preview found the change would be refused. */
+  would_refuse: JsonValue;
+  /**
+   * `done`, `unchanged`, `refused`, or `changed`: somebody changed the record after the
+   * preview, so it was left alone.
+   */
+  status: string | null;
+  problem: JsonValue;
+}
+
+export interface BulkChange {
+  /** @example "blk_01" */
+  id: string;
+  /** @example "products" */
+  resource: string;
+  /**
+   * `preparing` the preview, `ready` to run, `running`, `done`, `cancelled` or `failed`.
+   * @example "ready"
+   */
+  status: string;
+  reason: string | null;
+  set: JsonValue;
+  /** The change this one undoes. */
+  undo_of: string | null;
+  total: number;
+  /** Rows the preview has looked at. */
+  checked: number;
+  would_be_refused: number;
+  done: number;
+  unchanged: number;
+  refused: number;
+  /** Rows left alone because they changed after the preview. */
+  changed: number;
+  /** The first ten records. */
+  examples: BulkRecord[];
+  /** @example "2026-12-23T09:00:00Z" */
+  created_at: string;
+  finished_at: string | null;
+}
+
+export interface BulkRecordList {
+  data: BulkRecord[];
+  page: PageInfo;
 }
 
 /** One row of `baskets.list`. */
@@ -12131,187 +12337,123 @@ export interface IncomingStockList {
   page: PageInfo;
 }
 
-/** Whom to order a variant of. The preferred supplier, or the only active one that sells it. */
-export interface ReorderSupplier {
-  /** @example "supp_01" */
-  id: string;
-  /** @example "Northern Cases Ltd" */
-  name: string;
-  /** @example "NC-100" */
-  supplier_sku: string;
-  /** @example "GBP" */
-  currency: string;
+/** The products pinned and hidden for one term. */
+export interface SearchPin {
   /**
-   * Minor units of `currency`, up to four decimals.
-   * @example "212.5"
+   * The words as staff wrote them.
+   * @example "Swim goggles"
    */
-  unit_cost_decimal: string;
+  term: string;
   /**
-   * Units in a pack: only whole packs are suggested.
-   * @example 10
+   * The words as searches are compared with them.
+   * @example "swim goggl"
    */
-  pack_size: number;
+  matched_as: string;
   /**
-   * Fewest units it takes.
-   * @example 50
+   * Product IDs, first one first.
+   * @example "prod_01"
    */
-  min_quantity: number;
+  pinned: string[];
+  /**
+   * Product IDs left out of this term's results.
+   * @example "prod_02"
+   */
+  hidden: string[];
+  /**
+   * When the row was first written.
+   * @example "2026-05-14T09:00:00+00:00"
+   */
+  created_at: string;
+  /**
+   * When it was last written.
+   * @example "2026-05-14T09:00:00+00:00"
+   */
+  updated_at: string;
 }
 
-/** Whether to order a variant again, how many, and every number that says so. */
-export interface ReorderAdvice {
-  /** @example "CASE-BLACK" */
-  sku: string;
-  /** @example "Case, Black" */
-  title: string;
-  /**
-   * True when `available`, `incoming`, `on_the_way` and `in_drafts` together are at `point` or below.
-   * @example true
-   */
-  short: boolean;
-  /**
-   * Units to order now, 0 when not short. A quantity set by hand, as often as needed to get
-   * above the point; else enough for `point` plus `quantity`. Then at least the supplier's
-   * smallest quantity, in whole packs.
-   * @example 20
-   */
-  suggested: number;
-  /**
-   * `suggested` times the unit cost in minor units of the supplier's currency; null without a supplier.
-   * @example 4250
-   */
-  suggested_cost: number | null;
-  /** @example 5 */
-  point: number;
-  /**
-   * `set` by hand or worked out from `sales`: `sold` x `lead_days` / `days`, rounded up.
-   * @example "sales"
-   */
-  point_from: string;
-  /** @example 15 */
-  quantity: number;
-  /**
-   * `set` by hand or worked out from `sales`: `sold` x `cover_days` / `days`, rounded up.
-   * @example "sales"
-   */
-  quantity_from: string;
-  /**
-   * Units free in the active places, below 0 when more is promised than there is.
-   * @example 3
-   */
-  available: number;
-  /**
-   * Units still to arrive on sent purchase orders.
-   * @example 0
-   */
-  incoming: number;
-  /**
-   * Units on the way between two places.
-   * @example 0
-   */
-  on_the_way: number;
-  /**
-   * Units on purchase orders that are still drafts.
-   * @example 0
-   */
-  in_drafts: number;
-  /**
-   * Units in orders placed in the last `days` days, without cancelled ones. Returns are not
-   * taken off.
-   * @example 45
-   */
-  sold: number;
-  /** @example 90 */
-  days: number;
-  /**
-   * Longest days from ordering to arrival.
-   * @example 10
-   */
-  lead_days: number;
-  /**
-   * `supplier`, or `assumed` when it gives none or there is none: then 14.
-   * @example "supplier"
-   */
-  lead_days_from: string;
-  /** @example 30 */
-  cover_days: number;
-  supplier: ReorderSupplier | null;
-  /**
-   * Why there is no `supplier`: `no_supplier` (no active one sells it) or `none_preferred`
-   * (several do and none is preferred).
-   * @example "no_supplier"
-   */
-  supplier_missing: string | null;
-}
-
-export interface ReorderAdviceList {
-  data: ReorderAdvice[];
+export interface SearchPinList {
+  data: SearchPin[];
   page: PageInfo;
 }
 
-/** What to make drafts of. */
-export interface ReorderInput {
+export interface SearchPinInput {
   /**
-   * Days of sales to look at, 1 to 365.
-   * @example 90
+   * Product IDs, first one first; at most 50.
+   * @example "prod_01"
    */
-  days?: number;
+  pinned?: string[];
   /**
-   * Days a worked-out quantity should last, 1 to 365.
-   * @example 30
+   * Product IDs to leave out; at most 200.
+   * @example "prod_02"
    */
-  cover_days?: number;
-  /**
-   * Only what is ordered of this supplier.
-   * @example "supp_01"
-   */
-  supplier_id?: string | null;
-  /**
-   * Code of the location the goods arrive at; the default one when left out.
-   * @example "main"
-   */
-  location?: string | null;
+  hidden?: string[];
 }
 
-/** A short variant that got no order. */
-export interface ReorderLeftOut {
-  /** @example "CASE-RED" */
-  sku: string;
+export interface SearchPinAdd {
   /**
-   * Units that would have been ordered.
-   * @example 12
+   * Product IDs to pin after those already pinned.
+   * @example "prod_01"
    */
-  quantity: number;
+  pinned?: string[];
   /**
-   * `no_supplier` or `none_preferred`.
-   * @example "no_supplier"
+   * A word the shop's products use for the same thing, at most 60 bytes.
+   * @example "goggles"
+   */
+  same_as?: string | null;
+}
+
+/** How far a shop's time has been moved on. */
+export interface TestClock {
+  /** Whether `advance` would be accepted. */
+  available: boolean;
+  /**
+   * Why not; empty when available.
+   * @example "This installation takes live payments."
    */
   reason: string;
-  /** @example "No active supplier sells it. Say who does with PUT /v1/admin/suppliers/{id}/items/{sku}." */
-  message: string;
+  /** All calls together, in hours. */
+  moved_hours: number;
 }
 
-/** The drafts one call made. A repeat with the same key answers with the same ones, as they are now. */
-export interface ReorderRun {
-  /** @example "rorun_01" */
+/** How far to move: the two add up, to 1 hour at least and 400 days at most. */
+export interface TestClockAdvance {
+  /** @example 7 */
+  days?: number | null;
+  hours?: number | null;
+}
+
+/** One thing that happened: an event, a mail queued or an order that ended. */
+export interface TestClockItem {
+  /**
+   * The event's type, the mail's kind, or `order.cancelled`.
+   * @example "quote.expired"
+   */
+  kind: string;
+  /**
+   * What it is about.
+   * @example "quo_01hv3k"
+   */
   id: string;
-  /** One for each supplier, by its name. Never added up: currencies may differ. */
-  orders: PurchaseOrder[];
-  left_out: ReorderLeftOut[];
 }
 
-/** A point and a quantity set by hand; at least one. */
-export interface ReorderRuleInput {
-  /**
-   * Order again when this many units or fewer are free or coming, 0 to 1000000.
-   * @example 20
-   */
-  point?: number | null;
-  /**
-   * Units to order each time, 1 to 1000000.
-   * @example 50
-   */
-  quantity?: number | null;
+export interface TestClockList {
+  /** All there were. */
+  count: number;
+  /** The first 50. */
+  data: TestClockItem[];
+}
+
+/** What a call of `advance` did. */
+export interface TestClockRun {
+  moved_hours: number;
+  /** Rows made older. */
+  rows: number;
+  /** Events written since the call began. */
+  events: TestClockList;
+  /** Mails queued since the call began; they are sent as usual. */
+  mails: TestClockList;
+  /** Orders cancelled since the call began, which gives their reserved stock back. */
+  holds_ended: TestClockList;
 }
 
 /** Every `code` a refusal of this server can carry. */
