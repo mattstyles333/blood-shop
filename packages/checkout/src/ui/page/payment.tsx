@@ -49,7 +49,7 @@ function Sure() {
   );
 }
 
-export function Payment({ waiting }: { waiting: boolean }) {
+export function Payment({ waiting, moved }: { waiting: boolean; moved?: boolean }) {
   const say = useWords();
   const { Choice, Notice, PayBar } = useParts();
   const payment = usePayment();
@@ -103,9 +103,10 @@ export function Payment({ waiting }: { waiting: boolean }) {
       {payment.declined && (
         <Notice tone="bad" role="alert" title={say("declined.h")}>
           <p>{payment.message ?? say("pay.e.declined")}</p>
+          {payment.message && <p>{say("ck.nothing")}</p>}
         </Notice>
       )}
-      {!payment.declined && payment.message && <Notice tone="bad" role="alert" title={payment.message} />}
+      {!payment.declined && !moved && payment.message && <Notice tone="bad" role="alert" title={payment.message} />}
       {said && <Notice title={said} />}
       {!payment.ownButton && (
         <PayBar>
