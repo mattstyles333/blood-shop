@@ -97,6 +97,11 @@ export interface UseCheckout {
   values: CheckoutValues;
   /** Saves fields. A refusal's sentences come back by field and nothing typed is lost. */
   set(fields: CheckoutFields): Promise<Result>;
+  /**
+   * Say true while the form shows something else than was saved (an address being typed, or with a
+   * field emptied), false once it is saved. Until then no button pays, a provider's own neither.
+   */
+  owe(is: boolean): void;
   /** The countries of this shop with the address fields of each, in the order to show. */
   countries: Country[];
   /** Lines that match what is typed; an empty list means show the address fields. Null: there is no search. */

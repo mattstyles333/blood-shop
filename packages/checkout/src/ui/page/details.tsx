@@ -89,8 +89,10 @@ export function Contact({ draft, fault }: Said) {
   const filled = useRef<string>(undefined);
   useEffect(() => {
     const id = signIn.customer?.id;
-    if (!own || filled.current === id || draft.value("name") || values.shippingAddress?.name) return;
+    // Once for each sign-in: a name taken out by hand does not come back under the fingers.
+    if (id && (!own || filled.current === id)) return;
     filled.current = id;
+    if (!own || draft.value("name") || values.shippingAddress?.name) return;
     draft.fill({ name: own });
   }, [own, signIn.customer, values.shippingAddress, draft]);
   // Said with the address below: not asked again.

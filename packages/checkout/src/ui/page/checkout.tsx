@@ -192,12 +192,14 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
     const closed = status.step === "unavailable";
     // Paid in another tab: said with a way to the order, not as an empty basket.
     const placed = cart.notices.find((each) => each.code === "order_placed" && each.ref);
+    const failed = see && !shown.loading && shown.error?.ok === false ? shown.error : null;
     if (placed && !closed)
       return (
         <div className="bsc-page bsc-done">
           <div className="bsc-top">
             <h1 role="status">{sentence(placed, say)}</h1>
-            <button type="button" className="bsc-button" onClick={() => setSee(placed.ref!)}>
+            {failed && <p role="alert">{say(failed.code === "not_found" ? "ck.nolink.msg" : "ck.down")}</p>}
+            <button type="button" className="bsc-button" aria-busy={!!see && shown.loading} onClick={() => (see === placed.ref ? shown.refresh() : setSee(placed.ref!))}>
               {say("say.see.order")}
             </button>
             <a href={continueUrl}>{say("empty.keep")}</a>
@@ -225,9 +227,10 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
   const stuck = cart.lines.filter((row) => row.line && (faults[row.line.id] || row.line.problems.some((each) => each.code === "price_changed")));
   const halted = (note === "missing" || note === "again") && !press && !payment.busy;
   // Said as soon as the address is saved, not only at Pay; the press then says it itself.
-  const elsewhere = status.missing.find((each) => each.markets.length || (each.code === "not_deliverable" && !(halted && each === status.missing[0])));
+  const elsewhere = status.missing.find((each) => each.markets.length || (each.code === "not_deliverable" && !(halted && note === "missing" && each === status.missing[0])));
   // A press that paid nothing because the sum moved says both sums, and stands until the next one.
   const moved = !!pressed && !!amount && pressed !== amount && !payment.busy && !press && (note === "total" || cart.notices.some((each) => each.code === "total_changed" || each.code === "ask_again") || !!payment.message);
+  const blocked = draft.lacks && !!cart.cart.shipping_address;
   const notices = cart.notices.filter((each) => each.place !== "code" && !(moved && (each.code === "total_changed" || each.code === "ask_again")));
   return (
     <div className="bsc-page">
@@ -246,7 +249,10 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
             </Notice>
           ))}
           {stuck.length > 0 && <Lines lines={stuck} current={cart.amountsCurrent} faults={faults} onRemove={cart.remove} />}
-          <Wallets />
+          {/* Not to be paid by a wallet either while a saved address stands emptied on the page. */}
+          <div inert={blocked} className={blocked ? "bsc-early" : undefined}>
+            <Wallets />
+          </div>
           <form ref={form} tabIndex={-1} onSubmit={submit} noValidate>
             <Contact draft={draft} fault={fault} />
             {status.step !== "quote" && (
@@ -276,7 +282,7 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
                 <Notice tone="bad" role="alert" title={note === "again" ? say("ck.again") : status.missing[0]?.message || say("say.check")} />
               </div>
             )}
-            <Payment waiting={waiting} moved={moved} />
+            <Payment waiting={waiting} moved={moved} owed={draft.owed} lacks={draft.lacks} />
           </form>
         </div>
       </div>

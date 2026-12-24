@@ -64,6 +64,15 @@ export function paying(store: StoreParts) {
     return chosen?.code === "card" && chosen.kind !== "page" && hasField(setupOf(chosen.provider));
   };
 
+  /**
+   * The `test` provider's inputs need no session to be drawn: they stand from the start and keep
+   * what is typed while the sum changes. Their session is made at the press.
+   */
+  const early = () => !target && inField() && method()?.provider === "test";
+  const earlyKey = () => `early:${store.locale}`;
+  /** The page holds an address or other details the server does not have: no button pays then. */
+  let owed = false;
+
   // The card fields.
   let element: HTMLElement | null = null;
   let box: HTMLElement | null = null;
@@ -115,7 +124,9 @@ export function paying(store: StoreParts) {
     // An order page draws once its order has answered `submit`.
     if (target) return null;
     const basket = cart as Cart;
-    if (basket.status !== "open" || basket.open_order || !statusOf(basket, { loading: false, confirming: false, done: false, unsaved: false, quotes: false }).ready) return null;
+    if (basket.status !== "open" || basket.open_order) return null;
+    if (early()) return { key: earlyKey(), message: async () => fieldMessage(setup, store.locale, "") };
+    if (!statusOf(basket, { loading: false, confirming: false, done: false, unsaved: false, quotes: false }).ready) return null;
     return {
       key: stable({ cart: basket.id, due, use_credit: basket.use_credit, locale: store.locale }),
       message: async () => {
@@ -242,6 +253,7 @@ export function paying(store: StoreParts) {
 
   async function press(fromProvider = false) {
     if (now.busy || now.confirming) return;
+    if (owed && !target) return end("ask_again");
     const waiting = armedNow();
     if (waiting && inField()) return again(waiting);
     armed = null;
@@ -284,6 +296,12 @@ export function paying(store: StoreParts) {
         why = same(fresh);
         if (why) return end(why);
       }
+      if (due !== 0 && early()) {
+        const made = await shop.payment.sessions_create(fresh.id, { payment_method: "card", use_credit: fresh.use_credit });
+        session = { id: made.id, token: made.token };
+      }
+      // Something typed while the answer was on its way: the press was not for that.
+      if (off || owed) return end("ask_again");
       await checkout(fresh, due === 0 ? "none" : (chosen?.code ?? "card"), at);
     } catch (problem) {
       end((problem as ShopProblem).code ?? "network_error", failed(problem).message);
@@ -342,7 +360,7 @@ export function paying(store: StoreParts) {
           kept.set("sent", null);
           const { code: refused, detail } = problem as ShopProblem;
           // The session may be over with the refusal: the field is asked for anew.
-          if (session) undraw();
+          if (session && !early()) undraw();
           await store.read();
           return end(refused === "price_changed" ? "total_changed" : refused === "version" ? "ask_again" : refused, detail);
         }
@@ -458,8 +476,9 @@ export function paying(store: StoreParts) {
       // The basket is the shopper's again at once, so the next press is for what is on screen: a
       // closed cart does not show all of it (a code that was not taken).
       await change();
-      // A field or button drawn for the ended order is drawn again.
-      undraw();
+      // A field or button drawn for the ended order is drawn again; inputs bound to none stay as typed.
+      if (early() && run && box) drawn = earlyKey();
+      else undraw();
     }
     asked = 0;
     changed({ busy: false, confirming: false, declined: true, message: message ?? null });
@@ -632,6 +651,12 @@ export function paying(store: StoreParts) {
         } else {
           await store.drain();
           cart = state.cart!;
+          // An address was saved and the page shows another, or a part of it emptied.
+          if (owed && cart.shipping_address) {
+            send(null);
+            tell({ busy: false });
+            return note("pay", "ask_again");
+          }
           if (cart.open_order && !(await change())) return send(null);
           cart = state.cart!;
         }
@@ -786,6 +811,9 @@ export function paying(store: StoreParts) {
       emit();
     },
     press: () => void press(),
+    owe(is: boolean) {
+      owed = is;
+    },
     change,
     express,
     show,

@@ -853,6 +853,8 @@ export function createStore(options: Options) {
     choose: (code: PaymentCode) => pay.choose(code),
     mountFields: (element: HTMLElement | null) => pay.mountFields(element),
     pay: () => pay.press(),
+    /** Whether the page holds details the server does not have yet, or cannot take: nothing is paid then. */
+    owe: (is: boolean) => pay.owe(is),
     changeOrder: () => pay.change(),
     mountExpress: (element: HTMLElement, product: ExpressProduct | undefined, tell_: Parameters<typeof pay.express>[2]) => pay.express(element, product, tell_),
     showOrder: (id?: string, token?: string) => pay.show(id, token),

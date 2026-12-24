@@ -1,5 +1,5 @@
 /** Delivery where there is a choice, the way to pay, and the one button. */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useCart, useCheckout, usePayment, useStore } from "../../react/index.ts";
 import type { PaymentCode } from "../../core/types.ts";
 import { useParts } from "../context.ts";
@@ -49,7 +49,7 @@ function Sure() {
   );
 }
 
-export function Payment({ waiting, moved }: { waiting: boolean; moved?: boolean }) {
+export function Payment({ waiting, moved, owed, lacks }: { waiting: boolean; moved?: boolean; owed: boolean; lacks: boolean }) {
   const say = useWords();
   const { Choice, Field, Notice, PayBar } = useParts();
   const payment = usePayment();
@@ -85,6 +85,16 @@ export function Payment({ waiting, moved }: { waiting: boolean; moved?: boolean 
   const listed = payment.methods.length > 1 && payment.methods.some((each) => each.code === "invoice");
   const main = payment.methods.find((each) => each.code === "card") ?? payment.methods[0];
   const others = payment.methods.filter((each) => each !== main && each.code !== "none");
+  const setup = full.payment_setup.find((each) => each.provider === payment.methods.find((one) => one.code === payment.method)?.provider);
+  // Fields are to come here: a way to pay that leaves for the provider's page has none.
+  const waits = !!setup && payment.method === "card" && payment.methods.find((each) => each.code === "card")?.kind !== "page" && (payment.fieldsState === "none" || payment.fieldsState === "loading");
+  const early = payment.ownButton && (status.step !== "payment" || owed || waiting);
+  // What became of the press is read whole: on a phone the button stands over the end of the page.
+  const outcome = useRef<HTMLDivElement>(null);
+  const told = !payment.busy && (payment.declined || (!moved && !!payment.message));
+  useEffect(() => {
+    if (told) outcome.current?.scrollIntoView({ block: "center" });
+  }, [told]);
   const ask = async (call: () => Promise<{ ok: boolean; message?: string }>, done: string) => {
     const result = await call();
     setSaid(result.ok ? done : (result.message ?? ""));
@@ -112,9 +122,10 @@ export function Payment({ waiting, moved }: { waiting: boolean; moved?: boolean 
       {pays && listed && (
         <Choice legend={say("ck.payment")} value={payment.method} onChange={(code) => payment.choose(code as PaymentCode)} options={payment.methods.map((each) => ({ value: each.code, label: each.label }))} />
       )}
-      {/* The provider's own fields: the element stays, so that they are drawn once. */}
-      <div className="bsc-card" ref={payment.fieldsRef} hidden={payment.ownButton ? status.step !== "payment" : !pays} />
-      {payment.fieldsState === "loading" && <div className="bsc-bone" />}
+      {/* The provider's own fields: the element stays, so that they are drawn once. Its room is kept
+          from the start; a button of the provider's own cannot be pressed before the form is saved. */}
+      <div className={early ? "bsc-card bsc-early" : "bsc-card"} ref={payment.fieldsRef} hidden={!pays} inert={early} data-room={waits ? (setup.card_form ?? "widget") : undefined} />
+      {payment.ownButton && pays && (lacks || status.step !== "payment") && <p className="bsc-hint">{say("ck.details.first")}</p>}
       {payment.fieldsState === "failed" && <Notice tone="bad" role="alert" title={say("broke.msg")} />}
       {pays && payment.methods.find((each) => each.code === payment.method)?.provider === "test" && <p className="bsc-hint">{say("test.note")}</p>}
       {/* Card first: every other way is one quiet line under its fields. */}
@@ -151,13 +162,15 @@ export function Payment({ waiting, moved }: { waiting: boolean; moved?: boolean 
         </>
       )}
       {quoted && <Notice title={say("quote.requested")} />}
-      {payment.declined && (
-        <Notice tone="bad" role="alert" title={say("declined.h")}>
-          <p>{payment.message ?? say("pay.e.declined")}</p>
-          {payment.message && <p>{say("ck.nothing")}</p>}
-        </Notice>
-      )}
-      {!payment.declined && !moved && payment.message && <Notice tone="bad" role="alert" title={payment.message} />}
+      <div ref={outcome}>
+        {payment.declined && (
+          <Notice tone="bad" role="alert" title={say("declined.h")}>
+            <p>{payment.message ?? say("pay.e.declined")}</p>
+            {payment.message && <p>{say("ck.nothing")}</p>}
+          </Notice>
+        )}
+        {!payment.declined && !moved && payment.message && <Notice tone="bad" role="alert" title={payment.message} />}
+      </div>
       {said && <Notice title={said} />}
       {!payment.ownButton && !quoted && !(approval && asked) && (
         <PayBar>
