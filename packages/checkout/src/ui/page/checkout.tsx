@@ -79,6 +79,7 @@ export function CheckoutPage({ continueUrl = "/" }: { continueUrl?: string }) {
   const payment = usePayment();
   const draft = useDraft();
   const shell = useShell();
+  const markets = useStore()?.markets;
   const form = useRef<HTMLFormElement>(null);
   const [tried, setTried] = useState(false);
   const [press, setPress] = useState<{ amount: string; ready: boolean } | null>(null);
@@ -138,6 +139,8 @@ export function CheckoutPage({ continueUrl = "/" }: { continueUrl?: string }) {
       <div className="bsc-page bsc-done">
         <div className="bsc-top">
           <h1>{say(closed ? "closed.h" : "empty.msg")}</h1>
+          {/* Paid in another tab or before a reload: said, not only an empty basket. */}
+          {cart.notices.filter((each) => each.code === "order_placed").map((each) => <p key={each.code} role="status">{sentence(each, say)}</p>)}
           {closed && <p>{say("closed.msg")}</p>}
           <a className="bsc-button" href={continueUrl}>
             {say("empty.keep")}
@@ -151,7 +154,8 @@ export function CheckoutPage({ continueUrl = "/" }: { continueUrl?: string }) {
   if (!cart.cart) return <Skeleton />;
 
   const faults = Object.fromEntries(status.missing.filter((each) => each.lineId).map((each) => [each.lineId!, each.message]));
-  const stuck = cart.lines.filter((row) => row.line && faults[row.line.id]);
+  // A line that stops the checkout, or whose price is not the one the shopper was shown.
+  const stuck = cart.lines.filter((row) => row.line && (faults[row.line.id] || row.line.problems.some((each) => each.code === "price_changed")));
   const elsewhere = status.missing.find((each) => each.markets.length);
   const confirming = status.step === "confirming";
   const notices = cart.notices.filter((each) => each.place !== "code");
@@ -192,7 +196,7 @@ export function CheckoutPage({ continueUrl = "/" }: { continueUrl?: string }) {
                       <Notice tone="bad" role="alert" title={elsewhere.message}>
                         {elsewhere.markets.map((market) => (
                           <button key={market} type="button" className="bsc-quiet" onClick={() => void set({ market })}>
-                            {market}
+                            {markets?.find((each) => each.code === market)?.name ?? market}
                           </button>
                         ))}
                       </Notice>
