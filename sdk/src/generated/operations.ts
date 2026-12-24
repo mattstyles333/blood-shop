@@ -605,7 +605,7 @@ export interface Shop {
     /**
      * Creates or replaces a price list: the companies and rows in the body are all it has after.
      * Idempotent; the same body twice changes nothing.
-     * A row naming an unknown SKU, configurator or company, or two rows for one SKU, currency and
+     * A row naming an unknown SKU or configurator, an unknown company or customer group, or two rows for one SKU, currency and
      * quantity, is refused with its path.
      *
      * `PUT /v1/admin/price_lists/{code}`. Needs the secret key.
@@ -2317,6 +2317,7 @@ export interface Shop {
     groups_get(code: string, options?: CallOptions): Promise<CustomerGroup>;
     /**
      * Creates or replaces one customer group: what the body holds is all it has after. Idempotent.
+     * `tag` fills it by itself: everyone with the tag is in it, as `by_tag` of the reply shows.
      *
      * `PUT /v1/admin/customer_groups/{code}`. Needs the secret key.
      * @param code its code.
@@ -2324,10 +2325,12 @@ export interface Shop {
      */
     groups_put(code: string, body: CustomerGroupInput, options?: CallOptions): Promise<CustomerGroup>;
     /**
-     * Removes one customer group.
+     * Removes one customer group. One a discount is for is kept: `conflict` names the discount.
      *
      * `DELETE /v1/admin/customer_groups/{code}`. Needs the secret key.
      * @param code its code.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
     groups_delete(code: string, query?: {
       /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */

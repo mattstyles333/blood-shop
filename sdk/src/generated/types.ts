@@ -2745,9 +2745,15 @@ export interface PriceListDetail {
   /** @example 10 */
   priority: number;
   audience: Audience;
-  /** @example [] */
+  /**
+   * Company IDs.
+   * @example []
+   */
   companies: string[];
-  /** @example [] */
+  /**
+   * Codes of customer groups.
+   * @example ["opticians"]
+   */
   groups: string[];
   /**
    * Format: date-time.
@@ -2803,8 +2809,8 @@ export interface PriceListInput {
    */
   companies?: string[];
   /**
-   * Customer group IDs, for `companies`: every company and customer in them uses the list.
-   * @example []
+   * Codes of customer groups, for `companies`: every company and customer in them uses the list.
+   * @example ["opticians"]
    */
   groups?: string[];
   /**
@@ -3546,10 +3552,29 @@ export interface AddressBookEntry {
   is_default_billing?: boolean;
 }
 
+/** Who is in a group through its tag, beside those it names. */
+export interface TaggedMembers {
+  /**
+   * How many customers and companies have the tag.
+   * @example 0
+   */
+  count: number;
+  /**
+   * The first 1000 company IDs, by ID. They count while the company is approved.
+   * @example []
+   */
+  companies: string[];
+  /**
+   * The first 1000 customer IDs, by ID.
+   * @example []
+   */
+  customers: string[];
+}
+
 /** A customer group as stored. */
 export interface CustomerGroup {
   /**
-   * What price lists and ranges name it by.
+   * The ID events carry. Price lists, ranges and discounts take its `code`.
    * @example "cgrp_4f1a"
    */
   id: string;
@@ -3559,8 +3584,18 @@ export interface CustomerGroup {
   name: string;
   /** @example [] */
   companies: string[];
-  /** @example [] */
+  /**
+   * Those named one by one, as `companies`.
+   * @example []
+   */
   customers: string[];
+  /**
+   * The tag that puts a customer or a company in it; null for none.
+   * @example "trade"
+   */
+  tag: string | null;
+  /** Who is in it through `tag`. */
+  by_tag: TaggedMembers;
 }
 
 export interface CustomerGroupList {
@@ -3582,6 +3617,12 @@ export interface CustomerGroupInput {
    * @example []
    */
   customers?: string[];
+  /**
+   * Every customer and every company with this tag is in it too, from the moment the tag is set
+   * until it is removed. Left out: only those named above.
+   * @example "trade"
+   */
+  tag?: string | null;
 }
 
 /** An own range as stored. */
@@ -3590,13 +3631,25 @@ export interface OwnRange {
   code: string;
   /** @example "Trade only" */
   name: string;
-  /** @example [] */
+  /**
+   * Handles as they are now: a renamed product stays in the range, a deleted one leaves it.
+   * @example ["trade-lamp"]
+   */
   products: string[];
-  /** @example [] */
+  /**
+   * Handles as they are now, as `products`.
+   * @example ["trade"]
+   */
   collections: string[];
-  /** @example [] */
+  /**
+   * Company IDs.
+   * @example []
+   */
   companies: string[];
-  /** @example [] */
+  /**
+   * Codes of customer groups.
+   * @example ["opticians"]
+   */
   groups: string[];
 }
 
@@ -3610,13 +3663,13 @@ export interface OwnRangeInput {
   /** @example "Trade only" */
   name: string;
   /**
-   * Product IDs.
-   * @example []
+   * Handles of products.
+   * @example ["trade-lamp"]
    */
   products?: string[];
   /**
-   * Collection IDs: the collection and every product in it.
-   * @example []
+   * Handles of collections: the collection and every product in it.
+   * @example ["trade"]
    */
   collections?: string[];
   /**
@@ -3625,8 +3678,8 @@ export interface OwnRangeInput {
    */
   companies?: string[];
   /**
-   * Customer group IDs that may see and buy the range.
-   * @example []
+   * Codes of the customer groups that may see and buy the range.
+   * @example ["opticians"]
    */
   groups?: string[];
 }
@@ -4088,7 +4141,8 @@ export interface RuleCodeState {
    */
   title: string | null;
   /**
-   * `available`, `not_active`, `used_up` or `not_found`.
+   * `available`, `not_active`, `used_up`, `not_found`, or `not_for_you`: it is for customer groups
+   * the caller is not in, or not signed in to.
    * @example "available"
    */
   status: string;
@@ -4735,6 +4789,11 @@ export interface RuleDiscount {
    */
   automatic: boolean;
   /**
+   * The codes of the customer groups it is for; empty for everyone.
+   * @example ["trade"]
+   */
+  groups: string[];
+  /**
    * How many codes it has, switched off ones included.
    * @example 1
    */
@@ -4840,6 +4899,13 @@ export interface RuleDiscountInput {
    * @example "active"
    */
   status?: string;
+  /**
+   * The codes of the customer groups it is for; left out or empty for everyone. A company or a
+   * customer in one of them gets it once signed in. For anyone else its code is refused as
+   * `not_for_you`, and one that applies by itself does not. (`applies_to.groups` is about goods.)
+   * @example ["trade"]
+   */
+  groups?: string[];
   /**
    * Named codes to add; ones it already has stay as they are.
    * @example ["SPRING10"]
@@ -8240,7 +8306,7 @@ export interface CartGiftCard {
 export type DiscountSource = "typed" | "link" | "automatic";
 
 /** Why a discount did nothing (contract section 19). Words: `code.r.<value>`. */
-export type DiscountReason = "not_found" | "not_active" | "used_up" | "wrong_currency" | "no_matching_lines" | "below_minimum" | "not_combinable" | "would_cost_more" | "no_saving" | "email_needed";
+export type DiscountReason = "not_found" | "not_active" | "used_up" | "wrong_currency" | "no_matching_lines" | "below_minimum" | "not_combinable" | "would_cost_more" | "no_saving" | "email_needed" | "not_for_you";
 
 /** The discount used in place of one that was not (contract section 19). */
 export interface Kept {
@@ -9851,8 +9917,13 @@ export interface LineUnits {
 
 /** Another size or colour the shopper would like. */
 export interface SwapWish {
-  /** @example "var_01" */
-  variant_id: string;
+  /**
+   * Its SKU; or give `variant_id`, not both.
+   * @example "TEE-M"
+   */
+  sku?: string | null;
+  /** Its variant ID. */
+  variant_id?: string | null;
   /** @example 1 */
   quantity: number;
 }
@@ -10057,7 +10128,7 @@ export interface ReturnApproveInput {
    * @example "Use the label in the parcel."
    */
   message?: string | null;
-  /** An exchange: what goes out instead. */
+  /** An exchange: what goes out instead. Each names `sku` or `variant_id`, not both. */
   replace_with?: CartLineInput[] | null;
   /** Credit all the return is worth now, without waiting for the item. */
   refund_now?: boolean;
@@ -10416,7 +10487,7 @@ export interface ChangeInput {
   shipping_address?: AddressInput | null;
   /** The code of another delivery option, such as `standard`. Delivery is priced again. */
   shipping_option?: string | null;
-  /** Products to add, at today's price. */
+  /** Products to add, at today's price. Each names `sku` or `variant_id`, not both. */
   add?: CartLineInput[] | null;
   /** IDs of lines to take off altogether. */
   remove?: string[] | null;
