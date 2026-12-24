@@ -81,24 +81,49 @@ priv fn token_of(found: Found) -> Option<str> {
     action.token.clone()
 }
 
-priv fn read_order_of(provider: str, store: str, ref: str) -> Found needs { Provider } fails { http.Answered } {
+/// `.None`: the provider refused the key itself. Silence and server errors fail.
+priv fn read_order_of(provider: str, store: str, ref: str) -> Option<Found> needs { Provider } fails { http.Answered } {
     let read: Option<Found> = try {
         Provider.read(provider, store, ref)?
     } catch {
-        ProviderError {} => fail silent_provider(),
+        ProviderError { status } => {
+            if status == 401u16 || status == 403u16 { return .None }
+            fail silent_provider()
+        },
     }
     let .Some(found) = read else { fail silent_provider() }
-    found
+    .Some(found)
+}
+
+/// The old provider order cannot be read and never will be: the session ends and staff are told,
+/// since money may have been taken in it.
+priv fn give_up(store: str, id: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"payment_session_unreadable\",\"session\":\"$id\"}")
+    kit.tx { _ => {
+        try {
+            let first = sql"update payment_session set state = 'unreadable', leased_until = null, updated_at = now()
+                where store_id = $store and id = $id and state in ('open', 'ending')".exec()?
+            if first > 0 { kit.emit_for(store, "payment.session_unreadable", "payment_session", id, kit.empty_object())? }
+        } catch {
+            e => return .Err(kit.db_error(e)),
+        }
+        .Ok(())
+    } }?
 }
 
 priv fn close_order_of(provider: str, store: str, ref: str) -> Found needs { Provider } fails { http.Answered } {
     try { Provider.close(provider, store, ref)? } catch { ProviderError {} => fail silent_provider() }
 }
 
-/// Reads the provider order of a session with the account it was made with.
-priv fn read_pinned(provider: str, store: str, id: str, ref: str) -> Found needs { sql.Db, sql.pg.Pg, Desk, std.sys.Clock, std.sys.Stdio } fails { sql.Error, http.Answered } {
+/// Reads the provider order of a session with the account it was made with. `.None`: that account
+/// was replaced and its key is refused.
+priv fn read_pinned(provider: str, store: str, id: str, ref: str) -> Option<Found> needs { sql.Db, sql.pg.Pg, Desk, std.sys.Clock, std.sys.Stdio } fails { sql.Error, http.Answered } {
     let own: Settings = session_settings(Desk.base(), store, id)?
-    provide { StoreDesk(own) } { provide { Adapters(Desk.settings()) } { read_order_of(provider, store, ref)? } }
+    let found: Option<Found> = provide { StoreDesk(own) } { provide { Adapters(Desk.settings()) } { read_order_of(provider, store, ref)? } }
+    if found is .Some(_) { return found }
+    // A key that is still the account's own may be put right: keep asking.
+    if !session_account_replaced(store, id)? { fail silent_provider() }
+    .None
 }
 
 priv fn close_pinned(provider: str, store: str, id: str, ref: str) -> Found needs { sql.Db, sql.pg.Pg, Desk, std.sys.Clock, std.sys.Stdio } fails { sql.Error, http.Answered } {
@@ -142,7 +167,10 @@ priv fn use_session(store: str, row: SessionRow, provider: str, amount: i64, cur
     }
     // Other keys than it was made with: the page needs an order at the account of today.
     let moved: bool = row.account != account || row.provider != provider
-    let found = read_pinned(row.provider, store, row.id, row.ref)?
+    let .Some(found) = read_pinned(row.provider, store, row.id, row.ref)? else {
+        give_up(store, row.id)?
+        return .None
+    }
     match reuse(found.said, same && !moved, row.left_s) {
         .Keep => {
             let .Some(token) = token_of(found) else { fail silent_provider() }
@@ -244,7 +272,10 @@ pub fn look_session(store: str, id: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, Des
             end_session(store, id)?
             return
         }
-        let found = read_pinned(row.provider, store, id, row.ref)?
+        let .Some(found) = read_pinned(row.provider, store, id, row.ref)? else {
+            give_up(store, id)?
+            return
+        }
         if found.said == .NeedsAction && (row.state == "ending" || row.left_s <= 0i64) {
             found = close_pinned(row.provider, store, id, row.ref)?
         }

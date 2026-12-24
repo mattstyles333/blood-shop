@@ -102,6 +102,16 @@ priv fn move_all(store: str, from: str, into: str) needs { sql.Db } fails { sql.
     let _ = sql"delete from stock_alert a where a.store_id = $store and a.email = nullif($email, '')::citext and a.status = 'waiting'
         and exists (select 1 from stock_alert b where b.store_id = $store and b.variant_id = a.variant_id and b.email = nullif($new_email, '')::citext and b.status = 'waiting')".exec()?
     let _ = sql"update stock_alert set email = nullif($new_email, '')::citext where store_id = $store and email = nullif($email, '')::citext".exec()?
+    // Labels: tags add up; where both have a field or a system's ID, the one who stays keeps theirs.
+    let _ = sql"update tag t set record_id = $into where t.store_id = $store and t.record_kind = 'customer' and t.record_id = $from
+        and not exists (select 1 from tag x where x.store_id = $store and x.record_kind = 'customer' and x.record_id = $into and x.tag = t.tag)".exec()?
+    let _ = sql"update field_value t set record_id = $into where t.store_id = $store and t.record_kind = 'customer' and t.record_id = $from
+        and not exists (select 1 from field_value x where x.store_id = $store and x.record_kind = 'customer' and x.record_id = $into and x.name = t.name)".exec()?
+    let _ = sql"update external_id t set record_id = $into where t.store_id = $store and t.record_kind = 'customer' and t.record_id = $from
+        and not exists (select 1 from external_id x where x.store_id = $store and x.record_kind = 'customer' and x.record_id = $into and x.system = t.system)".exec()?
+    let _ = sql"delete from tag where store_id = $store and record_kind = 'customer' and record_id = $from".exec()?
+    let _ = sql"delete from field_value where store_id = $store and record_kind = 'customer' and record_id = $from".exec()?
+    let _ = sql"delete from external_id where store_id = $store and record_kind = 'customer' and record_id = $from".exec()?
     // Their mail history goes with them, for an export and an erasure.
     let _ = sql"update message set subject_id = $into where store_id = $store and subject_type = 'customer' and subject_id = $from".exec()?
     let _ = sql"delete from sign_in_code where store_id = $store and (customer_id = $from or email = nullif($email, '')::citext)".exec()?

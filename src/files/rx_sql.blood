@@ -1,0 +1,166 @@
+/// Every query of saved prescriptions. Each filters by the store; only the purge does not.
+namespace files
+
+@derive(sql.Row)
+priv struct RxRow {
+    id: str,
+    customer_id: str,
+    name: str,
+    holds: str,
+    tested_on: Option<str>,
+    expires_on: Option<str>,
+    created_at: str,
+    dated: bool,
+    too_old: bool,
+    expired: bool,
+}
+
+/// One prescription, or all of a person's when `id` is empty.
+priv fn rx_rows(store: str, customer: str, id: str, months: i64) -> Vec<RxRow> needs { sql.Db } fails { sql.Error } {
+    sql"select id, customer_id, name, case when content is null then 'values' else 'file' end as holds,
+            tested_on::text as tested_on, expires_on::text as expires_on,
+            to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as created_at,
+            tested_on is not null as dated,
+            coalesce($months > 0 and tested_on + make_interval(months => ${months}::int) < current_date, false) as too_old,
+            coalesce(expires_on < current_date, false) as expired
+        from saved_prescription
+        where store_id = $store and ($customer = '' or customer_id = $customer) and ($id = '' or id = $id)
+        order by created_at desc, id".query_as<RxRow>()?
+}
+
+@derive(sql.Row)
+priv struct RuleRow {
+    max_age_months: Option<i64>,
+    refuse: bool,
+}
+
+priv fn rule_row(store: str) -> Option<RuleRow> needs { sql.Db } fails { sql.Error } {
+    sql"select max_age_months, refuse from prescription_rule where store_id = $store".query_opt<RuleRow>()?
+}
+
+priv fn put_rule(store: str, months: Option<i64>, refuse: bool) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into prescription_rule (store_id, max_age_months, refuse) values ($store, $months, $refuse)
+        on conflict (store_id) do update set max_age_months = excluded.max_age_months, refuse = excluded.refuse".exec()?
+}
+
+priv fn rx_values(store: str, id: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(typed, 'null'::jsonb)::text from saved_prescription where store_id = $store and id = $id".scalar_opt<str>()? ?? "null"
+}
+
+priv fn count_saved(store: str, customer: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select count(*) as count from saved_prescription where store_id = $store and customer_id = $customer".scalar_opt<i64>()? ?? 0
+}
+
+priv fn insert_values(store: str, customer: str, name: str, values: str, tested: Option<str>, expires: Option<str>) -> str needs { sql.Db } fails { sql.Error } {
+    sql"insert into saved_prescription (store_id, customer_id, name, typed, tested_on, expires_on)
+        values ($store, $customer, $name, ${values}::jsonb, ${tested}::date, ${expires}::date) returning id".scalar_opt<str>()? ?? ""
+}
+
+/// Copies a file of the person's own basket or order; empty when there is no such content.
+priv fn insert_from_file(store: str, customer: str, name: str, file: str, tested: Option<str>, expires: Option<str>) -> str needs { sql.Db } fails { sql.Error } {
+    sql"insert into saved_prescription (store_id, customer_id, name, filename, content_type, content, tested_on, expires_on)
+        select store_id, ${customer}, ${name}, filename, content_type, content, ${tested}::date, ${expires}::date
+        from file where store_id = $store and id = $file and content is not null returning id".scalar_opt<str>()? ?? ""
+}
+
+priv fn change_saved(store: str, id: str, name: Option<str>, tested: Option<str>, expires: Option<str>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update saved_prescription set name = coalesce(${name}::text, name),
+            tested_on = case when ${tested}::text is null then tested_on else nullif(${tested}::text, '')::date end,
+            expires_on = case when ${expires}::text is null then expires_on else nullif(${expires}::text, '')::date end,
+            used_at = now()
+        where store_id = $store and id = $id".exec()?
+}
+
+priv fn delete_saved(store: str, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from saved_prescription where store_id = $store and id = $id".exec()?
+}
+
+priv fn delete_saved_of(store: str, customer: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from saved_prescription where store_id = $store and customer_id = $customer".exec()?
+}
+
+priv fn touch_saved(store: str, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update saved_prescription set used_at = now() where store_id = $store and id = $id".exec()?
+}
+
+@derive(sql.Row)
+priv struct RxFile {
+    filename: str,
+    content_type: str,
+    content: Vec<u8>,
+}
+
+priv fn rx_file(store: str, id: str) -> Option<RxFile> needs { sql.Db } fails { sql.Error } {
+    sql"select filename, content_type, content from saved_prescription
+        where store_id = $store and id = $id and content is not null".query_opt<RxFile>()?
+}
+
+/// The copy of a saved file this cart already holds, or empty.
+priv fn held_copy(store: str, id: str, cart: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select f.id from file f join saved_prescription p on p.store_id = f.store_id and p.id = $id
+        where f.store_id = $store and f.cart_id = $cart and f.sha256 = sha256(p.content) and f.filename = p.filename
+            and f.content is not null limit 1".scalar_opt<str>()? ?? ""
+}
+
+/// The bytes of a saved file, 0 when it holds values.
+priv fn saved_size(store: str, id: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(length(content), 0)::bigint from saved_prescription where store_id = $store and id = $id".scalar_opt<i64>()? ?? 0i64
+}
+
+priv fn insert_copy(store: str, id: str, cart: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"insert into file (store_id, cart_id, purpose, filename, content_type, size, sha256, content, purge_at)
+        select store_id, ${cart}, 'prescription', filename, content_type, length(content), sha256(content), content,
+            now() + interval '1 day'
+        from saved_prescription where store_id = $store and id = $id and content is not null
+        returning id".scalar_opt<str>()? ?? ""
+}
+
+/// Whether the basket or order is this person's own.
+priv fn own_line_parent(store: str, customer: str, cart: str, order: str, line: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let found = if cart.len() > 0u64 {
+        sql"select l.id from cart_line l join cart c on c.store_id = l.store_id and c.id = l.cart_id
+            where l.store_id = $store and l.id = $line and c.id = $cart and c.customer_id = $customer".scalar_opt<str>()?
+    } else {
+        sql"select l.id from order_line l join orders o on o.store_id = l.store_id and o.id = l.order_id
+            where l.store_id = $store and l.id = $line and o.id = $order and o.customer_id = $customer".scalar_opt<str>()?
+    }
+    found is .Some(_)
+}
+
+/// What a line was sold from, and its public answers.
+@derive(sql.Row)
+priv struct LineDoc {
+    doc: str,
+    answers: str,
+}
+
+priv fn line_doc(store: str, in_cart: bool, line: str) -> Option<LineDoc> needs { sql.Db } fails { sql.Error } {
+    if in_cart {
+        sql"select v.doc::text as doc, coalesce(l.answers::text, '{}') as answers from cart_line l
+            join configurator_version v on v.store_id = l.store_id and v.id = l.configurator_version_id
+            where l.store_id = $store and l.id = $line".query_opt<LineDoc>()?
+    } else {
+        sql"select v.doc::text as doc, coalesce(l.answers::text, '{}') as answers from order_line l
+            join configurator_version v on v.store_id = l.store_id and v.id = l.configurator_version_id
+            where l.store_id = $store and l.id = $line".query_opt<LineDoc>()?
+    }
+}
+
+priv fn line_private(store: str, owner_type: str, line: str, field: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select value::text from private_answer
+        where store_id = $store and owner_type = $owner_type and owner_id = $line and field = $field and value is not null".scalar_opt<str>()?
+}
+
+priv fn customer_is_there(store: str, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select id from customer where store_id = $store and id = $id and status = 'active'".scalar_opt<str>()? is .Some(_)
+}
+
+/// Deletes up to `limit` that nobody saved or used for the store's retention time.
+priv fn purge_saved(limit: i64) -> u64 needs { sql.Db } fails { sql.Error } {
+    let rows = sql"delete from saved_prescription where id in (
+            select p.id from saved_prescription p join store s on s.id = p.store_id
+            where p.used_at < now() - make_interval(days => coalesce((s.settings->>'private_retention_days')::int, 730))
+            limit $limit for update of p skip locked)
+        returning id".query_as<IdRow>()?
+    rows.len()
+}
