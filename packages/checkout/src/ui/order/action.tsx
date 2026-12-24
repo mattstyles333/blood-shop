@@ -1,6 +1,6 @@
 /** The one thing the order waits for from the shopper (`needs_you`), done in place. */
 import { useState, type FormEvent } from "react";
-import { usePayment, type UseOrder } from "../../react/index.ts";
+import { useCart, useCheckout, usePayment, type UseOrder } from "../../react/index.ts";
 import type { Order } from "../../core/types.ts";
 import { useParts } from "../context.ts";
 import { useWords } from "../words.ts";
@@ -159,18 +159,31 @@ function Typed({ step, busy, quiet, send }: { step: Step; busy: boolean; quiet: 
 /** An unpaid order, paid here. Drawn only when the order waits for money: it takes the page's payment. */
 function Pay({ id }: { id: string }) {
   const say = useWords();
-  const { Choice } = useParts();
+  const { Choice, Notice } = useParts();
   const payment = usePayment({ id });
+  const { notices } = useCart();
+  const { status } = useCheckout();
+  const busy = payment.busy || status.step === "confirming";
+  // What ended a press without a message of the payment's own.
+  const ended = notices.filter((each) => (each.code === "ask_again" || each.code === "check_orders") && each.message !== payment.message);
   return (
     <div className="bsc-o-act">
       {payment.methods.length > 1 && <Choice legend={say("ck.payment")} value={payment.method} options={payment.methods.map((each) => ({ value: each.code, label: each.label }))} onChange={(code) => payment.choose(code as NonNullable<typeof payment.method>)} />}
       <div className="bsc-card" ref={payment.fieldsRef} />
-      <p className="bsc-error" role="alert">
-        {payment.message}
-      </p>
+      {payment.fieldsState === "loading" && <div className="bsc-bone" />}
+      {payment.fieldsState === "failed" && <Notice tone="bad" role="alert" title={say("broke.msg")} />}
+      {payment.declined && (
+        <Notice tone="bad" role="alert" title={say("declined.h")}>
+          <p>{payment.message ?? say("pay.e.declined")}</p>
+        </Notice>
+      )}
+      {!payment.declined && payment.message && <Notice tone="bad" role="alert" title={payment.message} />}
+      {ended.map((each) => (
+        <Notice key={each.code} tone="bad" role="alert" title={each.message ?? ""} />
+      ))}
       {!payment.ownButton && (
-        <button type="button" className="bsc-button" aria-busy={payment.busy} onClick={payment.pay}>
-          {payment.amount ? say("pay.go", { x: payment.amount.display }) : say("ck.pay")}
+        <button type="button" className="bsc-button" aria-busy={busy} aria-disabled={busy} onClick={busy ? undefined : payment.pay}>
+          {busy ? say("ck.sending") : payment.amount ? say("pay.go", { x: payment.amount.display }) : say("ck.pay")}
         </button>
       )}
     </div>

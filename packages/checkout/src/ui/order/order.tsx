@@ -2,7 +2,7 @@
  * An order's own page: the thank you after checkout, and the same page from the mail's link weeks
  * later. The steps, the headline and what is waited for are the server's; nothing is worked out here.
  */
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useOrder, useStore, type UseOrder } from "../../react/index.ts";
 import type { Order } from "../../core/types.ts";
 import { useParts } from "../context.ts";
@@ -22,7 +22,19 @@ export function OrderPage({ order: asked, fresh }: OrderPageProps) {
   const say = useWords();
   const { Notice } = useParts();
   const use = useOrder(asked);
-  const { order } = use;
+  // The store may still hold the order this browser placed last: only the one asked for is drawn.
+  const other = !!asked && !!use.order && use.order.id !== asked.id;
+  const order = other ? null : use.order;
+  const { loading, error, refresh } = use;
+  useEffect(() => {
+    if (other && !loading && !error) refresh();
+  }, [other, loading, error, refresh]);
+  // Straight after paying, the page that was there is gone: the thank you takes focus.
+  const head = useRef<HTMLHeadingElement>(null);
+  const shown = !!order;
+  useEffect(() => {
+    if (fresh && shown) head.current?.focus();
+  }, [fresh, shown]);
   if (!order)
     return use.error && !use.error.ok ? (
       <div className="bsc-order">
@@ -43,7 +55,7 @@ export function OrderPage({ order: asked, fresh }: OrderPageProps) {
       <div className="bsc-top">
         <Logo />
         <div className="bsc-o-lead">
-          <h1 tabIndex={-1}>{thank && name ? say("ck.thanks", { name }) : order.headline}</h1>
+          <h1 ref={head} tabIndex={-1}>{thank && name ? say("ck.thanks", { name }) : order.headline}</h1>
           <p>{thank ? say("ck.emailed", { n: order.number ?? "", email: order.email }) : say("order.h", { n: order.number ?? "" })}</p>
           {thank && order.headline && !needs && <p className="bsc-o-head">{order.headline}</p>}
           {needs && <Action key={needs.code} step={needs} order={order} use={use} />}
