@@ -48,6 +48,33 @@ export function Unheard({ number, onCheck, continueUrl }: { number: string | nul
   );
 }
 
+/** The provider still has it: read again for a minute, then said as not heard. */
+export function Held({ number, onCheck, continueUrl }: { number: string | null; onCheck(): void; continueUrl: string }) {
+  const [reads, setReads] = useState(0);
+  useEffect(() => {
+    if (reads >= 12) return;
+    const timer = setTimeout(() => {
+      onCheck();
+      setReads(reads + 1);
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [reads]);
+  return reads < 12 ? <Confirming /> : <Unheard number={number} onCheck={onCheck} continueUrl={continueUrl} />;
+}
+
+/** The order was ended: never thanked for. */
+export function Cancelled({ message, continueUrl }: { message: string | null | undefined; continueUrl: string }) {
+  const say = useWords();
+  return (
+    <Screen title={say("ck.cancelled")}>
+      <p>{message ?? say("expired.away")}</p>
+      <a className="bsc-link" href={continueUrl}>
+        {say("empty.keep")}
+      </a>
+    </Screen>
+  );
+}
+
 /** The shop could not be read at all: there is no basket to show yet. */
 export function Unreached() {
   const say = useWords();

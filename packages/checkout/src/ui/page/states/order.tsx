@@ -1,16 +1,18 @@
 /** An order placed and not paid, opened from a mail's link: what it is, and one way to pay it. */
-import { useOrder, usePayment, useStore } from "../../../react/index.ts";
+import { useCart, useCheckout, useOrder, usePayment, useStore } from "../../../react/index.ts";
 import type { PaymentCode } from "../../../core/types.ts";
 import { useParts } from "../../context.ts";
 import { useWords } from "../../words.ts";
 import { Screen } from "./screen.tsx";
-import { Confirming } from "./waiting.tsx";
+import { Cancelled, Confirming, Held, Unheard } from "./waiting.tsx";
 
 export function OrderDue({ link, continueUrl, placed }: { link: { id: string; token?: string }; continueUrl: string; placed: import("react").ReactNode }) {
   const say = useWords();
   const { Choice, Notice } = useParts();
   const { order, error, refresh } = useOrder(link);
   const payment = usePayment(link);
+  const { notices } = useCart();
+  const confirming = useCheckout().status.step === "confirming";
   const mail = useStore()?.contact.email;
   const keep = (
     <a className="bsc-link" href={continueUrl}>
@@ -27,7 +29,7 @@ export function OrderDue({ link, continueUrl, placed }: { link: { id: string; to
     const missing = error.ok === false && error.code === "not_found";
     return (
       <Screen title={say(missing ? "ck.nolink" : "ck.down")}>
-        <p role="alert">{say(missing ? "ck.nolink.msg" : "ck.down.msg")}</p>
+        <p role="alert">{say(missing ? "ck.nolink.msg" : "ck.unheard.msg")}</p>
         {!missing && (
           <button type="button" className="bsc-button" onClick={refresh}>
             {say("pay.again.plain")}
@@ -38,23 +40,23 @@ export function OrderDue({ link, continueUrl, placed }: { link: { id: string; to
       </Screen>
     );
   }
-  if (order.status === "cancelled")
-    return (
-      <Screen title={say("ck.cancelled")}>
-        <p>{order.cancel_message ?? say("expired.away")}</p>
-        {keep}
-      </Screen>
-    );
+  if (order.status === "cancelled") return <Cancelled message={order.cancel_message} continueUrl={continueUrl} />;
   if (order.status !== "pending_payment") return placed;
-  if (payment.busy) {
-    // The provider's field stays on the page while it is sent.
-  } else if (order.payment?.next === "wait") return <Confirming />;
+  const last = order.payment;
+  // While a press is sent the provider's field stays on the page.
+  if (!payment.busy) {
+    if (confirming) return <Confirming />;
+    if (notices.some((each) => each.code === "check_orders")) return <Unheard number={order.number ?? null} onCheck={refresh} continueUrl={continueUrl} />;
+    if (last && !last.error_code && (last.next === "wait" || last.status === "authorised")) return <Held number={order.number ?? null} onCheck={refresh} continueUrl={continueUrl} />;
+  }
+  // "Nothing has been taken" only where the last payment says so.
+  const untouched = !last || !!last.error_code || last.status === "failed" || last.status === "cancelled";
   const { total } = order.totals;
   const due = order.totals.due ?? total;
   const amount = payment.amount?.display ?? due?.display ?? "";
   return (
     <Screen title={say("ck.unpaid")}>
-      <p>{say("ck.unpaid.msg")}</p>
+      {!payment.busy && <p>{say(untouched ? "ck.unpaid.msg" : "ck.unpaid.open")}</p>}
       <ul className="bsc-state-lines">
         {order.lines.map((line) => (
           <li key={line.id}>
@@ -84,7 +86,7 @@ export function OrderDue({ link, continueUrl, placed }: { link: { id: string; to
       )}
       <div className="bsc-card" ref={payment.fieldsRef} />
       {payment.methods.find((each) => each.code === payment.method)?.provider === "test" && <p className="bsc-hint">{say("test.note")}</p>}
-      {payment.declined || order.payment?.error_code ? (
+      {payment.busy ? null : payment.declined || order.payment?.error_code ? (
         <Notice tone="bad" role="alert" title={say("declined.h")}>
           <p>{payment.message ?? order.payment?.message ?? say("pay.e.declined")}</p>
           {(payment.message ?? order.payment?.message) && <p>{say("ck.nothing")}</p>}

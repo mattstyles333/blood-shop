@@ -1,5 +1,5 @@
 /** The checkout on one page: the dark summary, then what is typed, then Pay. */
-import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { useCart, useCheckout, useOrder, usePayment, useStore } from "../../react/index.ts";
 import type { Notice as CartNotice } from "../../core/types.ts";
 import { useParts } from "../context.ts";
@@ -12,7 +12,7 @@ import { Summary } from "./summary.tsx";
 import { OrderDue } from "./states/order.tsx";
 import { Covered } from "./states/part.tsx";
 import { Trouble } from "./states/trouble.tsx";
-import { Confirming, Unheard, Unreached } from "./states/waiting.tsx";
+import { Cancelled, Confirming, Unheard, Unreached } from "./states/waiting.tsx";
 
 /** The codes the browser raises itself have no sentence from the server. */
 const OWN: Record<string, string> = {
@@ -26,6 +26,8 @@ const OWN: Record<string, string> = {
   order_placed: "say.placed",
   sign_in: "say.sign.in",
 };
+/** How long a press waits for what is typed to be saved before it is dropped. */
+const PRESS_WAIT = 15_000;
 const sentence = (notice: CartNotice, say: Said) => notice.message || say(OWN[notice.code] ?? "broke.msg");
 
 /** The shape of the page while the basket is read. */
@@ -56,6 +58,8 @@ function Placed() {
   const say = useWords();
   const { order } = useOrder();
   const logo = useStore()?.brand.logo;
+  // Focused when it appears, not on every render.
+  const heading = useCallback((element: HTMLElement | null) => element?.focus(), []);
   const { Money } = useParts();
   if (!order) return <Skeleton />;
   const first = order.shipping_address?.first_name ?? "";
@@ -63,7 +67,7 @@ function Placed() {
     <div className="bsc-page bsc-done">
       <div className="bsc-top">
         {logo && <img className="bsc-logo" src={logo.url} alt={logo.alt} width={logo.width} height={logo.height} />}
-        <h1 tabIndex={-1} ref={(element) => element?.focus()}>
+        <h1 tabIndex={-1} ref={heading}>
           {say("ck.thanks", { name: first })}
         </h1>
         <p>{say("ck.emailed", { n: order.number ?? "", email: order.email })}</p>
@@ -99,8 +103,10 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
   const shell = useShell();
   const form = useRef<HTMLFormElement>(null);
   const [tried, setTried] = useState(false);
-  const [press, setPress] = useState<{ amount: string; ready: boolean } | null>(null);
+  const [press, setPress] = useState<{ amount: string; until: number; ready: boolean; refused?: boolean } | null>(null);
   const [note, setNote] = useState("");
+  const alert = useRef<HTMLDivElement>(null);
+  const auto = useRef("");
   // A total still missing a part (delivery, a price on request) is not an amount to pay.
   const partial = !!cart.cart?.total_is_partial;
   const amount = partial ? null : (payment.amount?.display ?? cart.totals?.due?.display ?? cart.totals?.total?.display ?? null);
@@ -126,17 +132,41 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
     setTried(true);
     setNote("");
     setPressed(amount ?? "");
-    setPress({ amount: amount ?? "", ready: false });
-    void draft.flush().then(() => setPress((was) => was && { ...was, ready: true }));
+    const until = Date.now() + PRESS_WAIT;
+    setPress({ amount: amount ?? "", until, ready: false });
+    const before = draft.refusals();
+    // Only this press is made ready: an older one's saves may answer after it was dropped.
+    void draft.flush().then(() => setPress((was) => (was?.until === until ? { ...was, ready: true, refused: draft.refusals() !== before } : was)));
   };
+  // A press that cannot be saved soon is dropped: nothing is charged later without a new one.
+  const waiting = !!press;
+  const lost = cart.offline && cart.saving;
+  useEffect(() => {
+    if (!press) return;
+    const drop = () => {
+      setPress(null);
+      setNote("again");
+    };
+    if (lost) return drop();
+    const timer = setTimeout(drop, Math.max(0, press.until - Date.now()));
+    addEventListener("offline", drop);
+    return () => {
+      clearTimeout(timer);
+      removeEventListener("offline", drop);
+    };
+  }, [press, lost]);
   useEffect(() => {
     if (!press?.ready || cart.saving || !cart.amountsCurrent) return;
     setPress(null);
+    // A computer that slept past the limit runs this before the timer does.
+    if (Date.now() > press.until) return setNote("again");
     const wrong = form.current?.querySelector<HTMLElement>('[aria-invalid="true"]');
-    if (status.step !== "payment" || wrong) {
-      const where = wrong ?? form.current?.querySelector<HTMLElement>("input:invalid, .bsc-notice");
-      where?.focus();
-      where?.scrollIntoView({ block: "center" });
+    if (status.step !== "payment" || wrong || press.refused) {
+      const where = wrong ?? (status.step !== "payment" ? form.current?.querySelector<HTMLElement>("input:invalid") : null);
+      // No field to go to: the server's sentence is shown and takes the focus.
+      if (!where) return setNote("missing");
+      where.focus();
+      where.scrollIntoView({ block: "center" });
       return;
     }
     if (amount !== press.amount) return setNote("total");
@@ -146,10 +176,20 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
   // With nothing chosen and one way to send it, the server's choice stands; with a choice of several, the first.
   useEffect(() => {
     const first = shippingOptions[0];
-    if (first && !shippingOptions.some((each) => each.selected) && !cart.saving) chooseShipping(first.code);
-  }, [shippingOptions, cart.saving, chooseShipping]);
+    if (!first || cart.saving || shippingOptions.some((each) => each.selected)) return;
+    // Asked once for each state of the basket: a refused choice is not sent again and again.
+    const ask = `${first.code}@${cart.cart?.version}`;
+    if (auto.current === ask) return;
+    auto.current = ask;
+    chooseShipping(first.code);
+  }, [shippingOptions, cart.saving, cart.cart?.version, chooseShipping]);
+  useEffect(() => {
+    if (note !== "missing" && note !== "again") return;
+    alert.current?.focus();
+    alert.current?.scrollIntoView({ block: "center" });
+  }, [note]);
 
-  if (status.step === "done") return <Placed />;
+  if (status.step === "done") return shown.order?.status === "cancelled" ? <Cancelled message={shown.order.cancel_message} continueUrl={continueUrl} /> : <Placed />;
   // Without the shop's words there is nothing to say yet.
   if (status.step === "loading" || !say("checkout")) return <Skeleton />;
   if (status.step === "confirming") return <Confirming />;
@@ -226,7 +266,12 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
                   <p>{say("e.total", { was: pressed, now: amount })}</p>
                 </Notice>
               )}
-            <Payment waiting={!!press} moved={moved} />
+            {(note === "missing" || note === "again") && !press && !payment.busy && (
+              <div ref={alert} tabIndex={-1}>
+                <Notice tone="bad" role="alert" title={note === "again" ? say("ck.again") : status.missing[0]?.message || say("say.check")} />
+              </div>
+            )}
+            <Payment waiting={waiting} moved={moved} />
           </form>
         </div>
       </div>
