@@ -473,6 +473,12 @@ export interface Store {
    * anybody, so a page should not say one was sent or offer to send one.
    */
   sends_mail: boolean;
+  /**
+   * The countries `addresses.list` searches today, ISO 3166 alpha-2; empty where the shop has no
+   * address search, so a page draws the address fields.
+   * @example ["GB","IE"]
+   */
+  address_search: string[];
 }
 
 export type StorefrontStatus = "active" | "disabled";
@@ -5764,6 +5770,97 @@ export interface WalletDomains {
 export interface WalletDomainInput {
   /** @example "shop.example.com" */
   host: string;
+}
+
+/** One line of the list under the address box. */
+export interface AddressSuggestion {
+  /**
+   * What `addresses.get` takes.
+   * @example "test_gb_1"
+   */
+  id: string;
+  /**
+   * Show it as it is.
+   * @example "Flat 2, 14 Sample Crescent, Exampleton, ZZ1 1AA"
+   */
+  label: string;
+}
+
+/**
+ * A picked address in the fields of `countries.list`. Every field is null where there is nothing
+ * to fill in: show the fields and let the shopper type.
+ */
+export interface AddressFound {
+  /** @example "Flat 2" */
+  line1: string | null;
+  /** @example "14 Sample Crescent" */
+  line2: string | null;
+  /** @example "Exampleton" */
+  city: string | null;
+  /** @example "Sampleshire" */
+  region: string | null;
+  /** @example "ZZ1 1AA" */
+  postcode: string | null;
+  /**
+   * ISO 3166 alpha-2.
+   * @example "GB"
+   */
+  country: string | null;
+  /** @example "Sample Trading Ltd" */
+  company: string | null;
+}
+
+/** The store's address search as set. */
+export interface AddressProvider {
+  /** @example "test" */
+  provider: string;
+  /**
+   * The last four characters; empty when no key is set.
+   * @example "4f9a"
+   */
+  key_last4: string;
+  /** @example 500 */
+  daily_cap: number;
+  /**
+   * Where the search is offered.
+   * @example ["GB"]
+   */
+  countries: string[];
+  /**
+   * Addresses picked today (UTC).
+   * @example 12
+   */
+  picked_today: number;
+  set_at: string | null;
+}
+
+/** What a store sets for its address search. What is left out is kept. */
+export interface AddressProviderInput {
+  /**
+   * `ideal_postcodes`, `test` (invented addresses, for trying) or `none`.
+   * @example "test"
+   */
+  provider: string;
+  /** The provider's API key. Written and never read back. */
+  key?: string | null;
+  /**
+   * Addresses that may be picked in one day (UTC). 500 at first.
+   * @example 500
+   */
+  daily_cap?: number | null;
+  /**
+   * Where the search is offered, ISO 3166 alpha-2. Empty: `GB` for `ideal_postcodes`, all of
+   * `GB`, `IE`, `DE` and `FR` for `test`.
+   * @example ["GB","IE"]
+   */
+  countries?: string[] | null;
+}
+
+/** What the provider said to a harmless question. */
+export interface AddressProviderCheck {
+  ok: boolean;
+  /** @example "The provider accepts the key." */
+  detail: string;
 }
 
 /**
