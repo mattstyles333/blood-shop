@@ -5676,6 +5676,96 @@ export interface CartDrawer {
   fonts: CartDrawerFont[];
 }
 
+export type ProviderMode = "Test" | "Live";
+
+/** A provider as the store uses it. */
+export interface ProviderAccount {
+  /** @example "stripe" */
+  provider: string;
+  /**
+   * `store`: its own keys. `installation`: the server's. `none`: not offered.
+   * @example "store"
+   */
+  source: string;
+  /** @example "pk_test_51Nxyz" */
+  public_key: string;
+  /**
+   * The last four characters; empty when not set here.
+   * @example "4f9a"
+   */
+  secret_key_last4: string;
+  /** @example "c01d" */
+  webhook_secret_last4: string;
+  mode: ProviderMode;
+  /** @example "automatic" */
+  capture: string;
+  /**
+   * Empty offers all.
+   * @example ["card","page"]
+   */
+  methods: string[];
+  /** When the store's own keys were set. */
+  set_at: string | null;
+}
+
+export interface ProviderAccounts {
+  data: ProviderAccount[];
+}
+
+/** What a store gives of its own account at a provider. Secrets are written and never read back. */
+export interface ProviderInput {
+  /**
+   * The key given to the browser. Without it only the provider's own page is offered.
+   * @example "pk_test_51Nxyz"
+   */
+  public_key?: string | null;
+  /** The secret key. Left out, the one set before is kept. */
+  secret_key?: string | null;
+  /** The secret of the webhook that points at `/v1/webhooks/{provider}` of this server. */
+  webhook_secret?: string | null;
+  /** Left out: as before, or `test`. */
+  mode?: ProviderMode | null;
+  /**
+   * Only `automatic`: the money is taken as the order is placed.
+   * @example "automatic"
+   */
+  capture?: string | null;
+  /**
+   * Which payment methods are offered; empty or left out offers all the provider has.
+   * @example ["card","page"]
+   */
+  methods?: string[] | null;
+}
+
+/** What the provider said to a harmless question. */
+export interface ProviderCheck {
+  ok: boolean;
+  /** @example "The provider accepts the secret key." */
+  detail: string;
+}
+
+/** A host the Apple Pay button is shown on. */
+export interface WalletDomain {
+  /** @example "shop.example.com" */
+  host: string;
+  /**
+   * `active`, `inactive`, or `unknown` when the provider does not say.
+   * @example "active"
+   */
+  state: string;
+  /** @example "2026-01-05T09:00:00Z" */
+  created_at: string;
+}
+
+export interface WalletDomains {
+  data: WalletDomain[];
+}
+
+export interface WalletDomainInput {
+  /** @example "shop.example.com" */
+  host: string;
+}
+
 /**
  * What a new person fills in, sent in one go with the request for a code. It changes nothing until
  * the code or the link is used.

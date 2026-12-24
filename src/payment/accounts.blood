@@ -1,0 +1,131 @@
+/// A store's own provider accounts over the installation's settings.
+namespace payment
+
+@derive(sql.Row)
+pub struct Account {
+    pub id: str,
+    pub store_id: str,
+    pub provider: str,
+    pub public_key: str,
+    pub secret_key: str,
+    pub secret_last4: str,
+    pub webhook_secret: str,
+    pub webhook_last4: str,
+    pub live: bool,
+    pub methods: str,
+    pub set_at: str,
+}
+
+/// The accounts in use now.
+pub fn current_accounts(store: str) -> Vec<Account> needs { sql.Db } fails { sql.Error } {
+    sql"select id, store_id, provider, public_key, secret_key, secret_last4, webhook_secret, webhook_last4, live, methods,
+            to_jsonb(set_at) #>> '{}' as set_at
+        from payment_account where store_id = $store and replaced_at is null order by provider".query_as<Account>()?
+}
+
+priv fn account_of(id: str) -> Option<Account> needs { sql.Db } fails { sql.Error } {
+    sql"select id, store_id, provider, public_key, secret_key, secret_last4, webhook_secret, webhook_last4, live, methods,
+            to_jsonb(set_at) #>> '{}' as set_at
+        from payment_account where id = $id".query_opt<Account>()?
+}
+
+/// The installation's settings without any provider's keys.
+priv fn without_keys(base: Settings) -> Settings {
+    Settings {
+        mode: base.mode, proof: base.proof, public_url: base.public_url.clone(), stripe_url: base.stripe_url.clone(),
+        revolut_url: base.revolut_url.clone(), apple_pay_file: base.apple_pay_file.clone(), seal: base.seal.clone(),
+    }
+}
+
+/// `base` with these accounts in the place of the installation's keys. A live account is used
+/// only where the installation takes live payments; elsewhere it is left out, so nothing is taken.
+pub fn with_accounts(base: Settings, accounts: Vec<Account>) -> Settings needs { sql.Db } fails { sql.Error } {
+    if accounts.len() == 0u64 { return base.clone() }
+    let out = without_keys(base)
+    let live = false
+    for a in accounts {
+        if a.live && !(base.mode is Mode.Live) { continue }
+        // One store takes either real money or none.
+        if a.live { live = true }
+    }
+    out.mode = if live { Mode.Live } else { Mode.Sandbox }
+    // Only live accounts on an installation that takes no live money: nothing is offered,
+    // least of all the test page, which would let orders through unpaid.
+    if accounts.all({ a => a.live }) && !(base.mode is Mode.Live) { out.methods = "none" }
+    for a in accounts {
+        if a.live != live { continue }
+        let secret: str = kit.unseal(base.seal, a.secret_key)?
+        let hook: str = kit.unseal(base.seal, a.webhook_secret)?
+        if a.provider == "stripe" {
+            out.stripe_key = secret
+            out.stripe_webhook_secret = hook
+            out.stripe_publishable_key = a.public_key.clone()
+        } else {
+            out.revolut_key = secret
+            out.revolut_webhook_secret = hook
+            out.revolut_public_key = a.public_key.clone()
+        }
+        out.account_id = a.id.clone()
+        out.methods = a.methods.clone()
+    }
+    out
+}
+
+/// What a store is charged with now.
+pub fn store_settings(base: Settings, store: str) -> Settings needs { sql.Db } fails { sql.Error } {
+    let accounts = current_accounts(store)?
+    // With both providers, Revolut is offered and its account is the one new payments record.
+    let out = with_accounts(base, accounts)?
+    for a in accounts {
+        if a.provider == online_provider(out) && (a.live == (out.mode is Mode.Live)) {
+            out.account_id = a.id.clone()
+            out.methods = a.methods.clone()
+        }
+    }
+    out
+}
+
+@derive(sql.Row)
+priv struct Pinned {
+    sends: i64,
+    account_id: str,
+}
+
+/// What a payment is taken with: once something was sent, the keys it began with.
+pub fn payment_settings(base: Settings, store: str, payment_id: str) -> Settings needs { sql.Db } fails { sql.Error } {
+    let row = sql"select (sends + (provider_ref is not null)::int)::bigint as sends, coalesce(account_id, '') as account_id
+        from payment where store_id = $store and id = $payment_id".query_opt<Pinned>()?
+    let .Some(pinned) = row else { return store_settings(base, store)? }
+    if pinned.sends == 0i64 { return store_settings(base, store)? }
+    if pinned.account_id.len() == 0u64 { return base.clone() }
+    match account_of(pinned.account_id)? {
+        .Some(a) => with_accounts(base, [a])?,
+        .None => base.clone(),
+    }
+}
+
+/// A refund goes back with the keys of its payment.
+pub fn refund_settings(base: Settings, store: str, refund_id: str) -> Settings needs { sql.Db } fails { sql.Error } {
+    let paid = sql"select payment_id from refund where store_id = $store and id = $refund_id".scalar_opt<str>()?
+    payment_settings(base, store, paid ?? "")?
+}
+
+/// Every account, replaced ones too, that could have signed a provider's webhook.
+pub fn webhook_accounts(provider: str) -> Vec<Account> needs { sql.Db } fails { sql.Error } {
+    sql"select id, store_id, provider, public_key, secret_key, secret_last4, webhook_secret, webhook_last4, live, methods,
+            to_jsonb(set_at) #>> '{}' as set_at
+        from payment_account where provider = $provider and webhook_secret <> '' order by set_at desc".query_as<Account>()?
+}
+
+/// The server's desk with other settings, for one store or one payment. It waits in the same
+/// places as the desk around it.
+pub layer StoreDesk(settings_now: Settings): Desk needs { Desk } {
+    fn settings() -> Settings { settings_now.clone() }
+    fn base() -> Settings { Desk.base() }
+    fn send(call: WireCall) -> Option<WireReply> { Desk.send_as(settings_now.clone(), call) }
+    fn send_as(with: Settings, call: WireCall) -> Option<WireReply> { Desk.send_as(with, call) }
+    fn register_domain(with: Settings, host: str) -> Result<(), str> { Desk.register_domain(with, host) }
+    fn domain_active(with: Settings, host: str) -> Option<bool> { Desk.domain_active(with, host) }
+    fn enter() -> bool { Desk.enter() }
+    fn leave() { Desk.leave() }
+}
