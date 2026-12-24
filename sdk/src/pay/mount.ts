@@ -321,6 +321,8 @@ export async function inline(box: HTMLElement): Promise<void> {
   const other = ours.find((each) => each !== main && each.value === "page");
   let busy = true;
   let ask = 0;
+  // The provider's own button got no reply: what its widget says ended is not an answer.
+  let unheard = false;
   let run: (data: any, tell: (told: any) => void, box: HTMLElement) => void;
   const said = teller(box);
   const free = () => {
@@ -362,6 +364,7 @@ export async function inline(box: HTMLElement): Promise<void> {
     } catch {
       // No reply: say so and let them press again. The server gives up an order made by the first
       // press before it makes another.
+      unheard = !!ask;
       if (ask) send({ do: "answer", box: "card", ask });
       free();
       said.say(lost ?? "");
@@ -374,12 +377,13 @@ export async function inline(box: HTMLElement): Promise<void> {
     }
     if (got.is === "authorise") {
       ask = got.ask;
+      unheard = false;
       hold();
       return press();
     }
     // A `submit` that threw: the order exists, and the server's page knows what became of it.
     if (got.is === "failed") return got.do === "check" ? free() : location.reload();
-    if (got.is !== "ended") return;
+    if (got.is !== "ended" || unheard) return;
     const { is: _, box: __, ...ending } = got;
     const reply = await post({ op: "payment.ended", provider, told: JSON.stringify(ending) }).catch(() => ({ waiting: true }));
     if (reply.go) return location.assign(reply.go);

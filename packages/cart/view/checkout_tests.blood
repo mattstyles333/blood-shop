@@ -175,7 +175,7 @@ test "words: a message already written for a shopper stands" {
     assert shopper_words(cart.words.Lang.En, r, "GB").of("email") == .Some("Enter a complete email address.")
 }
 
-test "store credit on the pay step posts back to the checkout, not the basket" {
+test "store credit and codes on the pay step post back to the checkout, not the basket" {
     let c = checkout_cart(.En)
     c.credit = .Some(cart.types.CartCredit { available: .Some(gbp(.En, 2000)) })
     let h: str = pay_page(.En, sample_site(), PayView { cart: c, return_url: "#back" })
@@ -191,4 +191,15 @@ test "a code over several lines says its sum without naming one" {
     assert codes(.En, CodesView { post: post.clone(), discounts: [one], titles: titles.clone() }).render().contains("saved you £10.00 on Rowan.")
     let said: str = codes(.En, CodesView { post: post, discounts: [two], titles: titles }).render()
     assert said.contains("−£10.00") && !said.contains("on Rowan")
+}
+
+test "a shopper who collects is asked who, not where to" {
+    let c = checkout_cart(.En)
+    let place = cart.types.Place { name: "Our shop", address: cart.types.PlaceAddress { line1: "1 Example Street", city: "Hoylake", country: "GB" }, hours: .Some("Mon to Fri") }
+    c.shipping_options.push(cart.types.ShippingOption { code: "shop", name: "Collect", kind: .Collect, place: .Some(place), status: .Priced, amount: .Some(gbp(.En, 0)), selected: false })
+    let asked = address_page(.En, sample_site(), AddressView { cart: c.clone(), country: "GB", countries: ["GB"] })
+    assert asked.contains("name=\"collect\" value=\"choose\"") && asked.contains("shipping_address.line1")
+    for o in mut c.shipping_options { o.selected = o.code == "shop" }
+    let taken = address_page(.En, sample_site(), AddressView { cart: c, country: "GB", countries: ["GB"] })
+    assert taken.contains("1 Example Street, Hoylake") && taken.contains("name=\"first_name\"") && !taken.contains("shipping_address.line1")
 }

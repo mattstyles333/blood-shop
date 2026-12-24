@@ -11,10 +11,16 @@ pub struct Sums {
     pub tax_estimated: bool = false,
     pub duties_unpaid: bool = false,
     pub partial: bool = false,
+    /// The items whose price is not in the sum, to name them.
+    pub missing: Vec<str> = [],
     /// The cheapest delivery while there is no address.
     pub delivery_from: Option<cart.types.DeliveryFrom> = .None,
+    /// There is something to deliver: without, no delivery row.
+    pub send: bool = true,
     /// Store credit used, if any.
     pub credit: Option<cart.types.Money> = .None,
+    /// What each gift card pays: the end of its code, and the amount.
+    pub gifts: Vec<(str, cart.types.Money)> = [],
     pub why: Unpriced = Unpriced.OnRequest,
     pub settle: Settle = Settle.Due,
     /// For an amount this page works out itself.
@@ -28,6 +34,25 @@ pub enum Settle {
     Paid
     Account
     Stated
+}
+
+/// The cards that pay something.
+pub fn gifts_paid(cards: Vec<cart.types.CartGiftCard>) -> Vec<(str, cart.types.Money)> {
+    let out: Vec<(str, cart.types.Money)> = []
+    for c in cards {
+        if c.applied is .Some(m) {
+            if m.amount > 0i64 { out.push((c.last4.clone(), m.clone())) }
+        }
+    }
+    out
+}
+
+/// What store credit and gift cards pay together.
+priv fn used(s: Sums) -> i64 {
+    let out: i64 = 0i64
+    if s.credit is .Some(m) { out += m.amount }
+    for (_, m) in s.gifts { out += m.amount }
+    out
 }
 
 /// What the total is called: whether all of it is known is said here alone.
@@ -52,17 +77,17 @@ pub fn withheld(all: Vec<cart.types.WithheldMethod>) -> Vec<cart.html.Html> {
 
 /// The sum that matters now: its label and its words. Only `Due` reads as money to pay.
 pub fn sum(lang: cart.words.Lang, s: Sums) -> (str, str) {
-    let credit_used: bool = s.credit is .Some(_)
+    let credit_used: bool = used(s) > 0i64
     if s.settle == .Due {
         let key: cart.words.Key = if credit_used { .Due } else { total_key(s) }
         let amount: Option<cart.types.Money> = amount_said(s, if credit_used { s.totals.due.clone() } else { s.totals.total.clone() })
         return (taxed(s, cart.words.word(lang, key)), written(lang, amount, s.why))
     }
     // With store credit, a paid or on-account order shows what the rest came to.
-    if s.settle != .Stated && s.credit is .Some(used) {
+    if s.settle != .Stated && credit_used {
         if s.totals.total is .Some(total) {
             let key: cart.words.Key = if s.settle == .Paid { .Paid } else { .Onaccount }
-            return (taxed(s, cart.words.word(lang, key)), engine.money_display(total.amount - used.amount, total.currency, s.locale))
+            return (taxed(s, cart.words.word(lang, key)), engine.money_display(total.amount - used(s), total.currency, s.locale))
         }
     }
     let key: cart.words.Key = if s.partial { .TotalKnown } else { .OrderTotal }
@@ -79,7 +104,9 @@ pub fn tax_hint(lang: cart.words.Lang, s: Sums) -> str {
         }
     }
     if s.totals.shipping is .None { parts.push(cart.words.word(lang, .DelivLater)) }
-    if s.partial { parts.push(cart.words.word(lang, .TotalPartial)) }
+    if s.partial {
+        parts.push(if s.missing.is_empty() { cart.words.word(lang, .TotalPartial) } else { cart.words.filled(lang, .TotalPartialOf, [("x", std.text.join(s.missing.clone(), ", "))]) })
+    }
     if s.duties_unpaid { parts.push(cart.words.word(lang, .Duties)) }
     std.text.join(parts, " ")
 }
@@ -186,16 +213,18 @@ pub fn totals(lang: cart.words.Lang, s: Sums) -> cart.html.Html {
             .None => cart.words.word(lang, .DelivLater),
         },
     }
-    rows.push(delivery_row(cart.words.word(lang, delivery), carriage, s.totals.shipping is .Some(_)))
+    if s.send { rows.push(delivery_row(cart.words.word(lang, delivery), carriage, s.totals.shipping is .Some(_))) }
     if !s.tax_included && !untaxed(s) {
         rows.push(row("", cart.words.word(lang, .Tax), "tax", written(lang, amount_said(s, s.totals.tax.clone()), s.why)))
     }
-    if s.credit is .Some(used) && s.settle != .Stated {
+    let paid_otherwise: bool = used(s) > 0i64 && s.settle != .Stated
+    if paid_otherwise {
         rows.push(row("", cart.words.word(lang, .OrderTotal), "total", written(lang, s.totals.total, s.why)))
-        rows.push(row("off", cart.words.word(lang, .Credit), "credit", "−${used.display}"))
+        for (last4, m) in s.gifts { rows.push(row("off", cart.words.filled(lang, .GiftCard, [("n", last4.clone())]), "gift", "−${m.display}")) }
+        if s.credit is .Some(credit) { rows.push(row("off", cart.words.word(lang, .Credit), "credit", "−${credit.display}")) }
     }
     let (label, value) = sum(lang, s)
-    rows.push(row("sum", label, if s.credit is .Some(_) && s.settle != .Stated { "due" } else { "total" }, value))
+    rows.push(row("sum", label, if paid_otherwise { "due" } else { "total" }, value))
     let out: Vec<cart.html.Html> = [cart.html.el("dl", [cart.html.attr("class", "tot")], rows)]
     let hint: str = tax_hint(lang, s)
     if !hint.is_empty() { out.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(hint)])) }

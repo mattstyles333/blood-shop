@@ -75,6 +75,8 @@ pub enum TenderKind {
     Provider
     /// From the customer's store credit.
     StoreCredit
+    /// From a gift card: it goes back first, to that card.
+    GiftCard
 }
 
 /// What one payment of an order took and has given back.
@@ -126,8 +128,8 @@ pub struct RefundTooLarge {
     pub refundable: i64,
 }
 
-/// Splits a refund of `amount` over what an order's payments still hold: the provider payments
-/// first, in the order given, then the store credit ones.
+/// Splits a refund of `amount` over what an order's payments still hold: the gift card payments
+/// first, then the provider ones, then the store credit ones, each in the order given.
 ///
 /// `to` changes only what is done with the parts, never their size: with `StoreCredit` the
 /// provider's money is issued as credit, and spent credit is returned to the account either way.
@@ -150,14 +152,14 @@ pub fn split_refund(paid: [CapturedPayment], amount: i64, to: RefundTo) -> Vec<R
     }
     let parts: Vec<RefundPart> = []
     let left: i64 = amount
-    let kinds: Vec<TenderKind> = [.Provider, .StoreCredit]
+    let kinds: Vec<TenderKind> = [.GiftCard, .Provider, .StoreCredit]
     for kind in kinds {
         for p in paid {
             if p.tender != kind { continue }
             let share = std.num.min(left, p.captured - p.refunded)
             if share == 0 { continue }
             let route: RefundRoute = match kind {
-                .StoreCredit => .ReturnCredit,
+                .StoreCredit | .GiftCard => .ReturnCredit,
                 .Provider => match to {
                     .Original => .Provider,
                     .StoreCredit => .IssueCredit,
