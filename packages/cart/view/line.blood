@@ -58,10 +58,11 @@ pub fn line(lang: cart.words.Lang, v: LineView) -> cart.html.Html {
     if l.availability is .Some(a) && !l.problems.any({ p => p.code == "unpriced" }) {
         if a.status == cart.types.AvailabilityStatus.OutOfStock || a.status == cart.types.AvailabilityStatus.Unavailable {
             more.push(flag_line(cart.words.word(lang, .SoldMsg)))
-        } else if !l.service && ready_in(lang, a) is .Some(t) {
+        } else if ready_in(lang, l) is .Some(t) {
             more.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(t)]))
         }
     }
+    if l.availability is .None && ready_in(lang, l) is .Some(t) { more.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(t)])) }
     if line_off(lang, l) is .Some(said) { more.push(cart.html.el("p", [cart.html.attr("class", "hint"), cart.html.attr("data-off", "")], [cart.html.text(said)])) }
     for p in l.problems { more.push(flag_line(p.message)) }
     for part in details(lang, l) { more.push(part.clone()) }
@@ -92,9 +93,7 @@ priv fn mini(lang: cart.words.Lang, l: cart.types.Line, why: Unpriced, typed: Ve
     let said: Vec<cart.html.Html> = [cart.html.text(l.title)]
     if moved(lang, l) is .Some(m) { said.push(small_line("flag", m)) }
     for p in l.problems { said.push(small_line("flag", p.message.clone())) }
-    if l.availability is .Some(a) && !l.service {
-        if ready_in(lang, a) is .Some(t) { said.push(small_line("", t)) }
-    }
+    if ready_in(lang, l) is .Some(t) { said.push(small_line("", t)) }
     if line_off(lang, l) is .Some(off) { said.push(small_line("", off)) }
     for (label, value) in chosen(lang, l) { said.push(small_line("", "$label: $value")) }
     if l.reference is .Some(r) { said.push(small_line("", r)) }
@@ -178,10 +177,21 @@ priv fn moved(lang: cart.words.Lang, l: cart.types.Line) -> Option<str> {
     .Some(cart.words.filled(lang, .PriceMoved, [("was", before.display.clone()), ("now", now.display.clone())]))
 }
 
-priv fn ready_in(lang: cart.words.Lang, a: cart.types.Availability) -> Option<str> {
-    if a.status == cart.types.AvailabilityStatus.InStock { return .Some(cart.words.word(lang, .Instock)) }
-    let .Some(d) = a.lead_days else { return .None }
-    .Some(cart.words.filled(lang, .MadeDays, [("a", "${d.min}"), ("b", "${d.max}")]))
+/// A line with a lead time of its own says that, whatever is on the shelf for the frame. An order's
+/// line says it until it is sent. A service has no stock word.
+priv fn ready_in(lang: cart.words.Lang, l: cart.types.Line) -> Option<str> {
+    if l.service { return .None }
+    let chosen: Option<engine.LeadRange> = match l.configuration {
+        .Some(c) => c.lead_days,
+        .None => .None,
+    }
+    let lead: Option<engine.LeadRange> = match l.availability {
+        .Some(a) => match chosen { .Some(d) => .Some(d), .None => a.lead_days },
+        .None => if (l.shipped ?? 0i64) < l.quantity { l.lead_days } else { .None },
+    }
+    if lead is .Some(d) && d.max > 0u32 { return .Some(cart.words.filled(lang, .MadeDays, [("a", "${d.min}"), ("b", "${d.max}")])) }
+    let .Some(a) = l.availability else { return .None }
+    if a.status == cart.types.AvailabilityStatus.InStock { .Some(cart.words.word(lang, .Instock)) } else { .None }
 }
 
 /// What was chosen, as label and value. A private answer has no value here and is not named.
