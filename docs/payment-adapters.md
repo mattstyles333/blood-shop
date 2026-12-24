@@ -132,7 +132,7 @@ were made.
 - **Revolut names no captured sum,** so a capture made there counts as the whole order. Its
   dashboard takes only the whole; do not take a part with other software.
 - A hold past its end whose provider does not answer counts as gone after a day.
-- `PAYMENTS_MODE=off` sends no capture; it waits. A release is still sent.
+- `PAYMENTS_MODE=off` sends no capture; it waits, and so does one made at the provider meanwhile. A release is still sent.
 
 ## What has been run
 
