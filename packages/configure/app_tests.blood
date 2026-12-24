@@ -287,3 +287,28 @@ test "what fits is shown under the refusal with its link, and with nothing the s
     assert view(s).contains("mailto:hi@a.test")
     assert address("https://a.test/buy", "one", "two") == "/products/two"
 }
+
+test "a press on another product keeps the prescription and goes to its address" {
+    let s = refused_state("out_of_range", "-7")
+    let went = told(move s, "{\"type\":\"press\",\"now\":1000,\"href\":\"/products/two\",\"data\":{\"do\":\"take\",\"handle\":\"two\"}}")
+    let kept: str = ""
+    let to: str = ""
+    for e in went.work {
+        if e is .Stash { value, .. } { kept = value.clone() }
+        if e is .Go(at) { to = at.clone() }
+    }
+    assert to == "/products/two"
+    assert kept.contains("\"right_sphere\":-7")
+}
+
+test "a prescription carried to a product that starts without one is chosen into view" {
+    let s = ready_state()
+    s.ui.attrs.insert("product", "p")
+    s.doc = parsed("{\"steps\":[{\"id\":\"use\",\"kind\":\"choice\",\"options\":[{\"id\":\"none\"},{\"id\":\"rx\"}]},{\"id\":\"way\",\"kind\":\"choice\",\"when\":{\"is\":[\"use\",\"rx\"]}},{\"id\":\"f\",\"kind\":\"form\",\"when\":{\"is\":[\"way\",\"type\"]},\"fields\":[{\"id\":\"right_sphere\",\"kind\":\"number\"}]}]}")
+    s.ui.picks.insert("use", ["none"])
+    let out = Step { state: move s }
+    let job: str = "{\"at\":1000,\"about\":\"p\\n\\n\\n\",\"used\":[],\"how\":{},\"answers\":{\"f\":{\"right_sphere\":-7}}}"
+    let body = parsed("{\"kept\":{\"job\":${std.json.encode(job)}}}")
+    restore(mut out, web.Message { kind: "reply", now: 2000i64, online: true, seed: "", body: move body })
+    assert out.state.picked("use")[0u64] == "rx" && out.state.picked("way")[0u64] == "type"
+}
