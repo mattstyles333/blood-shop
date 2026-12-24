@@ -108,21 +108,41 @@ priv fn import_turn(config: Config, money: payment.Settings, routes: Vec<kit.Rou
     }
 }
 
+/// What `bulk_turn` gives a turn to.
+priv enum BulkJob { Export, Change, Planned }
+
 /// One export's page, one bulk change's next rows and one planned change that is due, after the
-/// import's turn.
+/// import's turn. Each is claimed right before its own turn, and one that fails holds up no other.
 priv fn bulk_turn(config: Config, money: payment.Settings, routes: Vec<kit.Route>, server: http.ServerHandle) -> u64 needs { http.HostLookup, sql.Db, sql.pg.Pg, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    bulk_job(BulkJob.Export, config, money.clone(), routes, server)
+        + bulk_job(BulkJob.Change, config, money.clone(), routes, server)
+        + bulk_job(BulkJob.Planned, config, money, routes, server)
+}
+
+priv fn bulk_job(job: BulkJob, config: Config, money: payment.Settings, routes: Vec<kit.Route>, server: http.ServerHandle) -> u64 needs { http.HostLookup, sql.Db, sql.pg.Pg, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    let name: str = match job {
+        .Export => "export",
+        .Change => "bulk",
+        .Planned => "planned",
+    }
     try {
-        let export = bulk.claim_export()?
-        let change = bulk.claim_change()?
-        let due = planned.claim()?
-        let did: u64 = 0u64
-        if export is .Some(job) { did += run_bulk(config, money.clone(), routes, server, job.key_id.clone(), .Some(job.clone()), .None, .None)? }
-        if change is .Some(job) { did += run_bulk(config, money.clone(), routes, server, job.key_id.clone(), .None, .Some(job.clone()), .None)? }
-        if due is .Some(plan) { did += run_bulk(config, money, routes, server, plan.planned_by.clone(), .None, .None, .Some(plan.clone()))? }
-        did
+        match job {
+            .Export => {
+                let .Some(it) = bulk.claim_export()? else { return 0u64 }
+                run_bulk(config, money, routes, server, it.key_id.clone(), .Some(it.clone()), .None, .None)?
+            },
+            .Change => {
+                let .Some(it) = bulk.claim_change()? else { return 0u64 }
+                run_bulk(config, money, routes, server, it.key_id.clone(), .None, .Some(it.clone()), .None)?
+            },
+            .Planned => {
+                let .Some(it) = planned.claim()? else { return 0u64 }
+                run_bulk(config, money, routes, server, it.planned_by.clone(), .None, .None, .Some(it.clone()))?
+            },
+        }
     } catch {
         e => {
-            std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"job\",\"job\":\"bulk\",\"error\":\"$e\"}")
+            std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"job\",\"job\":\"$name\",\"error\":\"$e\"}")
             0u64
         },
     }

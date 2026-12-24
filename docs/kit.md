@@ -1607,6 +1607,10 @@ of the bulk changes, as the key or person that planned it.
   answer.
 - When due, the change and its mark are one transaction: what is refused then is rolled back alone,
   and stays `refused` with the reason, an event and a finding in the checkup.
+- Changes of one record (store, resource and `params`) are made in the order of `at`, then `id`: `claim`
+  passes over one while an earlier one is still `planned`.
+- A try the database does not finish counts in `busy_tries`, one that takes the server down in `starts`;
+  `given_up` in `logic.blood` says when either ends it as `refused`.
 - The audit row has the plan's ID as its request.
 
 ## What an agent reads: the guide, the blueprint, the checkup and MCP
