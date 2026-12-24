@@ -3531,6 +3531,12 @@ export interface StockLevel {
    * @example 0
    */
   shortfall: number;
+  /**
+   * Sent to this location by transfers and not yet arrived. Counted in no location's
+   * `on_hand` or `available`.
+   * @example 0
+   */
+  on_the_way: number;
 }
 
 export interface StockLevelList {
@@ -3561,10 +3567,16 @@ export interface StockChange {
    */
   change?: number | null;
   /**
-   * Why.
+   * Why, in words. Needed without `reason_code`.
    * @example "Delivery from supplier"
    */
-  reason: string;
+  reason?: string;
+  /**
+   * Marks a correction: `count`, `damaged`, `lost` (both take units away), `found` (adds
+   * units) or `other`.
+   * @example "count"
+   */
+  reason_code?: string | null;
 }
 
 /** One entry of the stock history. */
@@ -3585,7 +3597,9 @@ export interface StockMovement {
    */
   location: string;
   /**
-   * `receive`, `adjust`, `reserve`, `release`, `ship` or `return`.
+   * `receive`, `adjust`, `reserve`, `release`, `ship`, `return`, `unship`, `transfer_out`,
+   * `transfer_in` or `write_off` (units of a transfer that never reached the shelf; changes no
+   * count).
    * @example "receive"
    */
   kind: string;
@@ -3605,6 +3619,31 @@ export interface StockMovement {
    */
   order_id: string | null;
   /**
+   * `count`, `damaged`, `lost`, `found` or `other`, for a correction.
+   * @example "count"
+   */
+  reason_code: string | null;
+  /**
+   * The kind of document it belongs to, such as `order` or `transfer`.
+   * @example "transfer"
+   */
+  document_type: string | null;
+  /**
+   * That document's ID.
+   * @example "trf_01hzy3v7q8x9"
+   */
+  document_id: string | null;
+  /**
+   * The member of staff or key that did it; none for what a shopper or the server did.
+   * @example "key_01hzy3v7q8x9"
+   */
+  actor_id: string | null;
+  /**
+   * Their name then.
+   * @example "Warehouse"
+   */
+  actor_name: string | null;
+  /**
    * When.
    * Format: date-time.
    * @example "2026-12-22T10:00:00Z"
@@ -3615,6 +3654,175 @@ export interface StockMovement {
 export interface StockMovementList {
   data: StockMovement[];
   page: PageInfo;
+}
+
+/** One SKU of a transfer. */
+export interface TransferLine {
+  /**
+   * The variant's SKU.
+   * @example "FRAME-52-BLK"
+   */
+  sku: string;
+  /**
+   * Units to move.
+   * @example 10
+   */
+  quantity: number;
+  /**
+   * Units that arrived and are in stock.
+   * @example 8
+   */
+  arrived: number;
+  /**
+   * Units written off as damaged.
+   * @example 1
+   */
+  damaged: number;
+  /**
+   * Units written off as missing.
+   * @example 0
+   */
+  missing: number;
+  /**
+   * Units still on the way; 0 before sending and after cancelling.
+   * @example 1
+   */
+  on_the_way: number;
+}
+
+/** A move of goods between two locations. */
+export interface Transfer {
+  /**
+   * Its ID.
+   * @example "trf_01hzy3v7q8x9"
+   */
+  id: string;
+  /**
+   * Location code the goods leave.
+   * @example "main"
+   */
+  from: string;
+  /**
+   * Location code the goods go to.
+   * @example "shop"
+   */
+  to: string;
+  /**
+   * `draft`, `on_the_way`, `part_arrived`, `arrived` or `cancelled`.
+   * @example "on_the_way"
+   */
+  status: string;
+  /**
+   * Your own reference.
+   * @example "VAN-12"
+   */
+  reference: string;
+  /**
+   * Notes for staff.
+   * @example "Second shelf"
+   */
+  notes: string;
+  /** The goods. */
+  lines: TransferLine[];
+  /**
+   * When it was planned.
+   * Format: date-time.
+   * @example "2026-12-22T10:00:00Z"
+   */
+  created_at: DateTime;
+  /**
+   * When it last changed.
+   * Format: date-time.
+   * @example "2026-12-22T10:00:00Z"
+   */
+  updated_at: DateTime;
+  /**
+   * When the goods left.
+   * Format: date-time.
+   * @example "2026-12-22T11:00:00Z"
+   */
+  sent_at: string | null;
+  /**
+   * When the last of them was accounted for.
+   * Format: date-time.
+   * @example "2026-12-23T09:00:00Z"
+   */
+  arrived_at: string | null;
+}
+
+export interface TransferList {
+  data: Transfer[];
+  page: PageInfo;
+}
+
+/** One SKU to move. */
+export interface TransferLineInput {
+  /**
+   * The variant's SKU.
+   * @example "FRAME-52-BLK"
+   */
+  sku: string;
+  /**
+   * Units, 1 or more.
+   * @example 10
+   */
+  quantity: number;
+}
+
+/** A planned transfer. */
+export interface TransferInput {
+  /**
+   * Location code the goods leave.
+   * @example "main"
+   */
+  from: string;
+  /**
+   * Location code the goods go to; an active one.
+   * @example "shop"
+   */
+  to: string;
+  /** The goods, each SKU once. */
+  lines: TransferLineInput[];
+  /**
+   * Your own reference.
+   * @example "VAN-12"
+   */
+  reference?: string;
+  /**
+   * Notes for staff.
+   * @example "Second shelf"
+   */
+  notes?: string;
+}
+
+/** What became of one SKU's units. Together at most what is still on the way. */
+export interface TransferArrivalLine {
+  /**
+   * The variant's SKU.
+   * @example "FRAME-52-BLK"
+   */
+  sku: string;
+  /**
+   * Units that arrived and are good.
+   * @example 8
+   */
+  arrived?: number;
+  /**
+   * Units that arrived damaged.
+   * @example 1
+   */
+  damaged?: number;
+  /**
+   * Units that will not come.
+   * @example 0
+   */
+  missing?: number;
+}
+
+/** What came. */
+export interface TransferArrival {
+  /** One entry per SKU that has news. */
+  lines: TransferArrivalLine[];
 }
 
 /** What a banner shows for a code. */
