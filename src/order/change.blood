@@ -140,15 +140,19 @@ priv fn worth(lines: Vec<ChangeLine>, delivery: i64) -> i64 {
     sum
 }
 
-/// The units each line should lose, and the lines to buy for those that should have more.
-priv fn asked_change(lines: Vec<ChangeLine>, input: ChangeInput) -> (Vec<Off>, Vec<cart.CartLineInput>) fails { http.Answered } {
+/// The units each line should lose, the lines to buy for those that should have more, and where
+/// in the body each of those was asked for.
+priv fn asked_change(lines: Vec<ChangeLine>, input: ChangeInput) -> (Vec<Off>, Vec<cart.CartLineInput>, Vec<str>) fails { http.Answered } {
     let wanted: Vec<(str, i64)> = []
     for id in input.remove ?? [] { wanted.push((id.clone(), 0)) }
+    let removed: u64 = wanted.len()
     for q in input.quantity ?? [] { wanted.push((q.line_id.clone(), q.quantity)) }
     let off: Vec<Off> = []
     let more: Vec<cart.CartLineInput> = []
+    let at: Vec<str> = []
     let seen: Vec<str> = []
-    for (id, quantity) in wanted {
+    for n in 0u64..wanted.len() {
+        let (id, quantity) = wanted[n].clone()
         if seen.contains(id) { fail kit.refuse("invalid_input", "Name each line once.") }
         seen.push(id.clone())
         if quantity < 0 || quantity > 9999 { fail kit.refuse("invalid_input", "Use a quantity from 0 to 9999.") }
@@ -167,22 +171,27 @@ priv fn asked_change(lines: Vec<ChangeLine>, input: ChangeInput) -> (Vec<Off>, V
             } else if quantity > live {
                 if l.configured || l.variant_id is .None { fail refuse("This line was made to order. Add the product again with its choices instead.") }
                 more.push(cart.CartLineInput { variant_id: l.variant_id.clone(), quantity: quantity - live })
+                at.push("quantity[${n - removed}]")
             }
         }
         if !found { fail kit.refuse("invalid_input", "This order has no such line.") }
     }
-    for a in input.add ?? [] { more.push(a.clone()) }
-    (off, more)
+    let add = input.add ?? []
+    for i in 0u64..add.len() {
+        more.push(add[i].clone())
+        at.push("add[$i]")
+    }
+    (off, more, at)
 }
 
 /// Puts new lines on the order's cart, which `write_lines` copies from. No merging with the lines
-/// already sold. `list` is the body's field they came in, after `old` lines of more units.
-priv fn cart_lines_for(store: str, o: OrderNow, order: str, head: cart.HeadRow, more: Vec<cart.CartLineInput>, list: str, old: u64) -> Vec<str> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
+/// already sold. `at` says where in the body each came.
+priv fn cart_lines_for(store: str, o: OrderNow, order: str, head: cart.HeadRow, more: Vec<cart.CartLineInput>, at: Vec<str>) -> Vec<str> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
     let out: Vec<str> = []
     if more.len() == 0u64 { return out }
     let misnamed: Vec<engine.ProblemField> = []
     for i in 0u64..more.len() {
-        if naming_fault(sent_at(list, old, i), more[i].sku.clone(), more[i].variant_id.clone()) is .Some(f) { misnamed.push(f.clone()) }
+        if naming_fault(at[i], more[i].sku.clone(), more[i].variant_id.clone()) is .Some(f) { misnamed.push(f.clone()) }
     }
     if misnamed.len() > 0u64 { fail kit.invalid(misnamed) }
     let wishes: Vec<cart.Wish> = []
@@ -191,7 +200,7 @@ priv fn cart_lines_for(store: str, o: OrderNow, order: str, head: cart.HeadRow, 
         if line.quantity < 1 || line.quantity > 9999 { fail kit.refuse("invalid_input", "Use a quantity from 1 to 9999.") }
         if line.prescription_id is .Some(_) { fail refuse("A saved prescription is put on a cart's line, not on an order change: send `answers`.") }
         let answers: str = match line.answers { .Some(a) => a.text.clone(), .None => "" }
-        wishes.push(cart.Wish { variant_id: line.variant_id.clone(), sku: line.sku.clone(), quantity: line.quantity, answers, path: sent_at(list, old, i) })
+        wishes.push(cart.Wish { variant_id: line.variant_id.clone(), sku: line.sku.clone(), quantity: line.quantity, answers, path: at[i].clone() })
     }
     let picks = cart.pick(head, o.cart_id, wishes)?
     if picks.faults.len() > 0u64 {
@@ -199,7 +208,7 @@ priv fn cart_lines_for(store: str, o: OrderNow, order: str, head: cart.HeadRow, 
         for f in picks.faults {
             let told = f.clone()
             for i in 0u64..more.len() {
-                if f.code == "unknown" && f.path.starts_with("${sent_at(list, old, i)}.") {
+                if f.code == "unknown" && (f.path == "${at[i]}.sku" || f.path == "${at[i]}.variant_id") {
                     told.message = "Nothing with ${named_as(more[i].sku.clone(), more[i].variant_id.clone())} can be bought here."
                 }
             }
@@ -364,7 +373,7 @@ pub fn change_order(store: str, order: str, input: ChangeInput) -> (str, ChangeS
     let lines = change_lines(store, order)?
     let moving: bool = input.shipping_address is .Some(_) || input.shipping_option is .Some(_)
     if moving && lines.any({ l => l.shipped > 0 }) { fail refuse("Part of this order has been sent: its address and delivery can no longer change.") }
-    let (off, more) = asked_change(lines.clone(), input)?
+    let (off, more, places) = asked_change(lines.clone(), input)?
     if !moving && off.len() == 0u64 && more.len() == 0u64 { fail kit.refuse("invalid_input", "Say what to change.") }
     let gone: i64 = 0
     for f in off { gone += f.units }
@@ -391,7 +400,7 @@ pub fn change_order(store: str, order: str, input: ChangeInput) -> (str, ChangeS
     let lost_day: Option<str> = .None
     if moving || more.len() > 0u64 {
         let found = order_cart(store, o, head.storefront_id.clone())?
-        added = cart_lines_for(store, o, order, found.clone(), more.clone(), "add", more.len() - (input.add ?? []).len())?
+        added = cart_lines_for(store, o, order, found.clone(), more.clone(), places.clone())?
         let at = found.clone()
         at.status = "open"
         if input.shipping_address is .Some(a) { address = cart.address_text(.Some(a.clone()), "shipping_address", head.locale)? }
