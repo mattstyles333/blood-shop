@@ -7136,6 +7136,16 @@ export interface Quantity {
   quantity: number;
 }
 
+/** What a carrier said about a parcel. */
+export interface TrackingEvent {
+  /** `in_transit`, `out_for_delivery`, `delivered`, `failed` or `returned`. */
+  state: string;
+  words: string | null;
+  place: string | null;
+  /** RFC 3339 with the shop's offset. */
+  at: string;
+}
+
 /** One parcel (contract section 19). */
 export interface Shipment {
   /** What `orders.ready` and `orders.deliver` name it by. */
@@ -7148,6 +7158,8 @@ export interface Shipment {
   /** When it was said to be ready to collect (`orders.ready`); only for a collected order. */
   ready_at: string | null;
   lines: Quantity[];
+  /** What was heard of it, oldest first. */
+  events: TrackingEvent[];
 }
 
 /** Where a return is (contract section 4). */
@@ -7887,6 +7899,50 @@ export interface ShipInput {
   tracking_url?: string | null;
 }
 
+/** What to put right on a parcel. Left out, a field stays. */
+export interface ShipmentEdit {
+  /** What is in it now, in place of what was; units taken out are to be sent again. */
+  lines?: LineUnits[] | null;
+  /**
+   * A carrier's code or name (`/v1/admin/carriers`), or any words.
+   * @example "royal_mail"
+   */
+  carrier?: string | null;
+  /** @example "AB123456789GB" */
+  tracking_number?: string | null;
+  /**
+   * Left out after the carrier or number changed, the carrier's own link is made.
+   * @example "https://track.example.com/AB123456789GB"
+   */
+  tracking_url?: string | null;
+}
+
+/** What was heard of a parcel. */
+export interface TrackingInput {
+  /**
+   * `in_transit`, `out_for_delivery`, `delivered`, `failed` or `returned`.
+   * @example "out_for_delivery"
+   */
+  state: string;
+  /**
+   * The sender's own ID for this event: sent again, nothing is added.
+   * @example "rm-9912-3"
+   */
+  external_id?: string | null;
+  /**
+   * When it happened, RFC 3339; left out, now.
+   * @example "2026-01-05T09:00:00Z"
+   */
+  at?: string | null;
+  /**
+   * Shown to the shopper.
+   * @example "Out with the driver"
+   */
+  words?: string | null;
+  /** @example "Leeds depot" */
+  place?: string | null;
+}
+
 /** A step of a service job. */
 export interface IntakeInput {
   /** @example "oln_01" */
@@ -8021,6 +8077,42 @@ export interface ReturnNoteInput {
   note?: string | null;
 }
 
+/** A carrier parcels go with. */
+export interface Carrier {
+  /**
+   * What `carrier` of a shipment may say.
+   * @example "royal_mail"
+   */
+  code: string;
+  /**
+   * What the shopper reads.
+   * @example "Royal Mail"
+   */
+  name: string;
+  /**
+   * The tracking page, with `{tracking_number}` where the number goes.
+   * @example "https://track.example.com/{tracking_number}"
+   */
+  url_pattern: string | null;
+  /** True when it comes with the release and the shop has not changed it. */
+  built_in: boolean;
+}
+
+export interface CarrierList {
+  data: Carrier[];
+  page: PageInfo;
+}
+
+export interface CarrierInput {
+  /** @example "Royal Mail" */
+  name: string;
+  /**
+   * An `https` address with `{tracking_number}`; left out, parcels get no link of their own.
+   * @example "https://track.example.com/{tracking_number}"
+   */
+  url_pattern?: string | null;
+}
+
 /** One row of staff's order list. */
 export interface StaffOrderRow {
   /** @example "ord_0123456789abcdef" */
@@ -8115,10 +8207,20 @@ export interface StaffReversed {
 }
 
 export interface StaffNote {
+  /**
+   * What `orders.edit_note` and `orders.delete_note` name it by.
+   * @example "onte_01"
+   */
+  id: string;
   /** @example "Called the shopper" */
   note: string;
   /** @example "2026-01-05T10:00:00+00:00" */
   created_at: string;
+  /**
+   * When it was last rewritten; who did it is in the audit.
+   * @example "2026-01-05T09:00:00+00:00"
+   */
+  edited_at: string | null;
 }
 
 /** One order as staff see it. Sums are minor units in the order's currency. */

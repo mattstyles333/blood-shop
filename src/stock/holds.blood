@@ -70,9 +70,9 @@ priv struct LineAt {
 priv fn line_sums(store: str, line_ids: Vec<str>) -> Vec<LineAt> needs { sql.Db } fails { sql.Error } {
     let ids = std.json.encode(line_ids)
     sql"select order_line_id, order_id, variant_id, location_id,
-            coalesce(sum(case kind when 'reserve' then quantity when 'release' then -quantity when 'ship' then -quantity else 0 end), 0)::bigint as held,
-            coalesce(sum(case kind when 'ship' then quantity when 'return' then -quantity else 0 end), 0)::bigint as out,
-            coalesce(sum(case kind when 'ship' then quantity else 0 end), 0)::bigint as shipped
+            coalesce(sum(case kind when 'reserve' then quantity when 'release' then -quantity when 'ship' then -quantity when 'unship' then quantity else 0 end), 0)::bigint as held,
+            coalesce(sum(case kind when 'ship' then quantity when 'return' then -quantity when 'unship' then -quantity else 0 end), 0)::bigint as out,
+            coalesce(sum(case kind when 'ship' then quantity when 'unship' then -quantity else 0 end), 0)::bigint as shipped
         from stock_movement
         where store_id = $store and order_line_id = any(array(select jsonb_array_elements_text(${ids}::jsonb)))
         group by order_line_id, order_id, variant_id, location_id
@@ -217,10 +217,13 @@ priv fn never_held(store: str, takes: [StockTake]) -> Vec<str> needs { sql.Db } 
     out
 }
 
-/// Moves units out of the sums of `takes`: from what is held (`shipping`) or from what went out.
+/// Which sum of a line units are taken from, and what is written for them.
+priv enum Way { Ship, Return, Unship }
+
+/// Moves units out of the sums of `takes`: from what is held (`Ship`) or from what went out.
 /// A line that never reserved (untracked, custom) is nothing to do. More than a line has is
 /// refused for all lines, with nothing written.
-priv fn take_lines(store: str, takes: Vec<StockTake>, shipping: bool) -> Vec<StockShort> needs { sql.Db } fails { sql.Error } {
+priv fn take_lines(store: str, takes: Vec<StockTake>, way: Way) -> Vec<StockShort> needs { sql.Db } fails { sql.Error } {
     let sums = lock_lines(store, takes.view_of())?
     let todo: Vec<LineAt> = []
     let shorts: Vec<StockShort> = []
@@ -231,24 +234,24 @@ priv fn take_lines(store: str, takes: Vec<StockTake>, shipping: bool) -> Vec<Sto
         for i in 0u64..sums.len() {
             if sums[i].order_line_id != take.order_line_id { continue }
             known = true
-            let there: i64 = if shipping { sums[i].held } else { sums[i].out }
+            let there: i64 = match way { Way.Ship => sums[i].held, _ => sums[i].out }
             if there <= 0 { continue }
             had += there
             let n: i64 = if there < left { there } else { left }
             if n <= 0 { continue }
             left -= n
             // A second entry for the same line sees what this one leaves.
-            if shipping { sums[i].held -= n } else { sums[i].out -= n }
+            match way { Way.Ship => sums[i].held -= n, _ => sums[i].out -= n }
             todo.push(LineAt { order_line_id: sums[i].order_line_id.clone(), order_id: sums[i].order_id.clone(), variant_id: sums[i].variant_id.clone(), location_id: sums[i].location_id.clone(), held: n, out: 0, shipped: 0 })
         }
         if known && (left > 0 || take.quantity < 1) { shorts.push(StockShort { order_line_id: take.order_line_id.clone(), available: had }) }
     }
     if shorts.len() > 0u64 { return shorts }
     for at in todo {
-        if shipping {
-            move_stock(store, at, "ship", at.held, -at.held, -at.held)?
-        } else {
-            move_stock(store, at, "return", at.held, at.held, 0)?
+        match way {
+            Way.Ship => move_stock(store, at, "ship", at.held, -at.held, -at.held)?,
+            Way.Return => move_stock(store, at, "return", at.held, at.held, 0)?,
+            Way.Unship => move_stock(store, at, "unship", at.held, at.held, at.held)?,
         }
     }
     shorts
@@ -257,11 +260,16 @@ priv fn take_lines(store: str, takes: Vec<StockTake>, shipping: bool) -> Vec<Sto
 /// Turns held units into shipped ones. See `take_lines` for what is refused.
 pub fn ship(store: str, takes: Vec<StockTake>) -> StockShipped needs { sql.Db } fails { sql.Error } {
     let unheld = never_held(store, takes.view_of())?
-    let short = take_lines(store, takes, true)?
+    let short = take_lines(store, takes, Way.Ship)?
     StockShipped { short, not_held: unheld }
 }
 
 /// Puts returned units back on the shelf they left. A line can never restock more than it shipped.
 pub fn restock(store: str, takes: Vec<StockTake>) -> Vec<StockShort> needs { sql.Db } fails { sql.Error } {
-    take_lines(store, takes, false)?
+    take_lines(store, takes, Way.Return)?
+}
+
+/// Takes back a shipment that did not go: the units are on the shelf again and held for the line.
+pub fn unship(store: str, takes: Vec<StockTake>) -> Vec<StockShort> needs { sql.Db } fails { sql.Error } {
+    take_lines(store, takes, Way.Unship)?
 }
