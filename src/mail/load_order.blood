@@ -126,6 +126,11 @@ priv fn known(partial: bool, amount: i64) -> Option<i64> {
 
 /// An order as it was placed. Stale once it is cancelled.
 pub fn placed_facts(store: str, order: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    sold_facts(store, order, address, secret, false)?
+}
+
+/// `live`: without the units taken off, in the lines and in the sums, as a changed order stands.
+priv fn sold_facts(store: str, order: str, address: str, secret: str, live: bool) -> Loaded needs { sql.Db } fails { sql.Error } {
     let found = sql"select coalesce(o.number::text, '') as number, o.currency, o.tax_inclusive as tax_included, o.subtotal,
             o.discount_total as discount, o.shipping_total as delivery, o.tax_total as tax, o.total,
             (o.total_is_partial and o.shipping_rate is not null and o.shipping_total = 0) as rate_on_request,
@@ -142,12 +147,16 @@ pub fn placed_facts(store: str, order: str, address: str, secret: str) -> Loaded
     let .Some(o) = found else { return Loaded.Stale }
     let inclusive: bool = o.tax_included
     // Before discount, so the lines add up to the subtotal. A line with no price shows no amount.
-    let sold = sql"select title, variant_title, image_url as picture, quantity::bigint as quantity,
-            case when unit_amount is not null then unit_amount * quantity + line_charge_amount
-                when $inclusive then total else total - tax_amount end::bigint as total, unit_amount is not null as priced,
+    let sold = sql"select title, variant_title, image_url as picture,
+            (quantity - case when $live then cancelled_quantity else 0 end)::bigint as quantity,
+            ((case when unit_amount is not null then unit_amount * quantity + line_charge_amount
+                when $inclusive then total else total - tax_amount end)
+                * (quantity - case when $live then cancelled_quantity else 0 end) / quantity)::bigint as total,
+            unit_amount is not null as priced,
             jsonb_build_object('summary', configuration -> 'summary', 'lead', shown -> 'lead_days', 'reference', reference,
             'locale', (select locale from orders where store_id = $store and id = $order))::text as about
-        from order_line where store_id = $store and order_id = $order order by position, id".query_as<SoldRow>()?
+        from order_line where store_id = $store and order_id = $order and (not $live or quantity > cancelled_quantity)
+        order by position, id".query_as<SoldRow>()?
     let lines: Vec<Item> = []
     for r in sold {
         let details = line_details(r.variant_title.clone(), r.about.clone())
@@ -162,14 +171,20 @@ pub fn placed_facts(store: str, order: str, address: str, secret: str) -> Loaded
         order by v.at".query_as<TextRow>()?
     let ship_to: Vec<str> = []
     for r in to { ship_to.push(r.text.clone()) }
+    let gone = sql"select
+            coalesce(sum((unit_amount * quantity + line_charge_amount) * cancelled_quantity / quantity), 0)::bigint as subtotal,
+            coalesce(sum(discount_amount * cancelled_quantity / quantity), 0)::bigint as discount,
+            coalesce(sum(tax_amount * cancelled_quantity / quantity), 0)::bigint as tax,
+            coalesce(sum(total * cancelled_quantity / quantity), 0)::bigint as total
+        from order_line where store_id = $store and order_id = $order and $live".query_one<Gone>()?
     let sums = Sums {
-        subtotal: known(o.partial, o.subtotal),
-        discount: if o.discount > 0 { .Some(o.discount) } else { .None },
+        subtotal: known(o.partial, o.subtotal - gone.subtotal),
+        discount: if o.discount - gone.discount > 0 { .Some(o.discount - gone.discount) } else { .None },
         delivery: if ship_to.len() > 0u64 && !o.rate_on_request { .Some(o.delivery) } else { .None },
-        tax: if o.tax > 0 { .Some(o.tax) } else { .None },
+        tax: if o.tax - gone.tax > 0 { .Some(o.tax - gone.tax) } else { .None },
         tax_included: o.tax_included,
         partial: o.partial,
-        total: o.total,
+        total: o.total - gone.total,
     }
     Loaded.Ready(Facts.OrderPlaced { order: OrderFacts {
         number: o.number.clone(), page: page_of(store, order, secret)?, currency: o.currency.clone(), items: move lines, sums,
@@ -282,6 +297,22 @@ pub fn declined_facts(store: str, id: str, address: str) -> Loaded needs { sql.D
 pub fn approved_facts(store: str, id: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
     let .Some(r) = approval_row(store, id)? else { return Loaded.Stale }
     Loaded.Ready(Facts.ApprovalPlaced { by: r.decided_by.clone(), number: r.number.clone(), page: page_of(store, r.order_id, secret)? }, address.clone())
+}
+
+@derive(sql.Row)
+priv struct Gone {
+    subtotal: i64,
+    discount: i64,
+    tax: i64,
+    total: i64,
+}
+
+/// An order staff changed: its lines and sums as they are now.
+pub fn changed_facts(store: str, order: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    match sold_facts(store, order, address, secret, true)? {
+        Loaded.Ready(Facts.OrderPlaced { order: facts }, to) => Loaded.Ready(Facts.OrderChanged { order: facts.clone() }, to.clone()),
+        other => other.clone(),
+    }
 }
 
 /// An order paid after it was placed: the same facts, told as payment received.

@@ -18,6 +18,7 @@ WORKDIR /src
 COPY workspace.blood package.blood package.lock ./
 COPY packages packages
 COPY src/browser/package.blood src/browser/
+COPY src/lens/package.blood src/lens/
 COPY tools/package.blood tools/
 RUN /opt/blood/blood pkg fetch
 COPY src src

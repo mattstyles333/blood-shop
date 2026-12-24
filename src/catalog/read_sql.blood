@@ -45,6 +45,9 @@ pub fn product_docs(store: str, ids: str) -> Vec<AdminProduct> needs { sql.Db } 
             'configurator_limits', p.configurator_limits, 'requires_configuration', p.requires_configuration,
             'lead_min_days', p.lead_min_days, 'lead_max_days', p.lead_max_days, 'intake_required', p.intake_required,
             'rank', p.rank,
+            'links', coalesce((select json_agg(json_build_object('product', o.handle, 'kind', l.kind) order by l.position, o.handle)
+                from product_link l join product o on o.store_id = $store and o.id = l.to_product_id
+                where l.store_id = $store and l.product_id = p.id), '[]'),
             'storefronts', case when p.all_storefronts then null else coalesce((select json_agg(f.code order by f.code)
                 from product_storefront ps join storefront f on f.store_id = $store and f.id = ps.storefront_id
                 where ps.store_id = $store and ps.product_id = p.id), '[]') end,
@@ -77,9 +80,10 @@ pub fn product_docs(store: str, ids: str) -> Vec<AdminProduct> needs { sql.Db } 
 }
 
 /// The next product IDs by handle.
-pub fn product_ids_after(store: str, after: str, limit: u64) -> Vec<DocRow> needs { sql.Db } fails { sql.Error } {
+pub fn product_ids_after(store: str, after: str, since: Option<str>, limit: u64) -> Vec<DocRow> needs { sql.Db } fails { sql.Error } {
     let take = limit.to_i64()
     sql"select id, handle as doc from product where store_id = $store and handle collate \"C\" > $after
+        and (${since}::text is null or updated_at >= ${since}::timestamptz)
         order by handle collate \"C\" limit $take".query_as<DocRow>()?
 }
 
@@ -94,6 +98,37 @@ pub fn shown_product_id(store: str, storefront: str, handle: str) -> Option<str>
 pub struct StockRow {
     pub variant_id: str,
     pub available: i64,
+}
+
+/// The visible products `id` links to, with the kind of each link, in the order given.
+pub fn linked_ids(store: str, storefront: str, id: str) -> Vec<DocRow> needs { sql.Db } fails { sql.Error } {
+    let visible = visible_condition(store, storefront)
+    sql"select p.id, l.kind as doc from product_link l join product p on p.store_id = $store and p.id = l.to_product_id
+        where l.store_id = $store and l.product_id = $id and $visible order by l.position, p.handle".query_as<DocRow>()?
+}
+
+/// The product that took the place of the archived one of this handle, when the storefront sells it.
+pub fn successor_id(store: str, storefront: str, handle: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let visible = visible_condition(store, storefront)
+    sql"with recursive chain(id, n) as (
+            select o.id, 0 from product o where o.store_id = $store and (o.handle = $handle or o.id = $handle) and o.status = 'archived'
+            union all
+            select l.product_id, c.n + 1 from chain c join product_link l on l.store_id = $store and l.to_product_id = c.id and l.kind = 'replaces'
+                where c.n < 5)
+        select p.id from chain c join product p on p.store_id = $store and p.id = c.id where c.n > 0 and $visible
+        order by c.n, p.id limit 1".scalar_opt<str>()?
+}
+
+/// What goes with the lines of a cart and is not in it yet.
+pub fn goes_with_ids(store: str, storefront: str, cart_id: str) -> Vec<DocRow> needs { sql.Db } fails { sql.Error } {
+    let visible = visible_condition(store, storefront)
+    sql"with held as (select distinct v.product_id as id from cart_line c
+            join variant v on v.store_id = $store and v.id = c.variant_id where c.store_id = $store and c.cart_id = $cart_id)
+        select p.id, '' as doc from held h
+        join product_link l on l.store_id = $store and l.product_id = h.id and l.kind = 'goes_with'
+        join product p on p.store_id = $store and p.id = l.to_product_id
+        where $visible and p.id not in (select id from held)
+        group by p.id order by min(l.position), p.id limit 6".query_as<DocRow>()?
 }
 
 /// What is free to sell of each variant of these products (a JSON list of product IDs).

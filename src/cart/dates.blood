@@ -1,0 +1,56 @@
+/// The dates a product page shows: those the cart gives one unit of a variant, sent the market's
+/// cheapest way. The cart is priced and never kept.
+namespace cart
+
+/// Arrival dates and the local moment to order by for them.
+pub struct Promised {
+    pub arrives: cart.types.Arrives,
+    pub order_by: str,
+}
+
+/// Where and as whom one is buying.
+pub struct Buying {
+    pub market_id: str,
+    pub currency: str,
+    pub locale: str,
+    pub now: str,
+    pub company: Option<str>,
+}
+
+/// What one unit of `variant` is promised to someone buying as `at` says; none where the cart would
+/// give no date, or the variant cannot be bought now.
+pub fn promised(front: str, at: Buying, variant: str) -> Option<Promised> needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let found = try { head_without_cart(store, at.market_id, front, at.currency, at.locale, at.now, kit.Ctx.zone())? } catch { e => fail kit.db_error(e) }
+    let .Some(head) = found else { return .None }
+    head.company_id = at.company.clone()
+    let countries: Vec<str> = try { std.json.decode<Vec<str>>(head.countries)? } catch { _ => [] }
+    if countries.is_empty() { return .None }
+    let address = cart.types.Address { first_name: "", last_name: "", line1: "", city: "", country: countries[0u64].clone() }
+    head.shipping_address = .Some(std.json.encode(address))
+    let line = LineRow {
+        id: "line_0", source: "catalog", variant_id: .Some(variant.clone()), quantity: 1,
+        answers: "", reference: .None, seen_unit: .None, seen_charge: .None, fixed_unit: .None, fixed_charge: .None,
+        custom: .None, custom_unit: .None, custom_compare_at: .None, max_quantity: .None, lapsed: false,
+    }
+    let facts = gather("", head, [line], [], false, false)?
+    let .Some(dispatch) = facts.dispatch else { return .None }
+    let .Some(held) = facts.goods.by_line.get_view_str("line_0") else { return .None }
+    let good: Good = held.to_owned()
+    let .Some(lead) = engine.line_lead(good.lead_days, made(good.availability), false) else { return .None }
+    let .Some(order_by) = engine.order_by(dispatch.clone(), facts.today, facts.time, lead) else { return .None }
+    let view = cart_view(move facts)
+    for l in view.lines {
+        if !l.problems.is_empty() { return .None }
+    }
+    let least: Option<i64> = .None
+    let arrives: Option<cart.types.Arrives> = .None
+    for o in view.shipping_options {
+        if o.amount is .Some(m) && m.amount < (least ?? 9223372036854775807) {
+            least = .Some(m.amount)
+            arrives = o.arrives.clone()
+        }
+    }
+    let .Some(dates) = arrives else { return .None }
+    .Some(Promised { arrives: dates, order_by })
+}
