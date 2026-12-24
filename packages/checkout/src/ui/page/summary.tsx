@@ -61,7 +61,8 @@ function Sums({ cart }: { cart: Cart }) {
 function CodeEntry() {
   const say = useWords();
   const { Field } = useParts();
-  const { applyCode } = useCart();
+  const { applyCode, cart } = useCart();
+  const [typed, setTyped] = useState("");
   const [open, setOpen] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -76,6 +77,7 @@ function CodeEntry() {
     const code = String(new FormData(event.currentTarget).get("code") ?? "").trim();
     if (!code || busy) return;
     setBusy(true);
+    setTyped(code.toUpperCase());
     const result = await applyCode(code);
     setBusy(false);
     if (result.ok) {
@@ -83,9 +85,11 @@ function CodeEntry() {
       setError("");
     } else setError(result.fields.code ?? result.message);
   };
+  // A refused code the basket holds is said once, at its own row with Remove.
+  const listed = cart?.discounts.some((each) => !each.applied && each.code?.toUpperCase() === typed);
   return (
     <form className="bsc-code" onSubmit={send} noValidate>
-      <Field label={say("code.label")} name="code" autoFocus autoCapitalize="characters" autoComplete="off" spellCheck={false} error={error || undefined} />
+      <Field label={say("code.label")} name="code" autoFocus autoCapitalize="characters" autoComplete="off" spellCheck={false} error={(!listed && error) || undefined} />
       <button type="submit" className="bsc-quiet" aria-busy={busy}>
         {say("code.apply")}
       </button>
@@ -129,7 +133,7 @@ export function Summary({ amount }: { amount: string | null }) {
       </div>
       {open && (
         <div className="bsc-open">
-          <Lines lines={lines} current={cart.amountsCurrent} />
+          <Lines lines={lines} current={cart.amountsCurrent} edit />
           <Sums cart={full} />
         </div>
       )}
@@ -141,7 +145,7 @@ export function Summary({ amount }: { amount: string | null }) {
       {full.discounts.map((each) =>
         each.code ? (
           <p key={each.code} className={each.applied ? "bsc-saves" : "bsc-unsaved"}>
-            <span>{each.applied && each.amount ? say("ck.saves", { code: each.code, x: each.amount.display }) : `${each.code}: ${each.message ?? ""}`}</span>
+            <span>{each.applied && each.amount ? say("ck.saves", { code: each.code, x: each.amount.display }) : each.message?.includes(each.code) ? each.message : `${each.code}: ${each.message ?? ""}`}</span>
             <button type="button" className="bsc-link" onClick={() => cart.removeCode(each.code!)}>
               {say("remove")}
               <span className="bsc-sr"> {each.code}</span>
