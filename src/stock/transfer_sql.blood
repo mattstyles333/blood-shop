@@ -1,0 +1,124 @@
+/// Every query of transfers. Each one filters by the store.
+namespace stock
+
+@derive(sql.Row)
+pub struct TransferRow {
+    pub id: str,
+    pub from_code: str,
+    pub to_code: str,
+    pub from_location_id: str,
+    pub to_location_id: str,
+    pub status: str,
+    pub reference: str,
+    pub notes: str,
+    pub created_at: str,
+    pub updated_at: str,
+    pub sent_at: Option<str>,
+    pub arrived_at: Option<str>,
+}
+
+/// One line with the variant it moves.
+@derive(sql.Row)
+pub struct MovedLine {
+    pub variant_id: str,
+    pub sku: str,
+    pub quantity: i64,
+    pub outstanding: i64,
+}
+
+priv fn transfer_columns() -> sql.Query {
+    sql"select t.id, f.code as from_code, d.code as to_code, t.from_location_id, t.to_location_id, t.status, t.reference, t.notes,
+            to_char(t.created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as created_at,
+            to_char(t.updated_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as updated_at,
+            to_char(t.sent_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as sent_at,
+            to_char(t.arrived_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as arrived_at
+        from transfer t
+        join location f on f.store_id = t.store_id and f.id = t.from_location_id
+        join location d on d.store_id = t.store_id and d.id = t.to_location_id"
+}
+
+pub fn transfers_by_id(store: str, ids: str, order: sql.Query) -> Vec<TransferRow> needs { sql.Db } fails { sql.Error } {
+    let columns = transfer_columns()
+    sql"${columns} where t.store_id = $store and t.id = any(string_to_array($ids, ',')) order by ${order}".query_as<TransferRow>()?
+}
+
+pub fn transfer_row(store: str, id: str) -> Option<TransferRow> needs { sql.Db } fails { sql.Error } {
+    let columns = transfer_columns()
+    sql"${columns} where t.store_id = $store and t.id = $id".query_opt<TransferRow>()?
+}
+
+/// Writers of one transfer take turns. Read the row after this.
+pub fn lock_transfer(store: str, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select id from transfer where store_id = $store and id = $id for no key update".scalar_opt<str>()?.is_some()
+}
+
+pub fn transfer_lines(store: str, id: str) -> Vec<TransferLine> needs { sql.Db } fails { sql.Error } {
+    sql"select v.sku::text as sku, tl.quantity::bigint as quantity, tl.arrived::bigint as arrived, tl.damaged::bigint as damaged, tl.missing::bigint as missing,
+            case when t.status in ('on_the_way', 'part_arrived') then tl.quantity - tl.arrived - tl.damaged - tl.missing else 0 end::bigint as on_the_way
+        from transfer_line tl
+        join transfer t on t.store_id = tl.store_id and t.id = tl.transfer_id
+        join variant v on v.store_id = tl.store_id and v.id = tl.variant_id
+        where tl.store_id = $store and tl.transfer_id = $id order by tl.position".query_as<TransferLine>()?
+}
+
+/// The lines in the order stock is locked in.
+pub fn moved_lines(store: str, id: str) -> Vec<MovedLine> needs { sql.Db } fails { sql.Error } {
+    sql"select tl.variant_id, v.sku::text as sku, tl.quantity::bigint as quantity,
+            (tl.quantity - tl.arrived - tl.damaged - tl.missing)::bigint as outstanding
+        from transfer_line tl join variant v on v.store_id = tl.store_id and v.id = tl.variant_id
+        where tl.store_id = $store and tl.transfer_id = $id order by tl.variant_id collate \"C\"".query_as<MovedLine>()?
+}
+
+@derive(sql.Row)
+pub struct PlaceRow {
+    pub id: str,
+    pub active: bool,
+}
+
+pub fn find_place(store: str, code: str) -> Option<PlaceRow> needs { sql.Db } fails { sql.Error } {
+    sql"select id, status = 'active' as active from location where store_id = $store and code = $code".query_opt<PlaceRow>()?
+}
+
+pub fn insert_transfer(store: str, from: str, to: str, input: TransferInput) -> str needs { sql.Db } fails { sql.Error } {
+    sql"insert into transfer (store_id, from_location_id, to_location_id, reference, notes)
+        values ($store, $from, $to, ${input.reference}, ${input.notes}) returning id".scalar<str>()?
+}
+
+pub fn update_transfer(store: str, id: str, from: str, to: str, input: TransferInput) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update transfer set from_location_id = $from, to_location_id = $to, reference = ${input.reference},
+            notes = ${input.notes}, updated_at = now() where store_id = $store and id = $id".exec()?
+    let _ = sql"delete from transfer_line where store_id = $store and transfer_id = $id".exec()?
+}
+
+pub fn insert_line(store: str, id: str, variant: str, position: i64, quantity: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into transfer_line (store_id, transfer_id, variant_id, position, quantity)
+        values ($store, $id, $variant, ${position}::int, ${quantity}::int)".exec()?
+}
+
+pub fn set_status(store: str, id: str, status: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update transfer set status = $status, updated_at = now(),
+            sent_at = case when $status = 'on_the_way' then now() else sent_at end,
+            arrived_at = case when $status = 'arrived' then now() else arrived_at end
+        where store_id = $store and id = $id".exec()?
+}
+
+pub fn book_line(store: str, id: str, variant: str, arrived: i64, damaged: i64, missing: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update transfer_line set arrived = arrived + ${arrived}::int, damaged = damaged + ${damaged}::int,
+            missing = missing + ${missing}::int where store_id = $store and transfer_id = $id and variant_id = $variant".exec()?
+}
+
+/// One movement of a transfer. `kind` `transfer_out` takes `quantity` off the shelf,
+/// `transfer_in` puts it on, `write_off` only records it.
+pub fn transfer_movement(store: str, at: StockTarget, kind: str, quantity: i64, reason: str, code: Option<str>, transfer: str) needs { sql.Db } fails { sql.Error } {
+    let delta: i64 = match kind {
+        "transfer_out" => 0 - quantity,
+        "transfer_in" => quantity,
+        _ => 0,
+    }
+    if delta != 0 {
+        let _ = sql"update stock set on_hand = on_hand + ${delta}::int, updated_at = now()
+            where store_id = $store and variant_id = ${at.variant_id} and location_id = ${at.location_id}".exec()?
+    }
+    let _ = sql"insert into stock_movement (store_id, variant_id, location_id, kind, quantity, reason, reason_code, document_type, document_id)
+        values ($store, ${at.variant_id}, ${at.location_id}, $kind, ${quantity}::int, $reason, ${code}, 'transfer', $transfer)".exec()?
+}

@@ -1,7 +1,7 @@
 // Written by tools/generate.sh from the server's OpenAPI document. Do not edit.
 
 import type { CallOptions, Operation } from "../index.ts";
-import type { AddressBookEntry, AdminCartCreate, AdminCartLines, AdminCartMade, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKey, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntry, AuditEntryList, BasketDetail, BasketList, BestSellerReport, Blueprint, CancelInput, Carrier, CarrierInput, CarrierList, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerMerge, CustomerMerged, CustomerNew, CustomerPut, CustomerRecord, DiscountReport, DiscountUseList, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, FileRecordList, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, HostedStore, HostedStoreInput, HostedStoreList, HostedStorePatch, Import, ImportList, ImportResultList, InstallationHealth, IntakeInput, InviteRequest, Issued, LeftReport, LineAnswers, Location, LocationInput, LocationList, LowStockReport, MailStopList, MailWording, MailWordingList, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageView, MessageViewList, MoneyEntryList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NewStore, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, OwnerInput, PageCardList, PageInput, PastOrder, PastOrderPut, PastOrderRecordList, PayInput, Payment, PaymentRecord, PaymentRecordList, PaymentSession, PaymentSessionInput, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceSeenList, PriceStatusNow, PrivateAccessList, Product, ProductInput, ProductList, ProfileChange, ProviderAccount, ProviderAccounts, ProviderCheck, ProviderInput, QuantityRule, QuantityRuleInput, QuantityRuleList, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, RefundRecord, RefundRecordList, RefundReport, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReasonReport, ReturnReceiveInput, ReturnSummary, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, SearchReport, SessionsEnded, Settings, SettingsInput, ShipInput, ShipmentEdit, ShipmentRecord, ShipmentRecordList, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StaffUnordered, StockAlert, StockAlertInput, StockAlertRecord, StockAlertRecordList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, TaxReport, TrackingInput, Translation, TranslationEntryList, TranslationInput, UnsoldReport, WalletDomain, WalletDomainInput, WalletDomains, WebhookDelivery, WebhookDeliveryList, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret, Wording } from "./types.ts";
+import type { AddressBookEntry, AdminCartCreate, AdminCartLines, AdminCartMade, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKey, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntry, AuditEntryList, BasketDetail, BasketList, BestSellerReport, Blueprint, CancelInput, Carrier, CarrierInput, CarrierList, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerMerge, CustomerMerged, CustomerNew, CustomerPut, CustomerRecord, DiscountReport, DiscountUseList, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, FileRecordList, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, HostedStore, HostedStoreInput, HostedStoreList, HostedStorePatch, Import, ImportList, ImportResultList, InstallationHealth, IntakeInput, InviteRequest, Issued, LeftReport, LineAnswers, Location, LocationInput, LocationList, LowStockReport, MailStopList, MailWording, MailWordingList, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageView, MessageViewList, MoneyEntryList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NewStore, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, OwnerInput, PageCardList, PageInput, PastOrder, PastOrderPut, PastOrderRecordList, PayInput, Payment, PaymentRecord, PaymentRecordList, PaymentSession, PaymentSessionInput, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceSeenList, PriceStatusNow, PrivateAccessList, Product, ProductInput, ProductList, ProfileChange, ProviderAccount, ProviderAccounts, ProviderCheck, ProviderInput, QuantityRule, QuantityRuleInput, QuantityRuleList, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, RefundRecord, RefundRecordList, RefundReport, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReasonReport, ReturnReceiveInput, ReturnSummary, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, SearchReport, SessionsEnded, Settings, SettingsInput, ShipInput, ShipmentEdit, ShipmentRecord, ShipmentRecordList, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StaffUnordered, StockAlert, StockAlertInput, StockAlertRecord, StockAlertRecordList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovement, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, TaxReport, TrackingInput, Transfer, TransferArrival, TransferInput, TransferList, Translation, TranslationEntryList, TranslationInput, UnsoldReport, WalletDomain, WalletDomainInput, WalletDomains, WebhookDelivery, WebhookDeliveryList, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret, Wording } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -1624,12 +1624,55 @@ export interface Shop {
       updated_since?: string;
     }, options?: CallOptions): Promise<StockLevelList>;
     /**
-     * Sets what is on the shelf (`on_hand`) or changes it (`change`), with a reason.
+     * Sets what is on the shelf (`on_hand`) or changes it (`change`), with a reason: words, a
+     * `reason_code`, or both. To move goods between locations use a transfer instead.
      *
      * `POST /v1/admin/stock`. Needs the secret key.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     change(body: StockChange, options?: CallOptions): Promise<StockLevel>;
+    /**
+     * Stock movements, newest first: every change of stock, who made it, why and for which
+     * document.
+     *
+     * `GET /v1/admin/stock_movements`. Needs the secret key.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    movements_list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** Only this SKU. */
+      sku?: string;
+      /** Only this location's code. */
+      location?: string;
+      /** Only these. One or several of `receive`, `adjust`, `reserve`, `release`, `ship`, `return`, `unship`, `transfer_out`, `transfer_in`, `write_off`, comma separated. */
+      kind?: string;
+      /** Only corrections for these. One or several of `count`, `damaged`, `lost`, `found`, `other`, comma separated. */
+      reason_code?: string;
+      /** Only this order's ID. */
+      order_id?: string;
+      /** Only this document's ID, such as a transfer's. */
+      document_id?: string;
+      /** Who did it: a member of staff's or a key's ID. */
+      actor?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<StockMovementList>;
+    /**
+     * One stock movement.
+     *
+     * `GET /v1/admin/stock_movements/{id}`. Needs the secret key.
+     * @param id the movement's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    movements_get(id: string, options?: CallOptions): Promise<StockMovement>;
     /**
      * Who asked to be told when something is back in stock, newest first.
      *
@@ -1666,21 +1709,94 @@ export interface Shop {
      */
     alerts_get(id: string, options?: CallOptions): Promise<StockAlertRecord>;
   };
-  movements: {
+  transfers: {
     /**
-     * Stock movements, newest first.
+     * Transfers, newest first.
      *
-     * `GET /v1/admin/stock_movements`. Needs the secret key.
+     * `GET /v1/admin/transfers`. Needs the secret key.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     list(query?: {
-      /** only this SKU. */
-      sku?: string;
-      order_id?: string;
       /** page size, 1 to 100, default 20. */
       limit?: number;
       /** `page.next_cursor` of the page before. */
       cursor?: string;
-    }, options?: CallOptions): Promise<StockMovementList>;
+      /** Only these. One or several of `draft`, `on_the_way`, `part_arrived`, `arrived`, `cancelled`, comma separated. */
+      status?: string;
+      /** The code of the location the goods leave. */
+      from?: string;
+      /** The code of the location the goods go to. */
+      to?: string;
+      /** Transfers whose reference has this in it. */
+      q?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** Changed at or after this moment. */
+      updated_since?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<TransferList>;
+    /**
+     * Plans a transfer as a `draft`. No stock changes until it is sent.
+     *
+     * `POST /v1/admin/transfers`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    create(body: TransferInput, options?: CallOptions): Promise<Transfer>;
+    /**
+     * One transfer.
+     *
+     * `GET /v1/admin/transfers/{id}`. Needs the secret key.
+     * @param id the transfer's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(id: string, options?: CallOptions): Promise<Transfer>;
+    /**
+     * Replaces a `draft`: places, lines, reference and notes.
+     *
+     * `PATCH /v1/admin/transfers/{id}`. Needs the secret key.
+     * @param id the transfer's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    update(id: string, body: TransferInput, options?: CallOptions): Promise<Transfer>;
+    /**
+     * Sends a `draft`: the goods leave the first location's stock and are on the way. Units held
+     * for orders cannot be sent.
+     *
+     * `POST /v1/admin/transfers/{id}/send`. Needs the secret key.
+     * @param id the transfer's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    send(id: string, options?: CallOptions): Promise<Transfer>;
+    /**
+     * Books what came: `arrived` goes into the second location's stock; `damaged` and `missing`
+     * units are written off with that reason. Call again for the rest. Send an
+     * `Idempotency-Key`, so that a repeat does not book twice.
+     *
+     * `POST /v1/admin/transfers/{id}/arrive`. Needs the secret key.
+     * @param id the transfer's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    arrive(id: string, body: TransferArrival, options?: CallOptions): Promise<Transfer>;
+    /**
+     * Cancels a `draft`, or a transfer `on_the_way` of which nothing has arrived: its goods are
+     * back in the first location's stock.
+     *
+     * `POST /v1/admin/transfers/{id}/cancel`. Needs the secret key.
+     * @param id the transfer's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
+     */
+    cancel(id: string, options?: CallOptions): Promise<Transfer>;
   };
   discounts: {
     /**
@@ -4371,11 +4487,19 @@ export const operations: Record<string, Record<string, Operation>> = {
   stock: {
     list: {"method":"GET","path":"/v1/admin/stock","query":true},
     change: {"method":"POST","path":"/v1/admin/stock","body":"json","idempotent":true},
+    movements_list: {"method":"GET","path":"/v1/admin/stock_movements","query":true},
+    movements_get: {"method":"GET","path":"/v1/admin/stock_movements/{id}"},
     alerts_list: {"method":"GET","path":"/v1/admin/stock_alerts","query":true},
     alerts_get: {"method":"GET","path":"/v1/admin/stock_alerts/{id}"},
   },
-  movements: {
-    list: {"method":"GET","path":"/v1/admin/stock_movements","query":true},
+  transfers: {
+    list: {"method":"GET","path":"/v1/admin/transfers","query":true},
+    create: {"method":"POST","path":"/v1/admin/transfers","body":"json","idempotent":true},
+    get: {"method":"GET","path":"/v1/admin/transfers/{id}"},
+    update: {"method":"PATCH","path":"/v1/admin/transfers/{id}","body":"json"},
+    send: {"method":"POST","path":"/v1/admin/transfers/{id}/send","idempotent":true},
+    arrive: {"method":"POST","path":"/v1/admin/transfers/{id}/arrive","body":"json","idempotent":true},
+    cancel: {"method":"POST","path":"/v1/admin/transfers/{id}/cancel","idempotent":true},
   },
   discounts: {
     get: {"method":"GET","path":"/v1/discounts/{code}","query":true,"tokens":["customer"]},

@@ -13,6 +13,8 @@ pub fn list_of(name: str) -> Option<ListDesc> {
         "reviews" => .Some(reviews_list_desc()),
         "audit" => .Some(audit_list_desc()),
         "stock" => .Some(stock_list_desc()),
+        "stock_movements" => .Some(stock_movements_list_desc()),
+        "transfers" => .Some(transfers_list_desc()),
         "baskets" => .Some(baskets_list_desc()),
         "payments" => .Some(payments_list_desc()),
         "refunds" => .Some(refunds_list_desc()),
@@ -191,6 +193,32 @@ priv fn stock_list_desc() -> ListDesc {
         typed_field("updated_since", Value.Time, Test.Since("s.updated_at"), "Changed at or after this moment."),
     ]
     ListDesc { fields, sorts: [], id: "v.sku" }
+}
+
+/// `stock_movement m`, joined to `location l` and `variant v`.
+priv fn stock_movements_list_desc() -> ListDesc {
+    let fields: Vec<Field> = [
+        words_field("sku", Test.Own, "Only this SKU."),
+        words_field("location", Test.Equals("l.code"), "Only this location's code."),
+        choice_field("kind", "m.kind", "receive,adjust,reserve,release,ship,return,unship,transfer_out,transfer_in,write_off", "Only these."),
+        choice_field("reason_code", "m.reason_code", "count,damaged,lost,found,other", "Only corrections for these."),
+        words_field("order_id", Test.Equals("m.order_id"), "Only this order's ID."),
+        words_field("document_id", Test.Equals("m.document_id"), "Only this document's ID, such as a transfer's."),
+        words_field("actor", Test.Equals("m.actor_id"), "Who did it: a member of staff's or a key's ID."),
+    ]
+    dated(move fields, "m.created_at", "m.id")
+}
+
+/// `transfer t`, joined to `location f` (from) and `location d` (to).
+priv fn transfers_list_desc() -> ListDesc {
+    let fields: Vec<Field> = [
+        choice_field("status", "t.status", "draft,on_the_way,part_arrived,arrived,cancelled", "Only these."),
+        words_field("from", Test.Equals("f.code"), "The code of the location the goods leave."),
+        words_field("to", Test.Equals("d.code"), "The code of the location the goods go to."),
+        words_field("q", Test.Own, "Transfers whose reference has this in it."),
+    ]
+    date_fields(mut fields, "t.created_at", "t.updated_at")
+    ListDesc { fields, sorts: [newest("t.created_at"), oldest("t.created_at")], id: "t.id" }
 }
 
 /// `cart c`.

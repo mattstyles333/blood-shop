@@ -57,8 +57,11 @@ pub const STOCK_MAX: i64 = 1000000000
 pub fn change_faults(input: StockChange) -> Vec<engine.ProblemField> {
     let faults: Vec<engine.ProblemField> = []
     if input.sku.len() == 0u64 { faults.push(kit.field_error("sku", "required", "Give the SKU.")) }
-    if input.reason.len() == 0u64 || input.reason.len() > 500u64 {
-        faults.push(kit.field_error("reason", "required", "Say why, in up to 500 bytes."))
+    if (input.reason.len() == 0u64 && input.reason_code.is_none()) || input.reason.len() > 500u64 {
+        faults.push(kit.field_error("reason", "required", "Say why, in up to 500 bytes, or give reason_code."))
+    }
+    if input.reason_code is .Some(code) && !reason_code_ok(code) {
+        faults.push(kit.field_error("reason_code", "invalid", "Use count, damaged, lost, found or other."))
     }
     match input.on_hand {
         .Some(n) => {
@@ -75,6 +78,25 @@ pub fn change_faults(input: StockChange) -> Vec<engine.ProblemField> {
         },
     }
     faults
+}
+
+/// Why stock is corrected.
+pub const REASON_CODES: [str; 5] = ["count", "damaged", "lost", "found", "other"]
+
+/// Whether `code` is one of [[REASON_CODES]].
+pub fn reason_code_ok(code: str) -> bool {
+    for one in REASON_CODES {
+        if one == code { return true }
+    }
+    false
+}
+
+/// Whether a change of `delta` units fits its reason: damage and loss take away, a find adds.
+pub fn direction_ok(code: Option<str>, delta: i64) -> bool {
+    let .Some(word) = code else { return true }
+    if word == "damaged" || word == "lost" { return delta <= 0 }
+    if word == "found" { return delta >= 0 }
+    true
 }
 
 /// A location code: 1 to 32 of a-z, 0-9, - and _.
