@@ -196,7 +196,8 @@ function Sums({ order, use }: { order: Order; use: UseOrder }) {
   const rows = [
     [say("subtotal"), totals.subtotal],
     ...order.discounts.filter((each) => each.applied && each.amount && each.amount.amount !== 0).map((each) => [each.code ?? each.title, each.amount] as const),
-    [say("delivery"), totals.shipping],
+    // A delivery price still to be given is stored as 0: it is not free, so nothing is said of it.
+    [say("delivery"), order.total_is_partial && totals.shipping?.amount === 0 ? null : totals.shipping],
   ] as const;
   return (
     <section>
