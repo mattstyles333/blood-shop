@@ -44,10 +44,12 @@ pub struct BulkInput {
     @kit.Shape(example: "products")
     pub resource: str,
     /// The records by ID or natural key; or give `filter`.
+    @kit.Shape(example: "[\"tee\"]")
     pub ids: Option<Vec<str>> = .None,
     /// The list's own query parameters; `{}` is every record.
     pub filter: Option<kit.Json> = .None,
     /// The top-level fields to set, as the record's own `PATCH` or `PUT` takes them.
+    @kit.Shape(example: "{\"status\":\"active\"}")
     pub set: kit.Json,
 }
 
@@ -75,7 +77,13 @@ pub struct BulkChange {
     @kit.Shape(example: "ready")
     pub status: str,
     pub reason: Option<str> = .None,
+    /// The fields it sets and their new values. In an undo (`undo_of` is not null) these are the
+    /// values of the change it takes back, not what will be written: see `gives_back`.
+    @kit.Shape(example: "{\"status\":\"active\"}")
     pub set: kit.Json,
+    /// Set on an undo only: the names of the fields that get their old values back. Each record
+    /// gets its own, as it had them before the change that is undone.
+    pub gives_back: Option<Vec<str>> = .None,
     /// The change this one undoes.
     pub undo_of: Option<str> = .None,
     pub total: i64,
@@ -149,7 +157,8 @@ pub service Api {
     @http.post(path: "/admin/bulk_changes/{id}/cancel")
     fn bulk_cancel(id: str) -> BulkChange fails { http.Answered }
 
-    /// Prepares the change back for the records a finished change wrote; run it like any other.
+    /// Prepares the change back for the records a finished change wrote: running it gives each
+    /// record the old values of the fields in `gives_back`. Run it like any other.
     /// - `id`: the change to undo.
     /// Refuses: conflict, not_found.
     @http.post(path: "/admin/bulk_changes/{id}/undo", status: 202)

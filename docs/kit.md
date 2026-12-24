@@ -133,7 +133,8 @@ The table needs a `store_id` column, and its constraints names.
   `query.blood`, `path.blood`); write nothing per operation. An unknown field names the closest one
   and what the object takes; a wrong kind or word says what is expected; a missing field gives its
   kind and example; up to 20 faults come at once. An unknown query parameter is refused (`locale`,
-  `utm_*` and `_` pass everywhere). A wrong path or method names the operation that is there. No
+  `utm_*` and `_` pass everywhere). A wrong path or method names the operation that is there, or
+  the one that shares its words, and else `/llms.txt`; a publishable key is told of no staff path. No
   message repeats a value the caller sent. A
   field a product leaves to another operation says which (`src/kit/teach_elsewhere.blood`; the
   server does not start when a row of that table is out of date), and a wrong rule shows a whole
@@ -144,6 +145,11 @@ The table needs a `store_id` column, and its constraints names.
 - `/openapi.json` comes from the service and its types. The operation ID is the function name
   with the first `_` turned into `.` (`notes_list` is `notes.list`). The first doc line is the
   summary; a line ``- `name`: text`` describes that parameter.
+- A request example is made of the `@kit.Shape(example: …)` of its fields, and must be a body the
+  server takes. Of two fields where one is wanted, give only one an example and name the other in
+  its text. `tools/generate.sh` refuses an example that does not fit its type, or is empty.
+  `PK=… SK=… blood run tools.hostile.main -- <base URL> --examples` sends them all and lists what is
+  refused; only a record the store does not have should be left.
 - A body over 1 MiB (or the operation's `max_body:`) answers 413.
 - A JSON number too large for 64-bit floating point (`1e400`) is refused anywhere in a body
   (`src/kit/number.blood`).

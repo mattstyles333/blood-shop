@@ -33,20 +33,52 @@ priv fn apart(sent: Vec<str>, pattern: Vec<str>) -> u64 {
     total
 }
 
-/// The same with one segment left out or added, such as `/v1` or `/admin`.
-priv fn near(sent: Vec<str>, pattern: Vec<str>) -> u64 {
-    if sent.len() == pattern.len() { return apart(sent, pattern) }
-    if sent.len() + 1u64 != pattern.len() { return 100u64 }
-    let best: u64 = 100u64
-    for skip in 0u64..pattern.len() {
-        if any(pattern[skip]) { continue }
-        let rest: Vec<str> = []
-        for i in 0u64..pattern.len() {
-            if i != skip { rest.push(pattern[i].clone()) }
+/// The words of a path's own segments, without a plural `s`. A piece with a digit is an ID.
+priv fn words_of(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for segment in resource(path) {
+        if any(segment) || segment.len() > 40u64 { continue }
+        for piece in segment.replace("-", "_").replace(".", "_").split("_") {
+            let word = std.text.ascii_lower_str(piece)
+            if word.len() > 3u64 && word.ends_with("s") && !word.ends_with("ss") { word = word[0u64..word.len() - 1u64].clone() }
+            let named = word.len() > 1u64
+            for i in 0u64..word.len() {
+                if std.text.is_ascii_digit(word.byte(i)) { named = false }
+            }
+            if named && !out.contains(word) { out.push(word) }
         }
-        best = std.num.min<u64>(best, apart(sent, rest) + 2u64)
     }
-    best
+    out
+}
+
+/// How alike two words are: 3 the same, 2 a letter or two wrong in a longer one, else 0.
+priv fn alike(sent: str, held: str) -> u64 {
+    if sent == held { return 3u64 }
+    if std.num.min<u64>(sent.len(), held.len()) < 3u64 || std.num.max<u64>(sent.len(), held.len()) < 4u64 { return 0u64 }
+    let allowed: u64 = if sent.len() < 6u64 { 1u64 } else { 2u64 }
+    if edits(sent, held) <= allowed { 2u64 } else { 0u64 }
+}
+
+/// How far `op` is from what was asked, smaller is closer; `.None` when no word is shared. First
+/// the words in common, then the same side (`/admin` or not), the words `op` has beyond them, a
+/// method that does the like, and a path about as long.
+priv fn distance(method: str, path: str, op: Served) -> Option<u64> {
+    let held = words_of(op.path)
+    let shared: u64 = 0u64
+    let extra: u64 = held.len()
+    for word in words_of(path) {
+        let best: u64 = 0u64
+        for h in held { best = std.num.max<u64>(best, alike(word, h)) }
+        shared += best
+        if best > 0u64 && extra > 0u64 { extra -= 1u64 }
+    }
+    if shared == 0u64 { return .None }
+    let side: u64 = if admin_path(path) == admin_path(op.path) { 0u64 } else { 1u64 }
+    let other: u64 = if op.method == method { 0u64 } else if method == "GET" || op.method == "GET" { 2u64 } else if op.method == "DELETE" { 3u64 } else { 1u64 }
+    let a: u64 = resource(path).len()
+    let b: u64 = resource(op.path).len()
+    let longer: u64 = if a > b { a - b } else { b - a }
+    .Some((100u64 - std.num.min<u64>(shared, 99u64)) * 100000u64 + side * 10000u64 + std.num.min<u64>(extra, 9u64) * 1000u64 + other * 100u64 + std.num.min<u64>(longer, 99u64))
 }
 
 priv fn offer(op: Served) -> str { "`${op.method} ${op.path}` (${op.about})" }
@@ -89,7 +121,8 @@ priv fn writers(method: str, path: str, served: Vec<Served>) -> str {
     out
 }
 
-/// What to say for `method path`, which no operation answers.
+/// What to say for `method path`, which no operation answers. `served` holds only what the caller
+/// may be told of.
 pub fn wrong_path(method: str, path: str, served: Vec<Served>) -> str {
     let sent = path_parts(path)
     let write = writers(method, path, served)
@@ -116,24 +149,22 @@ pub fn wrong_path(method: str, path: str, served: Vec<Served>) -> str {
         return "There is no $method here. Use $list."
     }
     if write.len() > 0u64 { return "There is no $method here. To write one: $write." }
-    // Closest path first; then the same method, then one that also writes.
-    let best: u64 = 16u64
-    let found: str = ""
-    for op in served {
-        let other: u64 = if op.method == method { 0u64 } else if method != "GET" && op.method != "GET" { 1u64 } else { 2u64 }
-        let score = near(sent, path_parts(op.path)) * 4u64 + other
-        if score < best {
-            best = score
-            found = offer(op)
-        }
-    }
     let named = resource(path)
     if named.contains("publish") {
         return "Nothing is served here. A product or a collection is published by writing it with `status` `active`."
     }
-    if named.len() > 0u64 {
+    // A caller who is not told of staff operations is not told where they keep things either.
+    if named.len() > 0u64 && served.any({ op => admin_path(op.path) }) {
         if word_elsewhere(named[0u64]) is .Some(said) { return "Nothing is served here. $said" }
     }
-    if found.len() == 0u64 { return "Nothing is served here. GET /openapi.json lists every operation." }
+    let best: Option<u64> = .None
+    let found: str = ""
+    for op in served {
+        let .Some(far) = distance(method, path, op) else { continue }
+        if best is .Some(least) && far >= least { continue }
+        best = .Some(far)
+        found = offer(op)
+    }
+    if found.len() == 0u64 { return "Nothing is served here. GET /llms.txt is the guide to what there is; GET /openapi.json lists every operation." }
     "Nothing is served here. Did you mean $found?"
 }

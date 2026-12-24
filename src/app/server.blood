@@ -907,15 +907,19 @@ priv fn unmatched(routes: Vec<kit.Route>, req: http.Request, status: u16) -> htt
     if status != 404u16 && status != 405u16 { return http.Response.status(status) }
     // Asked for by browsers on their own, where a page names no icon: nothing, and no problem.
     if status == 404u16 && (std.bytes.to_str(req.path()) ?? "") == "/favicon.ico" { return http.Response.status(204u16) }
+    let path: str = std.bytes.to_str(req.path()) ?? ""
+    // A shopper's key is never told of a staff operation, which it may not call.
+    let shopper: bool = (kit.bearer(req.header("Authorization") ?? "") ?? "").starts_with("pk_")
     let served: Vec<kit.Served> = []
     for route in routes {
+        if shopper && kit.admin_path(route.ep.path) { continue }
         let line: str = route.doc.doc.split("\n")[0u64].trim().clone()
         let bytes: [u8] = line
         let first: str = if line.ends_with(".") { (std.bytes.to_str(bytes[0u64..bytes.len - 1u64]) ?? "").clone() } else { line.clone() }
         served.push(kit.Served { method: kit.method_word("${route.ep.method}"), path: route.ep.path.clone(), about: first })
     }
-    let path: str = std.bytes.to_str(req.path()) ?? ""
-    let detail: str = kit.wrong_path(method_name(req.head.method), path, served)
+    let method = method_name(req.head.method)
+    let detail: str = if shopper && status == 405u16 && kit.admin_path(path) { "There is no $method here." } else { kit.wrong_path(method, path, served) }
     let problem = kit.problem(if status == 405u16 { "method_not_allowed" } else { "not_found" }, detail)
     if detail.contains("`") { problem.fix = "Use the method and path `detail` names." }
     let res = kit.problem_response(problem)

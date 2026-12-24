@@ -1,0 +1,90 @@
+/// Whether the example of a request body is one the server would read: every value of the kind its
+/// schema names, every required field there, no name the type does not have, nothing left empty.
+namespace tools.sdk
+
+priv fn member_of(value: tools.json.Json, key: str) -> tools.json.Json { tools.json.get(value, key) ?? tools.json.Json.Null }
+
+/// The value's kind, as a schema's `type` says it.
+priv fn kind_name(value: tools.json.Json) -> str {
+    match value {
+        tools.json.Json.Null => "null",
+        tools.json.Json.Bool(_) => "boolean",
+        tools.json.Json.Num(n) => if n.contains(".") || n.contains("e") || n.contains("E") { "number" } else { "integer" },
+        tools.json.Json.Str(_) => "string",
+        tools.json.Json.Arr(_) => "array",
+        tools.json.Json.Obj(_) => "object",
+    }
+}
+
+priv fn below(at: str, name: str) -> str { if at.is_empty() { name.clone() } else { "$at.$name" } }
+
+/// What is wrong with `value` as an example of `schema`, each with its place. `doc` resolves the
+/// references.
+pub fn misfits(doc: tools.json.Json, schema: tools.json.Json, value: tools.json.Json, at: str, mut found: Vec<str>) {
+    let place: str = if at.is_empty() { "the body" } else { "`$at`" }
+    let ref = tools.json.text(tools.json.get(schema, "$$ref"))
+    if !ref.is_empty() {
+        misfits(doc, member_of(member_of(member_of(doc, "components"), "schemas"), ref_name(ref)), value, at, mut found)
+        return
+    }
+    for part in tools.json.items(member_of(schema, "allOf")) { misfits(doc, part, value, at, mut found) }
+    for word in ["anyOf", "oneOf"] {
+        let branches = tools.json.items(member_of(schema, word))
+        if branches.is_empty() { continue }
+        // The faults of the branch that comes closest.
+        let least: Vec<str> = []
+        let first = true
+        for branch in branches {
+            let here: Vec<str> = []
+            misfits(doc, branch, value, at, mut here)
+            if first || here.len() < least.len() || (here.len() == least.len() && tools.json.text(tools.json.get(branch, "type")) == kind_name(value)) { least = here }
+            first = false
+        }
+        for fault in least { found.push(fault.clone()) }
+        return
+    }
+    if tools.json.get(schema, "const") is .Some(only) && tools.json.write(only, 0u64) != tools.json.write(value, 0u64) {
+        found.push("$place is not ${tools.json.write(only, 0u64)}")
+        return
+    }
+    let wanted = tools.json.text(tools.json.get(schema, "type"))
+    let kind = kind_name(value)
+    if !wanted.is_empty() && wanted != kind && !(wanted == "number" && kind == "integer") {
+        found.push("$place is of type $kind, not $wanted")
+        return
+    }
+    let words = tools.json.items(member_of(schema, "enum"))
+    if !words.is_empty() && !words.any({ w => tools.json.write(w, 0u64) == tools.json.write(value, 0u64) }) {
+        found.push("$place is not one of the accepted words")
+    }
+    match value {
+        tools.json.Json.Str(s) => if s.is_empty() { found.push("$place is empty") },
+        tools.json.Json.Arr(all) => {
+            let places = tools.json.items(member_of(schema, "prefixItems"))
+            if !places.is_empty() && places.len() != all.len() { found.push("$place has ${all.len()} items, not ${places.len()}") }
+            for i in 0u64..all.len() {
+                let item = if i < places.len() { places[i].clone() } else { member_of(schema, "items") }
+                misfits(doc, item, all[i], below(at, "$i"), mut found)
+            }
+        },
+        tools.json.Json.Obj(all) => {
+            if all.is_empty() { found.push("$place is empty") }
+            for name in tools.json.items(member_of(schema, "required")) {
+                let key = tools.json.text(.Some(name.clone()))
+                if tools.json.get(value, key).is_none() { found.push("`${below(at, key)}` is required and missing") }
+            }
+            let props = member_of(schema, "properties")
+            let others = member_of(schema, "additionalProperties")
+            for m in all {
+                if tools.json.get(props, m.key) is .Some(inner) {
+                    misfits(doc, inner, m.value, below(at, m.key), mut found)
+                } else if others is tools.json.Json.Bool(open) && !open {
+                    found.push("`${below(at, m.key)}` is not a field")
+                } else {
+                    misfits(doc, others, m.value, below(at, m.key), mut found)
+                }
+            }
+        },
+        _ => {},
+    }
+}
