@@ -411,6 +411,9 @@ export interface NoteSettingInput {
   tone?: NoteTone;
 }
 
+/** Which pages the server's own checkout address serves. */
+export type CheckoutUi = "classic" | "react";
+
 /** What the storefront reads first: its own name, look and offer. */
 export interface Store {
   /**
@@ -473,6 +476,11 @@ export interface Store {
    * anybody, so a page should not say one was sent or offer to send one.
    */
   sends_mail: boolean;
+  /**
+   * Which pages the server's own checkout serves.
+   * @example "classic"
+   */
+  checkout_ui: CheckoutUi;
 }
 
 export type StorefrontStatus = "active" | "disabled";
@@ -1441,6 +1449,11 @@ export interface Settings {
   /** The mails that are off until the shop turns them on. */
   mail: MailSettings;
   /**
+   * Which pages the server's own checkout serves.
+   * @example "classic"
+   */
+  checkout_ui: CheckoutUi;
+  /**
    * Colours of `brand` the pages shade until they read.
    * @example [{"path":"brand.accent","code":"contrast","message":"accent #ffee00 on paper #ffffff has a contrast of 1.2:1 and needs 4.5:1: the pages use #7a7100."}]
    */
@@ -1497,6 +1510,11 @@ export interface SettingsInput {
   invoices?: InvoiceSettingsInput | null;
   /** Left out, what was set stays. */
   mail?: MailSettingsInput | null;
+  /**
+   * Which pages the server's own checkout serves; left out, it stays as it is.
+   * @example "react"
+   */
+  checkout_ui?: CheckoutUi | null;
 }
 
 export type ProductKind = "goods" | "made_to_order" | "service" | "gift_card";
