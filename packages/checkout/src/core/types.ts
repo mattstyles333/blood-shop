@@ -17,14 +17,23 @@ import type {
   ShippingOption,
   SignedIn,
   Totals,
+  LineAnswers,
+  FileInfo,
+  Money as Amount,
+  Quote,
+  Store,
+  ReturnInput,
 } from "../../../../sdk/src/generated/types.ts";
 
-export type { Address, AddressInput, Cart, Country, Customer, Line, Money, Order, PaymentCode, PaymentMethod, SavedAddress, ShippingOption, SignedIn, Totals, WithheldMethod };
+export type { Address, AddressInput, Cart, Country, Customer, Line, Money, Order, PaymentCode, PaymentMethod, SavedAddress, ShippingOption, SignedIn, Totals, WithheldMethod, FileInfo, LineAnswers, Quote, Store, ReturnInput };
 
 /**
  * What the shopper does next. `lines`: something in the basket must be changed or removed.
  * `prescription`: a line's lens (or other) form is not complete. `confirming`: money may be
- * moving, show no way to pay. `done`: there is an order to show (`useOrder`).
+ * moving, show no way to pay. `done`: there is an order to show (`useOrder`). `quote`: a line has
+ * its price on request and the shop takes quotes: offer `requestQuote`.
+ *
+ * With one delivery option the server's choice stands: `delivery` is then never a step.
  */
 export type CheckoutStep =
   | "loading"
@@ -35,6 +44,7 @@ export type CheckoutStep =
   | "sign_in"
   | "approval"
   | "email"
+  | "quote"
   | "address"
   | "delivery"
   | "payment"
@@ -110,17 +120,24 @@ export interface CheckoutValues {
   phone: string;
   firstName: string;
   lastName: string;
-  shippingAddress: Address | null;
-  billingAddress: Address | null;
+  /** Both in one field, as typed. */
+  name: string;
+  shippingAddress: (Address & { name: string }) | null;
+  billingAddress: (Address & { name: string }) | null;
   poNumber: string;
   note: string;
   marketingConsent: boolean;
 }
 
+/** An address as typed: `name`, or `first_name` and `last_name`. */
+export type AddressFields = Omit<AddressInput, "first_name" | "last_name"> & { first_name?: string; last_name?: string; name?: string };
+
 export type CheckoutFields = Partial<
   Omit<CheckoutValues, "shippingAddress" | "billingAddress"> & {
-    shippingAddress: AddressInput;
-    billingAddress: AddressInput | null;
+    /** Sent as `first_name` and `last_name`; a refusal of either comes back at `name`. */
+    name: string;
+    shippingAddress: AddressFields;
+    billingAddress: AddressFields | null;
     market: string;
     currency: string;
   }
@@ -176,3 +193,37 @@ export interface ExpressProduct {
   /** The likely country, to quote delivery before the wallet says. */
   country?: string;
 }
+
+/** What of a line can be changed besides how many there are. */
+export interface LineChange {
+  /** The buyer's own reference; empty text clears it. */
+  reference?: string;
+  /** The configurator's answers, all of them. */
+  configuration?: Record<string, unknown>;
+}
+
+export type Failure = Extract<Result, { ok: false }>;
+export type AnswersResult = { ok: true; answers: LineAnswers } | Failure;
+export type UploadResult = { ok: true; file: FileInfo } | Failure;
+/** `token` is sent as `Quote-Token` by whatever shows the quote. */
+export type QuoteResult = { ok: true; quote: Quote; token: string } | Failure;
+
+export interface UploadFor {
+  /** What the file is for, usually the configurator step's id. */
+  purpose: string;
+  /** Default: the `File`'s own name. */
+  filename?: string;
+}
+
+/**
+ * What a shop may measure, behind its own consent: nothing here is sent anywhere. Never a name,
+ * an address, an email, a reference or anything of a prescription.
+ */
+export type ShopEvent =
+  | { type: "added" | "removed"; sku: string | null; variant: string | null; quantity: number; total: Amount | null }
+  | { type: "checkout_begun"; count: number; total: Amount | null; codes: string[] }
+  | { type: "delivery_chosen"; code: string; amount: Amount | null }
+  | { type: "payment_tried"; method: PaymentCode; total: Amount | null }
+  | { type: "declined"; method: PaymentCode | null }
+  /** The order is placed and taken. `paymentStatus` is `on_account` for one put on account. */
+  | { type: "paid"; number: string | null; total: Amount | null; codes: string[]; paymentStatus: string };
