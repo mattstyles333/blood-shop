@@ -133,7 +133,12 @@ priv fn notes_shown(shop: str, order: str, out: cart.types.Order) -> Vec<cart.ty
     }
     for line in out.lines { if line.configuration is .Some(_) { facts.configured = true } }
     for n in out.needs { if n.status is cart.types.NeedStatus.Open { facts.needs_open = true } }
-    for n in store.notes_for(store.notes_of(shop, r.storefront, out.locale)?, [cart.types.NotePlace.Order, cart.types.NotePlace.Returns], facts) {
+    facts.on_request = sql"select total_is_partial or exists (select 1 from order_line l where l.store_id = o.store_id and l.order_id = o.id
+            and l.unit_amount is null and l.quantity > l.cancelled_quantity)
+        from orders o where o.store_id = $shop and o.id = $order".scalar<bool>()?
+    let settings = store.notes_of(shop, r.storefront, out.locale)?
+    shown = store.still_apply(shown, settings, facts)
+    for n in store.notes_for(settings, [cart.types.NotePlace.Order, cart.types.NotePlace.Returns], facts) {
         shown.push(n.clone())
     }
     shown
@@ -380,6 +385,13 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
             }
         }
         if withheld.len() == 0u64 && pays_on_account(store, out.id, who.company)? { methods.push(payment.invoice_method(out.locale)) }
+        // Opened from a mail's link: nothing of the company is told beyond the way in.
+        if who.kind != kit.Kind.Secret && kit.signed_in() is .None && waits_on_buyer(store, out.id)? && company_on_terms(store, out.id)? {
+            withheld.push(cart.types.WithheldMethod {
+                code: cart.types.PaymentCode.Invoice, reason: cart.types.WithheldReason.SignIn,
+                message: text.say(out.locale, "withheld.sign_in") ?? "Sign in to order on account.",
+            })
+        }
         for m in payment.online_for(settings, owed, currency, out.locale) { methods.push(m.clone()) }
         if payment.card_withheld(settings, owed, currency, out.locale) is .Some(w) { withheld.push(w.clone()) }
         out.withheld_methods = move withheld

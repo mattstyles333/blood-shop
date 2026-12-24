@@ -776,7 +776,12 @@ priv fn waiting_body(lang: cart.words.Lang, site: Site, v: OrderView) -> Vec<car
     inside.push(refused_card(lang))
     inside.push(button(Button { label: cart.words.filled(lang, .PayGo, [("x", due)]), sends: sends }))
     out.push(form(post, "", inside))
-    for said in withheld(o.withheld_methods.clone()) { out.push(said.clone()) }
+    let others: Vec<cart.types.WithheldMethod> = []
+    for w in o.withheld_methods {
+        // Said with its button, below.
+        if w.reason != cart.types.WithheldReason.SignIn { others.push(w.clone()) }
+    }
+    for said in withheld(others) { out.push(said.clone()) }
     out
 }
 
@@ -795,8 +800,9 @@ priv fn other_answers(lang: cart.words.Lang, site: Site, v: OrderView) -> Vec<ca
         post.hidden.push(("payment_method", "invoice"))
         if o.totals.due is .Some(m) { post.hidden.push(("expected_due", "${m.amount}")) }
         out.push(form(post, "", [button(Button { label: cart.words.word(lang, .AgreeAccount), look: .Quiet })]))
-    } else if o.company is .Some(_) {
+    } else if o.withheld_methods.any({ w => w.reason == cart.types.WithheldReason.SignIn }) {
         out.push(para(cart.words.word(lang, .AgreeSignIn)))
+        out.push(link_button("${v.order_url}?signin=1", cart.words.word(lang, .AgreeSignInGo)))
     }
     out.push(cart.html.el("details", [], [
         cart.html.el("summary", [], [cart.html.text(cart.words.word(lang, .AgreeNo))]),
@@ -952,6 +958,12 @@ priv fn order_errors(lang: cart.words.Lang, o: cart.types.Order, r: Refusal) -> 
 /// The order page, whatever state the order is in.
 pub fn order_page(lang: cart.words.Lang, site: Site, v: OrderView) -> str {
     let o: cart.types.Order = v.order.clone()
+    // While money is awaited the pay notes are read at the top; afterwards the order's are.
+    o.notes = if o.status == .PendingPayment {
+        drawn_once(o.notes.clone(), cart.types.NotePlace.Pay, cart.types.NotePlace.Order)
+    } else {
+        drawn_once(o.notes.clone(), cart.types.NotePlace.Order, cart.types.NotePlace.Pay)
+    }
     let why: Unpriced = Unpriced.OnRequest
     let title: str = cart.words.filled(lang, .OrderH, [("n", o.number.clone() ?? "")])
     let body: Vec<cart.html.Html> = [order_errors(lang, o.clone(), v.refusal.clone())]
@@ -1118,4 +1130,35 @@ pub fn quote_page(lang: cart.words.Lang, site: Site, v: QuoteView) -> str {
     }
     let title: str = cart.words.filled(lang, .QuoteH, [("n", q.number.clone())])
     page(lang, site, PageView { title: title, body: body, aside: .Some(order_aside(lang, q.lines.clone(), s, why)), err: !v.refusal.fields.is_empty() })
+}
+
+/// Signing in to order on account, from an order opened by its mail: the address, then the code.
+pub struct SignInView {
+    pub email: str,
+    pub locale: str,
+    /// The code is sent: ask for it.
+    pub sent: bool = false,
+    pub refusal: Refusal = Refusal {},
+}
+
+pub fn order_sign_in_page(lang: cart.words.Lang, site: Site, order_url: str, v: SignInView) -> str {
+    let post = site.post(order_url, if v.sent { "auth.sign_in" } else { "auth.request_code" })
+    post.hidden.push(("step", "order"))
+    let body: Vec<cart.html.Html> = [refused(lang, v.refusal.clone())]
+    if v.sent {
+        post.hidden.push(("email", v.email.clone()))
+        body.push(cart.html.el("p", [], [cart.words.filled_html(lang, .CodeSent, [("email", cart.html.el("b", [], [cart.html.text(v.email)]))])]))
+        body.push(form(post, "", [
+            field(lang, Field { id: "code", name: "code", label: cart.words.word(lang, .Otp), control: .Input { kind: "text", inputmode: .Some("numeric") }, autocomplete: "one-time-code", width: "short", pattern: "[0-9]*", max_length: 6i64, error: v.refusal.of("code") }),
+            button(Button { label: cart.words.word(lang, .SigninGo) }),
+            button(Button { label: cart.words.word(lang, .OtpAgain), look: .Text, sends: .Some(("do", "resend")) }),
+        ]))
+    } else {
+        body.push(form(post, "", [
+            field(lang, Field { id: "email", name: "email", label: cart.words.word(lang, .Email), control: .Input { kind: "email", inputmode: .Some("email") }, value: v.email.clone(), autocomplete: "email", error: v.refusal.of("email") }),
+            button(Button { label: cart.words.word(lang, .SigninSend) }),
+        ]))
+    }
+    body.push(cart.html.el("p", [], [cart.html.el("a", [cart.html.attr("href", order_url)], [cart.html.text(cart.words.word(lang, .AgreeBack))])]))
+    page(lang, site, PageView { title: cart.words.word(lang, .AgreeSignInGo), body: body, err: !v.refusal.fields.is_empty() })
 }
