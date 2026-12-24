@@ -195,6 +195,7 @@ export function createStore(options: Options) {
     draining ??= (async () => {
       let wait = 1000;
       let conflicts = 0;
+      let reopens = 0;
       while (state.queue.length || state.stale) {
         const at = time;
         if (state.stale && !(await read())) {
@@ -204,6 +205,16 @@ export function createStore(options: Options) {
         }
         const write = state.queue[0];
         if (!write || at !== time) continue;
+        // An unpaid order holds the basket: it is ended before anything is written.
+        if (state.cart?.open_order) {
+          if (await pay.change()) reopens = 0;
+          else if (++reopens < 4) await pause(wait);
+          else {
+            state.queue = [];
+            note("cart", "check_orders");
+          }
+          continue;
+        }
         try {
           await send(write);
           if (at !== time) continue;
@@ -689,7 +700,7 @@ export function createStore(options: Options) {
       saving: unsaved,
       offline: state.offline,
       notices: state.notices,
-      status: statusOf(cart, { loading: state.loading, confirming: pay.confirming(), done: !!state.order && !pay.blocksEdits(), unsaved }),
+      status: statusOf(cart, { loading: state.loading, confirming: pay.confirming(), done: !!state.order && state.order.status !== "pending_payment" && !pay.blocksEdits(), unsaved }),
       values,
       countries: state.countries,
       signIn: { customer: state.customer, savedAddresses: state.savedAddresses, codeSentTo: state.codeSentTo, busy: state.signingIn },

@@ -3,7 +3,7 @@
  * An order is made only of what was on screen at the press, a press never ends silent, and one
  * older than two minutes orders nothing.
  */
-import { createShop, memoryStorage, type CallOptions, type ShopProblem } from "../../../../sdk/src/index.ts";
+import { createShop, type CallOptions, type ShopProblem } from "../../../../sdk/src/index.ts";
 import type { CheckoutInput, ExpressQuote, Order, OrderReply, PaymentCode, PaymentMethod } from "../../../../sdk/src/generated/types.ts";
 import { random } from "../../../../sdk/src/cart/net.ts";
 import { adapterOf, addressOf, cardMessage, confirmMessage, endingOf, expressMessage, loadMessage, payMessage, quoted, ready, type Run } from "./adapters.ts";
@@ -14,6 +14,9 @@ import type { Cart, ExpressProduct, ExpressState, PaymentState } from "./types.t
 const PRESS_LIFE = 120000;
 /** Seconds after the provider was done at which the order is read; then the order is shown. */
 const POLLS = [1, 2, 4, 8, 15, 30];
+
+/** Wallet places on one page: an adapter keeps what it drew by the name of its box. */
+let places = 0;
 
 export function paying(store: StoreParts) {
   const { shop, options, kept, state, emit, note } = store;
@@ -41,7 +44,7 @@ export function paying(store: StoreParts) {
   };
   const keepOrder = (id: string, token: string) => void kept.set(`order.${id}`, token);
 
-  const methods = (): PaymentMethod[] => (state.cart?.payment_methods ?? []).filter((each) => !each.express);
+  const methods = (): PaymentMethod[] => (state.cart?.payment_methods ?? []).filter((each) => !each.express && !(each.provider === "revolut" && each.kind === "button"));
   /** Card fields first: they are what a page can show at once. */
   const method = () => methods().find((each) => each.code === now.method) ?? methods().find((each) => each.code === "card") ?? methods()[0] ?? null;
 
@@ -89,6 +92,7 @@ export function paying(store: StoreParts) {
         if (at !== drawing) return;
         const answer = await ready(adapter, message, own, (told) => {
           if (told.is === "authorise") {
+            if (now.busy || now.confirming) return adapter({ do: "answer", box: "card", ask: told.ask }, () => {}, own);
             asked = told.ask;
             void press(true);
           } else hear?.(told);
@@ -132,8 +136,10 @@ export function paying(store: StoreParts) {
     const cart = state.cart;
     const chosen = method();
     if (!cart?.totals.total || cart.blockers.some((each) => each.code !== "express_order" && each.code !== "cart_completed") || (!cart.lines.length && !state.queue.length)) {
-      return note("pay", "ask_again");
+      return end("ask_again");
     }
+    // Card fields still on their way are not paid around.
+    if (!fromProvider && chosen?.code === "card" && now.fields === "loading") return end("ask_again");
     const at = Date.now();
     const seen = { cart, unsaved: unsaved() };
     const total = cart.totals.total.amount;
@@ -256,7 +262,8 @@ export function paying(store: StoreParts) {
       if (setup.provider === "stripe") message = { do: "confirm", box: "card", secret: action.token };
       drawn = "";
     }
-    if (!message) return end("check_orders");
+    // Revolut takes an order's token only as the answer to its widget's own button.
+    if (!message || (action.provider === "revolut" && !asked)) return end("check_orders");
     kept.set("paying", order.id);
     asked = 0;
     const told = await new Promise<any>((heard) => {
@@ -300,8 +307,15 @@ export function paying(store: StoreParts) {
       if (order.payment?.status === "failed") return declined(order.payment.message);
     }
     const order = await shop.orders.get(id, orderCall(id)).catch(() => null);
-    if (order) done(order);
-    else changed({ confirming: false, message: null });
+    if (order && order.status !== "pending_payment") return done(order);
+    // Nothing says it was paid: the basket stays, and the order is there to look at.
+    if (order) {
+      kept.set("paying", null);
+      state.order = order;
+      state.orderError = null;
+    }
+    changed({ confirming: false, message: null });
+    note("pay", "check_orders");
   }
 
   function done(order: Order) {
@@ -312,7 +326,8 @@ export function paying(store: StoreParts) {
     state.orderError = null;
     undraw();
     Object.assign(now, { busy: false, confirming: false, declined: false, message: null });
-    store.leaveCart();
+    // A product bought by a wallet beside the basket leaves the basket as it is.
+    if (kept.get("beside") !== order.id) store.leaveCart();
     store.tell();
     emit();
   }
@@ -332,6 +347,8 @@ export function paying(store: StoreParts) {
       if (back.status === "pending") return false;
       kept.set("sent", null);
       kept.set("paying", null);
+      // The order that was on screen is ended with it.
+      if (state.order?.id === order.id) state.order = null;
       if (back.cart) store.adopt(back.cart);
       else await store.read();
       emit();
@@ -370,12 +387,19 @@ export function paying(store: StoreParts) {
   // Wallets.
   function express(holder: HTMLElement, product: ExpressProduct | undefined, say: (state: ExpressState) => void) {
     let gone = false;
+    const name = `express-${++places}`;
     const made: { run: Run; box: HTMLElement }[] = [];
     const current: ExpressState = { state: "loading", busy: false, message: null };
     const tell = (more: Partial<ExpressState>) => !gone && say({ ...Object.assign(current, more) });
     /** A product's wallet makes a cart of its own, whose tokens never replace the basket's. */
     const own = product
-      ? createShop({ url: options.url, key: options.publishableKey, storage: memoryStorage(), retries: 1 })
+      ? createShop({
+          url: options.url,
+          key: options.publishableKey,
+          // The signed-in customer buys as themself.
+          storage: { get: (kind) => (kind === "customer" ? kept.get("customer") : undefined), set: () => {} },
+          retries: 1,
+        })
       : shop;
     const item = product && {
       quantity: product.quantity ?? 1,
@@ -407,7 +431,7 @@ export function paying(store: StoreParts) {
       });
 
     async function authorise(provider: string, adapter: Run, at: HTMLElement, told: any) {
-      const send = (token: string | null, payment = "") => adapter(confirmMessage(provider, "express", told.ask, payment, token, returnUrl()), heard, at);
+      const send = (token: string | null, payment = "") => adapter(confirmMessage(provider, name, told.ask, payment, token, returnUrl()), heard, at);
       const shipping = addressOf(told.shipping);
       const billing = told.billing?.lines?.some(Boolean) || told.billing?.address?.line1 ? addressOf(told.billing, told.shipping?.name) : null;
       const email = told.billing?.email ?? "";
@@ -448,6 +472,7 @@ export function paying(store: StoreParts) {
         const { order, payment } = reply;
         order_ = order.id;
         basket = !item;
+        if (item) kept.set("beside", order.id);
         keepOrder(order.id, reply.order_token);
         kept.set("paying", order.id);
         const secret = payment?.action?.token ?? "";
@@ -464,16 +489,13 @@ export function paying(store: StoreParts) {
     async function finish(id: string) {
       order_ = "";
       tell({ busy: false });
-      // A product's order leaves the basket as it is.
-      if (basket) return confirm(id);
-      kept.set("paying", null);
-      const order = await shop.orders.get(id, orderCall(id)).catch(() => null);
-      if (order) {
-        state.order = order;
-        emit();
-      }
+      return confirm(id);
     }
 
+    /** What the sheet has asked about. One that names only a delivery keeps the address. */
+    let where: any = {};
+    let rate: string | undefined;
+    let turn = 0;
     let heard: (told: any) => void = () => {};
     void (async () => {
       try {
@@ -482,18 +504,23 @@ export function paying(store: StoreParts) {
         const providers = [...new Set(last.payment_methods.filter((each) => each.express && each.provider).map((each) => each.provider!))];
         for (const provider of providers) {
           const setup = last.payment_setup.find((each) => each.provider === provider);
-          const message = setup && expressMessage(setup, store.locale, "express", last);
+          const message = setup && expressMessage(setup, store.locale, name, last);
           if (!message || gone) continue;
           const at = holder.appendChild(document.createElement("div"));
           at.style.cssText = "display:flex;gap:8px;flex:1";
           try {
             const adapter = await adapterOf(options.url, provider);
-            await ready(adapter, loadMessage(setup, store.locale, "express"), at);
+            await ready(adapter, loadMessage(setup, store.locale, name), at);
             heard = async (told) => {
               if (told.is === "quote") {
-                last = (await quote(told.address, told.rate).catch(() => null)) ?? last;
-                const usable = last?.status === "ok" ? last : null;
-                adapter(quoted(provider, "express", told.ask, usable), heard, at);
+                if (told.address?.country) where = told.address;
+                if (told.rate) rate = told.rate;
+                const mine = ++turn;
+                const got = await quote(where, rate).catch(() => null);
+                // Only a usable quote of the newest question is what the shopper is shown.
+                const usable = mine === turn && got?.status === "ok" ? got : null;
+                if (usable) last = usable;
+                adapter(quoted(provider, name, told.ask, usable), heard, at);
               } else if (told.is === "authorise") await authorise(provider, adapter, at, told);
               else if (told.is === "failed") tell({ busy: false, message: told.message ?? null });
               else if (told.is === "ended" && order_) {
@@ -522,10 +549,15 @@ export function paying(store: StoreParts) {
     return () => {
       gone = true;
       for (const each of made) {
-        each.run({ do: "remove", box: "express" }, () => {}, each.box);
+        each.run({ do: "remove", box: name }, () => {}, each.box);
         each.box.remove();
       }
       holder.replaceChildren();
+      // Revolut's `remove` takes its card widget with it: that one is drawn again.
+      if (made.length && method()?.provider === "revolut") {
+        undraw();
+        emit();
+      }
     };
   }
 

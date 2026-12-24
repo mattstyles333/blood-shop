@@ -67,3 +67,10 @@ nothing to keep the last total. The answer to `authorise` is `confirm` (`stripe`
 when the order was refused.
 
 `ended` is what the provider says, not what was paid: the page reads the order.
+
+## What has been run
+
+The React checkout (`packages/checkout`) has been run against the `test` provider only. Its
+Stripe and Revolut messages follow the server's pages but are untried: that needs an account. It
+does not offer Revolut Pay's own button (the `revolut_pay` method of the `revolut` provider);
+Revolut's card widget and its secure page do.

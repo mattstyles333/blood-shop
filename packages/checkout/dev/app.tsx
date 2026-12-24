@@ -137,6 +137,18 @@ function Pay() {
   );
 }
 
+/** `?product=<sku>`: the wallet buttons of one product, beside the basket's. */
+function Product({ sku }: { sku: string }) {
+  const express = useExpress({ sku });
+  return (
+    <section aria-label="Product">
+      <h2>Buy {sku} now</h2>
+      <div ref={express.ref} />
+      <p>{express.state} {express.message}</p>
+    </section>
+  );
+}
+
 function Placed() {
   const order = useOrder();
   if (!order.order) return null;
@@ -154,6 +166,7 @@ function App() {
   return (
     <CheckoutProvider url={url} publishableKey={query.get("key") ?? ""} {...(query.get("market") && { market: query.get("market")! })} testOutcome={() => outcome}>
       <Placed />
+      {query.get("product") && <Product sku={query.get("product")!} />}
       <Basket />
       <Details />
       <Pay />
