@@ -64,7 +64,8 @@ What the host does around a restart:
 - The `restart` listeners are called, so `cart.js` rejects the page's pending `token()`, `use()` and
   wallet `pay()`.
 - It restarts twice at most. At the third trap the element shows what the app exposed as `broke`
-  at `start` (a sentence and a link that reloads the page, in the shop's language), and presses
+  (a sentence and a link that reloads the page, in the shop's language; the lens form words it at
+  `start`, the drawer from the texts its first reply brings), and presses
   behave as where wasm cannot run: the drawer's links to the hosted basket still work.
 
 ## Messages
