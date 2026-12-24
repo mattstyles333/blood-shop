@@ -73,7 +73,7 @@ priv fn parts_of(store: str, head: HeadRow) -> Parts needs { sql.Db } fails { sq
 /// The steps the needs of an order ask for, each as its line was sold. No market is given: a
 /// step that may be left for later is never a priced one.
 priv fn sold_steps(store: str, head: HeadRow) -> Vec<SoldStep> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error } {
-    let out: Vec<SoldStep> = []
+    let out: Vec<SoldStep> = custom_steps(store, head.id)?
     for row in setup_rows(store, head.id)? {
         let found = configurator.sold_setup(store, row.product_id, row.version_id.clone(), row.limits.clone(), row.facts.clone())?
         let .Some(setup) = found else { continue }
@@ -197,6 +197,10 @@ priv fn estimate_of(order: cart.types.Order, day_chosen: bool, unknown: bool) ->
         let private_later: bool = asked && match line.configuration {
             .Some(c) => !c.confirm_pd.is_empty() || c.summary.any({ row => row.deferred && row.private }),
             .None => false,
+        }
+        // A custom line's prescription is as private as a form's.
+        if order.needs.any({ n => (n.line_id ?? "") == line.id && (n.field ?? "") == PRESCRIPTION && !(n.status is cart.types.NeedStatus.Answered) }) {
+            private_later = true
         }
         after = cart.first_wait(after, cart.line_wait(parcel, private_later, asked))
     }
