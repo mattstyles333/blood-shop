@@ -38,7 +38,7 @@ pub struct TaggedMembers {
 /// A customer group as stored.
 @derive(std.Json, kit.Shape)
 pub struct CustomerGroup {
-    /// What price lists and ranges name it by; a discount takes its `code`.
+    /// The ID events carry. Price lists, ranges and discounts take its `code`.
     @kit.Shape(example: "cgrp_4f1a")
     pub id: str,
     @kit.Shape(example: "opticians")
@@ -62,17 +62,17 @@ pub struct CustomerGroup {
 pub struct OwnRangeInput {
     @kit.Shape(example: "Trade only")
     pub name: str,
-    /// Product IDs.
-    @kit.Shape(example: "[]")
+    /// Handles of products.
+    @kit.Shape(example: "[\"trade-lamp\"]")
     pub products: Vec<str> = [],
-    /// Collection IDs: the collection and every product in it.
-    @kit.Shape(example: "[]")
+    /// Handles of collections: the collection and every product in it.
+    @kit.Shape(example: "[\"trade\"]")
     pub collections: Vec<str> = [],
     /// Company IDs that may see and buy the range while approved.
     @kit.Shape(example: "[]")
     pub companies: Vec<str> = [],
-    /// Customer group IDs that may see and buy the range.
-    @kit.Shape(example: "[]")
+    /// Codes of the customer groups that may see and buy the range.
+    @kit.Shape(example: "[\"opticians\"]")
     pub groups: Vec<str> = [],
 }
 
@@ -83,13 +83,17 @@ pub struct OwnRange {
     pub code: str,
     @kit.Shape(example: "Trade only")
     pub name: str,
-    @kit.Shape(example: "[]")
+    /// Handles as they are now: a renamed product stays in the range, a deleted one leaves it.
+    @kit.Shape(example: "[\"trade-lamp\"]")
     pub products: Vec<str>,
-    @kit.Shape(example: "[]")
+    /// Handles as they are now, as `products`.
+    @kit.Shape(example: "[\"trade\"]")
     pub collections: Vec<str>,
+    /// Company IDs.
     @kit.Shape(example: "[]")
     pub companies: Vec<str>,
-    @kit.Shape(example: "[]")
+    /// Codes of customer groups.
+    @kit.Shape(example: "[\"opticians\"]")
     pub groups: Vec<str>,
 }
 
@@ -125,7 +129,7 @@ priv fn refuse_unknown(text: str) fails { http.Answered } {
 
 priv fn unknown_members(store: str, companies: str, customers: str) -> str needs { sql.Db } fails { sql.Error } {
     sql"select coalesce(json_agg(x), '[]')::text from (
-            select 'companies[' || (t.n - 1) || ']' as path, 'No company has this ID.' as message
+            select 'companies[' || (t.n - 1) || ']' as path, 'No company has the ID `' || left(t.id, 100) || '`.' as message
                 from jsonb_array_elements_text(${companies}::jsonb) with ordinality t(id, n)
                 where not exists (select 1 from company c where c.store_id = $store and c.id = t.id)
             union all
@@ -135,24 +139,41 @@ priv fn unknown_members(store: str, companies: str, customers: str) -> str needs
         ) x".scalar<str>()?
 }
 
-priv fn unknown_in_range(store: str, products: str, collections: str, companies: str, groups: str) -> str needs { sql.Db } fails { sql.Error } {
-    sql"select coalesce(json_agg(x), '[]')::text from (
-            select 'products[' || (t.n - 1) || ']' as path, 'No product has this ID.' as message
-                from jsonb_array_elements_text(${products}::jsonb) with ordinality t(id, n)
-                where not exists (select 1 from product p where p.store_id = $store and p.id = t.id)
-            union all
-            select 'collections[' || (t.n - 1) || ']', 'No collection has this ID.'
-                from jsonb_array_elements_text(${collections}::jsonb) with ordinality t(id, n)
-                where not exists (select 1 from collection c where c.store_id = $store and c.id = t.id)
-            union all
-            select 'companies[' || (t.n - 1) || ']', 'No company has this ID.'
-                from jsonb_array_elements_text(${companies}::jsonb) with ordinality t(id, n)
-                where not exists (select 1 from company c where c.store_id = $store and c.id = t.id)
-            union all
-            select 'groups[' || (t.n - 1) || ']', 'No customer group has this ID.'
-                from jsonb_array_elements_text(${groups}::jsonb) with ordinality t(id, n)
-                where not exists (select 1 from customer_group g where g.store_id = $store and g.id = t.id)
-        ) x".scalar<str>()?
+/// What a range is stored as: the IDs, as JSON lists, behind the names of the body. `unknown`: the
+/// faults for names nothing in the store has.
+@derive(sql.Row)
+priv struct RangeIds {
+    unknown: str,
+    products: str,
+    collections: str,
+    groups: str,
+}
+
+priv fn range_ids(store: str, input: OwnRangeInput) -> RangeIds needs { sql.Db } fails { sql.Error } {
+    let products = std.json.encode(input.products)
+    let collections = std.json.encode(input.collections)
+    let companies = std.json.encode(input.companies)
+    let groups = std.json.encode(input.groups)
+    sql"with p as (select t.name, t.n, x.id from jsonb_array_elements_text(${products}::jsonb) with ordinality t(name, n)
+                left join product x on x.store_id = $store and x.handle = t.name),
+            c as (select t.name, t.n, x.id from jsonb_array_elements_text(${collections}::jsonb) with ordinality t(name, n)
+                left join collection x on x.store_id = $store and x.handle = t.name),
+            g as (select t.name, t.n, x.id from jsonb_array_elements_text(${groups}::jsonb) with ordinality t(name, n)
+                left join customer_group x on x.store_id = $store and x.code = t.name)
+        select (select coalesce(json_agg(f), '[]')::text from (
+                select 'products[' || (n - 1) || ']' as path, 'No product has the handle `' || left(name, 100) || '`.' as message from p where id is null
+                union all
+                select 'collections[' || (n - 1) || ']', 'No collection has the handle `' || left(name, 100) || '`.' from c where id is null
+                union all
+                select 'companies[' || (t.n - 1) || ']', 'No company has the ID `' || left(t.id, 100) || '`.'
+                    from jsonb_array_elements_text(${companies}::jsonb) with ordinality t(id, n)
+                    where not exists (select 1 from company x where x.store_id = $store and x.id = t.id)
+                union all
+                select 'groups[' || (n - 1) || ']', 'No customer group has the code `' || left(name, 100) || '`.' from g where id is null
+            ) f) as unknown,
+            (select coalesce(json_agg(id), '[]')::text from p where id is not null) as products,
+            (select coalesce(json_agg(id), '[]')::text from c where id is not null) as collections,
+            (select coalesce(json_agg(id), '[]')::text from g where id is not null) as groups".query_one<RangeIds>()?
 }
 
 priv fn group_json(store: str, code: str, after: str, limit: u64) -> str needs { sql.Db } fails { sql.Error } {
@@ -178,9 +199,17 @@ priv fn group_json(store: str, code: str, after: str, limit: u64) -> str needs {
 priv fn range_json(store: str, code: str, after: str, limit: u64) -> str needs { sql.Db } fails { sql.Error } {
     let take = limit.to_i64()
     sql"select coalesce(json_agg(x order by x.code), '[]')::text from (
-            select key as code, name, products, collections, companies, groups from own_range
-            where store_id = $store and ($code = '' or key = $code) and key > $after
-            order by key limit $take
+            select r.key as code, r.name,
+                (select coalesce(json_agg(p.handle order by p.handle), '[]') from product p
+                    where p.store_id = r.store_id and p.id = any (r.products)) as products,
+                (select coalesce(json_agg(c.handle order by c.handle), '[]') from collection c
+                    where c.store_id = r.store_id and c.id = any (r.collections)) as collections,
+                r.companies,
+                (select coalesce(json_agg(g.code order by g.code), '[]') from customer_group g
+                    where g.store_id = r.store_id and g.id = any (r.groups)) as groups
+            from own_range r
+            where r.store_id = $store and ($code = '' or r.key = $code) and r.key > $after
+            order by r.key limit $take
         ) x".scalar<str>()?
 }
 
@@ -275,12 +304,10 @@ pub fn put_range(store: str, code: str, input: OwnRangeInput) -> OwnRange needs 
         ("companies", input.companies.len()), ("groups", input.groups.len())])
     if faults.len() > 0u64 { fail kit.invalid(faults) }
     let name: str = input.name.trim().clone()
-    let products = std.json.encode(input.products)
-    let collections = std.json.encode(input.collections)
     let companies = std.json.encode(input.companies)
-    let groups = std.json.encode(input.groups)
     try {
-        refuse_unknown(unknown_in_range(store, products, collections, companies, groups)?)?
+        let RangeIds { unknown, products, collections, groups } = range_ids(store, input)?
+        refuse_unknown(unknown)?
         let changed = sql"insert into own_range (store_id, key, name, products, collections, companies, groups)
             values ($store, $code, $name,
                 array(select distinct x from jsonb_array_elements_text(${products}::jsonb) x order by x),
