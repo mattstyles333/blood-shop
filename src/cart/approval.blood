@@ -174,7 +174,8 @@ pub fn decline_approval(id: str, head: HeadRow, input: ApprovalDecline) needs { 
     let message = sentence(input.message, "message")?
     try {
         let .Some(found) = pending(store, id)? else { fail kit.refuse("conflict", "Nobody is waiting for an answer about this cart.") }
-        let _ = sql"update cart_approval set status = 'declined', decided_by = $who, message = $message, decided_at = now()
+        let _ = sql"update cart_approval set status = 'declined', decided_by = $who, message = $message, decided_at = now(),
+                declined_basket = cart_basket_mark($store, $id)
             where store_id = $store and id = ${found.id}".exec()?
         let to = sql"select c.email::text from customer c join company_member m on m.store_id = c.store_id and m.customer_id = c.id
                 and m.company_id = $company_id and m.role <> 'viewer'
@@ -253,8 +254,10 @@ priv struct LatestRow {
 pub fn approval_of(store: str, cart_id: str, version: i64) -> Option<cart.types.CartApproval> needs { sql.Db } fails { sql.Error } {
     let found = sql"select a.status, a.note, a.message, a.cart_version, 
             nullif(btrim(concat_ws(' ', c.first_name, c.last_name)), '') as person, coalesce(c.email::text, '') as email
-        from cart_approval a join customer c on c.store_id = a.store_id and c.id = a.requested_by
-        where a.store_id = $store and a.cart_id = $cart_id order by a.id desc limit 1".query_opt<LatestRow>()?
+        from (select * from cart_approval where store_id = $store and cart_id = $cart_id order by id desc limit 1) a
+        join customer c on c.store_id = a.store_id and c.id = a.requested_by
+        -- With other contents the latest refusal is gone, and no older request takes its place.
+        where a.declined_basket is null or a.declined_basket = cart_basket_mark($store, $cart_id)".query_opt<LatestRow>()?
     let .Some(r) = found else { return .None }
     .Some(cart.types.CartApproval {
         status: r.status.clone(),

@@ -25,8 +25,8 @@ priv fn parts() -> Parts {
     }
 }
 
-priv fn viewed(owed: i64, sees: bool, balance: Option<i64>) -> cart.types.Order {
-    order_view(head(), parts(), Ledger { owed, credit_applied: 100 }, Reader { sees, credit_balance: balance })
+priv fn viewed(owed: i64, balance: Option<i64>) -> cart.types.Order {
+    order_view(head(), parts(), Ledger { owed, credit_applied: 100 }, Reader { credit_balance: balance })
 }
 
 priv fn amount(m: Option<cart.types.Money>) -> i64 {
@@ -34,7 +34,7 @@ priv fn amount(m: Option<cart.types.Money>) -> i64 {
 }
 
 test "a line shows what was sold, goods and line charge in its subtotal" {
-    let v = viewed(0, true, .None)
+    let v = viewed(0, .None)
     let line = v.lines[0u64]
     assert amount(line.unit.clone()) == 1000
     assert amount(line.subtotal.clone()) == 2500
@@ -43,36 +43,30 @@ test "a line shows what was sold, goods and line charge in its subtotal" {
 }
 
 test "due is what is owed, and nothing when the shop owes" {
-    assert amount(viewed(2895, true, .None).totals.due.clone()) == 2895
-    assert amount(viewed(-200, true, .None).totals.due.clone()) == 0
+    assert amount(viewed(2895, .None).totals.due.clone()) == 2895
+    assert amount(viewed(-200, .None).totals.due.clone()) == 0
 }
 
-test "hidden prices leave no amount" {
-    let v = viewed(2895, false, .Some(500))
-    assert v.prices_hidden
-    assert amount(v.totals.total.clone()) == -1
-    assert amount(v.totals.due.clone()) == -1
-    assert amount(v.lines[0u64].unit.clone()) == -1
-    assert amount(v.lines[0u64].subtotal.clone()) == -1
-    let .Some(credit) = v.credit else {
-        assert false
-        return
-    }
-    assert amount(credit.available.clone()) == -1
+test "whoever reads an order sees every amount of it, in a gated market too" {
+    let v = viewed(2895, .None)
+    assert !v.prices_hidden
+    assert amount(v.totals.total.clone()) >= 0
+    assert amount(v.totals.due.clone()) == 2895
+    assert amount(v.lines[0u64].unit.clone()) == 1000
+    assert amount(v.lines[0u64].total.clone()) == 2500
 }
 
 test "what credit paid shows with the amounts; the balance only to its owner" {
-    let .Some(guest) = viewed(600, true, .None).credit else { assert false; return }
+    let .Some(guest) = viewed(600, .None).credit else { assert false; return }
     assert amount(guest.applied.clone()) == 100
     assert guest.available is .None && guest.due_with_credit is .None
-    assert viewed(600, false, .None).credit is .None
-    let .Some(some) = viewed(600, true, .Some(450)).credit else {
+    let .Some(some) = viewed(600, .Some(450)).credit else {
         assert false
         return
     }
     assert amount(some.applied.clone()) == 100
     assert amount(some.due_with_credit.clone()) == 150
-    let .Some(more) = viewed(600, true, .Some(900)).credit else {
+    let .Some(more) = viewed(600, .Some(900)).credit else {
         assert false
         return
     }
