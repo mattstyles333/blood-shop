@@ -6,12 +6,15 @@ pub const FETCH_HOPS: u64 = 3u64
 
 priv const INSTEAD: str = "Send the file itself as `file.base64` instead."
 
-/// Why an address may not be fetched, before anything is sent. `proxied` is for a server behind
+/// Why an address may not be fetched, before anything is sent. A path or query may hold encoded
+/// slashes, as links to stored files do: no path leads past the check of the host. `proxied` is for a server behind
 /// the egress proxy, which takes a host by name or IPv4 address only.
 pub fn fetch_fault(url: str, proxied: bool) -> Option<str> {
-    if events.address_fault(url, false) is .Some(why) { return .Some("$why $INSTEAD") }
+    if url.len() > 4000u64 { return .Some("Use at most 4000 characters. $INSTEAD") }
     let parsed: Option<http.Url> = try { .Some(http.parse_url(url)?) } catch { _ => .None }
     let .Some(u) = parsed else { return .Some("This is not an https address. $INSTEAD") }
+    if !(u.scheme is http.Scheme.Https) || u.port != 443u16 { return .Some("Use https on port 443. $INSTEAD") }
+    if events.inward_host(u.host) { return .Some("This address is not on the public internet. $INSTEAD") }
     if proxied && u.host.starts_with("[") { return .Some("Use an address with a host name. $INSTEAD") }
     .None
 }
