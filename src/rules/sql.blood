@@ -26,10 +26,10 @@ priv fn docs_of(rows: Vec<Doc>) -> Vec<str> {
 pub fn zones_after(store: str, only: Option<str>, after: str, limit: u64) -> Vec<RuleZone> needs { sql.Db } fails { sql.Error } {
     let take = limit.to_i64()
     let rows = sql"select jsonb_build_object('name', z.name, 'countries', z.countries, 'postcode_include', z.postcode_include,
-            'postcode_exclude', z.postcode_exclude, 'position', z.position, 'duties_unpaid', z.duties_unpaid,
+            'postcode_exclude', z.postcode_exclude, 'position', z.position, 'duties_unpaid', z.duties_unpaid, 'add_up', z.add_up,
             'rates', coalesce((select jsonb_agg(jsonb_build_object('code', r.code, 'name', r.name, 'description', r.description,
                     'currency', r.currency, 'amount', r.amount, 'on_request', r.on_request, 'free_from', r.free_from, 'min_weight_g', r.min_weight_g,
-                    'max_weight_g', r.max_weight_g, 'min_days', r.min_days, 'max_days', r.max_days, 'position', r.position,
+                    'max_weight_g', r.max_weight_g, 'min_value', r.min_value, 'max_value', r.max_value, 'for_items', r.for_items, 'handling_days', r.handling_days, 'min_days', r.min_days, 'max_days', r.max_days, 'position', r.position,
                     'kind', r.kind, 'place', r.place,
                     'ready_days', case when r.ready_min_days is not null then jsonb_build_object('min', r.ready_min_days, 'max', r.ready_max_days) end,
                     'choose_day', case when r.choose_days is not null then jsonb_build_object('days', r.choose_days) end)
@@ -48,21 +48,22 @@ pub fn save_zone(store: str, name: str, input: RuleZoneInput) needs { sql.Db } f
     let include = std.json.encode(input.postcode_include)
     let exclude = std.json.encode(input.postcode_exclude)
     let rates = std.json.encode(input.rates)
-    let id = sql"insert into shipping_zone (store_id, name, countries, postcode_include, postcode_exclude, position, duties_unpaid)
+    let id = sql"insert into shipping_zone (store_id, name, countries, postcode_include, postcode_exclude, position, duties_unpaid, add_up)
         values ($store, $name, array(select jsonb_array_elements_text(${countries}::jsonb)),
             array(select jsonb_array_elements_text(${include}::jsonb)), array(select jsonb_array_elements_text(${exclude}::jsonb)),
-            ${input.position}::int, ${input.duties_unpaid})
+            ${input.position}::int, ${input.duties_unpaid}, ${input.add_up})
         on conflict (store_id, name) do update set countries = excluded.countries, postcode_include = excluded.postcode_include,
             postcode_exclude = excluded.postcode_exclude, position = excluded.position, duties_unpaid = excluded.duties_unpaid,
-            updated_at = now()
+            add_up = excluded.add_up, updated_at = now()
         returning id".scalar<str>()?
     let _ = sql"delete from shipping_rate where store_id = $store and zone_id = $id".exec()?
-    let _ = sql"insert into shipping_rate (store_id, zone_id, code, name, description, currency, amount, on_request, free_from, min_weight_g, max_weight_g, min_days, max_days, position, kind, place, ready_min_days, ready_max_days, choose_days)
+    let _ = sql"insert into shipping_rate (store_id, zone_id, code, name, description, currency, amount, on_request, free_from, min_weight_g, max_weight_g, min_days, max_days, position, kind, place, ready_min_days, ready_max_days, choose_days, min_value, max_value, for_items, handling_days)
         select $store, $id, code, name, coalesce(description, ''), currency, amount, coalesce(on_request, false), free_from, min_weight_g, max_weight_g, min_days, max_days, coalesce(position, 0),
-            coalesce(kind, 'ship'), nullif(place, 'null'::jsonb), (ready_days->>'min')::int, (ready_days->>'max')::int, (choose_day->>'days')::int
+            coalesce(kind, 'ship'), nullif(place, 'null'::jsonb), (ready_days->>'min')::int, (ready_days->>'max')::int, (choose_day->>'days')::int,
+            min_value, max_value, coalesce(for_items, '[]'), handling_days
         from jsonb_to_recordset(${rates}::jsonb) as r(code text, name text, description text, currency text, amount bigint, on_request bool,
             free_from bigint, min_weight_g int, max_weight_g int, min_days int, max_days int, position int,
-            kind text, place jsonb, ready_days jsonb, choose_day jsonb)".exec()?
+            kind text, place jsonb, ready_days jsonb, choose_day jsonb, min_value bigint, max_value bigint, for_items jsonb, handling_days int)".exec()?
 }
 
 pub fn remove_zone(store: str, name: str) -> bool needs { sql.Db } fails { sql.Error } {
@@ -106,7 +107,7 @@ pub fn discounts_after(store: str, only: Option<str>, after: str, limit: u64) ->
             'starts_at', coalesce(to_char(d.starts_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), d.starts_at::text),
             'ends_at', coalesce(to_char(d.ends_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), d.ends_at::text),
             'usage_limit', d.usage_limit, 'per_customer_limit', d.per_customer_limit, 'used', d.used,
-            'combines', d.combines, 'status', d.status, 'automatic', d.automatic,
+            'combines', d.combines, 'tiers', d.tiers, 'off', d.off_bp, 'gets', d.gets, 'gift', d.gift_sku::text, 'status', d.status, 'automatic', d.automatic,
             'code_count', (select count(*) from discount_code c where c.store_id = d.store_id and c.discount_id = d.id))::text as doc
         from discount d left join storefront f on f.store_id = d.store_id and f.id = d.storefront_id
         where d.store_id = $store and d.key::text > $after and (${only}::text is null or d.key = ${only}::citext)
@@ -127,19 +128,30 @@ pub fn find_storefront(store: str, code: str) -> Option<str> needs { sql.Db } fa
     sql"select id from storefront where store_id = $store and code = $code".scalar_opt<str>()?
 }
 
+/// Whether a variant of this SKU can be given: it exists, asks the shopper nothing and is no gift
+/// card.
+pub fn giftable(store: str, sku: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select exists (select 1 from variant v join product p on p.store_id = v.store_id and p.id = v.product_id
+        where v.store_id = $store and v.sku = ${sku}::citext and p.kind <> 'gift_card' and p.configurator_id is null)".scalar<bool>()?
+}
+
 /// Writes the discount and adds the codes it lacks. A code another discount has is refused.
 pub fn save_discount(store: str, key: str, storefront_id: Option<str>, input: RuleDiscountInput) -> bool needs { sql.Db } fails { sql.Error } {
     let targets = std.json.encode(input.applies_to)
+    let tiers = std.json.encode(input.tiers)
+    let gets = std.json.encode(input.gets)
     let id = sql"insert into discount (store_id, key, storefront_id, title, kind, value, currency, applies_to, min_subtotal, min_quantity,
-            starts_at, ends_at, usage_limit, per_customer_limit, combines, status, automatic)
+            starts_at, ends_at, usage_limit, per_customer_limit, combines, status, automatic, tiers, off_bp, gets, gift_sku)
         values ($store, $key, $storefront_id, ${input.title}, ${input.kind}, ${input.value}, ${input.currency}, ${targets}::jsonb,
             ${input.min_subtotal}, ${input.min_quantity}::int, ${input.starts_at}::timestamptz, ${input.ends_at}::timestamptz,
-            ${input.usage_limit}::int, ${input.per_customer_limit}::int, ${input.combines}, ${input.status}, ${input.automatic})
+            ${input.usage_limit}::int, ${input.per_customer_limit}::int, ${input.combines}, ${input.status}, ${input.automatic},
+            ${tiers}::jsonb, ${input.off}::int, ${gets}::jsonb, ${input.gift}::citext)
         on conflict (store_id, key) do update set storefront_id = excluded.storefront_id, title = excluded.title, kind = excluded.kind,
             value = excluded.value, currency = excluded.currency, applies_to = excluded.applies_to, min_subtotal = excluded.min_subtotal,
             min_quantity = excluded.min_quantity, starts_at = excluded.starts_at, ends_at = excluded.ends_at,
             usage_limit = excluded.usage_limit, per_customer_limit = excluded.per_customer_limit, combines = excluded.combines,
-            status = excluded.status, automatic = excluded.automatic, updated_at = now()
+            status = excluded.status, automatic = excluded.automatic, tiers = excluded.tiers,
+            off_bp = excluded.off_bp, gets = excluded.gets, gift_sku = excluded.gift_sku, updated_at = now()
         returning id".scalar<str>()?
     if input.codes.is_empty() { return true }
     let codes = std.json.encode(input.codes)

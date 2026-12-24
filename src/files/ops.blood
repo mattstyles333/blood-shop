@@ -330,6 +330,8 @@ pub fn erase_customer(customer: str) -> Vec<KeptOrder> needs { sql.Db, sql.pg.Pg
             anonymise_file(f.id, neutral_name(f.content_type))?
         }
         erase_answers(mine, customer, erase)?
+        // Saved ones are the person's alone: they go whatever `private_on_delete` says of orders.
+        delete_saved_of(mine, customer)?
         let unread: Vec<str> = []
         if !erase {
             for a in held_answers(mine, customer)? {
@@ -384,7 +386,14 @@ pub fn export_customer(customer: str) -> CustomerData needs { sql.Db, sql.pg.Pg,
                 url,
             })
         }
-        CustomerData { files, answers: customer_answers(store, customer)? }
+        let at: str = if staff { "/v1/admin/prescriptions" } else { "/v1/me/prescriptions" }
+        let rule = rule_of(store)?
+        let prescriptions: Vec<ExportedPrescription> = []
+        for row in rx_rows(store, customer, "", rule.max_age_months ?? 0)? {
+            let full = with_values(store, row, rule, at)?
+            prescriptions.push(ExportedPrescription { prescription: full.prescription.clone(), values: full.values.clone(), file_url: full.file_url.clone() })
+        }
+        CustomerData { files, answers: customer_answers(store, customer)?, prescriptions }
     } catch {
         e => fail kit.db_error(e),
     }
@@ -414,6 +423,8 @@ priv fn id_list(ids: Vec<str>) -> str {
 /// while `checked` is over 0.
 pub fn purge_due(limit: u64) -> Purged needs { sql.Db } fails { sql.Error } {
     let out = Purged {}
+    out.prescriptions = purge_saved(limit.to_i64())?
+    out.checked += out.prescriptions
     let files = claim_files(limit.to_i64())?
     if files.len() > 0u64 {
         for row in file_clocks(id_list(files))? {

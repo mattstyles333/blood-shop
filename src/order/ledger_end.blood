@@ -7,6 +7,10 @@ pub fn reopen_cart(store: str, order: str) needs { sql.Db } fails { sql.Error } 
     let _ = sql"update cart c set status = case when o.quote_id is null then 'open' else 'quoted' end, order_id = null,
             expires_at = now() + interval '30 days'
         from orders o where o.store_id = $store and o.id = $order and c.store_id = o.store_id and c.id = o.cart_id".exec()?
+    // Gift lines are worked out again on the reopened cart; a stored one would be an ordinary line
+    // to the release before this one.
+    let _ = sql"delete from cart_line l using orders o where o.store_id = $store and o.id = $order and l.store_id = o.store_id
+            and l.cart_id = o.cart_id and l.gift_of is not null".exec()?
     let _ = sql"update quote q set order_id = null,
             status = case when q.expires_at < now() then 'expired' else 'offered' end,
             ended_at = case when q.expires_at < now() then now() end

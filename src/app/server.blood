@@ -53,6 +53,15 @@ priv fn query_value(query: str, name: str) -> Option<str> {
     .None
 }
 
+/// `?external=`, decoded; empty when not sent.
+priv fn external_asked(query: str) -> str {
+    let pairs: Vec<(str, str)> = try { http.parse_query_pairs(query)? } catch { _ => return "" }
+    for (name, value) in pairs {
+        if name == "external" { return value.clone() }
+    }
+    ""
+}
+
 priv fn method_name(method: http.Method) -> str {
     match method {
         http.Method.Get => "GET",
@@ -158,7 +167,7 @@ priv fn unavailable() -> http.Response { kit.problem_response(kit.problem("unava
 ///
 /// `domains` MUST be called inside the `provide`: a handler's closure takes `sql.Db` from where
 /// `mount` creates it, so a transaction opened later (inside `kit.serve`) would not reach it.
-priv fn in_transaction(mut w: kit.Walk, read_only: bool) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
+priv fn in_transaction(mut w: kit.Walk, read_only: bool, pending: Option<label.Pending>) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
     // A committed request is never run again, whatever a handler saw on the way.
     let committed = false
     for _ in 0u64..4u64 {
@@ -174,6 +183,7 @@ priv fn in_transaction(mut w: kit.Walk, read_only: bool) needs { sql.Db, sql.pg.
             provide { sql.InTx(tx) } {
                 if read_only { let _ = sql"set transaction read only".exec()? }
                 domains(mut w)
+                label.after(mut w, pending)
             }
             let status: u16 = match w.response {
                 .Some(res) => res.status,
@@ -220,12 +230,13 @@ priv fn in_transaction(mut w: kit.Walk, read_only: bool) needs { sql.Db, sql.pg.
 }
 
 /// Runs the handler under a savepoint of the transaction `tx`, which the caller ends.
-priv fn in_savepoint(mut w: kit.Walk, tx: u64, read_only: bool) needs { sql.Db, sql.pg.Pg, payment.Desk, kit.Ctx, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
+priv fn in_savepoint(mut w: kit.Walk, tx: u64, read_only: bool, pending: Option<label.Pending>) needs { sql.Db, sql.pg.Pg, payment.Desk, kit.Ctx, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
     provide { sql.InTx(tx) } {
         try {
             let _ = sql"savepoint kit_call".exec()?
             if read_only { let _ = sql"set transaction read only".exec()? }
             domains(mut w)
+            label.after(mut w, pending)
             let ok: bool = match w.response {
                 .Some(res) => res.status < 400u16,
                 .None => false,
@@ -387,7 +398,8 @@ priv fn serve_as(plan: Plan, mut req: http.Request, move who: kit.Caller, api_ke
     let store: str = (who.store_id ?? "").clone()
     if store.len() == 0u64 { return serve_scoped(plan, mut req, who, api_key, txn, secret, behind_proxy, counts, request, sending, outer_client)? }
     let own: payment.Settings = payment.store_settings(payment.Desk.base(), store)?
-    provide { payment.StoreDesk(own) } { serve_scoped(plan, mut req, who, api_key, txn, secret, behind_proxy, counts, request, sending, outer_client)? }
+    let sends = mail.transport_for(mail.Mailer.installation(), store)?
+    provide { payment.StoreDesk(own), mail.StoreMailer(sends) } { serve_scoped(plan, mut req, who, api_key, txn, secret, behind_proxy, counts, request, sending, outer_client)? }
 }
 
 /// `serve_as` with the desk already set to the store's own provider accounts.
@@ -433,8 +445,45 @@ priv fn serve_scoped(plan: Plan, mut req: http.Request, move who: kit.Caller, ap
         if kit.refused_nul(sent_path, sent_query, sent_form) is .Some(refused) {
             return Done { res: move refused, store }
         }
-        if kit.refused_query(sent_query, plan.query, plan.check, plan.see, reads && !kit.admin_path(plan.path)) is .Some(refused) {
+        // Tags, own fields and outside IDs: a read takes `?external=`, a write carries them beside
+        // its own fields (`label/after.blood`).
+        let labelled: Option<label.Labelled> = label.labelled_operation(plan.operation)
+        let takes_external: bool = match labelled {
+            .Some(l) => l.read,
+            .None => false,
+        }
+        let allowed: Vec<kit.QueryName> = []
+        for q in plan.query { allowed.push(kit.QueryName { name: q.name.clone(), schema: q.schema.clone(), required: q.required }) }
+        if takes_external { allowed.push(kit.QueryName { name: "external", schema: "{\"type\":\"string\"}", required: false }) }
+        if kit.refused_query(sent_query, allowed, plan.check, plan.see, reads && !kit.admin_path(plan.path)) is .Some(refused) {
             return Done { res: move refused, store }
+        }
+        let members: str = ""
+        let own_body: str = ""
+        if labelled is .Some(l) && l.write && who.kind == kit.Kind.Secret {
+            if label.split_members(std.bytes.to_str(req.body_bytes()) ?? "", l.record == "product")? is .Some((rest, taken)) {
+                own_body = rest.clone()
+                members = taken.clone()
+            }
+        }
+        if labelled is .Some(l) && l.read {
+            let asked: str = external_asked(sent_query)
+            if asked.len() > 0u64 {
+                let found: Option<str> = match label.external_of(asked) {
+                    .Some((system, id)) if who.kind == kit.Kind.Secret || l.record == "product" || l.record == "collection" =>
+                        label.by_external(store, l.record, system, id)?,
+                    _ => .None,
+                }
+                let .Some(record) = found else {
+                    return Done { res: kit.problem_response(kit.problem("not_found", "Nothing has this outside ID: send ?external=system:id.")), store }
+                }
+                let record: str = label.path_key(store, l.record, record)?
+                if req.param_count > 0u8 {
+                    let off: u32 = req.rx.len().to_u32()
+                    req.rx.push_bytes(std.bytes.of_str(record).view_of())
+                    req.params[(req.param_count - 1u8).to_u64()] = std.bytes.Span { off: off, len: record.len().to_u32() }
+                }
+            }
         }
         if plan.check is .Some(check) {
             let shopper: Option<str> = if who.kind == kit.Kind.Secret {
@@ -442,7 +491,8 @@ priv fn serve_scoped(plan: Plan, mut req: http.Request, move who: kit.Caller, ap
             } else {
                 .Some(kit.choose_locale(who.asked_locale.clone(), who.accept_language, ["en", "fr", "de"], who.store_locale))
             }
-            if kit.check_body(req.body_bytes(), check, shopper) is .Some(refused) {
+            let checked: [u8] = if members.len() > 0u64 { own_body } else { req.body_bytes() }
+            if kit.check_body(checked, check, shopper) is .Some(refused) {
                 return Done { res: move refused, store }
             }
         }
@@ -465,6 +515,8 @@ priv fn serve_scoped(plan: Plan, mut req: http.Request, move who: kit.Caller, ap
             held.audit = .Some(kit.Audit { operation: plan.operation.clone(), subject_type, subject_id, changed })
         }
         let sent: Option<str> = sent_header(req, "idempotency-key")
+        // A repeat of a finished request writes no labels: they may have changed since.
+        let replayed: bool = false
         let method: str = match req.head.method {
             http.Method.Post => "post",
             http.Method.Patch => "patch",
@@ -504,12 +556,28 @@ priv fn serve_scoped(plan: Plan, mut req: http.Request, move who: kit.Caller, ap
             )
             match kit.claim(store, plan.operation, holder, held.key, "$path?$query", req.body_bytes().to_vec())? {
                 kit.Claimed.Fresh(claim) => held.claim = .Some(claim.clone()),
-                kit.Claimed.Done(resource) => held.done = resource.clone(),
+                kit.Claimed.Done(resource) => {
+                    held.done = resource.clone()
+                    replayed = true
+                },
                 kit.Claimed.Mismatch => {
                     return Done { res: kit.key_mismatch().answer, store }
                 },
                 kit.Claimed.InFlight => return Done { res: kit.in_flight(), store },
             }
+        }
+        let pending: Option<label.Pending> = match labelled {
+            .Some(l) => .Some(label.Pending {
+                kind: l.record.clone(), store: store.clone(), members: if replayed { "" } else { members.clone() },
+                shown_only: who.kind != kit.Kind.Secret || !kit.admin_path(plan.path) && (l.record == "product" || l.record == "collection"),
+            }),
+            .None => .None,
+        }
+        // The handler reads the body without them; the key's hash above covers all of it.
+        if members.len() > 0u64 {
+            let off: u32 = req.rx.len().to_u32()
+            req.rx.push_bytes(std.bytes.of_str(own_body).view_of())
+            req.body_span = std.bytes.Span { off: off, len: own_body.len().to_u32() }
         }
         let form: bool = (req.header("accept") ?? "").contains("text/html")
         // The worker lane wants `req` back; the router gets the real one.
@@ -520,13 +588,14 @@ priv fn serve_scoped(plan: Plan, mut req: http.Request, move who: kit.Caller, ap
         provide { kit.Request(who, held, secret.clone(), client, now_ms, std.sync.Shared.share(counts), request, std.sync.Shared.share(sending)) } {
             match txn {
                 .Own => if plan.wrapped {
-                    in_transaction(mut w, plan.read_only)
+                    in_transaction(mut w, plan.read_only, pending)
                 } else {
                     domains(mut w)
+                    label.after(mut w, pending)
                     if repeat_missed() { w.response = .Some(kit.unasked()) }
                 },
                 .Inside { tx } => {
-                    in_savepoint(mut w, tx, plan.read_only)
+                    in_savepoint(mut w, tx, plan.read_only, pending)
                     retry = kit.Ctx.was_busy()
                 },
             }
@@ -577,7 +646,7 @@ priv fn teach(plan: Plan, mut w: kit.Walk) {
     w.req = .Some(move req)
 }
 
-priv fn is_download(operation: str) -> bool { operation == "files.get" || operation == "me.file" }
+priv fn is_download(operation: str) -> bool { operation == "files.get" || operation == "prescriptions.file" || operation == "me.prescription_file" || operation == "me.file" }
 
 /// The head of a reply that is sent in pieces.
 priv fn head_of(status: u16, content_type: str, lines: str) -> http.ResponseHead {
@@ -815,7 +884,7 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
                 return http.ExchangeHeadVerdict.Reply(finished(move res, request_id(meta), !kit.admin_path(path)))
             }
             let now: u64 = std.sys.Clock.now() / 1000000u64
-            let staff = routes[at].operation == "files.get"
+            let staff = routes[at].operation == "files.get" || routes[at].operation == "prescriptions.file"
             let new = kit.Sending { request: meta.request_id, slot: meta.conn_id.slot, staff, client: client.clone(), until_ms: now + kit.DOWNLOAD_MS }
             std.sync.Shared.with_mutex(sending, |mut list: Vec<kit.Sending>| { kit.expect_download(mut list, move new, now) })
         }
