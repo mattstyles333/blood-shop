@@ -55,7 +55,7 @@ SDK's esbuild (installed on first use) or another named by `ESBUILD`.
 Do not commit that change: `git checkout src/built/engine_file.blood`. The image build does the
 same itself and sets `ENGINE_REQUIRED=true`, so the server does not start without both files.
 
-Compressed, `drawer` may take 216,000 bytes and `form` 132,000. The `engine-budget` push hook
+Compressed, `drawer` may take 216,000 bytes and `form` 137,000. The `engine-budget` push hook
 (`tools/budget.sh`) fails when one is larger; it needs the same Clang and LLD 23.
 
 ## Trying the drop-in cart
