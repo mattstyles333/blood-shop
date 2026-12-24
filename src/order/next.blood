@@ -183,7 +183,8 @@ priv fn goods_steps(lang: cart.words.Lang, o: cart.types.Order, waiting: bool, m
     let gone: bool = o.fulfilment_status == .Delivered || o.fulfilment_status == .Returned
     let all_sent: bool = gone || o.fulfilment_status == .Shipped
     let collect: bool = pickup(o) is .Some(_)
-    let ready: bool = o.shipments.any({ s => s.ready_at is .Some(_) })
+    // Part of an order waiting at the place is not the order ready.
+    let ready: bool = o.fulfilment_status != .PartShipped && o.shipments.any({ s => s.ready_at is .Some(_) })
     // Sent towards a place to collect from, and not there yet: still being prepared.
     let coming: bool = collect && all_sent && !gone && !ready
     let made_ids: Vec<str> = []
@@ -321,6 +322,7 @@ priv fn after_steps(lang: cart.words.Lang, o: cart.types.Order, mut steps: Vec<c
     let asked: bool = false
     let agreed: bool = false
     let received: bool = false
+    let unsettled: bool = false
     let any: bool = false
     let exchange: bool = false
     let exchange_open: bool = false
@@ -329,7 +331,12 @@ priv fn after_steps(lang: cart.words.Lang, o: cart.types.Order, mut steps: Vec<c
         any = true
         if r.status == .Requested { asked = true }
         if r.status == .Approved { agreed = true }
-        if r.status == .Received { received = true }
+        if r.status == .Received {
+            received = true
+            // Here and not paid for yet: still going on.
+            let paid: bool = match r.refunded { .Some(m) => m.amount > 0i64, .None => false }
+            if !paid { unsettled = true }
+        }
         if !r.replace_with.is_empty() {
             exchange = true
             if r.status != .Closed { exchange_open = true }
@@ -339,7 +346,7 @@ priv fn after_steps(lang: cart.words.Lang, o: cart.types.Order, mut steps: Vec<c
     if any {
         let key: cart.words.Key = if agreed { .ReturnApproved } else if asked { .ReturnRequested } else if received { .ReturnReceived } else { .ReturnClosed }
         let title: str = cart.words.word(lang, if agreed { .NextReturn } else { .NextReturnH })
-        let s: cart.types.NextStep = one_step(.Return, if asked || agreed { .Now } else { .Done }, title, cart.words.word(lang, key))
+        let s: cart.types.NextStep = one_step(.Return, if asked || agreed || unsettled { .Now } else { .Done }, title, cart.words.word(lang, key))
         s.yours = agreed
         s.line_ids = lines_named(o, ids.clone())
         steps.push(move s)
