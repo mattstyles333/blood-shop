@@ -1,0 +1,15 @@
+/// Searches that found nothing, for the report.
+namespace catalog
+
+/// Counts one miss. Text that could name a person is not kept, and a store takes at most 2000
+/// different words a day, so a stranger cannot fill the table.
+pub fn note_miss(store: str, zone: str, locale: str, q: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"with asked as (
+            select left(lower(btrim(regexp_replace($q, '[[:space:]]+', ' ', 'g'))), 80) as word, (now() at time zone $zone)::date as day)
+        insert into search_miss as m (store_id, day, locale, word)
+        select $store, a.day, $locale, a.word from asked a
+        where a.word <> '' and a.word !~ '@' and a.word !~ '[0-9][0-9 ()+.-]{5,}'
+            and (exists (select 1 from search_miss x where x.store_id = $store and x.day = a.day and x.locale = $locale and x.word = a.word)
+                or (select count(*) from search_miss x where x.store_id = $store and x.day = a.day) < 2000)
+        on conflict (store_id, day, locale, word) do update set times = m.times + 1".exec()?
+}

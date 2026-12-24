@@ -1,7 +1,7 @@
 // Written by tools/generate.sh from the server's OpenAPI document. Do not edit.
 
 import type { CallOptions, Operation } from "../index.ts";
-import type { AddressBookEntry, AdminCartCreate, AdminCartLines, AdminCartMade, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKey, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntry, AuditEntryList, BasketDetail, BasketList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerPut, CustomerRecord, DiscountUseList, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, FileRecordList, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, Issued, LineAnswers, MailStopList, MailWording, MailWordingList, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageView, MessageViewList, MoneyEntryList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PastOrder, PastOrderPut, PastOrderRecordList, PayInput, Payment, PaymentRecord, PaymentRecordList, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceSeenList, PriceStatusNow, PrivateAccessList, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, RefundRecord, RefundRecordList, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummary, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, Settings, SettingsInput, ShipInput, ShipmentRecord, ShipmentRecordList, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StockAlert, StockAlertInput, StockAlertRecord, StockAlertRecordList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDelivery, WebhookDeliveryList, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret, Wording } from "./types.ts";
+import type { AddressBookEntry, AdminCartCreate, AdminCartLines, AdminCartMade, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKey, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntry, AuditEntryList, BasketDetail, BasketList, BestSellerReport, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerPut, CustomerRecord, DiscountReport, DiscountUseList, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, FileRecordList, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, Issued, LeftReport, LineAnswers, LowStockReport, MailStopList, MailWording, MailWordingList, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageView, MessageViewList, MoneyEntryList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PastOrder, PastOrderPut, PastOrderRecordList, PayInput, Payment, PaymentRecord, PaymentRecordList, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceSeenList, PriceStatusNow, PrivateAccessList, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, RefundRecord, RefundRecordList, RefundReport, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReasonReport, ReturnReceiveInput, ReturnSummary, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, SearchReport, Settings, SettingsInput, ShipInput, ShipmentRecord, ShipmentRecordList, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StockAlert, StockAlertInput, StockAlertRecord, StockAlertRecordList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, TaxReport, Translation, TranslationEntryList, TranslationInput, UnsoldReport, WebhookDelivery, WebhookDeliveryList, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret, Wording } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -3038,7 +3038,7 @@ export interface Shop {
   };
   reports: {
     /**
-     * Sales from the ledger, by day and market, by market or by product. A sale counts on the day
+     * Sales from the ledger, by day, week or month and market, by market or by product. A sale counts on the day
      * its order was placed (or charged, when that came later), a credit note on the day it was
      * written, a refund on the day the money went. An order never placed is left out. Days are of
      * the store's time zone.
@@ -3051,8 +3051,10 @@ export interface Shop {
       from?: string;
       /** the last day, today when not given. At most 366 days. */
       to?: string;
-      /** `day` (default), `market` or `product`. */
+      /** `day` (default), `week`, `month`, `market` or `product`. */
       by?: string;
+      /** only this market's code. */
+      market?: string;
     }, options?: CallOptions): Promise<SalesReport>;
     /**
      * The same report as a CSV file, for a bookkeeper: amounts in major units.
@@ -3067,7 +3069,137 @@ export interface Shop {
       to?: string;
       /** as above. */
       by?: string;
+      /** as above. */
+      market?: string;
     }, options?: CallOptions): Promise<Response>;
+    /**
+     * Tax charged less tax credited, by delivery country and rate.
+     *
+     * `GET /v1/admin/reports/tax`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    tax(query?: {
+      /** the first day, `YYYY-MM-DD`; 29 days before `to` when not given. */
+      from?: string;
+      /** the last day, today when not given. At most 366 days. */
+      to?: string;
+      /** only this market's code. */
+      market?: string;
+    }, options?: CallOptions): Promise<TaxReport>;
+    /**
+     * Money sent back, by day, week or month, market and way of payment.
+     *
+     * `GET /v1/admin/reports/refunds`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    refunds(query?: {
+      /** the first day, `YYYY-MM-DD`; 29 days before `to` when not given. */
+      from?: string;
+      /** the last day, today when not given. At most 366 days. */
+      to?: string;
+      /** `day` (default), `week` or `month`. */
+      by?: string;
+      /** only this market's code. */
+      market?: string;
+    }, options?: CallOptions): Promise<RefundReport>;
+    /**
+     * What discounts took off the orders sold, by discount and code.
+     *
+     * `GET /v1/admin/reports/discounts`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    discounts(query?: {
+      /** the first day, `YYYY-MM-DD`; 29 days before `to` when not given. */
+      from?: string;
+      /** the last day, today when not given. At most 366 days. */
+      to?: string;
+      /** only this market's code. */
+      market?: string;
+    }, options?: CallOptions): Promise<DiscountReport>;
+    /**
+     * The products that sold the most units.
+     *
+     * `GET /v1/admin/reports/best_sellers`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    best_sellers(query?: {
+      /** the first day, `YYYY-MM-DD`; 29 days before `to` when not given. */
+      from?: string;
+      /** the last day, today when not given. At most 366 days. */
+      to?: string;
+      /** only this market's code. */
+      market?: string;
+      /** rows, 1 to 100, default 20. */
+      limit?: number;
+    }, options?: CallOptions): Promise<BestSellerReport>;
+    /**
+     * Products on sale that no order took in these days, the oldest first.
+     *
+     * `GET /v1/admin/reports/unsold`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    unsold(query?: {
+      /** the first day, `YYYY-MM-DD`; 29 days before `to` when not given. */
+      from?: string;
+      /** the last day, today when not given. At most 366 days. */
+      to?: string;
+      /** rows, 1 to 100, default 20. */
+      limit?: number;
+    }, options?: CallOptions): Promise<UnsoldReport>;
+    /**
+     * Stock that is counted and nearly gone, the lowest first.
+     *
+     * `GET /v1/admin/reports/low_stock`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    low_stock(query?: {
+      /** list variants with at most this many free units, default 5. */
+      at_most?: number;
+      /** rows, 1 to 100, default 20. */
+      limit?: number;
+    }, options?: CallOptions): Promise<LowStockReport>;
+    /**
+     * Words shoppers searched for that found nothing, the most searched first.
+     *
+     * `GET /v1/admin/reports/searches`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    searches(query?: {
+      /** the first day, `YYYY-MM-DD`; 29 days before `to` when not given. */
+      from?: string;
+      /** the last day, today when not given. At most 366 days. */
+      to?: string;
+      /** rows, 1 to 100, default 20. */
+      limit?: number;
+    }, options?: CallOptions): Promise<SearchReport>;
+    /**
+     * Baskets with goods in them that were left, by the day last touched.
+     *
+     * `GET /v1/admin/reports/baskets_left`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    baskets_left(query?: {
+      /** the first day, `YYYY-MM-DD`; 29 days before `to` when not given. */
+      from?: string;
+      /** the last day, today when not given. At most 366 days. */
+      to?: string;
+      /** a basket counts after this long without a change, default 24. */
+      idle_hours?: number;
+    }, options?: CallOptions): Promise<LeftReport>;
+    /**
+     * Returns asked for, by the reason given.
+     *
+     * `GET /v1/admin/reports/returns`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    returns(query?: {
+      /** the first day, `YYYY-MM-DD`; 29 days before `to` when not given. */
+      from?: string;
+      /** the last day, today when not given. At most 366 days. */
+      to?: string;
+      /** rows, 1 to 100, default 20. */
+      limit?: number;
+    }, options?: CallOptions): Promise<ReturnReasonReport>;
   };
   baskets: {
     /**
@@ -3896,6 +4028,15 @@ export const operations: Record<string, Record<string, Operation>> = {
   reports: {
     sales: {"method":"GET","path":"/v1/admin/reports/sales","query":true},
     sales_csv: {"method":"GET","path":"/v1/admin/reports/sales.csv","query":true,"response":"raw"},
+    tax: {"method":"GET","path":"/v1/admin/reports/tax","query":true},
+    refunds: {"method":"GET","path":"/v1/admin/reports/refunds","query":true},
+    discounts: {"method":"GET","path":"/v1/admin/reports/discounts","query":true},
+    best_sellers: {"method":"GET","path":"/v1/admin/reports/best_sellers","query":true},
+    unsold: {"method":"GET","path":"/v1/admin/reports/unsold","query":true},
+    low_stock: {"method":"GET","path":"/v1/admin/reports/low_stock","query":true},
+    searches: {"method":"GET","path":"/v1/admin/reports/searches","query":true},
+    baskets_left: {"method":"GET","path":"/v1/admin/reports/baskets_left","query":true},
+    returns: {"method":"GET","path":"/v1/admin/reports/returns","query":true},
   },
   baskets: {
     list: {"method":"GET","path":"/v1/admin/baskets","query":true},

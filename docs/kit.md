@@ -124,7 +124,7 @@ The table needs a `store_id` column, and its constraints names.
   change for an operation named in `own_tx`. The one exception is `products.list`, which remembers
   the facet counts of an unfiltered list (`catalog_counts`). That is safe: one statement, a cache
   that any server can make again, written under the number read before counting, and replaced only
-  by a newer number.
+  by a newer number. `products.list` also counts a storefront search that found nothing (`search_miss`, one upsert), for the report.
 - A statement, a lock wait and an idle transaction are each cut off (`STATEMENT_TIMEOUT_MS` 10000,
   `LOCK_TIMEOUT_MS` 3000, `IDLE_TX_TIMEOUT_MS` 30000) and answer 503. `migrate` has no limit.
 - A constraint in a refusal is this request's own: each worker has its own connections.
