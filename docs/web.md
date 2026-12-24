@@ -177,7 +177,7 @@ Any of them may be told `failed` (`do`). A closed sheet is `ended` with `closed`
 
 ## Limits
 
-`host.js` is at most 5,000 bytes brotli, minified.
+`host.js` is at most 5,600 bytes brotli, minified.
 
 ## Who is signed in
 
