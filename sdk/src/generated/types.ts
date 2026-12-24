@@ -7179,8 +7179,11 @@ export interface CheckoutInput {
   version: number;
   /** Left out: the first online method offered. */
   payment_method?: PaymentCode | null;
-  /** The total the button showed, in minor units. */
-  expected_total: number;
+  /**
+   * The total the button showed, in minor units. Needed, except while `totals.total` is null
+   * (no line has a price yet), when it is not compared.
+   */
+  expected_total?: number | null;
   /** Pay with store credit first. */
   use_credit?: boolean | null;
   /** What the button showed as left to pay; needed with `use_credit`. */
