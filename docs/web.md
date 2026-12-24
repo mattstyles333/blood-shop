@@ -162,3 +162,16 @@ the app before the button is shown (`api.ready()`), or the first press comes too
 ## Limits
 
 `host.js` is at most 5,000 bytes brotli, minified.
+
+## Who is signed in
+
+A storefront's own sign-in page tells the ready parts through `window.shop.cart` of `/cart.js`, never
+by writing storage itself:
+
+- `signed_in(reply)`: the whole reply of `POST /v1/auth/sessions`, or the token. Takes over
+  `reply.cart`, reads the basket and every `<shop-configurator>` again; resolves when the basket is read.
+- `signed_out()`: forgets the token and the customer's basket.
+- `customer()`: the kept token or null.
+- `refresh()`: after `POST /v1/me/company/select` or an approval by staff.
+
+`shop:signin` is fired on the element when a shopper presses "Sign in" or a session has ended.

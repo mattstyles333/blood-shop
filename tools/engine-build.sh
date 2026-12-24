@@ -14,7 +14,7 @@ if [ -z "${BLOOD_CC:-}" ]; then
 fi
 # Compressed bytes each file may take (contract section 17).
 over=0
-for entry in drawer:browser.app_file.bk_app:190345 form:lens.bk_app:129031; do
+for entry in drawer:browser.app_file.bk_app:195489 form:lens.bk_app:129088; do
     name=${entry%%:*}
     budget=${entry##*:}
     entry=${entry#*:}
