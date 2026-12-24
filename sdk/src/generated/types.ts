@@ -12250,6 +12250,7 @@ export interface Job {
   line_id: string;
   /** @example "Reglaze your frame" */
   title: string;
+  /** Units to make: those taken off the order are not counted. */
   quantity: number;
   /**
    * The stage's code.

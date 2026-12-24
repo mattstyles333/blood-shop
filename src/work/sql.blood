@@ -55,7 +55,7 @@ priv fn insert_jobs(store: str, order: str, asked: bool) -> str needs { sql.Db }
 
 priv fn jobs_where(store: str, column: str, value: str) -> Vec<Job> needs { sql.Db } fails { sql.Error } {
     let by = sql.frag(column)
-    sql"select j.id, j.order_id, o.number::bigint as order_number, j.line_id, l.title, l.quantity::bigint as quantity,
+    sql"select j.id, j.order_id, o.number::bigint as order_number, j.line_id, l.title, (l.quantity - l.cancelled_quantity)::bigint as quantity,
             s.code as stage, s.name as stage_name, s.ready, j.person, j.due_on::text as due_on, j.shopper_on::text as shopper_on, j.place,
             (select count(*) from work_part p where p.store_id = j.store_id and p.job_id = j.id and p.arrived_at is null) as parts_waiting,
             to_char(j.created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as created_at,
@@ -208,7 +208,7 @@ priv struct ProgressLine {
 priv fn progress_lines(store: str, order: str) -> Vec<ProgressLine> needs { sql.Db } fails { sql.Error } {
     sql"select j.id as job, j.line_id, l.title, j.shopper_on::text as expected_on
         from work_job j join order_line l on l.store_id = j.store_id and l.id = j.line_id
-        where j.store_id = $store and j.order_id = $order order by l.position, j.id".query_as<ProgressLine>()?
+        where j.store_id = $store and j.order_id = $order and l.quantity > l.cancelled_quantity order by l.position, j.id".query_as<ProgressLine>()?
 }
 
 /// The stages reached that have words, oldest first, each as often as the job entered it anew.

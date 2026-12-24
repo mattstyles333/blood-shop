@@ -5410,7 +5410,8 @@ export interface Shop {
   };
   jobs: {
     /**
-     * The board: jobs, newest first or by due day.
+     * The board: jobs, newest first or by due day. One whose line was taken off the order whole is
+     * not on it; `jobs.get` still answers it.
      *
      * `GET /v1/admin/jobs`. Needs the secret key.
      */
