@@ -29,6 +29,8 @@ pub struct LineRow {
     pub lapsed: bool,
     /// What a gift card line carries, as JSON; empty for none.
     pub gift: str = "",
+    /// The gift discount that added this line; no shopper wrote it.
+    pub gift_of: Option<str> = .None,
 }
 
 /// What can be said about the thing a line buys.
@@ -564,6 +566,30 @@ pub fn kept_for(variant: str, move kept: Vec<files.Answer>) -> Vec<files.Answer>
     let doc: Option<engine.configure.Doc> = try { .Some(engine.configure.parse(setup.doc)?) } catch { _ => .None }
     if doc is .None { return kept }
     still_asked(doc, kept)
+}
+
+/// The configurator document of a variant named by ID or SKU: false when the shop sells no such
+/// variant, and no document when it has none that reads.
+pub fn lens_doc(variant_id: Option<str>, sku: Option<str>) -> (bool, Option<engine.configure.Doc>) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let store = kit.need_store()?
+    let variant: str = match variant_id {
+        .Some(v) => v.clone(),
+        .None => {
+            let code: str = (sku ?? "").clone()
+            let skus: Vec<str> = [code.clone()]
+            let found = ids_of_skus(store, skus)?
+            match found.get_view_str(code) {
+                .Some(v) => v.to_owned(),
+                .None => "",
+            }
+        },
+    }
+    let ids: Vec<str> = [variant.clone()]
+    let setups = configurator.product_setups(store, ids)?
+    let .Some(found) = setups.get_view_str(variant) else { return (false, .None) }
+    let setup: configurator.Setup = found.to_owned()
+    let doc: Option<engine.configure.Doc> = try { .Some(engine.configure.parse(setup.doc)?) } catch { _ => .None }
+    (true, doc)
 }
 
 /// What a write asks a line to become.
