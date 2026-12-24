@@ -195,36 +195,39 @@ pub fn with_refund<T>(
         .Stopped(value) => return .Done(value),
         .Ours(claim, go) => (claim, go),
     }
-    provide { Adapters(Desk.settings()) } {
-        let report = ask_refund(store, want, go.id, claim, started)
-        let done: bool = report.said == .Done
-        let ref: str = report.ref.clone()
-        let finished: Result<Option<T>, http.Answered> = try {
-            .Ok(kit.tx { tx => finish_refund(tx, store, claim, report, after) }?)
-        } catch {
-            http.Answered { answer } => .Err(http.Answered { answer: move answer }),
-        }
-        match finished {
-            .Ok(.Some(value)) => .Done(value),
-            .Ok(.None) => .Lost,
-            .Err(answered) => {
-                let id = go.id.clone()
-                // Money that went back is marked like money that came in.
-                if done && claim.status == "pending" {
-                    // The answer is `Unrecorded` either way; a row found `done` is booked.
-                    try {
-                        if mark_refund_unrecorded(store, id, claim.until, ref, next_look(claim.age_s))? {
-                            std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"refund_unrecorded\",\"refund_id\":\"$id\"}")
+    let own: Settings = try { refund_settings(Desk.base(), store, go.id)? } catch { e => fail kit.db_error(e) }
+    provide { StoreDesk(own) } {
+        provide { Adapters(Desk.settings()) } {
+            let report = ask_refund(store, want, go.id, claim, started)
+            let done: bool = report.said == .Done
+            let ref: str = report.ref.clone()
+            let finished: Result<Option<T>, http.Answered> = try {
+                .Ok(kit.tx { tx => finish_refund(tx, store, claim, report, after) }?)
+            } catch {
+                http.Answered { answer } => .Err(http.Answered { answer: move answer }),
+            }
+            match finished {
+                .Ok(.Some(value)) => .Done(value),
+                .Ok(.None) => .Lost,
+                .Err(answered) => {
+                    let id = go.id.clone()
+                    // Money that went back is marked like money that came in.
+                    if done && claim.status == "pending" {
+                        // The answer is `Unrecorded` either way; a row found `done` is booked.
+                        try {
+                            if mark_refund_unrecorded(store, id, claim.until, ref, next_look(claim.age_s))? {
+                                std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"refund_unrecorded\",\"refund_id\":\"$id\"}")
+                            }
+                        } catch {
+                            _ => std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"refund_unmarked\",\"refund_id\":\"$id\"}"),
                         }
-                    } catch {
-                        _ => std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"refund_unmarked\",\"refund_id\":\"$id\"}"),
+                        .Unrecorded
+                    } else {
+                        try { free_refund(store, id, claim.until, next_look(claim.age_s))? } catch { _ => () }
+                        fail answered
                     }
-                    .Unrecorded
-                } else {
-                    try { free_refund(store, id, claim.until, next_look(claim.age_s))? } catch { _ => () }
-                    fail answered
-                }
-            },
+                },
+            }
         }
     }
 }

@@ -43,6 +43,24 @@ CREATE FUNCTION has_tag(store text, of_kind text, record text, wanted text) RETU
     SELECT EXISTS (SELECT 1 FROM tag WHERE store_id = store AND record_kind = of_kind AND record_id = record AND tag = wanted)
 $$;
 
+-- A write's labels apart from the rest of it. A product's variants carry their own, named by SKU.
+CREATE FUNCTION label_rest(body jsonb, with_variants boolean) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $$
+    SELECT (CASE WHEN with_variants AND jsonb_typeof(body -> 'variants') = 'array' THEN
+            jsonb_set(body, '{variants}', coalesce((SELECT jsonb_agg(
+                    CASE WHEN jsonb_typeof(v) = 'object' THEN v - 'tags' - 'fields' - 'external_ids' ELSE v END ORDER BY n)
+                FROM jsonb_array_elements(body -> 'variants') WITH ORDINALITY AS x(v, n)), '[]'::jsonb))
+        ELSE body END) - 'tags' - 'fields' - 'external_ids'
+$$;
+
+CREATE FUNCTION label_members(body jsonb, with_variants boolean) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $$
+    SELECT coalesce((SELECT jsonb_object_agg(key, value) FROM jsonb_each(body) WHERE key IN ('tags', 'fields', 'external_ids')), '{}'::jsonb)
+        || coalesce((SELECT jsonb_build_object('variants', jsonb_agg(v ORDER BY n))
+            FROM jsonb_array_elements(CASE WHEN with_variants AND jsonb_typeof(body -> 'variants') = 'array'
+                THEN body -> 'variants' ELSE '[]'::jsonb END) WITH ORDINALITY AS x(v, n)
+            WHERE jsonb_typeof(v) = 'object' AND v ?| array['tags', 'fields', 'external_ids']
+            HAVING count(*) > 0), '{}'::jsonb)
+$$;
+
 -- A record that is removed takes its labels with it.
 CREATE FUNCTION remove_labels() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN

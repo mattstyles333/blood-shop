@@ -1,24 +1,19 @@
 /// Writing labels. A member that is sent replaces that whole set; one that is left out stays.
 namespace label
 
-/// The names a write of a record may carry beside its own.
-pub const MEMBERS: [str; 3] = ["tags", "fields", "external_ids"]
 
 priv fn refused(path: str, message: str) -> http.Answered { kit.invalid([kit.field_error(path, "invalid", message)]) }
 
-/// A body without the labels, and the labels alone; nothing when it carries none.
-pub fn split_members(body: str) -> Option<(str, str)> needs { sql.Db } fails { sql.Error } {
+/// A body without the labels, and the labels alone; nothing when it carries none. With
+/// `variants`, each of `variants[]` may carry its own.
+pub fn split_members(body: str, variants: bool) -> Option<(str, str)> needs { sql.Db } fails { sql.Error } {
+    let named = body.contains("\"tags\"") || body.contains("\"fields\"") || body.contains("\"external_ids\"")
+    if !named || body.contains("\\u0000") { return .None }
     let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(body)?) } catch { std.json.Bad { .. } => .None }
-    let .Some(std.json.Value.Object { keys, values }) = parsed else { return .None }
-    let found = false
-    for i in 0u64..keys.len() {
-        for member in MEMBERS {
-            if keys[i] == member { found = true }
-        }
-    }
-    if !found || body.contains("\\u0000") { return .None }
-    let rest = sql"select ($body::jsonb - 'tags' - 'fields' - 'external_ids')::text".scalar<str>()?
-    let taken = sql"select coalesce(jsonb_object_agg(key, value), '{}')::text from jsonb_each($body::jsonb) where key in ('tags', 'fields', 'external_ids')".scalar<str>()?
+    let .Some(std.json.Value.Object { .. }) = parsed else { return .None }
+    let taken = sql"select label_members($body::jsonb, $variants)::text".scalar<str>()?
+    if taken == "{}" { return .None }
+    let rest = sql"select label_rest($body::jsonb, $variants)::text".scalar<str>()?
     .Some((rest, taken))
 }
 

@@ -131,8 +131,8 @@ pub layer Labels.Live: Labels needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio 
         }
         if faults.len() > 0u64 { fail kit.invalid(faults) }
         let kind: str = input.record_kind.clone()
-        // Adding and removing again changes nothing, so a repeat is simply run.
-        let _ = kit.replay()
+        // A repeat writes nothing: the tags may have changed since.
+        if kit.replay() is .Some(_) { return TagsChanged { records: input.records.len().to_i64() } }
         try {
             for key in input.records {
                 let .Some(id) = record_of(store, kind, key)? else { fail kit.invalid([kit.field_error("records", "invalid", "No $kind $key.")]) }
@@ -165,9 +165,10 @@ pub layer Labels.Live: Labels needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio 
 
     fn labels_update(record_kind: str, record_id: str, input: LabelChange) -> RecordLabels fails { http.Answered } {
         let store = kit.need_scope("write")?
-        let _ = kit.replay()
+        let repeat: bool = kit.replay() is .Some(_)
         try {
             let id = record(store, record_kind, record_id)?
+            if repeat { return read(store, record_kind, id)? }
             kit.Ctx.made(id)
             write_labels(store, record_kind, id, std.json.encode(input))?
             changed(record_kind, id)?

@@ -25,7 +25,15 @@ pub fn after(mut w: kit.Walk, pending: Option<Pending>) needs { sql.Db, sql.pg.P
     try {
         if p.members.len() > 0u64 {
             let id = sql"select coalesce(label_of_reply(${p.store}, ${p.kind}, $body::jsonb), '')".scalar<str>()?
-            if id.len() > 0u64 { write_labels(p.store, p.kind, id, p.members)? }
+            if id.len() > 0u64 {
+                write_labels(p.store, p.kind, id, p.members)?
+                if p.kind == "product" {
+                    for variant in variant_members(p.store, id, p.members)? {
+                        if variant.id.len() == 0u64 { fail kit.invalid([kit.field_error("variants", "invalid", "Labels of a variant need its SKU.")]) }
+                        write_labels(p.store, "variant", variant.id, variant.members)?
+                    }
+                }
+            }
         }
         res.body = http.Body.Text(decorated(p.store, p.kind, body, p.shown_only)?)
         w.response = .Some(move res)

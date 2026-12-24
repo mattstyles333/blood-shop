@@ -1721,6 +1721,11 @@ export interface Delivery {
 
 export interface ShownVariant {
   /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
    * Put this in a cart line.
    * @example "var_01mag26dnhas5wt37rgh3wd9qv"
    */
@@ -1968,6 +1973,18 @@ export interface AdminOption {
 export type StockPolicy = "tracked" | "untracked" | "backorder";
 
 export interface AdminVariant {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /** @example "var_01mag26dnhas5wt37rgh3wd9qv" */
   id: string;
   /** @example "AV-100-BLK" */
@@ -2108,6 +2125,18 @@ export interface OptionInput {
 
 /** One thing that can be bought. Variants are matched by `sku`, and keep their IDs. */
 export interface VariantInput {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /**
    * Unique in the store.
    * @example "AV-100-BLK"
@@ -2681,6 +2710,38 @@ export interface PriceListInput {
   configurator_prices?: ConfiguratorPriceInput[];
 }
 
+/** A quantity rule. */
+export interface QuantityRule {
+  /** @example "case-of-five" */
+  key: string;
+  sku: string | null;
+  product: string | null;
+  price_list: string | null;
+  min: number | null;
+  max: number | null;
+  step: number;
+}
+
+export interface QuantityRuleList {
+  data: QuantityRule[];
+  page: PageInfo;
+}
+
+/** A rule as the request says it: `sku` or `product`, and at least one of `min`, `max`, `step`. */
+export interface QuantityRuleInput {
+  /** A variant's SKU. */
+  sku?: string | null;
+  /** A product's handle. */
+  product?: string | null;
+  /** A price list's code: the rule then counts only for buyers that list is for. */
+  price_list?: string | null;
+  /** @example 5 */
+  min?: number | null;
+  max?: number | null;
+  /** @example 5 */
+  step?: number | null;
+}
+
 /** A file, without its content. */
 export interface FileInfo {
   /**
@@ -3205,6 +3266,55 @@ export interface AddressBookEntry {
   address: AddressInput;
   is_default_shipping?: boolean;
   is_default_billing?: boolean;
+}
+
+/** A branch. */
+export interface Location {
+  /** @example "cloc_06c3w8kqjz0000000000000000" */
+  id: string;
+  /** @example "Harrogate practice" */
+  name: string;
+  shipping_address: Address;
+  invoice_address: Address | null;
+  terms_days: number | null;
+  vat_number: string | null;
+  /**
+   * `active` or `archived`.
+   * @example "active"
+   */
+  status: string;
+  /**
+   * Customer IDs of the members tied to it.
+   * @example "cus_06c3w8kqjz0000000000000000"
+   */
+  buyers: string[];
+}
+
+export interface LocationList {
+  data: Location[];
+  page: PageInfo;
+}
+
+/** A branch as the request says it. */
+export interface LocationInput {
+  /** @example "Harrogate practice" */
+  name: string;
+  /** Where its goods go. */
+  shipping_address: AddressInput;
+  /** Where its invoices go; left out, to the company. */
+  invoice_address?: AddressInput | null;
+  /**
+   * Days to pay on account; left out, the company's. The company needs a currency.
+   * @example 30
+   */
+  terms_days?: number | null;
+  /** Printed on its invoices; left out, the company's. */
+  vat_number?: string | null;
+  /**
+   * The members who buy for this branch. A member named on any branch buys for those only; a
+   * member named on none, for any.
+   */
+  buyers?: string[];
 }
 
 /** A place stock is held. */
@@ -5900,6 +6010,96 @@ export interface CartDrawer {
   fonts: CartDrawerFont[];
 }
 
+export type ProviderMode = "test" | "live";
+
+/** A provider as the store uses it. */
+export interface ProviderAccount {
+  /** @example "stripe" */
+  provider: string;
+  /**
+   * `store`: its own keys. `installation`: the server's. `none`: not offered.
+   * @example "store"
+   */
+  source: string;
+  /** @example "pk_test_51Nxyz" */
+  public_key: string;
+  /**
+   * The last four characters; empty when not set here.
+   * @example "4f9a"
+   */
+  secret_key_last4: string;
+  /** @example "c01d" */
+  webhook_secret_last4: string;
+  mode: ProviderMode;
+  /** @example "automatic" */
+  capture: string;
+  /**
+   * Empty offers all.
+   * @example ["card","page"]
+   */
+  methods: string[];
+  /** When the store's own keys were set. */
+  set_at: string | null;
+}
+
+export interface ProviderAccounts {
+  data: ProviderAccount[];
+}
+
+/** What a store gives of its own account at a provider. Secrets are written and never read back. */
+export interface ProviderInput {
+  /**
+   * The key given to the browser. Without it only the provider's own page is offered.
+   * @example "pk_test_51Nxyz"
+   */
+  public_key?: string | null;
+  /** The secret key. Left out, the one set before is kept. */
+  secret_key?: string | null;
+  /** The secret of the webhook that points at `/v1/webhooks/{provider}` of this server. */
+  webhook_secret?: string | null;
+  /** Left out: as before, or `test`. */
+  mode?: ProviderMode | null;
+  /**
+   * Only `automatic`: the money is taken as the order is placed.
+   * @example "automatic"
+   */
+  capture?: string | null;
+  /**
+   * Which payment methods are offered; empty or left out offers all the provider has.
+   * @example ["card","page"]
+   */
+  methods?: string[] | null;
+}
+
+/** What the provider said to a harmless question. */
+export interface ProviderCheck {
+  ok: boolean;
+  /** @example "The provider accepts the secret key." */
+  detail: string;
+}
+
+/** A host the Apple Pay button is shown on. */
+export interface WalletDomain {
+  /** @example "shop.example.com" */
+  host: string;
+  /**
+   * `active`, `inactive`, or `unknown` when the provider does not say.
+   * @example "active"
+   */
+  state: string;
+  /** @example "2026-01-05T09:00:00Z" */
+  created_at: string;
+}
+
+export interface WalletDomains {
+  data: WalletDomain[];
+}
+
+export interface WalletDomainInput {
+  /** @example "shop.example.com" */
+  host: string;
+}
+
 /**
  * What a new person fills in, sent in one go with the request for a code. It changes nothing until
  * the code or the link is used.
@@ -7230,6 +7430,8 @@ export interface Cart {
   storefront: string;
   customer: CustomerRef | null;
   company: Company | null;
+  /** The branch of the company it is bought for, where the company has branches. */
+  company_location_id: string | null;
   email: string | null;
   phone: string | null;
   first_name: string | null;
@@ -7327,6 +7529,11 @@ export interface CartPatch {
    * `shipping_option` forgets it.
    */
   delivery_day?: string | null;
+  /**
+   * Which branch of the company acted for this is for: sets the delivery address to the
+   * branch's, and the invoice address to the branch's own or the company's.
+   */
+  company_location_id?: string | null;
   /** Replaces the typed codes. */
   discount_codes?: string[] | null;
   /**
@@ -7549,6 +7756,16 @@ export interface Quantity {
   quantity: number;
 }
 
+/** What a carrier said about a parcel. */
+export interface TrackingEvent {
+  /** `in_transit`, `out_for_delivery`, `delivered`, `failed` or `returned`. */
+  state: string;
+  words: string | null;
+  place: string | null;
+  /** RFC 3339 with the shop's offset. */
+  at: string;
+}
+
 /** One parcel (contract section 19). */
 export interface Shipment {
   /** What `orders.ready` and `orders.deliver` name it by. */
@@ -7561,6 +7778,8 @@ export interface Shipment {
   /** When it was said to be ready to collect (`orders.ready`); only for a collected order. */
   ready_at?: string;
   lines: Quantity[];
+  /** What was heard of it, oldest first. */
+  events?: TrackingEvent[];
 }
 
 /** Where a return is (contract section 4). */
@@ -7764,6 +7983,8 @@ export interface Order {
   /** On a company's order, who placed it: their name, null when they gave none. */
   placed_by: string | null;
   placed_by_email: string | null;
+  /** The branch of the company it was bought for. */
+  company_location_id: string | null;
   po_number: string | null;
   note: string | null;
   shipping_address: Address | null;
@@ -8389,6 +8610,50 @@ export interface ShipInput {
   tracking_url?: string | null;
 }
 
+/** What to put right on a parcel. Left out, a field stays. */
+export interface ShipmentEdit {
+  /** What is in it now, in place of what was; units taken out are to be sent again. */
+  lines?: LineUnits[] | null;
+  /**
+   * A carrier's code or name (`/v1/admin/carriers`), or any words.
+   * @example "royal_mail"
+   */
+  carrier?: string | null;
+  /** @example "AB123456789GB" */
+  tracking_number?: string | null;
+  /**
+   * Left out after the carrier or number changed, the carrier's own link is made.
+   * @example "https://track.example.com/AB123456789GB"
+   */
+  tracking_url?: string | null;
+}
+
+/** What was heard of a parcel. */
+export interface TrackingInput {
+  /**
+   * `in_transit`, `out_for_delivery`, `delivered`, `failed` or `returned`.
+   * @example "out_for_delivery"
+   */
+  state: string;
+  /**
+   * The sender's own ID for this event: sent again, nothing is added.
+   * @example "rm-9912-3"
+   */
+  external_id?: string | null;
+  /**
+   * When it happened, RFC 3339; left out, now.
+   * @example "2026-01-05T09:00:00Z"
+   */
+  at?: string | null;
+  /**
+   * Shown to the shopper.
+   * @example "Out with the driver"
+   */
+  words?: string | null;
+  /** @example "Leeds depot" */
+  place?: string | null;
+}
+
 /** A step of a service job. */
 export interface IntakeInput {
   /** @example "oln_01" */
@@ -8523,6 +8788,42 @@ export interface ReturnNoteInput {
   note?: string | null;
 }
 
+/** A carrier parcels go with. */
+export interface Carrier {
+  /**
+   * What `carrier` of a shipment may say.
+   * @example "royal_mail"
+   */
+  code: string;
+  /**
+   * What the shopper reads.
+   * @example "Royal Mail"
+   */
+  name: string;
+  /**
+   * The tracking page, with `{tracking_number}` where the number goes.
+   * @example "https://track.example.com/{tracking_number}"
+   */
+  url_pattern: string | null;
+  /** True when it comes with the release and the shop has not changed it. */
+  built_in: boolean;
+}
+
+export interface CarrierList {
+  data: Carrier[];
+  page: PageInfo;
+}
+
+export interface CarrierInput {
+  /** @example "Royal Mail" */
+  name: string;
+  /**
+   * An `https` address with `{tracking_number}`; left out, parcels get no link of their own.
+   * @example "https://track.example.com/{tracking_number}"
+   */
+  url_pattern?: string | null;
+}
+
 /** One row of staff's order list. */
 export interface StaffOrderRow {
   /** @example "ord_0123456789abcdef" */
@@ -8617,10 +8918,20 @@ export interface StaffReversed {
 }
 
 export interface StaffNote {
+  /**
+   * What `orders.edit_note` and `orders.delete_note` name it by.
+   * @example "onte_01"
+   */
+  id: string;
   /** @example "Called the shopper" */
   note: string;
   /** @example "2026-01-05T10:00:00+00:00" */
   created_at: string;
+  /**
+   * When it was last rewritten; who did it is in the audit.
+   * @example "2026-01-05T09:00:00+00:00"
+   */
+  edited_at: string | null;
 }
 
 /** One order as staff see it. Sums are minor units in the order's currency. */
@@ -9173,12 +9484,12 @@ export interface Checkup {
 /** One row of the sales report. Money is in minor units of `currency`. */
 export interface SalesRow {
   /**
-   * The day in the store's time zone, with `by=day`.
+   * With `by=day`, `week` or `month`: the first day of the period, in the store's time zone.
    * @example "2026-12-23"
    */
   day: string | null;
   /**
-   * The market's code, with `by=day` and `by=market`.
+   * The market's code; none with `by=product`.
    * @example "uk"
    */
   market: string | null;
@@ -9220,9 +9531,251 @@ export interface SalesReport {
   timezone: string;
   /** @example "day" */
   by: string;
+  /**
+   * What this report counts, in words.
+   * @example "What this report counts, in words."
+   */
+  counts: string;
   rows: SalesRow[];
   /** The rows added up, one for each currency. */
   totals: SalesRow[];
+}
+
+export interface TaxRow {
+  /**
+   * Where the goods went; empty when the order has no delivery or billing address.
+   * @example "GB"
+   */
+  country: string;
+  /** @example "GBP" */
+  currency: string;
+  /** @example "VAT" */
+  name: string;
+  /** Parts per million: 200000 is 20%. */
+  rate_ppm: number;
+  tax: number;
+}
+
+export interface TaxTotal {
+  /** @example "GBP" */
+  currency: string;
+  charged: number;
+  credited: number;
+  /** `charged` less `credited`, the same as `net` of the sales report. */
+  net: number;
+  tax: number;
+}
+
+export interface TaxReport {
+  /** @example "2026-12-01" */
+  from: string;
+  /** @example "2026-12-23" */
+  to: string;
+  /** @example "Europe/London" */
+  timezone: string;
+  /** @example "What this report counts, in words." */
+  counts: string;
+  rows: TaxRow[];
+  /** One for each currency. */
+  totals: TaxTotal[];
+}
+
+export interface RefundRow {
+  /**
+   * The first day of the period.
+   * @example "2026-12-01"
+   */
+  period: string;
+  /** @example "uk" */
+  market: string;
+  /** @example "GBP" */
+  currency: string;
+  /**
+   * The way of payment the money went back by; `store_credit` is credit and gift cards.
+   * @example "stripe"
+   */
+  provider: string;
+  refunds: number;
+  amount: number;
+}
+
+export interface MoneyTotal {
+  /** @example "GBP" */
+  currency: string;
+  count: number;
+  amount: number;
+}
+
+export interface RefundReport {
+  /** @example "2026-12-01" */
+  from: string;
+  /** @example "2026-12-23" */
+  to: string;
+  /** @example "Europe/London" */
+  timezone: string;
+  /** @example "What this report counts, in words." */
+  counts: string;
+  rows: RefundRow[];
+  totals: MoneyTotal[];
+}
+
+export interface DiscountRow {
+  /** The code entered; none for a discount that applied by itself. */
+  code: string | null;
+  /** @example "Round frame" */
+  title: string;
+  /** @example "GBP" */
+  currency: string;
+  orders: number;
+  /** What it took off: off the goods, or off delivery for free delivery. */
+  amount: number;
+}
+
+export interface DiscountReport {
+  /** @example "2026-12-01" */
+  from: string;
+  /** @example "2026-12-23" */
+  to: string;
+  /** @example "Europe/London" */
+  timezone: string;
+  /** @example "What this report counts, in words." */
+  counts: string;
+  rows: DiscountRow[];
+  totals: MoneyTotal[];
+}
+
+export interface BestSeller {
+  /** @example "prod_01" */
+  product_id: string | null;
+  /** @example "Round frame" */
+  title: string;
+  /** @example "GBP" */
+  currency: string;
+  units: number;
+  orders: number;
+  /** What the lines came to after discounts. */
+  sales: number;
+}
+
+export interface BestSellerReport {
+  /** @example "2026-12-01" */
+  from: string;
+  /** @example "2026-12-23" */
+  to: string;
+  /** @example "Europe/London" */
+  timezone: string;
+  /** @example "What this report counts, in words." */
+  counts: string;
+  rows: BestSeller[];
+}
+
+export interface UnsoldRow {
+  /** @example "prod_01" */
+  product_id: string;
+  /** @example "round-frame" */
+  handle: string;
+  /** @example "Round frame" */
+  title: string;
+  /** @example "2026-12-01T09:00:00Z" */
+  created_at: string;
+  /** Free units of its counted variants, all places. */
+  available: number;
+}
+
+export interface UnsoldReport {
+  /** @example "2026-12-01" */
+  from: string;
+  /** @example "2026-12-23" */
+  to: string;
+  /** @example "Europe/London" */
+  timezone: string;
+  /** @example "What this report counts, in words." */
+  counts: string;
+  rows: UnsoldRow[];
+}
+
+export interface LowStockRow {
+  /** @example "var_01" */
+  variant_id: string;
+  /** @example "FRAME-1" */
+  sku: string;
+  /** @example "Round frame" */
+  title: string;
+  on_hand: number;
+  reserved: number;
+  available: number;
+}
+
+export interface LowStockReport {
+  at_most: number;
+  /** @example "What this report counts, in words." */
+  counts: string;
+  rows: LowStockRow[];
+}
+
+export interface SearchRow {
+  /** @example "monocle" */
+  word: string;
+  /** @example "en-GB" */
+  locale: string;
+  times: number;
+  /** @example "2026-12-23" */
+  last_day: string;
+}
+
+export interface SearchReport {
+  /** @example "2026-12-01" */
+  from: string;
+  /** @example "2026-12-23" */
+  to: string;
+  /** @example "Europe/London" */
+  timezone: string;
+  /** @example "What this report counts, in words." */
+  counts: string;
+  rows: SearchRow[];
+}
+
+export interface LeftRow {
+  /** @example "2026-12-23" */
+  day: string;
+  /** @example "GBP" */
+  currency: string;
+  baskets: number;
+  units: number;
+  value: number;
+  /** Baskets that know an email address. */
+  with_email: number;
+}
+
+export interface LeftReport {
+  /** @example "2026-12-01" */
+  from: string;
+  /** @example "2026-12-23" */
+  to: string;
+  /** @example "Europe/London" */
+  timezone: string;
+  /** @example "What this report counts, in words." */
+  counts: string;
+  rows: LeftRow[];
+}
+
+export interface ReasonRow {
+  /** @example "Does not fit" */
+  reason: string;
+  requests: number;
+  units: number;
+}
+
+export interface ReturnReasonReport {
+  /** @example "2026-12-01" */
+  from: string;
+  /** @example "2026-12-23" */
+  to: string;
+  /** @example "Europe/London" */
+  timezone: string;
+  /** @example "What this report counts, in words." */
+  counts: string;
+  rows: ReasonRow[];
 }
 
 /** One row of `baskets.list`. */
@@ -9971,6 +10524,120 @@ export interface NewApiKey {
 export interface AuditEntryList {
   data: AuditEntry[];
   page: PageInfo;
+}
+
+/** What the installation is doing. */
+export interface InstallationHealth {
+  /** The last database migration applied. */
+  migration: number;
+  stores_open: number;
+  stores_closed: number;
+  /** Whether a store that sets no mail of its own can send. */
+  mail: boolean;
+  /**
+   * The ways of paying a store that sets no provider of its own offers.
+   * @example ["card","page"]
+   */
+  payment_methods: string[];
+  webhooks: boolean;
+}
+
+export type HostedStatus = "open" | "closed";
+
+/** A store as the installation sees it: nothing from inside it. */
+export interface HostedStore {
+  /** @example "store_1f0c" */
+  id: string;
+  /** @example "demo" */
+  handle: string;
+  /** @example "Demo shop" */
+  name: string;
+  /** A closed store refuses every key and staff session of its own. */
+  status: HostedStatus;
+  /** @example "en-GB" */
+  locale: string;
+  /** @example "Europe/London" */
+  timezone: string;
+  /** Active owners. */
+  owners: number;
+  /** Secret keys that are not revoked. */
+  secret_keys: number;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00+00:00"
+   */
+  created_at: DateTime;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00+00:00"
+   */
+  updated_at: DateTime;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00+00:00"
+   */
+  closed_at: string | null;
+}
+
+export interface HostedStoreList {
+  data: HostedStore[];
+  page: PageInfo;
+}
+
+/** The body of `POST /v1/admin/stores`. */
+export interface HostedStoreInput {
+  /**
+   * Up to 63 of a-z, 0-9 and `-`; no other store may have it.
+   * @example "demo"
+   */
+  handle: string;
+  /**
+   * Left out, the handle.
+   * @example "Demo shop"
+   */
+  name?: string | null;
+  /**
+   * An IANA time zone name; left out, `UTC`.
+   * @example "Europe/London"
+   */
+  timezone?: string | null;
+  /**
+   * The shop's first language; left out, `en`.
+   * @example "en-GB"
+   */
+  locale?: string | null;
+  /**
+   * Who may sign in as the first owner.
+   * Format: email.
+   * @example "sam@example.com"
+   */
+  owner_email: string;
+}
+
+/** A new store, its owner and its first secret key. */
+export interface NewStore {
+  store: HostedStore;
+  owner: StaffMember;
+  /** The only time the key is shown. */
+  secret_key: NewApiKey;
+}
+
+/** The body of `PATCH /v1/admin/stores/{store}`. */
+export interface HostedStorePatch {
+  /** @example "Demo shop" */
+  name: string;
+}
+
+/** The body of `POST /v1/admin/stores/{store}/owners`. */
+export interface OwnerInput {
+  /**
+   * The address they sign in with.
+   * Format: email.
+   * @example "sam@example.com"
+   */
+  email: string;
+  /** @example "Sam Lee" */
+  name?: string | null;
 }
 
 /** Every `code` a refusal of this server can carry. */

@@ -350,7 +350,7 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str, behind
 }
 
 /// An agent operation: who is calling is checked by the calls it makes with the same key.
-priv fn for_agents(plan: Plan, req: http.Request, routes: Vec<kit.Route>, plans: Vec<Plan>, secret: str, behind_proxy: bool, counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>) -> Done needs { sql.Db, sql.pg.Pg, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
+priv fn for_agents(plan: Plan, req: http.Request, routes: Vec<kit.Route>, plans: Vec<Plan>, secret: str, behind_proxy: bool, counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>) -> Done needs { sql.Db, sql.pg.Pg, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer, http.HostLookup } {
     let sent: Option<str> = sent_header(req, "authorization")
     let key: str = match sent {
         .Some(header) => match kit.bearer(header) {
@@ -372,7 +372,7 @@ priv fn for_agents(plan: Plan, req: http.Request, routes: Vec<kit.Route>, plans:
 }
 
 /// `POST /mcp`. The key is looked up for the tool list, and again by every tool call.
-priv fn for_mcp(req: http.Request, spec: str, routes: Vec<kit.Route>, plans: Vec<Plan>, secret: str, behind_proxy: bool, counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>) -> Done needs { sql.Db, sql.pg.Pg, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
+priv fn for_mcp(req: http.Request, spec: str, routes: Vec<kit.Route>, plans: Vec<Plan>, secret: str, behind_proxy: bool, counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>) -> Done needs { sql.Db, sql.pg.Pg, payment.Desk, std.sys.Net, http.HostLookup, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
     let .Some(key) = kit.bearer(sent_header(req, "authorization") ?? "") else { return refused_key() }
     let who: Option<kit.Caller> = try { identify(key, "", "req_mcp")? } catch { e => return broken(e) }
     let .Some(who) = who else { return refused_key() }
@@ -395,6 +395,14 @@ priv fn broken(e: sql.Error) -> Done needs { sql.pg.Pg, std.sys.Stdio } {
 
 /// THE core of a request, over HTTP and from inside: everything once the caller is known.
 priv fn serve_as(plan: Plan, mut req: http.Request, move who: kit.Caller, api_key: str, txn: kit.Txn, secret: str, behind_proxy: bool, counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, request: u64, sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>, outer_client: Option<str>) -> Done needs { sql.Db, sql.pg.Pg, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } fails { sql.Error } {
+    let store: str = (who.store_id ?? "").clone()
+    if store.len() == 0u64 { return serve_scoped(plan, mut req, who, api_key, txn, secret, behind_proxy, counts, request, sending, outer_client)? }
+    let own: payment.Settings = payment.store_settings(payment.Desk.base(), store)?
+    provide { payment.StoreDesk(own) } { serve_scoped(plan, mut req, who, api_key, txn, secret, behind_proxy, counts, request, sending, outer_client)? }
+}
+
+/// `serve_as` with the desk already set to the store's own provider accounts.
+priv fn serve_scoped(plan: Plan, mut req: http.Request, move who: kit.Caller, api_key: str, txn: kit.Txn, secret: str, behind_proxy: bool, counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, request: u64, sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>, outer_client: Option<str>) -> Done needs { sql.Db, sql.pg.Pg, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } fails { sql.Error } {
         let session: str = sent_header(req, "customer-token") ?? ""
         let store: str = (who.store_id ?? "").clone()
         speak(mut who, req, plan.path)
@@ -402,6 +410,10 @@ priv fn serve_as(plan: Plan, mut req: http.Request, move who: kit.Caller, api_ke
         if kit.route_refusal(plan.path, reads, who.kind, who.scopes) is .Some(code) {
             let why: str = if code != "forbidden" {
                 "Send Authorization: Bearer with a key of this store."
+            } else if kit.installation_path(plan.path) {
+                "This needs an installation key (ik_...)."
+            } else if who.scopes.contains("installation") {
+                "An installation key manages stores only: send a key of the store."
             } else if who.kind == kit.Kind.Secret {
                 "This needs the ${kit.admin_scope(plan.path, reads) ?? "write"} scope."
             } else {
@@ -448,7 +460,7 @@ priv fn serve_as(plan: Plan, mut req: http.Request, move who: kit.Caller, api_ke
         let members: str = ""
         let own_body: str = ""
         if labelled is .Some(l) && l.write && who.kind == kit.Kind.Secret {
-            if label.split_members(std.bytes.to_str(req.body_bytes()) ?? "")? is .Some((rest, taken)) {
+            if label.split_members(std.bytes.to_str(req.body_bytes()) ?? "", l.record == "product")? is .Some((rest, taken)) {
                 own_body = rest.clone()
                 members = taken.clone()
             }
@@ -502,6 +514,8 @@ priv fn serve_as(plan: Plan, mut req: http.Request, move who: kit.Caller, api_ke
             held.audit = .Some(kit.Audit { operation: plan.operation.clone(), subject_type, subject_id, changed })
         }
         let sent: Option<str> = sent_header(req, "idempotency-key")
+        // A repeat of a finished request writes no labels: they may have changed since.
+        let replayed: bool = false
         let method: str = match req.head.method {
             http.Method.Post => "post",
             http.Method.Patch => "patch",
@@ -541,7 +555,10 @@ priv fn serve_as(plan: Plan, mut req: http.Request, move who: kit.Caller, api_ke
             )
             match kit.claim(store, plan.operation, holder, held.key, "$path?$query", req.body_bytes().to_vec())? {
                 kit.Claimed.Fresh(claim) => held.claim = .Some(claim.clone()),
-                kit.Claimed.Done(resource) => held.done = resource.clone(),
+                kit.Claimed.Done(resource) => {
+                    held.done = resource.clone()
+                    replayed = true
+                },
                 kit.Claimed.Mismatch => {
                     return Done { res: kit.key_mismatch().answer, store }
                 },
@@ -550,7 +567,7 @@ priv fn serve_as(plan: Plan, mut req: http.Request, move who: kit.Caller, api_ke
         }
         let pending: Option<label.Pending> = match labelled {
             .Some(l) => .Some(label.Pending {
-                kind: l.record.clone(), store: store.clone(), members: members.clone(),
+                kind: l.record.clone(), store: store.clone(), members: if replayed { "" } else { members.clone() },
                 shown_only: who.kind != kit.Kind.Secret || !kit.admin_path(plan.path) && (l.record == "product" || l.record == "collection"),
             }),
             .None => .None,
