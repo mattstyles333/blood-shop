@@ -1,5 +1,5 @@
 /** Delivery where there is a choice, the way to pay, and the one button. */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useCart, useCheckout, usePayment, useStore } from "../../react/index.ts";
 import type { PaymentCode } from "../../core/types.ts";
 import { useParts } from "../context.ts";
@@ -89,6 +89,12 @@ export function Payment({ waiting, moved, owed, lacks }: { waiting: boolean; mov
   // Fields are to come here: a way to pay that leaves for the provider's page has none.
   const waits = !!setup && payment.method === "card" && payment.methods.find((each) => each.code === "card")?.kind !== "page" && (payment.fieldsState === "none" || payment.fieldsState === "loading");
   const early = payment.ownButton && (status.step !== "payment" || owed || waiting);
+  // What became of the press is read whole: on a phone the button stands over the end of the page.
+  const outcome = useRef<HTMLDivElement>(null);
+  const told = !payment.busy && (payment.declined || (!moved && !!payment.message));
+  useEffect(() => {
+    if (told) outcome.current?.scrollIntoView({ block: "center" });
+  }, [told]);
   const ask = async (call: () => Promise<{ ok: boolean; message?: string }>, done: string) => {
     const result = await call();
     setSaid(result.ok ? done : (result.message ?? ""));
@@ -156,13 +162,15 @@ export function Payment({ waiting, moved, owed, lacks }: { waiting: boolean; mov
         </>
       )}
       {quoted && <Notice title={say("quote.requested")} />}
-      {payment.declined && (
-        <Notice tone="bad" role="alert" title={say("declined.h")}>
-          <p>{payment.message ?? say("pay.e.declined")}</p>
-          {payment.message && <p>{say("ck.nothing")}</p>}
-        </Notice>
-      )}
-      {!payment.declined && !moved && payment.message && <Notice tone="bad" role="alert" title={payment.message} />}
+      <div ref={outcome}>
+        {payment.declined && (
+          <Notice tone="bad" role="alert" title={say("declined.h")}>
+            <p>{payment.message ?? say("pay.e.declined")}</p>
+            {payment.message && <p>{say("ck.nothing")}</p>}
+          </Notice>
+        )}
+        {!payment.declined && !moved && payment.message && <Notice tone="bad" role="alert" title={payment.message} />}
+      </div>
       {said && <Notice title={said} />}
       {!payment.ownButton && !quoted && !(approval && asked) && (
         <PayBar>

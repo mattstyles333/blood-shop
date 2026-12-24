@@ -69,6 +69,7 @@ export function paying(store: StoreParts) {
    * what is typed while the sum changes. Their session is made at the press.
    */
   const early = () => !target && inField() && method()?.provider === "test";
+  const earlyKey = () => `early:${store.locale}`;
   /** The page holds an address or other details the server does not have: no button pays then. */
   let owed = false;
 
@@ -124,7 +125,7 @@ export function paying(store: StoreParts) {
     if (target) return null;
     const basket = cart as Cart;
     if (basket.status !== "open" || basket.open_order) return null;
-    if (early()) return { key: `early:${store.locale}`, message: async () => fieldMessage(setup, store.locale, "") };
+    if (early()) return { key: earlyKey(), message: async () => fieldMessage(setup, store.locale, "") };
     if (!statusOf(basket, { loading: false, confirming: false, done: false, unsaved: false, quotes: false }).ready) return null;
     return {
       key: stable({ cart: basket.id, due, use_credit: basket.use_credit, locale: store.locale }),
@@ -475,8 +476,9 @@ export function paying(store: StoreParts) {
       // The basket is the shopper's again at once, so the next press is for what is on screen: a
       // closed cart does not show all of it (a code that was not taken).
       await change();
-      // A field or button drawn for the ended order is drawn again.
-      if (!early()) undraw();
+      // A field or button drawn for the ended order is drawn again; inputs bound to none stay as typed.
+      if (early() && run && box) drawn = earlyKey();
+      else undraw();
     }
     asked = 0;
     changed({ busy: false, confirming: false, declined: true, message: message ?? null });
