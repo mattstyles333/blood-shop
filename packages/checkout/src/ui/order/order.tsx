@@ -290,6 +290,18 @@ function Cancel({ order, use, onDone }: { order: Order; use: UseOrder; onDone: (
   useEffect(() => {
     if (open) sure.current?.focus();
   }, [open]);
+  // A refusal takes the offer away; what it said stays, and has the focus the button lost.
+  const refused = !order.can_cancel && !!error;
+  const why = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (refused) why.current?.focus();
+  }, [refused]);
+  if (refused)
+    return (
+      <p ref={why} tabIndex={-1} className="bsc-error" role="alert">
+        {error}
+      </p>
+    );
   if (!order.can_cancel) return null;
   const keep = () => {
     setOpen(false);
@@ -305,7 +317,12 @@ function Cancel({ order, use, onDone }: { order: Order; use: UseOrder; onDone: (
     setBusy(false);
     // The button is gone with the offer: the headline says what became of the order.
     if (result.ok) onDone();
-    else setError(result.code === "internal" || result.code === "unavailable" ? say("broke.msg") : result.message || say("broke.msg"));
+    else if (result.code === "internal" || result.code === "unavailable") setError(say("broke.msg"));
+    else {
+      setError(result.message || say("broke.msg"));
+      // Refused: the order is not as it was drawn.
+      use.refresh();
+    }
   };
   return (
     <section>

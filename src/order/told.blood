@@ -12,7 +12,7 @@ priv fn was_emailed(store: str, order: str) -> bool needs { sql.Db, mail.Mailer 
             and (m.status = 'sent' or (m.status = 'queued' and $leaves)))".scalar<bool>()?
 }
 
-/// What a shopper's cancel is offered on.
+/// What decides whether a shopper may cancel.
 pub struct CancelFacts {
     pub status: cart.types.OrderStatus,
     pub fulfilment: cart.types.FulfilmentStatus,
@@ -27,18 +27,40 @@ pub struct CancelFacts {
     pub viewer: bool = false,
 }
 
-/// Narrower than what `orders.cancel` takes: that goes on until something is sent, but once work has
-/// begun the shopper talks to the shop.
+/// Whether a shopper may cancel: until work has begun, then they talk to the shop. Both the offer
+/// and the refusal ask this ([[cancel_offered]]). Staff may go on until something is sent.
 pub fn cancel_is_offered(f: CancelFacts) -> bool {
     if f.held || f.begun || f.by_hand || f.viewer { return false }
     (f.status == .PendingPayment || f.status == .Confirmed) && f.fulfilment == .Unfulfilled
 }
 
-priv fn cancel_offered(store: str, o: cart.types.Order) -> bool needs { sql.Db, kit.Ctx } fails { sql.Error } {
-    let begun = sql"select exists (select 1 from work_job j join work_history h on h.store_id = j.store_id and h.job_id = j.id
-        where j.store_id = $store and j.order_id = ${o.id} group by j.id having count(*) > 1)".scalar<bool>()?
-    let by_hand = sql"select exists (select 1 from payment where store_id = $store and order_id = ${o.id}
-        and provider = 'manual' and status = 'paid')".scalar<bool>()?
-    let viewer: bool = match kit.Ctx.caller().company { .Some(m) => o.company.is_some() && m.role is kit.Role.Viewer, .None => false }
-    cancel_is_offered(CancelFacts { status: o.status, fulfilment: o.fulfilment_status, held: o.being_checked, begun, by_hand, viewer })
+/// The caller only looks at the orders of the company this order belongs to.
+priv fn only_views(company: Option<str>) -> bool needs { kit.Ctx } {
+    company is .Some(owner) && kit.Ctx.caller().company is .Some(m) && m.company_id == owner && m.role is kit.Role.Viewer
+}
+
+@derive(sql.Row)
+priv struct CancelRow {
+    status: str,
+    fulfilment_status: str,
+    held: bool,
+    company_id: Option<str>,
+    begun: bool,
+    by_hand: bool,
+}
+
+/// `can_cancel` of an order, and what `orders.cancel` decides by under the order's lock, which
+/// moving a job and `orders.mark_paid` take too.
+priv fn cancel_offered(store: str, order: str) -> bool needs { sql.Db, kit.Ctx } fails { sql.Error } {
+    let found = sql"select o.status, o.fulfilment_status, o.hold is not null as held, o.company_id,
+            exists (select 1 from work_job j join work_history h on h.store_id = j.store_id and h.job_id = j.id
+                where j.store_id = o.store_id and j.order_id = o.id group by j.id having count(*) > 1) as begun,
+            exists (select 1 from payment p where p.store_id = o.store_id and p.order_id = o.id
+                and p.provider = 'manual' and p.status = 'paid') as by_hand
+        from orders o where o.store_id = $store and o.id = $order".query_opt<CancelRow>()?
+    let .Some(o) = found else { return false }
+    cancel_is_offered(CancelFacts {
+        status: order_status(o.status), fulfilment: fulfilment_status(o.fulfilment_status), held: o.held,
+        begun: o.begun, by_hand: o.by_hand, viewer: only_views(o.company_id.clone()),
+    })
 }
