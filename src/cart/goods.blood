@@ -126,20 +126,22 @@ priv struct VariantRow {
 }
 
 /// The request's price context, turned into the cart's (its company and currency).
-priv fn price_context(move company: Option<str>, move customer: Option<str>, move currency: str) -> price.Context needs { kit.Ctx } fails { http.Answered } {
-    price.cart_context(price.context()?, company, customer, currency)
+priv fn price_context(has_group_lists: bool, move company: Option<str>, move customer: Option<str>, move currency: str) -> price.Context needs { kit.Ctx } fails { http.Answered } {
+    let priced_for = price.with_own_lists(has_group_lists, customer)
+    price.cart_context(price.context()?, company, priced_for, currency)
 }
 
 priv fn variants(store: str, storefront: str, hidden: str, ids: Vec<str>) -> Map<str, VariantRow> needs { sql.Db } fails { sql.Error } {
     let out: Map<str, VariantRow> = Map.new()
     if ids.len() == 0u64 { return out }
     let wanted = std.json.encode(ids)
+    let open = catalog.open_condition(sql"p.id", hidden)
     let rows = sql"select v.id, v.sku::text as sku, v.title, v.options::text as options, v.weight_g::bigint as weight_g, v.stock_policy,
             p.id as product_id, p.handle, p.title as product_title, p.kind, p.tax_class, p.requires_configuration,
             p.intake_required, p.gift_amounts::text as gift_amounts,
             p.lead_min_days::bigint as lead_min_days, p.lead_max_days::bigint as lead_max_days,
             (v.status = 'active' and p.status = 'active'
-                and p.id not in (select jsonb_array_elements_text(${hidden}::jsonb)) and (p.all_storefronts or exists (select 1 from product_storefront ps
+                and $open and (p.all_storefronts or exists (select 1 from product_storefront ps
                 where ps.store_id = v.store_id and ps.product_id = p.id and ps.storefront_id = $storefront))) as shown,
             m.id as image_id, m.url as image_url, m.alt as image_alt, m.kind as image_kind, m.role as image_role,
             m.width::bigint as image_width, m.height::bigint as image_height,
@@ -325,9 +327,10 @@ priv fn option_names(store: str, products: str) -> Vec<OptionName> needs { sql.D
 
 /// Every line of a cart. The caller has let the holder in, and has called `kit.need_market`,
 /// `kit.need_locale` and `kit.need_cart_currency`.
-pub fn read(move company: Option<str>, move currency: str, storefront: str, cart_id: str, lines: Vec<LineRow>, ladders: bool, limited_to: Set<str>, shown: bool, customer: Option<str>) -> Goods needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
-    let kept = catalog.hidden_for_basket(kit.Ctx.caller().store_id ?? "", company.clone(), customer.clone())?
-    let ctx = price_context(move company, customer.clone(), move currency)?
+pub fn read(head: HeadRow, cart_id: str, lines: Vec<LineRow>, ladders: bool, limited_to: Set<str>, shown: bool) -> Goods needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let HeadRow { company_id: company, customer_id: customer, currency, storefront_id: storefront, .. } = head.clone()
+    let kept = catalog.hidden_for_basket(kit.Ctx.caller().store_id ?? "", head.has_ranges, company.clone(), customer.clone())?
+    let ctx = price_context(head.has_group_lists, move company, customer.clone(), move currency)?
     if shown { ctx.sees = true }
     let store = ctx.store_id.clone()
     let ids: Vec<str> = []
@@ -655,9 +658,10 @@ priv fn fault(path: str, code: str, message: str) -> engine.ProblemField {
 
 /// Checks every wish at once, in a fixed number of queries. Anything that cannot be bought here,
 /// or answers that are wrong or missing, is a fault, and then nothing is picked.
-pub fn pick(move company: Option<str>, move currency: str, storefront: str, cart_id: str, wishes: Vec<Wish>, customer: Option<str>) -> Picks needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
-    let kept = catalog.hidden_for_basket(kit.Ctx.caller().store_id ?? "", company.clone(), customer.clone())?
-    let ctx = price_context(move company, customer.clone(), move currency)?
+pub fn pick(head: HeadRow, cart_id: str, wishes: Vec<Wish>) -> Picks needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let HeadRow { company_id: company, customer_id: customer, currency, storefront_id: storefront, .. } = head.clone()
+    let kept = catalog.hidden_for_basket(kit.Ctx.caller().store_id ?? "", head.has_ranges, company.clone(), customer.clone())?
+    let ctx = price_context(head.has_group_lists, move company, customer.clone(), move currency)?
     let store = ctx.store_id.clone()
     let skus: Vec<str> = []
     for w in wishes {
@@ -782,12 +786,15 @@ pub struct Shelf {
     base_currency: str,
     tax_inclusive: bool,
     company_id: Option<str>,
+    has_ranges: bool,
+    has_group_lists: bool,
 }
 
 pub fn shelf_of(head: HeadRow) -> Shelf {
     Shelf {
         storefront_id: head.storefront_id.clone(), market_id: head.market_id.clone(), currency: head.currency.clone(),
         base_currency: head.base_currency.clone(), tax_inclusive: head.tax_inclusive, company_id: head.company_id.clone(),
+        has_ranges: head.has_ranges, has_group_lists: head.has_group_lists,
     }
 }
 
@@ -798,10 +805,11 @@ pub fn suggested(mut view: cart.types.Cart, shelf: Shelf, include: Option<str>) 
     let now = kit.Ctx.caller().now.clone()
     try {
         let ids: Vec<str> = []
-        for row in catalog.goes_with_ids(store, shelf.storefront_id, catalog.hidden_here(store)?.products, view.id)? { ids.push(row.id.clone()) }
+        let kept = if shelf.has_ranges { catalog.hidden_here_now(store)? } else { catalog.nothing_kept() }
+        for row in catalog.goes_with_ids(store, shelf.storefront_id, kept.products, view.id)? { ids.push(row.id.clone()) }
         let at = price.Context {
             store_id: store.clone(), market_id: shelf.market_id.clone(), currency: shelf.currency.clone(),
-            base_currency: shelf.base_currency.clone(), tax_inclusive: shelf.tax_inclusive, company: shelf.company_id.clone(), customer: kit.Ctx.caller().customer_id.clone(),
+            base_currency: shelf.base_currency.clone(), tax_inclusive: shelf.tax_inclusive, company: shelf.company_id.clone(), customer: price.with_own_lists(shelf.has_group_lists, kit.Ctx.caller().customer_id.clone()),
             sees: !view.prices_hidden, locale: view.locale.clone(), now,
         }
         // One variant and nothing to choose: it can be added where it is named.
@@ -872,8 +880,9 @@ pub struct Limits {
     pub rows: Vec<price.QuantityRow> = [],
 }
 
-pub fn quantity_limits(store: str, market: str, buyer: Option<str>, now: str, products: Vec<str>, variants: Vec<str>) -> Limits needs { sql.Db } fails { sql.Error } {
-    Limits { rows: price.quantity_rows(store, market, buyer, now, products, variants)? }
+pub fn quantity_limits(store: str, head: HeadRow, now: str, products: Vec<str>, variants: Vec<str>) -> Limits needs { sql.Db } fails { sql.Error } {
+    let buyer: Option<str> = if head.company_id.is_some() { head.company_id.clone() } else { price.with_own_lists(head.has_group_lists, head.customer_id.clone()) }
+    Limits { rows: price.quantity_rows(store, head.market_id.clone(), buyer, now, products, variants)? }
 }
 
 /// The one rule a line of this variant counts under.

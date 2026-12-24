@@ -77,12 +77,13 @@ pub fn quantity_rows(store: str, market: str, buyer: Option<str>, now: str, prod
     if variants.len() == 0u64 { return out }
     let of_products = std.json.encode(products)
     let of_variants = std.json.encode(variants)
+    let open = open_list(store, market, buyer)
     let found = sql"select r.product_id, r.variant_id, l.priority::bigint as priority, l.code, r.min_quantity::bigint as min_quantity,
             r.max_quantity::bigint as max_quantity, r.step::bigint as step
         from quantity_rule r
         left join price_list l on l.store_id = r.store_id and l.id = r.price_list_id and l.market_id = $market and l.status = 'active'
             and (l.starts_at is null or l.starts_at <= ${now}::timestamptz) and (l.ends_at is null or ${now}::timestamptz < l.ends_at)
-            and (l.audience = 'everyone' or l.id = any(string_to_array(price_book($store, $market, ${buyer}), ',')))
+            and $open
         where r.store_id = $store and (r.price_list_id is null or l.id is not null)
             and (r.variant_id in (select jsonb_array_elements_text(${of_variants}::jsonb))
                 or r.product_id in (select jsonb_array_elements_text(${of_products}::jsonb)))".query_as<QuantityFound>()?
