@@ -2805,6 +2805,8 @@ export interface Shop {
     /**
      * Asks the provider whether the key can be used. Costs no lookup.
      *
+     * Reads only.
+     *
      * `POST /v1/admin/address_provider/check`. Needs the secret key.
      * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
      */
@@ -4561,7 +4563,7 @@ export const operations: Record<string, Record<string, Operation>> = {
   address: {
     provider_get: {"method":"GET","path":"/v1/admin/address_provider"},
     provider_put: {"method":"PUT","path":"/v1/admin/address_provider","body":"json"},
-    provider_check: {"method":"POST","path":"/v1/admin/address_provider/check","idempotent":true},
+    provider_check: {"method":"POST","path":"/v1/admin/address_provider/check"},
   },
   auth: {
     request_code: {"method":"POST","path":"/v1/auth/codes","body":"json"},
