@@ -230,10 +230,14 @@ priv fn first(store: str, ask: Checkout, outcome: Option<payment.TestOutcome>) -
     let total: i64 = totals.total
     let use_credit: bool = ask.use_credit ?? view.use_credit
     let due: i64 = total
+    // Gift cards pay first, as the cart showed them.
+    for card in view.gift_cards {
+        if card.applied is .Some(part) { due -= part.amount }
+    }
     if use_credit && view.company is .None {
         if kit.signed_in() is .Some(who) {
             let held = credit.available(store, who, head.customer_id.clone(), head.company_id.clone(), head.currency)?
-            due -= engine.split_tender(total, held, engine.smallest_charge(head.currency))?.applied
+            due -= engine.split_tender(due, held, engine.smallest_charge(head.currency))?.applied
         }
     }
     let sums = Sums { total, due, expected_total: ask.expected_total, expected_due: ask.expected_due, use_credit }
@@ -282,7 +286,7 @@ priv fn first(store: str, ask: Checkout, outcome: Option<payment.TestOutcome>) -
         .Confirm => hold_for_staff(store, order, uses)?,
         .OnAccount => {
             let .Some(held) = locked else { fail kit.refuse("not_offered", "This company cannot order on account.") }
-            let terms = company.check_terms(held, company.Orderer.Buyer, total, head.currency)?
+            let terms = company.check_terms(held, company.Orderer.Buyer, due, head.currency)?
             order_on_account(store, order, terms.days, uses)?
         },
         _ => { let _ = flow_checkout(store, order, .Some(use_credit), ask.expected_due, uses, payment.online_provider(payment.Desk.settings()))? },
@@ -337,6 +341,7 @@ priv fn order_on_account(store: str, order: str, days: i64, uses: Vec<rules.Rule
     let o = lock_rows(store, order)?
     take_or_refuse(store, order, uses)?
     ledger(store, order, "charge", o.total, o.currency)?
+    let _ = credit.spend_gifts(store, order, o.currency, engine.smallest_charge(o.currency))?
     complete_cart(store, order)?
     give_number(store, order)?
     let _ = sql"update orders set status = 'confirmed', payment_due_at = null, terms_due_at = now() + make_interval(days => ${days}::int)
