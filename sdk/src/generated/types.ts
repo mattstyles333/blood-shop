@@ -7430,10 +7430,16 @@ export interface PaymentSession {
   /** @example "revolut" */
   provider: string;
   /**
-   * Opens the provider's field for this sum.
+   * `open`: draw the field with `token`. `paid`: the money for this sum is already taken; draw
+   * nothing, and `carts.checkout` with this `id` makes the order.
+   * @example "open"
+   */
+  state: string;
+  /**
+   * Opens the provider's field for this sum. None when `paid`.
    * @example "a1b2c3d4"
    */
-  token: string;
+  token: string | null;
   /** What will be taken, in minor units. */
   amount: number;
   /** @example "GBP" */

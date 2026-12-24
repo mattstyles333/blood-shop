@@ -225,6 +225,10 @@ export function inline(data: any, tell: (told: any) => void, box: HTMLElement): 
     return;
   }
   if (data.do === "express") express(data, say, box).catch(fail);
-  if (data.do === "card") (data.token ? cardField : card)(data, say, box)?.catch(fail);
+  if (data.do === "card") {
+    // A shop with a card field, or a session with nothing left to pay: without a token nothing is drawn.
+    if (!data.token && (data.form === "field" || "token" in data)) return fail();
+    (data.token ? cardField : card)(data, say, box)?.catch(fail);
+  }
   if (data.do === "pay_button") payButton(data, say, box).catch(fail);
 }
