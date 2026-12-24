@@ -277,9 +277,16 @@ pub fn rows_after(store: str, id: str, wanted: str, after: i64, take: i64) -> Ve
 
 /// For a person's erasure: every export file of the store goes, since any may name them, and so
 /// do the values kept of records that hold people's details. Such a row can no longer be undone.
-pub fn forget(store: str) needs { sql.Db } fails { sql.Error } {
+pub fn forget(store: str, email: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"delete from export where store_id = $store".exec()?
     let _ = sql"update bulk_row set before = null, forecast = null, problem = null
         where store_id = $store and change_id in (select id from bulk_change
             where store_id = $store and resource in ('customers', 'companies', 'gift_cards'))".exec()?
+    // A record named by the person's address.
+    let _ = sql"update bulk_row set ref = 'erased ' || seq where store_id = $store and lower(ref) = lower(nullif($email, ''))".exec()?
+    // Not of a change still listing its records: an emptied filter would select them all.
+    let _ = sql"update bulk_change set filter = '{}', reason = null
+        where store_id = $store and resource in ('customers', 'companies', 'gift_cards') and (listed or status in ('failed', 'cancelled'))".exec()?
+    let _ = sql"update bulk_change set changes = '{}'
+        where store_id = $store and resource in ('customers', 'companies', 'gift_cards') and status in ('done', 'failed', 'cancelled')".exec()?
 }
