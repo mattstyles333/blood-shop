@@ -1,0 +1,231 @@
+/// A shopper's prescription carried from one configurator to another, for [[takes]]. A value is
+/// known by its eye and its name, not by the form it was typed in.
+///
+/// The prescription's forms are those of the `optical_rx` preset, and any form with a field of one
+/// side or a `sphere`. A field's eye is its `side`, or else its `right_` or `left_` prefix; its name
+/// is its ID without that prefix. A field with another ID is another value: nothing is guessed.
+namespace engine.configure
+
+/// One value of a prescription.
+@derive(std.Json)
+pub struct Measure {
+    /// `right`, `left`, or empty for a value of both eyes.
+    pub eye: str,
+    /// The field's ID without the eye: `sphere`, `cylinder`, `axis`, `add`, `pd`.
+    pub name: str,
+    /// As JSON text.
+    pub value: str,
+}
+
+priv fn decimal_of(text: str) -> Option<i64> {
+    try { .Some(parse_decimal(text.replace("\"", ""))?) } catch { _ => .None }
+}
+
+priv fn eye_of(field: Field) -> str {
+    match field.side {
+        .Some(side) => if side == .Right { "right" } else { "left" },
+        .None => if field.id.starts_with("right_") { "right" } else if field.id.starts_with("left_") { "left" } else { "" },
+    }
+}
+
+priv fn name_of(field: Field) -> str { field.id.replace("right_", "").replace("left_", "") }
+
+/// Whether the field holds this value: same eye, same name.
+pub fn is_of(field: Field, measure: Measure) -> bool {
+    eye_of(field) == measure.eye && name_of(field) == measure.name
+}
+
+priv fn of_prescription(step: Step) -> bool {
+    if step.kind != .Form { return false }
+    if step.optical { return true }
+    for field in step.fields {
+        if field.side.is_some() || name_of(field) == "sphere" { return true }
+    }
+    false
+}
+
+/// Blank, or a zero, which for all but a sphere says there is none.
+priv fn says_nothing(name: str, text: str) -> bool {
+    if text == "null" || text == "\"\"" { return true }
+    if name == "sphere" { return false }
+    text.replace("\"", "").replace("0", "").replace(".", "").replace("-", "").replace("+", "").is_empty()
+}
+
+/// The prescription in `answers` to `doc`: what its prescription forms were given, in document
+/// order, each value once. Empty without a sphere, cylinder or add.
+pub fn prescription(doc: Doc, answers: std.json.Value) -> Vec<Measure> {
+    let out: Vec<Measure> = []
+    let seen: Set<str> = Set.new()
+    let powers: bool = false
+    for step in doc.steps {
+        if !of_prescription(step) { continue }
+        let .Some(found) = answers.get_view(step.id) else { continue }
+        let held: std.json.Value = found.to_owned()
+        for field in step.fields {
+            if field.kind == .Text { continue }
+            let .Some(written) = held.get_view(field.id) else { continue }
+            let value: str = std.json.encode(written.to_owned())
+            let name: str = name_of(field)
+            let key: str = "${eye_of(field)}:$name"
+            if says_nothing(name, value) || seen.contains(key) { continue }
+            seen.insert(key)
+            if name == "sphere" || name == "cylinder" || name == "add" { powers = true }
+            out.push(Measure { eye: eye_of(field), name, value })
+        }
+    }
+    if powers { out } else { [] }
+}
+
+/// Whether this eye's sphere and cylinder together are within the form's combined range.
+priv fn in_range(step: Step, limits: engine.ConfiguratorLimits, wanted: Vec<Measure>, sphere: Measure) -> bool {
+    let .Some(range) = sph_cyl_range(step, limits) else { return true }
+    let .Some(total) = decimal_of(sphere.value) else { return true }
+    let sum: i64 = total
+    for measure in wanted {
+        if measure.eye == sphere.eye && measure.name == "cylinder" {
+            if decimal_of(measure.value) is .Some(n) { sum = sum + n }
+        }
+    }
+    !((range.min is .Some(m) && sum < m) || (range.max is .Some(n) && sum > n))
+}
+
+/// Where each value of `wanted` goes in `doc`: `step.field` to the value. `.None` when one has no
+/// field, or none whose bounds reach it; a PD may be left out, to be asked for later.
+pub fn places(doc: Doc, limits: engine.ConfiguratorLimits, wanted: Vec<Measure>) -> Option<Map<str, str>> {
+    let out: Map<str, str> = Map.new()
+    for measure in wanted {
+        let placed: bool = false
+        for step in doc.steps {
+            if !of_prescription(step) { continue }
+            for field in step.fields {
+                if !is_of(field, measure) { continue }
+                if step.optical && measure.name == "sphere" && !in_range(step, limits, wanted, measure) { continue }
+                if field.kind == .Number {
+                    let (low, high) = bounds(field, step.id, limits)
+                    if decimal_of(measure.value) is .Some(n) {
+                        if (low is .Some(m) && n < m) || (high is .Some(m) && n > m) { continue }
+                    }
+                }
+                out.insert("${step.id}.${field.id}", measure.value.clone())
+                placed = true
+            }
+        }
+        if !placed && measure.name != "pd" { return .None }
+    }
+    .Some(out)
+}
+
+/// Whether the form has a field that holds one of the shopper's values.
+pub fn holds_values(step: Step, given: Map<str, str>) -> bool {
+    for field in step.fields {
+        if given.contains("${step.id}.${field.id}") { return true }
+    }
+    false
+}
+
+/// The fields to fill in a form that holds the shopper's values: those, and of the others it must
+/// have (`needed`) only a PD the shopper gave none of.
+pub fn with_values(step: Step, given: Map<str, str>, needed: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let has_pd: bool = false
+    for field in step.fields {
+        if !given.contains("${step.id}.${field.id}") { continue }
+        out.push(field.id.clone())
+        if name_of(field) == "pd" { has_pd = true }
+    }
+    if has_pd { return out }
+    for field in step.fields {
+        if name_of(field) != "pd" { continue }
+        for id in needed {
+            if id == field.id { out.push(id.clone()) }
+        }
+    }
+    out
+}
+
+/// Whether every value of `wanted` is in a form that is asked, with these choices, as `c` says.
+pub fn covered(doc: Doc, known: Known, c: engine.Configuration, wanted: Vec<Measure>, given: Map<str, str>) -> bool {
+    let (left, right) = sides_in_job(doc, known)
+    let unasked: Set<str> = Set.new()
+    for at in c.hidden_fields { unasked.insert(at.clone()) }
+    let visible: Set<str> = Set.new()
+    for id in c.visible_steps { visible.insert(id.clone()) }
+    for measure in wanted {
+        if (measure.eye == "left" && !left) || (measure.eye == "right" && !right) { return false }
+        let asked: bool = false
+        let anywhere: bool = false
+        for step in doc.steps {
+            for field in step.fields {
+                let at: str = "${step.id}.${field.id}"
+                if !given.contains(at) || !is_of(field, measure) { continue }
+                anywhere = true
+                if known.answers.get_view(step.id) is .Some(.Filled(_)) && visible.contains(step.id) && !unasked.contains(at) { asked = true }
+            }
+        }
+        if anywhere && !asked { return false }
+    }
+    true
+}
+
+/// What a document's conditions and price tables look at: a choice of a step outside `steps` cannot
+/// change whether another answer is taken, and a product attribute outside `attributes` changes
+/// nothing at all.
+pub struct Looked {
+    pub steps: Set<str>,
+    pub attributes: Set<str>,
+}
+
+priv fn look_at(e: Expr, mut out: Looked) {
+    match e {
+        .Chosen { step, .. } => look_step(step, mut out),
+        .Answered(step) => look_step(step, mut out),
+        .Present { step, .. } => look_step(step, mut out),
+        .Product { attribute, .. } => look_attribute(attribute, mut out),
+        .All(parts) => look_parts(parts, mut out),
+        .Any(parts) => look_parts(parts, mut out),
+        .Not(parts) => look_parts(parts, mut out),
+        .Gte { .. } => {},
+        .Lte { .. } => {},
+        .Compare { .. } => {},
+    }
+}
+
+priv fn look_step(id: str, mut out: Looked) { let _ = out.steps.insert(id.clone()) }
+
+priv fn look_attribute(code: str, mut out: Looked) { let _ = out.attributes.insert(code.clone()) }
+
+priv fn look_parts(parts: Vec<Expr>, mut out: Looked) {
+    for p in parts { look_at(p, mut out) }
+}
+
+priv fn look(when: Option<Cond>, mut out: Looked) {
+    if when is .Some(cond) { look_at(cond.expr, mut out) }
+}
+
+pub fn looked(doc: Doc) -> Looked {
+    let out: Looked = Looked { steps: Set.new(), attributes: Set.new() }
+    for step in doc.steps {
+        look(step.when, mut out)
+        for field in step.fields { look(field.when, mut out) }
+        for rule in step.rules {
+            look(rule.when, mut out)
+            look_at(rule.require.expr, mut out)
+        }
+        if step.pd_needed is .Some(rule) {
+            look(rule.when, mut out)
+            look_at(rule.require.expr, mut out)
+        }
+        for option in step.options {
+            look(option.when, mut out)
+            look(option.included_when, mut out)
+            for way in option.price_when { look_at(way.when.expr, mut out) }
+        }
+    }
+    for table in doc.tables {
+        for key in table.keys { out.steps.insert(key.clone()) }
+        for row in table.rows { look(row.when, mut out) }
+    }
+    for fee in doc.fees { look(fee.when, mut out) }
+    if doc.sides is .Some(sides) { out.steps.insert(sides.step.clone()) }
+    out
+}

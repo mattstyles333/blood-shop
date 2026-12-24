@@ -62,3 +62,24 @@ A second prism without a first is refused. A product limit on `right_prism` does
 
 A blank PD leaves the line priced and buyable, and `Configuration.confirm_pd` names the form
 (`["rx"]`) so the order can ask for it. A product that requires the PD still requires it.
+
+## Other products for one prescription
+
+`products.alternatives` (`POST /v1/products/{handle}/alternatives`, publishable key) takes the body
+of `products.configure` and answers up to `limit` product cards (default 3, at most 12) that can be
+bought with the prescription in `answers`. Use it when a product refuses the values. Reads only;
+what was typed is neither stored, logged nor cached.
+
+- **The prescription** is what the `optical_rx` forms, and forms with a field of one side or a
+  `sphere`, of the typed product were given: numbers and choices. Without a sphere, cylinder or add
+  the list is empty.
+- **Matching** is by eye (`side`, else a `right_`/`left_` prefix) and the rest of the field ID,
+  whatever the step is called. A field with another ID is another value: a shop that writes its own
+  forms must give the same quantity the same ID on every configurator, or nothing is offered. A
+  value with no field rules a product out; only a PD, and zeros other than a sphere, may be left.
+- **Deciding** is `engine.configure.takes`: the from-price search with the shopper's values written
+  in. Some set of choices must ask for every value and be complete, valid and `priced`. No power is
+  made up, so a form that requires one the shopper did not give rules the product out.
+- **Candidates** are the storefront's other active products with a configurator and a variant in
+  stock, on backorder or made as ordered; first those sharing a collection, then the same kind, then
+  the nearest listed price.
