@@ -308,11 +308,17 @@ pub struct StartRow {
 pub fn dispatch_start(store: str, order: str, zone: str) -> Option<StartRow> needs { sql.Db } fails { sql.Error } {
     sql"select to_char(greatest(o.placed_at,
                 (select max(n.answered_at) from order_need n where n.store_id = o.store_id and n.order_id = o.id),
-                (select max(i.received_at) from intake i where i.store_id = o.store_id and i.order_id = o.id)
+                (select max(i.received_at) from intake i where i.store_id = o.store_id and i.order_id = o.id),
+                (select max(c.created_at) from return_request r join order_change c on c.store_id = r.store_id and c.id = r.exchange ->> 'change'
+                    where r.store_id = o.store_id and r.order_id = o.id and exists (select 1 from order_line l where l.store_id = o.store_id
+                        and l.order_id = o.id and r.exchange -> 'lines' ? l.id and l.quantity > l.shipped_quantity + l.cancelled_quantity))
             ) at time zone ${zone}, 'YYYY-MM-DD') as day,
             to_char(greatest(o.placed_at,
                 (select max(n.answered_at) from order_need n where n.store_id = o.store_id and n.order_id = o.id),
-                (select max(i.received_at) from intake i where i.store_id = o.store_id and i.order_id = o.id)
+                (select max(i.received_at) from intake i where i.store_id = o.store_id and i.order_id = o.id),
+                (select max(c.created_at) from return_request r join order_change c on c.store_id = r.store_id and c.id = r.exchange ->> 'change'
+                    where r.store_id = o.store_id and r.order_id = o.id and exists (select 1 from order_line l where l.store_id = o.store_id
+                        and l.order_id = o.id and r.exchange -> 'lines' ? l.id and l.quantity > l.shipped_quantity + l.cancelled_quantity))
             ) at time zone ${zone}, 'HH24:MI') as time,
             (s.settings->'dispatch')::text as dispatch
         from orders o join store s on s.id = o.store_id

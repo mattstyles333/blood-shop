@@ -29,7 +29,8 @@ priv fn address_to_merge(store: str, id: str) -> str needs { sql.Db, sql.pg.Pg, 
 }
 
 /// Locks in the order of contract section 7: quotes, carts, orders, companies, customers, credit
-/// accounts, each in ID order.
+/// accounts, each in ID order. The price lock comes last: groups and tags are moved under it, and
+/// whoever changes a group holds the customers it names before it too.
 priv fn hold_both(store: str, from: str, into: str, email: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"select count(*) from (select id from quote where store_id = $store and (customer_id in ($from, $into) or customer_id is null and email = nullif($email, '')::citext)
         order by id for no key update) x".scalar<i64>()?
@@ -43,6 +44,7 @@ priv fn hold_both(store: str, from: str, into: str, email: str) needs { sql.Db }
     // Stronger than a write needs: nothing new may point at the one who goes.
     let _ = sql"select count(*) from (select id from customer where store_id = $store and id in ($from, $into) order by id for update) x".scalar<i64>()?
     let _ = sql"select count(*) from (select id from credit_account where store_id = $store and customer_id in ($from, $into) order by id for no key update) x".scalar<i64>()?
+    price.lock(store)?
 }
 
 /// Store credit: an account in a currency the other lacks changes hands; otherwise its entries
