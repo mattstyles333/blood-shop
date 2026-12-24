@@ -5676,7 +5676,7 @@ export interface CartDrawer {
   fonts: CartDrawerFont[];
 }
 
-export type ProviderMode = "Test" | "Live";
+export type ProviderMode = "test" | "live";
 
 /** A provider as the store uses it. */
 export interface ProviderAccount {

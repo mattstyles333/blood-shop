@@ -54,8 +54,13 @@ pub fn with_accounts(base: Settings, accounts: Vec<Account>) -> Settings needs {
     if accounts.all({ a => a.live }) && !(base.mode is Mode.Live) { out.methods = "none" }
     for a in accounts {
         if a.live != live { continue }
-        let secret: str = kit.unseal(base.seal, a.secret_key)?
-        let hook: str = kit.unseal(base.seal, a.webhook_secret)?
+        // Sealed under another TOKEN_SECRET: the store offers nothing until its keys are set
+        // again, and every other request of it still works.
+        let opened: Result<(str, str), sql.Error> = try { (kit.unseal(base.seal, a.secret_key)?, kit.unseal(base.seal, a.webhook_secret)?) }
+        let .Ok((secret, hook)) = opened else {
+            out.methods = "none"
+            continue
+        }
         if a.provider == "stripe" {
             out.stripe_key = secret
             out.stripe_webhook_secret = hook

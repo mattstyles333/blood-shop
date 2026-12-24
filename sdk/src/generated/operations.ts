@@ -2220,8 +2220,8 @@ export interface Shop {
     providers_list(options?: CallOptions): Promise<ProviderAccounts>;
     /**
      * Sets the store's own account at a provider, in place of the server's. Payments under way
-     * finish with the keys they began with. Going live needs the owner, or a key with the scope
-     * `payments`, on a server that takes live payments.
+     * finish with the keys they began with. Going live, and any change on a server that takes live
+     * payments, needs the owner or a key with the scope `payments`.
      *
      * `PUT /v1/admin/payment_providers/{provider}`. Needs the secret key.
      * @param provider `stripe` or `revolut`.

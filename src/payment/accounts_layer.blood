@@ -108,9 +108,10 @@ priv fn keep_account(store: str, provider: str, input: ProviderInput, base: Sett
         .Some(m) => m.clone(),
         .None => match old { .Some(a) => methods_of(a.methods), .None => [] },
     }
-    // Going live, and changing what a live account is, moves real money.
+    // Going live, and changing what a live account is, moves real money. So does any change on a
+    // live server: test keys in the place of live ones would confirm orders nobody paid for.
     let was_live: bool = match old { .Some(a) => a.live, .None => false }
-    if live || was_live { need_payments()? }
+    if live || was_live || base.mode is Mode.Live { need_payments()? }
     let capture: str = input.capture ?? "automatic"
     let faults = input_faults(provider, live, public_key, secret_key, hook, capture, methods, base)
     if faults.len() > 0u64 { fail kit.invalid(faults) }
@@ -176,7 +177,7 @@ pub layer AccountsApi.Live: AccountsApi needs { sql.Db, sql.pg.Pg, kit.Ctx, Desk
         let store = kit.need_scope("manage")?
         known(provider)?
         for a in accounts_of(store)? {
-            if a.provider == provider && a.live { need_payments()? }
+            if a.provider == provider && (a.live || Desk.base().mode is Mode.Live) { need_payments()? }
         }
         try {
             let gone = sql"update payment_account set replaced_at = now() where store_id = $store and provider = $provider and replaced_at is null returning id".scalar_opt<str>()?
