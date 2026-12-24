@@ -2169,10 +2169,7 @@ export interface OptionInput {
 export interface VariantInput {
   /** @example ["vip"] */
   tags?: string[];
-  /**
-   * The shop's own fields, name to value.
-   * @example {"frame_width":54}
-   */
+  /** The shop's own fields, name to value. */
   fields?: Record<string, JsonValue>;
   /**
    * System to ID.
@@ -2249,10 +2246,7 @@ export interface MediaInput {
 export interface ProductInput {
   /** @example ["vip"] */
   tags?: string[];
-  /**
-   * The shop's own fields, name to value.
-   * @example {"frame_width":54}
-   */
+  /** The shop's own fields, name to value. */
   fields?: Record<string, JsonValue>;
   /**
    * System to ID.
@@ -12514,10 +12508,13 @@ export interface PlannedChange {
   /**
    * `products.put`, `products.delete`, `collections.put`, `collections.delete`,
    * `price.lists_put` or `price.lists_delete`.
-   * @example "products.put"
+   * @example "collections.put"
    */
   operation: string;
-  /** The operation's path parameters: `handle`, or `code` for a price list. */
+  /**
+   * The operation's path parameters: `handle`, or `code` for a price list.
+   * @example {"handle":"sale"}
+   */
   params: JsonValue;
   /** The body as written; none for a delete. */
   body: JsonValue;
@@ -12561,14 +12558,18 @@ export interface PlannedChangeInput {
   /**
    * `products.put`, `products.delete`, `collections.put`, `collections.delete`,
    * `price.lists_put` or `price.lists_delete`. A variant changes with its product.
-   * @example "products.put"
+   * @example "collections.put"
    */
   operation: string;
-  /** The operation's path parameters: `{"handle":"sun-frame"}`, or `{"code":"sale"}` for a price list. */
+  /**
+   * The operation's path parameters: `{"handle":"sun-frame"}`, or `{"code":"sale"}` for a price list.
+   * @example {"handle":"sale"}
+   */
   params: JsonValue;
   /**
    * The body the operation takes, kept as written; left out for a delete. A `put` writes the
    * whole record, so what others change on it before `at` is overwritten.
+   * @example {"title":"New year sale"}
    */
   body?: JsonValue;
   /**
