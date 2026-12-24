@@ -101,7 +101,7 @@ Pages, menus, redirects and reviews; the event log, webhooks and idempotency key
 the runner calls it, and so does `GET /v1/admin/events` before reading `seq > cursor` in `seq`
 order. Never page by `id`.
 
-`page`, `menu`, `redirect`, `review`, `event`, `webhook_endpoint`, `webhook_delivery`,
+`page`, `menu`, `redirect`, `review`, `review_photo` (`0105`), `event`, `webhook_endpoint`, `webhook_delivery`,
 `idempotency`
 
 ### Storefronts (`0011`)

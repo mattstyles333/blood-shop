@@ -24,6 +24,8 @@ priv struct ReviewRow {
     reply_text: Option<str>,
     reply_by: Option<str>,
     reply_at: Option<str>,
+    store_id: str,
+    photos: str,
 }
 
 priv fn reply_of(r: ReviewRow) -> Option<ReviewReply> {
@@ -45,6 +47,7 @@ priv fn review_of(r: ReviewRow) -> Review {
         created_at: r.created_at.clone(),
         source: r.source.clone(),
         reply: reply_of(r),
+        photos: photos_of(r.photos, "/media/${r.store_id}/"),
     }
 }
 
@@ -63,12 +66,13 @@ priv fn admin_review_of(r: ReviewRow) -> AdminReview {
         source: r.source.clone(),
         source_id: r.source_id.clone(),
         reply: reply_of(r),
+        photos: photos_of(r.photos, "/v1/admin/reviews/${r.id}/photos/"),
     }
 }
 
 /// One review. `verified` is true while an order line of a standing order proves the purchase.
 priv fn review_row(store: str, id: str, zone: str) -> Option<ReviewRow> needs { sql.Db } fails { sql.Error } {
-    let rows = review_rows(store, id, "", "", "", 1u64, zone)?
+    let rows = review_rows(store, id, "", "", "", "", 1u64, zone)?
     match (try rows.pop()).ok() {
         .Some(r) => .Some(r),
         .None => .None,
@@ -76,15 +80,17 @@ priv fn review_row(store: str, id: str, zone: str) -> Option<ReviewRow> needs { 
 }
 
 /// Reviews by one of: `id`; `product_id` (published, newest first, after the review `after`); or
-/// the moderation queue (`status` or all, oldest first). Empty text means not asked. Times are the
+/// the moderation queue (`status` or all, oldest first). `photo` is `true` or `false`: with or without. Empty text means not asked. Times are the
 /// shop's in `zone`, UTC with none.
-priv fn review_rows(store: str, id: str, product_id: str, status: str, after: str, limit: u64, zone: str) -> Vec<ReviewRow> needs { sql.Db } fails { sql.Error } {
+priv fn review_rows(store: str, id: str, product_id: str, status: str, photo: str, after: str, limit: u64, zone: str) -> Vec<ReviewRow> needs { sql.Db } fails { sql.Error } {
     let take = limit.to_i64()
     let newest = product_id.len() > 0u64
     sql"select r.id, p.handle as product, r.customer_id, r.author, r.rating, r.title, r.body, r.status,
             case when $zone = '' then to_json(r.created_at) #>> '{}' else shop_time(r.created_at, $zone) end as created_at,
             r.source, r.source_id, r.reply_text, r.reply_by,
             case when $zone = '' then to_json(r.reply_at) #>> '{}' else shop_time(r.reply_at, $zone) end as reply_at,
+            r.store_id, coalesce((select string_agg(f.id || ':' || f.width || ':' || f.height, ',' order by f.id)
+                from review_photo f where f.store_id = r.store_id and f.review_id = r.id), '') as photos,
             (r.imported_verified or exists (select 1 from order_line l join orders o on o.store_id = l.store_id and o.id = l.order_id
                 where l.store_id = r.store_id and l.id = r.order_line_id and o.status in ('confirmed', 'completed') and o.payment_status <> 'refunded')
              or exists (select 1 from orders o join order_line l on l.store_id = o.store_id and l.order_id = o.id
@@ -94,23 +100,24 @@ priv fn review_rows(store: str, id: str, product_id: str, status: str, after: st
         from review r join product p on p.store_id = r.store_id and p.id = r.product_id
         where r.store_id = $store and ($id = '' or r.id = $id) and ($status = '' or r.status = $status)
             and ($product_id = '' or r.product_id = $product_id)
+            and ($photo = '' or exists (select 1 from review_photo f where f.store_id = r.store_id and f.review_id = r.id) = ($photo = 'true'))
             and ($after = '' or exists (select 1 from review a where a.store_id = $store and a.id = $after
                 and case when ${newest} then (r.created_at, r.id) < (a.created_at, a.id) else (r.created_at, r.id) > (a.created_at, a.id) end))
         order by case when ${newest} then r.created_at end desc, case when ${newest} then r.id end desc, r.created_at, r.id
         limit $take".query_as<ReviewRow>()?
 }
 
-/// Published reviews of a product, newest first.
-pub fn product_reviews(store: str, product_id: str, after: str, limit: u64, zone: str) -> Vec<Review> needs { sql.Db } fails { sql.Error } {
+/// Published reviews of a product, newest first; `photo` as in `review_rows`.
+pub fn product_reviews(store: str, product_id: str, photo: str, after: str, limit: u64, zone: str) -> Vec<Review> needs { sql.Db } fails { sql.Error } {
     let out: Vec<Review> = []
-    for r in review_rows(store, "", product_id, "published", after, limit, zone)? { out.push(review_of(r)) }
+    for r in review_rows(store, "", product_id, "published", photo, after, limit, zone)? { out.push(review_of(r)) }
     out
 }
 
 /// The moderation queue, oldest first.
 pub fn queued_reviews(store: str, status: str, after: str, limit: u64) -> Vec<AdminReview> needs { sql.Db } fails { sql.Error } {
     let out: Vec<AdminReview> = []
-    for r in review_rows(store, "", "", status, after, limit, "")? { out.push(admin_review_of(r)) }
+    for r in review_rows(store, "", "", status, "", after, limit, "")? { out.push(admin_review_of(r)) }
     out
 }
 
@@ -172,6 +179,25 @@ pub fn insert_review(store: str, customer: str, product_id: str, author: str, in
         returning id".scalar<str>()?
 }
 
+/// The IDs of a review's photos with commas between, the review held so that none is added; none
+/// when the store has no such review.
+pub fn lock_photos(store: str, id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let held = sql"select id from review where store_id = $store and id = $id for no key update".scalar_opt<str>()?
+    if held == .None { return .None }
+    .Some(sql"select coalesce(string_agg(id, ',' order by id), '') from review_photo where store_id = $store and review_id = $id".scalar<str>()?)
+}
+
+/// Whether the review has this file already.
+pub fn has_photo(store: str, review: str, sent: [u8]) -> bool needs { sql.Db } fails { sql.Error } {
+    let content = asset.binary(sent)
+    sql"select exists (select 1 from review_photo where store_id = $store and review_id = $review and sha256 = digest($content::bytea, 'sha256'))".scalar<bool>()?
+}
+
+/// Whether the review is this customer's.
+pub fn own_review(store: str, customer: str, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select exists (select 1 from review where store_id = $store and id = $id and customer_id = $customer)".scalar<bool>()?
+}
+
 /// Sets a review's status; false when the store has no such review.
 pub fn set_review_status(store: str, id: str, status: str) -> bool needs { sql.Db } fails { sql.Error } {
     let changed = sql"update review set status = $status where store_id = $store and id = $id".exec()?
@@ -201,4 +227,41 @@ pub fn insert_imported(store: str, product_id: str, source: str, source_id: str,
 
 pub fn imported_id(store: str, source: str, source_id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
     sql"select id from review where store_id = $store and source = $source and source_id = $source_id".scalar_opt<str>()?
+}
+
+/// The status of a customer's own review, held for adding a photo.
+pub fn lock_own_review(store: str, customer: str, id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select status from review where store_id = $store and id = $id and customer_id = $customer for no key update".scalar_opt<str>()?
+}
+
+pub fn count_photos(store: str, review: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select count(*) from review_photo where store_id = $store and review_id = $review".scalar<i64>()?
+}
+
+/// Keeps a photo, known by the file as it was `sent`.
+pub fn insert_photo(store: str, review: str, sent: [u8], kept: view asset.Kept) needs { sql.Db } fails { sql.Error } {
+    let content = asset.binary(kept.bytes.view_of())
+    let file = asset.binary(sent)
+    let kind: str = kept.content_type.clone()
+    let width: i64 = kept.width
+    let height: i64 = kept.height
+    let _ = sql"insert into review_photo (store_id, review_id, sha256, content_type, width, height, content)
+        select $store, $review, digest($file::bytea, 'sha256'), $kind, $width, $height, $content::bytea
+        on conflict (review_id, sha256) do nothing".exec()?
+}
+
+/// False when the review has no such photo.
+pub fn delete_photo(store: str, review: str, photo: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let gone = sql"delete from review_photo where store_id = $store and review_id = $review and id = $photo".exec()?
+    gone > 0
+}
+
+@derive(sql.Row)
+pub struct PhotoFile {
+    pub content_type: str,
+    pub content: Vec<u8>,
+}
+
+pub fn photo_file(store: str, review: str, photo: str) -> Option<PhotoFile> needs { sql.Db } fails { sql.Error } {
+    sql"select content_type, content from review_photo where store_id = $store and review_id = $review and id = $photo".query_opt<PhotoFile>()?
 }

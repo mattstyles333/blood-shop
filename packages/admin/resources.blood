@@ -336,7 +336,11 @@ fn list_screen(mut a: App, mut turn: Turn, f: Forms, r: Resource, query: Vec<(st
         if r.slug == "stock" { cells.push(row_button("Change", "stock:$at")) }
         if r.slug == "reviews" {
             let id = text_of(rows[at], "id")
-            cells.push(el("span", [cls("row")], [row_button("Publish", "publish:$id"), row_button("Hide", "hide:$id")]))
+            let photos: Vec<str> = []
+            let held = list_of(member_of(rows[at], "photos"))
+            for i in 0u64..held.len() { photos.push(text_of(held[i], "id")) }
+            // The dialog names the photos it shows: publishing sends those, and no later one.
+            cells.push(el("span", [cls("row")], [row_button("Publish", "publish:$id:${std.text.join(photos, ",")}"), row_button("Hide", "hide:$id")]))
         }
         lines.push(cells)
     }
@@ -480,7 +484,17 @@ fn list_dialog(a: App, f: Forms, r: Resource, rows: Vec<std.json.Value>, item: s
             let head: str = if at == "new" { "Change stock" } else { "Change stock of ${text_of(row, "sku")}" }
             dialog(head, [schema_form(a, f, "s:post", schema, initial, "Save", [], [])])
         },
-        "publish" | "hide" => dialog("${words(what)} this review", [form(a, a.dialog, [], words(what), false, [])]),
+        "publish" | "hide" => {
+            let views: Vec<cart.html.Html> = []
+            let n: u64 = 0u64
+            for photo in (if parts.len() > 2u64 { parts[2u64].clone() } else { "" }).split(",") {
+                if photo.is_empty() { continue }
+                n += 1u64
+                views.push(el("button", [a_("type", "button"), a_("data-do", "download"), a_("data-review", at), a_("data-photo", photo), a_("data-name", "review-photo-$n")], [t("Download photo $n")]))
+            }
+            let extra: Vec<cart.html.Html> = if views.is_empty() { [] } else { [tag("p", "Look at the photos before they are public."), el("div", [cls("row")], views)] }
+            dialog("${words(what)} this review", [form(a, a.dialog, [], words(what), false, extra)])
+        },
         _ => none(),
     }
 }
@@ -799,7 +813,12 @@ pub fn resource_submit(mut a: App, mut turn: Turn, name: str, m: web.Message) {
     let key: str = if p.rest.is_empty() { "" } else { p.rest[0u64].clone() }
     let kept = kept_of(p.r, p.query)
     match at[0u64].clone() {
-        "publish" | "hide" => write(mut a, mut turn, name, "POST", "$path/${seg(id)}/${at[0u64]}", "", "Review updated."),
+        "publish" => {
+            let photos: str = if at.len() > 2u64 { at[2u64].clone() } else { "" }
+            let to: str = "$path/${seg(id)}/publish"
+            write(mut a, mut turn, name, "POST", if photos.is_empty() { to } else { with_query(to, [("photos", photos)]) }, "", "Review updated.")
+        },
+        "hide" => write(mut a, mut turn, name, "POST", "$path/${seg(id)}/hide", "", "Review updated."),
         "delrow" => {
             let row = row_at(rows_again(mut a, mut turn, p), id)
             write(mut a, mut turn, name, "DELETE", with_query(path, row_query(p.f.spec, path, "delete", row)), "", "Deleted.")

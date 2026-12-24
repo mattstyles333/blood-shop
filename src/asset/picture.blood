@@ -61,6 +61,13 @@ priv fn turned(move source: image.Image, turn: u64) -> image.Image {
     image.Image { w: across.to_u32(), h: down.to_u32(), pixels: move out }
 }
 
+priv fn narrowed(move source: image.Image, most: u32) -> image.Image fails { image.Error } {
+    if source.w <= most { return move source }
+    let w: u64 = source.w.to_u64()
+    let h: u64 = std.num.max((source.h.to_u64() * most.to_u64() + w / 2u64) / w, 1u64)
+    image.resize(source, most, h.to_u32())?
+}
+
 /// Lossless, as the smaller of PNG and WebP: transparency and sharp edges stay.
 priv fn lossless(picture: image.Image) -> Kept fails { image.Error } {
     let png = image.png_encode(picture)?
@@ -81,10 +88,13 @@ priv fn photograph(picture: image.Image) -> Kept fails { image.Error } {
 
 /// The picture as it is kept: upright, and written anew, so that nothing of the file but its
 /// pixels stays. A JPEG or a lossy opaque WebP becomes a JPEG; everything else stays lossless.
-pub fn keep(bytes: [u8], content_type: str) -> Result<Kept, Unfit> {
+pub fn keep(bytes: [u8], content_type: str) -> Result<Kept, Unfit> { keep_within(bytes, content_type, MAX_SIDE) }
+
+/// `keep`, made `most` pixels wide where it is wider.
+pub fn keep_within(bytes: [u8], content_type: str, most: u32) -> Result<Kept, Unfit> {
     try {
         let decoded = image.decode(bytes, image.Caps { max_pixels: MAX_PIXELS })?
-        let upright = turned(move decoded, orientation(bytes))
+        let upright = narrowed(turned(move decoded, orientation(bytes)), most)?
         let lossy_webp: bool = content_type == "image/webp" && !(bytes.len > 16u64 && std.bytes.eq(bytes[12u64..16u64], b"VP8L"))
         if content_type == "image/jpeg" || (lossy_webp && opaque(upright.pixels.view_of())) {
             .Ok(photograph(upright)?)
