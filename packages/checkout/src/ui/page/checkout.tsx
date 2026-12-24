@@ -4,6 +4,7 @@ import { useCart, useCheckout, useOrder, usePayment, useStore } from "../../reac
 import type { Notice as CartNotice } from "../../core/types.ts";
 import { useParts } from "../context.ts";
 import { OrderPage } from "../order/order.tsx";
+import { ShopNotes } from "../notes.tsx";
 import { useShell } from "../shop.tsx";
 import { useWords, type Said } from "../words.ts";
 import { Address, Contact } from "./details.tsx";
@@ -122,28 +123,33 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
   };
   // A press that cannot be saved soon is dropped: nothing is charged later without a new one.
   const waiting = !!press;
-  const lost = cart.offline && cart.saving;
   useEffect(() => {
     if (!press) return;
     const drop = () => {
       setPress(null);
       setNote("again");
     };
-    if (lost) return drop();
+    // The browser itself has no network: said at once. A shop that does not answer is asked again
+    // until the time is over, and the same press goes on when it does.
+    if (!navigator.onLine) return drop();
     const timer = setTimeout(drop, Math.max(0, press.until - Date.now()));
     addEventListener("offline", drop);
     return () => {
       clearTimeout(timer);
       removeEventListener("offline", drop);
     };
-  }, [press, lost]);
+  }, [press]);
   useEffect(() => {
     if (!press?.ready || cart.saving || !cart.amountsCurrent) return;
     setPress(null);
     // A computer that slept past the limit runs this before the timer does.
     if (Date.now() > press.until) return setNote("again");
     // Changed elsewhere since the press: that is said, and the next press is for it.
-    if (cart.changed && cart.changed.at !== press.seen) return;
+    if (cart.changed && cart.changed.at !== press.seen) {
+      // Another tab's unpaid order took the card field away: ended now, so the next press can pay.
+      if (cart.cart?.open_order && payment.fieldsState === "none") payment.change();
+      return;
+    }
     const wrong = form.current?.querySelector<HTMLElement>('[aria-invalid="true"]');
     if (status.step !== "payment" || wrong || press.refused) {
       const where = wrong ?? (status.step !== "payment" ? form.current?.querySelector<HTMLElement>("input:invalid") : null);
@@ -261,6 +267,7 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
               </button>
             </Notice>
           ))}
+          <ShopNotes place="checkout" />
           {stuck.length > 0 && <Lines lines={stuck} current={cart.amountsCurrent} faults={faults} onRemove={cart.remove} />}
           {/* Not to be paid by a wallet either while a saved address stands emptied on the page. */}
           <div inert={blocked} className={blocked ? "bsc-early" : undefined}>
@@ -293,7 +300,7 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
             {changed && !halted && (
               <div ref={alert} tabIndex={-1}>
                 <Notice role="alert">
-                  <p>{say("ck.changed", { x: changed.what.map((each) => say(`ck.changed.${each}`, { was: changed.was ?? "" })).join(", ") })}</p>
+                  <p>{say("ck.changed", { x: changed.what.map((each) => say(`ck.changed.${each}`, { was: changed.was ?? "" }) + (each === "address" && draft.other ? ` (${draft.other})` : "")).join(", ") })}</p>
                 </Notice>
               </div>
             )}

@@ -1,8 +1,10 @@
 /** Delivery where there is a choice, the way to pay, and the one button. */
 import { useEffect, useRef, useState } from "react";
 import { useCart, useCheckout, usePayment, useStore } from "../../react/index.ts";
+import { cardMessage, hasField } from "../../core/adapters.ts";
 import type { PaymentCode } from "../../core/types.ts";
 import { useParts } from "../context.ts";
+import { ShopNotes } from "../notes.tsx";
 import { days, useWords } from "../words.ts";
 import { deliveryLine } from "./summary.tsx";
 
@@ -101,15 +103,21 @@ export function Payment({ waiting, moved, owed, lacks }: { waiting: boolean; mov
   const main = payment.methods.find((each) => each.code === "card") ?? payment.methods[0];
   const others = payment.methods.filter((each) => each !== main && each.code !== "none");
   const setup = full.payment_setup.find((each) => each.provider === payment.methods.find((one) => one.code === payment.method)?.provider);
-  // Fields are to come here: a way to pay that leaves for the provider's page has none.
-  const waits = !!setup && payment.method === "card" && payment.methods.find((each) => each.code === "card")?.kind !== "page" && (payment.fieldsState === "none" || payment.fieldsState === "loading");
+  // Fields are to come here: a way to pay that leaves for the provider's page has none, nor has a
+  // sum the provider's fields cannot take.
+  const drawable = !!setup && (hasField(setup) || !due || !!cardMessage(setup, "", full));
+  const waits = drawable && payment.method === "card" && payment.methods.find((each) => each.code === "card")?.kind !== "page" && (payment.fieldsState === "none" || payment.fieldsState === "loading");
   const early = payment.ownButton && (status.step !== "payment" || owed || waiting);
   // What became of the press is read whole: on a phone the button stands over the end of the page.
   const outcome = useRef<HTMLDivElement>(null);
   const told = !payment.busy && (payment.declined || (!moved && !!payment.message));
+  const pressed = useRef(false);
   useEffect(() => {
-    if (told) outcome.current?.scrollIntoView({ block: "center" });
-  }, [told]);
+    // Only what a press came to: fields that fail to draw leave somebody typing where they are.
+    const after = pressed.current || payment.declined;
+    pressed.current = payment.busy;
+    if (told && after) outcome.current?.scrollIntoView({ block: "center" });
+  }, [told, payment.busy, payment.declined]);
   const ask = async (call: () => Promise<{ ok: boolean; message?: string }>, done: string) => {
     const result = await call();
     setSaid(result.ok ? done : (result.message ?? ""));
@@ -139,7 +147,7 @@ export function Payment({ waiting, moved, owed, lacks }: { waiting: boolean; mov
       )}
       {/* The provider's own fields: the element stays, so that they are drawn once. Its room is kept
           from the start; a button of the provider's own cannot be pressed before the form is saved. */}
-      <div className={early ? "bsc-card bsc-early" : "bsc-card"} ref={payment.fieldsRef} hidden={!pays} inert={early} data-room={waits ? (setup.card_form ?? "widget") : undefined} />
+      <div className={early ? "bsc-card bsc-early" : "bsc-card"} ref={payment.fieldsRef} hidden={!pays} inert={early} data-room={waits ? (setup!.card_form ?? "widget") : undefined} />
       {payment.ownButton && pays && (lacks || status.step !== "payment") && <p className="bsc-hint">{say("ck.details.first")}</p>}
       {payment.fieldsState === "failed" && <Notice tone="bad" role="alert" title={say("broke.msg")} />}
       {pays && <TestPayment />}
@@ -187,6 +195,7 @@ export function Payment({ waiting, moved, owed, lacks }: { waiting: boolean; mov
         {!payment.declined && !moved && payment.message && <Notice tone="bad" role="alert" title={payment.message} />}
       </div>
       {said && <Notice title={said} />}
+      <ShopNotes place="pay" />
       {!payment.ownButton && !quoted && !(approval && asked) && (
         <PayBar>
           <button

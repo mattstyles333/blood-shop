@@ -115,6 +115,8 @@ export function Summary({ amount }: { amount: string | null }) {
   const full = cart.cart;
   if (!full) return null;
   const image = only?.line?.image;
+  // Without a photo, as a gift card, the line stands as text: no empty box above it.
+  const photo = image?.url ?? only?.image;
   const under = only ? chosen(only.line) || only.line?.variant_title || "" : "";
   return (
     <>
@@ -124,7 +126,7 @@ export function Summary({ amount }: { amount: string | null }) {
       <h1 className="bsc-sr">{say("checkout")}</h1>
       <div className="bsc-pair" data-one={only ? "" : undefined}>
         {only ? (
-          <Picture src={image?.url ?? only.image} srcset={image?.srcset} sizes="(min-width:880px) 45vw, 100vw" alt={image?.alt ?? ""} eager />
+          photo && <Picture src={photo} srcset={image?.srcset} sizes="(min-width:880px) 45vw, 100vw" alt={image?.alt ?? ""} eager />
         ) : (
           <div className="bsc-strip" aria-hidden="true">
             {lines.slice(0, 5).map((row) => (
