@@ -6746,7 +6746,7 @@ export interface Discount {
   /** Still needed, with `below_minimum`. */
   missing: Money | null;
   /** What an offer of units gives or still asks for, in the cart's language. */
-  note: string | null;
+  note?: string;
   kept: Kept | null;
 }
 
@@ -6821,7 +6821,7 @@ export interface PricingLine {
   ships: boolean;
   ladder: PricingTier[];
   /** The gift discount that added it. */
-  gift_of: string | null;
+  gift_of?: string;
 }
 
 /** What a discount does. */
@@ -6893,11 +6893,11 @@ export interface DeliveryRate {
    */
   collect?: Destination;
   /** Least goods, after discounts, that the rate is offered for, itself included. */
-  min_value: number | null;
+  min_value?: number;
   /** Most goods, after discounts, that the rate is offered for, itself included. */
-  max_value: number | null;
+  max_value?: number;
   /** Prices for some products in place of `amount`; a line takes the first that names it. */
-  for_items: ItemRate[];
+  for_items?: ItemRate[];
   /** What is charged when lines take different prices: the sum of them, not the dearest. */
   add_up: boolean;
 }
