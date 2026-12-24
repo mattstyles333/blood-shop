@@ -6005,6 +6005,8 @@ export interface Line {
   check: string[];
   /** The lead time the line was sold with. Set on an order only. */
   lead_days: LeadRange | null;
+  /** A service: its `availability` says nothing about a shelf, so show no stock word. */
+  service: boolean;
   /** What stock, the product or a custom line allows; `+` stops there. Set on a cart only. */
   max_quantity: number | null;
   /** A custom line's page. */
