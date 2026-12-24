@@ -20,9 +20,9 @@ export function deliveryLine(cart: Cart, say: Said): string {
     if (free) return say("ck.with.free", { d });
     return x ? say("ck.with.cost", { d, x }) : say("ck.with", { d });
   }
-  if (estimate?.text) return estimate.text;
-  if (!x) return "";
-  return free ? say("ck.delivery.free") : say("ck.delivery.cost", { x });
+  const costs = x ? (free ? say("ck.delivery.free") : say("ck.delivery.cost", { x })) : "";
+  // Made to order with no date yet: how long it takes, and what sending it costs.
+  return [estimate?.text?.replace(/\.$/, ""), costs].filter(Boolean).join(". ");
 }
 
 function Logo() {
