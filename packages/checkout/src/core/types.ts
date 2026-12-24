@@ -81,8 +81,11 @@ export interface BasketLine {
   quantity: number;
   /** The server's line; null while it is being added. */
   line: Line | null;
+  /** Empty while a line the page added without a `title` is on its way. */
   title: string;
   image: string | null;
+  /** The price the page passed, until the server answers with its own. */
+  price: string | null;
   /** The server has not answered yet: its amounts are the old ones, or none. */
   pending: boolean;
 }
@@ -94,9 +97,11 @@ export interface NewItem {
   /** The configurator's answers. */
   configuration?: Record<string, unknown>;
   reference?: string;
-  /** Shown until the server answers; never sent. */
+  /** Shown until the server answers; never sent. Without them the line keeps their room. */
   title?: string;
   image?: string;
+  /** As your page shows it, e.g. `£25.00`. */
+  price?: string;
 }
 
 /**

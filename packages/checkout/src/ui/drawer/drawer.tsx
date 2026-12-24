@@ -282,7 +282,7 @@ function Row({ row, one, fault, href, onRemove, onFixed }: { row: BasketLine; on
             <span className="bsc-bone" aria-hidden="true" />
           </p>
         )}
-        <Money value={line ? (line.total?.display ?? say("onreq")) : null} current={cart.amountsCurrent && !row.pending} />
+        <Money value={line ? (line.total?.display ?? say("onreq")) : row.price} current={cart.amountsCurrent && !row.pending} />
       </div>
       <div className="bsc-row-more">
         {variant && <p>{variant}</p>}

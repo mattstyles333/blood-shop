@@ -35,7 +35,7 @@ export function stable(value: unknown): string {
   );
 }
 
-const isLineOf = (line: Line, item: CartLineInput) =>
+export const isLineOf = (line: Line, item: CartLineInput) =>
   (line.configuration === null || item.answers !== undefined) && (item.sku ? line.sku === item.sku : line.variant_id === item.variant_id);
 
 const lower = (value: string | null | undefined) => (value ?? "").trim().toLowerCase();
