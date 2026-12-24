@@ -10447,6 +10447,11 @@ export interface StaffOrder {
   /** Minor units taken from a held sum. */
   amount_captured: number;
   hold_ends_at: string | null;
+  /**
+   * The money held for this confirmed order was let go or ran out before all it owes was taken:
+   * it cannot be sent.
+   */
+  hold_gone: boolean;
 }
 
 /** The price of a line that was on request. */

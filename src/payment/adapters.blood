@@ -14,6 +14,8 @@ service Provider {
     fn void(provider: str, store_id: str, ref: str, key: str) fails { ProviderError }
     /// The order with this reference. `None`: the provider has no such order.
     fn read(provider: str, store_id: str, ref: str) -> Option<Found> fails { ProviderError }
+    /// The order whose money is held, with the sum really taken when it was captured.
+    fn read_hold(provider: str, ref: str) -> Option<Found> fails { ProviderError }
     /// EVERY order the provider has under our ID, never the first or the best one only: every page
     /// of its list, or an error. One still lagging is missing.
     fn find(provider: str, store_id: str, payment_id: str) -> Vec<Found> fails { ProviderError }
@@ -139,6 +141,17 @@ layer Adapters(settings: Settings): Provider needs { sql.Db, sql.pg.Pg, Desk, st
             }
         } catch {
             ProviderError { refused, status } => fail logged(provider, "read", refused, status),
+        }
+    }
+    fn read_hold(provider: str, ref: str) -> Option<Found> fails { ProviderError } {
+        try {
+            match provider {
+                "stripe" => stripe_read_hold(ref)?,
+                "revolut" => revolut_read(ref)?,
+                _ => fail absent(),
+            }
+        } catch {
+            ProviderError { refused, status } => fail logged(provider, "read_hold", refused, status),
         }
     }
     fn find(provider: str, store_id: str, payment_id: str) -> Vec<Found> fails { ProviderError } {

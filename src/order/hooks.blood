@@ -7,6 +7,12 @@ priv fn again_later() -> http.Answered { kit.refuse("unavailable", "Send this we
 priv fn taken() -> http.Response { http.Response { status: 204u16, content_type: "text/plain", headers: "", body: http.Body.Text("") } }
 
 priv fn look_again(store: str, id: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    // Held money has a look of its own: its captures write what is taken.
+    match look_hold(store, id, false)? {
+        .Some(true) => return,
+        .Some(false) => fail again_later(),
+        .None => {},
+    }
     let done = payment.with_payment<str>(store, payment.Want.Look,
         { _ => .Ok(payment.Step.Call(payment.Go { id: id.clone(), force: true })) },
         { tx, verdict => {
