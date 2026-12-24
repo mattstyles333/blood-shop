@@ -10,7 +10,7 @@
  * ```
  */
 import { start } from "./host.js";
-import { asker, saved, random } from "./net.ts";
+import { asker, saved, random, forget } from "./net.ts";
 import { wallets } from "./wallets.ts";
 
 export interface CartOptions {
@@ -97,6 +97,23 @@ function make_(options: CartOptions) {
   });
   const prefix = `bs.${options.key.slice(-12)}.`;
   const kept = saved(options.key);
+  /** The session this page knows of. */
+  let who = kept.get("customer");
+  /** The person is gone: nothing of theirs stays, and the basket starts empty. */
+  function leave() {
+    who = null;
+    forget(options.key, kept);
+    app.signed_out();
+    tellParts();
+  }
+  // Another tab signed out. Heard ahead of the app, so it has nothing of theirs to write back.
+  addEventListener("storage", (event) => {
+    if (event.key !== `${prefix}customer`) return;
+    if (event.newValue === null) leave();
+    else who = event.newValue;
+  });
+  // A session that ended by itself: the drawer and the lens form forget the token and say this.
+  document.addEventListener("shop:signin", () => queueMicrotask(() => who && !kept.get("customer") && leave()));
 
   const app: ReturnType<typeof start> = start({
     tag: "shop-cart",
@@ -222,15 +239,11 @@ function make_(options: CartOptions) {
       /** After the page's own sign-in: the reply of `POST /v1/auth/sessions`, or its token. */
       signed_in(reply: string | { token: string; cart?: { id: string; token: string } | null }): Promise<void> {
         const { token, cart } = typeof reply === "string" ? { token: reply, cart: null } : reply;
-        kept.set("customer", token);
+        kept.set("customer", (who = token));
         return reread(cart ?? null);
       },
-      /** Forgets who signed in and their basket. */
-      signed_out() {
-        kept.set("customer", null);
-        app.signed_out();
-        tellParts();
-      },
+      /** Forgets who signed in and everything kept of them, at once: the page may leave right after. */
+      signed_out: leave,
       /** The kept customer token, for the page's own calls. */
       customer: (): string | null => kept.get("customer") ?? null,
       /** After a change of company or an approval: basket and forms are read again. */
@@ -238,7 +251,7 @@ function make_(options: CartOptions) {
       /** The cart as the API gave it last, with `last_order` while a placed order is not yet seen. */
       get state(): any {
         const cart = app.get("cart") ?? null;
-        const last_order = app.get("last_order");
+        const last_order = kept.get("last_order") && app.get("last_order");
         return last_order ? { ...cart, last_order } : cart;
       },
       on: (event: Event, fn: (detail: any) => void): (() => void) => app.on(event, fn),

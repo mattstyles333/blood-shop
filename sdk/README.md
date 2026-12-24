@@ -50,7 +50,7 @@ try {
 - Retried: a 503, and a lost connection where a repeat is safe. Nothing else.
 - A list's filters: `{ filter: { colour: ["red", "blue"] } }`.
 - Retried too: `idempotency_in_flight`, with the same key and after `Retry-After`.
-- `session_ended` forgets the stored customer token and throws; the call is not repeated.
+- `session_ended` forgets every stored token and throws; the call is not repeated.
 
 ## Tokens
 
