@@ -4223,6 +4223,10 @@ export interface Shop {
      * payments, and the store never had a live provider account or money taken by a real
      * provider on the server's keys. Time cannot be moved back.
      *
+     * As after a server that was down, what is long past is not told: a reminder or review request
+     * more than 3 days late is not sent, and an offer that ran out more than 3 days ago writes no
+     * `quote.expired`. To see each of them, move in steps of 3 days at most.
+     *
      * `POST /v1/admin/test_clock/advance`. Needs the secret key.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
