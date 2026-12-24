@@ -1,0 +1,89 @@
+/// What a buy link asks for and what of it may be bought (contract section 16).
+namespace checkout
+
+/// The most lines a link may hold.
+pub const BUY_LINES: u64 = 20u64
+
+/// A line of a link: a SKU, or a variant ID, and how many.
+pub struct Wanted {
+    pub key: str,
+    pub quantity: i64,
+}
+
+pub enum LinkRead {
+    Lines(Vec<Wanted>)
+    TooMany
+    Bad
+}
+
+/// `lines=SKU:2,OTHER` and `variant=var_…:3`, together. The count follows the last `:`; without
+/// one it is 1. The same thing named twice is one line.
+pub fn read_link(query: Vec<(str, str)>) -> LinkRead {
+    let out: Vec<Wanted> = []
+    for (name, listed) in query {
+        if name != "lines" && name != "variant" { continue }
+        for raw in listed.split(",") {
+            let entry: str = raw.trim().clone()
+            if entry.is_empty() { continue }
+            let parts: Vec<str> = entry.split(":")
+            let key: str = entry.clone()
+            let quantity: i64 = 1i64
+            if parts.len() > 1u64 {
+                let last: str = parts[parts.len() - 1u64].clone()
+                let .Some(n) = number(last) else { return .Bad }
+                quantity = n
+                let head: Vec<str> = []
+                for i in 0u64..parts.len() - 1u64 { head.push(parts[i].clone()) }
+                key = std.text.join(head, ":")
+            }
+            if key.is_empty() || key.len() > 200u64 || quantity < 1i64 || quantity > 9999i64 { return .Bad }
+            let merged: bool = false
+            for i in 0u64..out.len() {
+                if out[i].key != key { continue }
+                let both: i64 = out[i].quantity + quantity
+                if both > 9999i64 { return .Bad }
+                out[i] = Wanted { key: key.clone(), quantity: both }
+                merged = true
+            }
+            if !merged {
+                if out.len() >= BUY_LINES { return .TooMany }
+                out.push(Wanted { key: key.clone(), quantity })
+            }
+        }
+    }
+    if out.is_empty() { .Bad } else { .Lines(out) }
+}
+
+/// What the shop says about a variant a link names.
+pub struct Sold {
+    /// Chosen or filled in on the product's page: it cannot come from a link.
+    pub page: bool,
+    pub priced: bool,
+    /// Smallest quantity that can be bought.
+    pub least: i64,
+    pub out: bool,
+    /// Units that can be had; none where stock sets no limit.
+    pub free: Option<i64>,
+}
+
+@derive(Eq)
+pub enum May {
+    Buy(i64)
+    /// Fewer than asked can be had: these are bought.
+    Only(i64)
+    SoldOut
+    /// Sold in this many or more, and fewer were asked for.
+    Least(i64)
+    Page
+    Gone
+}
+
+pub fn may_buy(s: Sold, quantity: i64) -> May {
+    if s.page { return .Page }
+    if !s.priced { return .Gone }
+    let free: i64 = s.free ?? 9999i64
+    if s.out || free <= 0i64 || free < s.least { return .SoldOut }
+    if quantity < s.least { return .Least(s.least) }
+    if free < quantity { return .Only(free) }
+    .Buy(quantity)
+}

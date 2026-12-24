@@ -231,8 +231,8 @@ function make_(options: CartOptions) {
       close() {
         app.close();
       },
-      /** Takes over a basket the page made. One with lines is kept unless `replace`. */
-      use: (basket: { id: string; token: string }, options?: { replace?: boolean }) =>
+      /** Takes over a basket the page made, also as `carts.create` or `orders.reorder` answered it. One with lines is kept unless `replace`. */
+      use: (basket: { id: string; token: string } | { cart: { id: string }; token: string }, options?: { replace?: boolean }) =>
         ask<{ shown: "given" | "present"; id: string } | null>((n) => app.use(basket, !!options?.replace, n)),
       /** The basket `<shop-cart>` has, made empty if there is none. */
       token: () => ask<{ id: string; token: string } | null>((n) => app.token(n)),

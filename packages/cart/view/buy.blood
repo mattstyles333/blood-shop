@@ -1,0 +1,100 @@
+/// The page of a buy link: what will be bought, and one button.
+namespace cart.view
+
+/// One line a link asks for.
+pub struct BuyLine {
+    pub title: str,
+    pub picture: str = "",
+    pub details: Vec<str> = [],
+    /// Price of one, already written; empty where none is shown.
+    pub unit: str = "",
+    /// How many the button buys; 0 for none.
+    pub quantity: i64 = 0i64,
+    /// Why this is not what was asked for.
+    pub problem: str = "",
+    /// The product's page, for what cannot come from a link.
+    pub page: str = "",
+}
+
+/// Where the visitor is with signing in, on a page whose prices are hidden.
+pub enum BuyDoor {
+    /// Prices are shown.
+    Open
+    Ask
+    Code(str)
+    /// Signed in, and prices are for approved companies.
+    NotApproved
+}
+
+pub struct BuyView {
+    /// Where the forms post: the link itself.
+    pub action: str,
+    pub lines: Vec<BuyLine> = [],
+    pub sums: Option<Sums> = .None,
+    /// What the code gives, or that it does not apply.
+    pub code: str = "",
+    pub door: BuyDoor = BuyDoor.Open,
+    pub refusal: Refusal = Refusal {},
+}
+
+pub fn buy_page(lang: cart.words.Lang, site: Site, v: BuyView) -> str {
+    let body: Vec<cart.html.Html> = [refused(lang, v.refusal.clone())]
+    let items: Vec<cart.html.Html> = []
+    let buys: bool = v.lines.any({ l => l.quantity > 0i64 })
+    for each in v.lines { items.push(buy_line(lang, each.clone())) }
+    if !items.is_empty() { body.push(cart.html.el("ul", [cart.html.attr("class", "mini")], items)) }
+    if !v.code.is_empty() { body.push(cart.html.el("p", [cart.html.attr("class", "box ok")], [cart.html.text(v.code)])) }
+    if v.sums is .Some(s) { body.push(totals(lang, s.clone())) }
+    match v.door.clone() {
+        .Open => if buys {
+            body.push(form(site.post(v.action, "carts.create"), "", [button(Button { label: cart.words.word(lang, .BuylinkGo) })]))
+        } else if !v.lines.is_empty() {
+            body.push(para(cart.words.word(lang, .BuylinkNone)))
+        },
+        .Ask => {
+            body.push(para(cart.words.word(lang, .BuylinkHidden)))
+            let post = site.post(v.action, "auth.request_code")
+            post.hidden.push(("do", "email"))
+            body.push(form(post, "", [
+                field(lang, Field { id: "email", name: "email", label: cart.words.word(lang, .Email), control: .Input { kind: "email", inputmode: .Some("email") }, autocomplete: "email", error: v.refusal.of("email") }),
+                button(Button { label: cart.words.word(lang, .SigninSend) }),
+            ]))
+        },
+        .Code(email) => {
+            let shown = cart.html.el("b", [], [cart.html.text(email.clone())])
+            body.push(cart.html.el("p", [], [cart.words.filled_html(lang, .CodeSent, [("email", shown)])]))
+            let post = site.post(v.action, "auth.sign_in")
+            post.hidden.push(("do", "code"))
+            post.hidden.push(("email", email.clone()))
+            body.push(form(post, "", [
+                field(lang, Field { id: "code", name: "code", label: cart.words.word(lang, .Otp), control: .Input { kind: "text", inputmode: .Some("numeric") }, autocomplete: "one-time-code", width: "short", pattern: "[0-9]*", max_length: 6i64, error: v.refusal.of("code") }),
+                button(Button { label: cart.words.word(lang, .SigninGo) }),
+            ]))
+        },
+        .NotApproved => body.push(para(cart.words.word(lang, .BuylinkApproved))),
+    }
+    if !buys || !(v.door is .Open) {
+        body.push(cart.html.el("p", [], [cart.html.el("a", [cart.html.attr("href", site.shop_url)], [cart.html.text(cart.words.word(lang, .EmptyGo))])]))
+    }
+    page(lang, site, PageView { title: cart.words.word(lang, .BuylinkH), body: body, err: v.refusal.any() })
+}
+
+priv fn buy_line(lang: cart.words.Lang, l: BuyLine) -> cart.html.Html {
+    let said: Vec<cart.html.Html> = [cart.html.text(l.title)]
+    if !l.problem.is_empty() { said.push(cart.html.el("small", [cart.html.attr("class", "flag")], [cart.html.text(l.problem)])) }
+    for d in l.details { said.push(cart.html.el("small", [], [cart.html.text(d)])) }
+    if l.quantity > 0i64 { said.push(cart.html.el("small", [], [cart.html.text(cart.words.filled(lang, .QtyN, [("n", "${l.quantity}")]))])) }
+    if !l.page.is_empty() {
+        said.push(cart.html.el("small", [], [cart.html.el("a", [cart.html.attr("href", l.page)], [cart.html.text(cart.words.word(lang, .BuylinkChoose))])]))
+    }
+    let picture: cart.html.Html = if l.picture.is_empty() {
+        cart.html.el("span", [cart.html.attr("class", "pic")], [])
+    } else {
+        cart.html.el("img", [cart.html.attr("src", l.picture), cart.html.attr("alt", ""), cart.html.attr("width", "48"), cart.html.attr("height", "48")], [])
+    }
+    cart.html.el("li", [], [
+        picture,
+        cart.html.el("div", [], said),
+        cart.html.el("b", [], [cart.html.text(l.unit)]),
+    ])
+}
