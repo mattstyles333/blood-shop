@@ -216,15 +216,19 @@ pub fn reindex(store: str, product_id: str, locale: Option<str>) needs { sql.Db 
         where product_search.document is distinct from excluded.document".exec()?
 }
 
-/// Removes a product, or archives it when a cart, an order or a stock movement names one of its
-/// variants. False when it was archived already.
-pub fn remove_product(store: str, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+/// Whether a cart, an order or a stock movement names one of the product's variants. Locks them.
+pub fn product_used(store: str, id: str) -> bool needs { sql.Db } fails { sql.Error } {
     let _ = sql"select 1 from variant where store_id = $store and product_id = $id order by id for update".exec()?
-    let used = sql"select exists (select 1 from variant v where v.store_id = $store and v.product_id = $id and (
+    sql"select exists (select 1 from variant v where v.store_id = $store and v.product_id = $id and (
             exists (select 1 from cart_line l where l.store_id = $store and l.variant_id = v.id)
             or exists (select 1 from order_line l where l.store_id = $store and l.variant_id = v.id)
             or exists (select 1 from stock_movement m where m.store_id = $store and m.variant_id = v.id)))".scalar<bool>()?
-    if used {
+}
+
+/// Removes a product, or archives it when a cart, an order or a stock movement names one of its
+/// variants. False when it was archived already.
+pub fn remove_product(store: str, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    if product_used(store, id)? {
         sql"update product set status = 'archived', revision = revision + 1 where store_id = $store and id = $id and status <> 'archived'".exec()? > 0i64
     } else {
         sql"delete from product where store_id = $store and id = $id".exec()? > 0i64

@@ -147,6 +147,7 @@ priv fn save_product(store: str, handle: str, input: ProductInput) -> AdminProdu
     }
     upsert_product_row(store, handle, body, configurator)?
     let .Some(id) = lock_product(store, handle)? else { fail kit.refuse("internal", "The product was not saved.") }
+    if open_goods(store, id, body)? is .Some(held) { fail kit.refuse("conflict", open_goods_words(held)) }
     write_options(store, id, body)?
     write_variants(store, id, body)?
     write_media(store, id, body)?
@@ -423,6 +424,9 @@ pub layer Catalog.Live: Catalog needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx
             lock_before_products(store)?
             let .Some(id) = lock_product(store, handle)? else { fail missing("product") }
             // Deleting an archived product again changes nothing and says nothing.
+            if !product_used(store, id)? {
+                if open_goods(store, id, "")? is .Some(held) { fail kit.refuse("conflict", open_goods_words(held)) }
+            }
             if remove_product(store, id)? {
                 price.changed(store, [id.clone()])?
                 kit.emit("product.deleted", "product", id, kit.empty_object())?
