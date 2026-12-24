@@ -79,6 +79,8 @@ pub struct Location {
     pub invoice_address: Option<Address> = .None,
     pub terms_days: Option<i64> = .None,
     pub vat_number: Option<str> = .None,
+    /// What HMRC or VIES said about the branch's own `vat_number`; null without one. Staff only.
+    pub tax_id_check: Option<TaxIdCheck> = .None,
     /// `active` or `archived`.
     @kit.Shape(example: "active")
     pub status: str,
@@ -105,6 +107,7 @@ priv struct LocationRow {
     vat_number: Option<str>,
     status: str,
     buyers: str,
+    tax_check: Option<str>,
     sort_key: str,
 }
 
@@ -121,6 +124,7 @@ priv fn location_of_row(row: LocationRow) -> Location fails { sql.Error } {
             invoice_address: invoice,
             terms_days: row.terms_days,
             vat_number: row.vat_number.clone(),
+            tax_id_check: tax_check_of(row.tax_check.clone())?,
             status: row.status.clone(),
             buyers: std.json.decode<Vec<str>>(row.buyers)?,
         }
@@ -134,7 +138,7 @@ priv fn location_rows(store: str, mut filters: Vec<sql.Query>, key: sql.Query, o
     filters.push(sql"l.store_id = $store")
     let wanted = sql.and_all(filters)
     sql"select l.id, l.name, l.shipping_address::text as shipping_address, l.invoice_address::text as invoice_address,
-            l.terms_days::bigint as terms_days, l.vat_number, l.status,
+            l.terms_days::bigint as terms_days, l.vat_number, l.status, tax_check_json(l.store_id, l.id) as tax_check,
             (select coalesce(json_agg(t.customer_id order by t.customer_id), '[]')::text from company_member_location t
                 where t.store_id = l.store_id and t.location_id = l.id) as buyers,
             ${key} as sort_key
@@ -248,6 +252,7 @@ pub layer Locations.Live: Locations needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.
                 let found = location_of_row(row)?
                 // Who else buys for it is the shop's and the admins' to see.
                 found.buyers = []
+                found.tax_id_check = .None
                 out.push(move found)
             }
             out

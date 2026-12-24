@@ -3333,6 +3333,43 @@ export interface MemberChange {
   order_limit?: number | null;
 }
 
+/** What a register said about a tax ID. */
+export type TaxIdResult = "valid" | "invalid" | "unknown";
+
+/** The last check of a tax ID. */
+export interface TaxIdCheck {
+  result: TaxIdResult;
+  /**
+   * When it was last tried; null while the first try waits.
+   * Format: date-time.
+   * @example "2026-12-24T10:00:00+00:00"
+   */
+  checked_at: string | null;
+  /**
+   * The name the register holds, when it gives one.
+   * @example "Reed & Daughters Ltd"
+   */
+  name: string | null;
+  /** @example "4 Mill Lane, LS1 4AP, GB" */
+  address: string | null;
+  /**
+   * `hmrc` or `vies`; null when no register was to be asked.
+   * @example "vies"
+   */
+  source: string | null;
+  /**
+   * The register's proof of the check, given when the shop's own tax ID (invoice settings) is
+   * one it knows.
+   * @example "WAPIAAAAX0000000"
+   */
+  reference: string | null;
+  /**
+   * Why it is not `valid`, in words.
+   * @example "VIES does not know this number."
+   */
+  reason: string | null;
+}
+
 /** Another company with a number this one has. */
 export interface SameTaxId {
   /** @example "comp_06c3w8kqjz0000000000000000" */
@@ -3382,6 +3419,8 @@ export interface CompanyRecord {
   status: CompanyStatus;
   /** @example "GB123456789" */
   vat_number: string | null;
+  /** What HMRC or VIES said about `vat_number`; null without one. */
+  tax_id_check: TaxIdCheck | null;
   /** @example "01234567" */
   registration_number: string | null;
   /** @example "https://example.com" */
@@ -3502,6 +3541,8 @@ export interface Location {
   invoice_address: Address | null;
   terms_days: number | null;
   vat_number: string | null;
+  /** What HMRC or VIES said about the branch's own `vat_number`; null without one. Staff only. */
+  tax_id_check: TaxIdCheck | null;
   /**
    * `active` or `archived`.
    * @example "active"

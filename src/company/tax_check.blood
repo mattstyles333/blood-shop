@@ -1,0 +1,186 @@
+/// Checks tax IDs with HMRC and VIES, one at a time, in the background. The queue is `tax_check`
+/// (migration 0100): the database fills it whenever a number is set or changed.
+namespace company
+
+/// The installation's settings for the two registers.
+pub struct TaxCheckSettings {
+    /// `TAX_CHECK_HMRC_URL`.
+    pub hmrc_url: str,
+    /// `TAX_CHECK_VIES_URL`.
+    pub vies_url: str,
+    /// The application HMRC gave the installation; empty when it has none.
+    pub hmrc_client_id: str,
+    pub hmrc_client_secret: str,
+    /// As for webhooks: the egress proxy, and the development switch for private addresses.
+    pub proxy: str,
+    pub allow_private: bool,
+}
+
+/// HMRC's public address.
+pub const HMRC_URL: str = "https://api.service.hmrc.gov.uk"
+/// VIES's public address.
+pub const VIES_URL: str = "https://ec.europa.eu/taxation_customs/vies/rest-api"
+
+@derive(sql.Row)
+priv struct DueTaxCheck {
+    store_id: str,
+    company_id: str,
+    subject_id: str,
+    tax_id: str,
+    attempts: i64,
+    round: i64,
+    requester: str,
+}
+
+priv struct TaxReply {
+    status: u16,
+    body: str,
+}
+
+/// One request, if the address may be called: the same check as a webhook's. `.None` when it was
+/// not called or nothing came back. Nothing is logged: the body carries a secret or a number.
+priv fn ask(settings: TaxCheckSettings, url: str, bearer: str, form: str, json: str) -> Option<TaxReply> needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let parsed: Option<http.Url> = try { .Some(http.parse_url(url)?) } catch { _ => .None }
+    let .Some(u) = parsed else { return .None }
+    if !events.callable(events.Settings { webhooks_enabled: true, allow_private: settings.allow_private, proxy: settings.proxy.clone() }, url, u) { return .None }
+    let proxied = settings.proxy.len() > 0u64 && !settings.allow_private
+    let target: str = if proxied { events.through_proxy(settings.proxy, u) } else { url.clone() }
+    let policy = http.ClientFetchConfig {
+        allow_http: proxied || settings.allow_private,
+        allow_private_ips: proxied || settings.allow_private,
+    }
+    provide { http.ClientFetch(policy) } {
+        try {
+            let started = if form.len() > 0u64 || json.len() > 0u64 { http.ClientRequest.post(target) } else { http.ClientRequest.get(target) }
+            let request = started
+                .with_header("Accept", if bearer.len() > 0u64 { "application/vnd.hmrc.2.0+json" } else { "application/json" })?
+                .with_timeout(http.ClientTimeout { connect_ms: 5000u64, headers_ms: 10000u64, total_ms: 10000u64, idle_ms: 5000u64 })
+                .with_max_response_bytes(65536u64)
+            if bearer.len() > 0u64 { request = request.with_header("Authorization", "Bearer $bearer")? }
+            if form.len() > 0u64 { request = request.with_header("Content-Type", "application/x-www-form-urlencoded")?.with_text_body(form.clone()) }
+            if json.len() > 0u64 { request = request.with_header("Content-Type", "application/json")?.with_text_body(json.clone()) }
+            let reply = http.Client.execute(request)?
+            .Some(TaxReply { status: reply.status, body: std.bytes.to_str(reply.body) ?? "" })
+        } catch {
+            _ => .None,
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct HmrcToken {
+    access_token: str,
+}
+
+/// The shop's own number without its letters, when the same register knows it: with it the
+/// register gives a reference for the check. Empty otherwise.
+priv fn requester_of(shop: str, source: str) -> Option<TaxTarget> {
+    match tax_number(shop) {
+        .Ask(own) => if own.source == source { .Some(TaxTarget { source: own.source.clone(), country: own.country.clone(), number: own.number.clone() }) } else { .None },
+        _ => .None,
+    }
+}
+
+@derive(std.Json)
+priv struct ViesAsk {
+    countryCode: str,
+    vatNumber: str,
+    requesterMemberStateCode: str,
+    requesterNumber: str,
+}
+
+priv fn ask_vies(settings: TaxCheckSettings, t: TaxTarget, own: Option<TaxTarget>) -> TaxVerdict needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let (state, number) = match own {
+        .Some(o) => (o.country.clone(), o.number.clone()),
+        .None => ("", ""),
+    }
+    let body = std.json.encode(ViesAsk { countryCode: t.country.clone(), vatNumber: t.number.clone(), requesterMemberStateCode: state, requesterNumber: number })
+    let .Some(reply) = ask(settings, "${settings.vies_url}/check-vat-number", "", "", body) else { return no_answer("VIES did not answer.") }
+    read_vies(reply.status, reply.body)
+}
+
+priv fn ask_hmrc(settings: TaxCheckSettings, t: TaxTarget, own: Option<TaxTarget>) -> TaxVerdict needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    if settings.hmrc_client_id.len() == 0u64 || settings.hmrc_client_secret.len() == 0u64 {
+        return TaxVerdict { result: "unknown", reason: .Some("This installation has no HMRC key, so GB numbers are not checked.") }
+    }
+    let form: str = "grant_type=client_credentials&scope=read%3Avat&client_id=${kit.url_encoded(settings.hmrc_client_id)}&client_secret=${kit.url_encoded(settings.hmrc_client_secret)}"
+    let .Some(granted) = ask(settings, "${settings.hmrc_url}/oauth/token", "", form, "") else { return no_answer("HMRC did not answer.") }
+    let token: str = try { std.json.decode<HmrcToken>(granted.body)?.access_token.clone() } catch { _ => "" }
+    if granted.status != 200u16 || token.len() == 0u64 { return no_answer("HMRC did not accept the installation's key (HTTP ${granted.status}).") }
+    let (tail, with_requester) = match own {
+        .Some(o) => ("/${o.number}", true),
+        .None => ("", false),
+    }
+    let url: str = "${settings.hmrc_url}/organisations/vat/check-vat-number/lookup/${t.number}$tail"
+    let .Some(reply) = ask(settings, url, token, "", "") else { return no_answer("HMRC did not answer.") }
+    read_hmrc(reply.status, reply.body, with_requester)
+}
+
+/// Asks the register, with the shop's own number first where it has one.
+priv fn verdict_of(settings: TaxCheckSettings, t: TaxTarget, shop: str) -> TaxVerdict needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let hmrc = t.source == "hmrc"
+    let own = requester_of(shop, t.source)
+    let first = if hmrc { ask_hmrc(settings, t, own) } else { ask_vies(settings, t, own) }
+    if !first.requester_refused { return first }
+    if hmrc { ask_hmrc(settings, t, .None) } else { ask_vies(settings, t, .None) }
+}
+
+/// What `company.tax_id_checked` carries: never the number or the register's words.
+@derive(std.Json)
+priv struct TaxIdChecked {
+    location_id: Option<str>,
+    result: str,
+}
+
+/// Keeps the answer, unless the number changed or was asked about again meanwhile. `wait` is the
+/// minutes until the next call, 0 when there is none, and only then is the event written.
+priv fn keep_verdict(row: DueTaxCheck, source: Option<str>, v: TaxVerdict, wait: i64) needs { sql.Db } fails { sql.Error } {
+    let tx = sql.Db.begin(sql.TxMode.Immediate)?
+    let done = false
+    defer {
+        if !done { let _ = (try sql.Db.rollback(tx)).ok() }
+    }
+    provide { sql.InTx(tx) } {
+        let kept = sql"update tax_check set result = ${v.result}, checked_at = now(), name = ${v.name}, address = ${v.address},
+                source = ${source}, reference = ${v.reference}, reason = ${v.reason},
+                next_at = case when ${wait}::bigint > 0 then now() + make_interval(mins => ${wait}::integer) end
+            where store_id = ${row.store_id} and subject_id = ${row.subject_id} and round = ${row.round}".exec()?
+        if kept == 1i64 && wait == 0 {
+            let location: Option<str> = if row.subject_id == row.company_id { .None } else { .Some(row.subject_id.clone()) }
+            let data = kit.Json { text: std.json.encode(TaxIdChecked { location_id: location, result: v.result.clone() }) }
+            kit.emit_for(row.store_id, "company.tax_id_checked", "company", row.company_id, data)?
+        }
+    }
+    sql.Db.commit(tx)?
+    done = true
+}
+
+/// Checks one number that is due and returns 1, or 0 when none is.
+pub fn check_tax_id(server: http.ServerHandle, settings: TaxCheckSettings) -> u64 needs { sql.Db, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { sql.Error } {
+    if server.is_stopping() { return 0u64 }
+    // Claiming commits by itself: the attempt counts even if what follows kills the process.
+    let due = sql"with due as materialized (
+            select store_id, subject_id from tax_check where next_at <= now()
+            order by next_at limit 1 for no key update skip locked)
+        update tax_check t set attempts = t.attempts + 1, next_at = now() + interval '5 minutes'
+        from due, store s where t.store_id = due.store_id and t.subject_id = due.subject_id and s.id = t.store_id
+        returning t.store_id, t.company_id, t.subject_id, t.tax_id, t.attempts::bigint as attempts, t.round,
+            coalesce(s.settings->'invoices'->'seller'->>'vat_number', '') as requester".query_opt<DueTaxCheck>()?
+    let .Some(row) = due else { return 0u64 }
+    let (source, verdict) = match tax_number(row.tax_id) {
+        .Wrong(why) => (Option<str>.None, TaxVerdict { result: "invalid", reason: .Some(why.clone()) }),
+        .Unchecked(why) => (Option<str>.None, TaxVerdict { result: "unknown", reason: .Some(why.clone()) }),
+        .Ask(t) => {
+            let v = if row.attempts > TAX_ATTEMPTS {
+                no_answer("No answer after several tries.")
+            } else {
+                verdict_of(settings, t, row.requester)
+            }
+            (Option<str>.Some(t.source.clone()), v)
+        },
+    }
+    let wait: i64 = if verdict.retry && row.attempts < TAX_ATTEMPTS { tax_pause_minutes(row.attempts) } else { 0 }
+    keep_verdict(row, source, verdict, wait)?
+    std.sys.Stdio.eprintln("{\"level\":\"info\",\"event\":\"tax_check\",\"store\":\"${row.store_id}\",\"company\":\"${row.company_id}\",\"result\":\"${verdict.result}\",\"attempt\":${row.attempts}}")
+    1u64
+}

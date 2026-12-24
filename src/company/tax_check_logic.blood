@@ -1,0 +1,282 @@
+/// The rules of a tax ID check: which register a number is for, whether it can be right at all,
+/// and what a register's reply means. No database and no network here.
+namespace company
+
+/// Where a number is to be asked about, with the number as that register takes it.
+pub struct TaxTarget {
+    /// `hmrc` or `vies`.
+    pub source: str,
+    /// The two letters VIES or HMRC knows the country by.
+    pub country: str,
+    /// Without the country letters.
+    pub number: str,
+}
+
+/// What a number is, before anybody is called.
+pub enum TaxNumber {
+    Ask(TaxTarget),
+    /// It cannot be right.
+    Wrong(str),
+    /// No register here can be asked about it.
+    Unchecked(str),
+}
+
+/// What one call came to.
+pub struct TaxVerdict {
+    /// `valid`, `invalid` or `unknown`.
+    pub result: str,
+    pub name: Option<str> = .None,
+    pub address: Option<str> = .None,
+    pub reference: Option<str> = .None,
+    /// Why it is not `valid`, in words.
+    pub reason: Option<str> = .None,
+    /// Whether asking again later may give an answer.
+    pub retry: bool = false,
+    /// The register would not take the shop's own number: ask again without it.
+    pub requester_refused: bool = false,
+}
+
+/// The calls made for one number before it is given up.
+pub const TAX_ATTEMPTS: i64 = 5
+
+/// Minutes to wait after the `attempt`th call got no answer.
+pub fn tax_pause_minutes(attempt: i64) -> i64 {
+    if attempt <= 1 { 1 } else if attempt == 2 { 5 } else if attempt == 3 { 30 } else { 180 }
+}
+
+/// Upper case, without spaces, dots and hyphens.
+pub fn tidy_tax_id(text: str) -> str {
+    let out: str = ""
+    let bytes: [u8] = text
+    for i in 0u64..bytes.len {
+        let c = bytes[i]
+        if c == ' ' || c == '.' || c == '-' { continue }
+        out.push_byte(if c >= 'a' && c <= 'z' { c - 32u8 } else { c })
+    }
+    out
+}
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn is_letter(c: u8) -> bool { c >= 'A' && c <= 'Z' }
+
+/// Whether `text` follows `shape`, one byte each: `9` a digit, `A` a letter, `X` either, anything
+/// else itself.
+priv fn follows(text: str, shape: str) -> bool {
+    if text.len() != shape.len() { return false }
+    for i in 0u64..text.len() {
+        let c = text.byte(i)
+        let want = shape.byte(i)
+        let good = if want == '9' { is_digit(c) } else if want == 'A' { is_letter(c) } else if want == 'X' { is_digit(c) || is_letter(c) } else { c == want }
+        if !good { return false }
+    }
+    true
+}
+
+priv fn any_of(text: str, shapes: Vec<str>) -> bool {
+    for shape in shapes {
+        if follows(text, shape) { return true }
+    }
+    false
+}
+
+/// The shapes of each country's number; empty for a code that is not asked about.
+priv fn shapes_of(country: str) -> Vec<str> {
+    match country {
+        "AT" => ["U99999999"],
+        "BE" => ["9999999999"],
+        "BG" => ["999999999", "9999999999"],
+        "CY" => ["99999999A"],
+        "CZ" => ["99999999", "999999999", "9999999999"],
+        "DE" | "EE" | "EL" | "PT" => ["999999999"],
+        "DK" | "FI" | "HU" | "LU" | "MT" | "SI" => ["99999999"],
+        "ES" => ["X9999999X"],
+        "FR" => ["XX999999999"],
+        "HR" | "IT" | "LV" => ["99999999999"],
+        "IE" => ["9999999A", "9999999AA", "9X99999A"],
+        "LT" => ["999999999", "999999999999"],
+        "NL" => ["999999999B99"],
+        "PL" | "SK" => ["9999999999"],
+        "RO" => ["99", "999", "9999", "99999", "999999", "9999999", "99999999", "999999999", "9999999999"],
+        "SE" => ["999999999999"],
+        "GB" | "XI" => ["999999999", "999999999999"],
+        _ => [],
+    }
+}
+
+/// The digits of `text` from `from` to `to` as one number.
+priv fn number_at(text: str, from: u64, to: u64) -> u64 {
+    let n: u64 = 0u64
+    for i in from..to { n = n * 10u64 + (text.byte(i) - '0').to_u64() }
+    n
+}
+
+priv fn weighed(text: str, weights: Vec<u64>) -> u64 {
+    let sum: u64 = 0u64
+    for i in 0u64..weights.len() { sum += number_at(text, i, i + 1u64) * weights[i] }
+    sum
+}
+
+/// The check digits, for the countries whose rule is short and settled; true for the others.
+priv fn check_digits(country: str, n: str) -> bool {
+    match country {
+        "BE" => 97u64 - number_at(n, 0u64, 8u64) % 97u64 == number_at(n, 8u64, 10u64),
+        "LU" => number_at(n, 0u64, 6u64) % 89u64 == number_at(n, 6u64, 8u64),
+        "PL" => weighed(n, [6u64, 5u64, 7u64, 2u64, 3u64, 4u64, 5u64, 6u64, 7u64]) % 11u64 == number_at(n, 9u64, 10u64),
+        "PT" => {
+            let rest = 11u64 - weighed(n, [9u64, 8u64, 7u64, 6u64, 5u64, 4u64, 3u64, 2u64]) % 11u64
+            (if rest >= 10u64 { 0u64 } else { rest }) == number_at(n, 8u64, 9u64)
+        },
+        "IT" => {
+            let sum: u64 = 0u64
+            for i in 0u64..11u64 {
+                let d = number_at(n, i, i + 1u64)
+                sum += if i % 2u64 == 0u64 { d } else if d > 4u64 { d * 2u64 - 9u64 } else { d * 2u64 }
+            }
+            sum % 10u64 == 0u64
+        },
+        "DE" => {
+            let product: u64 = 10u64
+            for i in 0u64..8u64 {
+                let sum = (number_at(n, i, i + 1u64) + product) % 10u64
+                product = (2u64 * (if sum == 0u64 { 10u64 } else { sum })) % 11u64
+            }
+            (11u64 - product) % 10u64 == number_at(n, 8u64, 9u64)
+        },
+        _ => true,
+    }
+}
+
+/// Which register to ask about a tax ID, or why none is asked.
+pub fn tax_number(text: str) -> TaxNumber {
+    let id = tidy_tax_id(text)
+    let unchecked: str = "Only numbers that start with GB or an EU country code are checked."
+    if id.len() < 3u64 || !is_letter(id.byte(0u64)) || !is_letter(id.byte(1u64)) { return .Unchecked(unchecked) }
+    let prefix: str = "${id[0u64..2u64]}"
+    let country: str = if prefix == "GR" { "EL" } else { prefix.clone() }
+    let shapes = shapes_of(country)
+    if shapes.len() == 0u64 { return .Unchecked(unchecked) }
+    let number: str = "${id[2u64..id.len()]}"
+    // Government departments and health authorities have numbers HMRC's register does not take.
+    if country == "GB" && (follows(number, "GD999") || follows(number, "HA999")) {
+        return .Unchecked("HMRC's register cannot be asked about this kind of number.")
+    }
+    if !any_of(number, shapes) { return .Wrong("This is not the form of a $country number.") }
+    if !check_digits(country, number) { return .Wrong("The check digits of this number are wrong.") }
+    let source: str = if country == "GB" { "hmrc" } else { "vies" }
+    .Ask(TaxTarget { source, country, number })
+}
+
+/// A register's words as we keep them: nothing for blank or `---`, and no longer than 500 bytes.
+priv fn kept_words(text: Option<str>) -> Option<str> {
+    let .Some(t) = text else { return .None }
+    let trimmed: str = t.trim().clone()
+    if trimmed.len() == 0u64 || trimmed == "---" { return .None }
+    .Some(if trimmed.len() > 500u64 { "${trimmed[0u64..trimmed.floor_char_boundary(500u64)]}" } else { trimmed })
+}
+
+/// A service's error code, only when it is one: capitals, digits and underscores.
+priv fn code_word(text: str) -> str {
+    if text.len() == 0u64 || text.len() > 40u64 { return "" }
+    for i in 0u64..text.len() {
+        let c = text.byte(i)
+        if !is_letter(c) && !is_digit(c) && c != '_' && c != '-' { return "" }
+    }
+    text.clone()
+}
+
+/// No usable answer: tried again later.
+pub fn no_answer(reason: str) -> TaxVerdict {
+    TaxVerdict { result: "unknown", reason: .Some(reason.clone()), retry: true }
+}
+
+@derive(std.Json)
+priv struct ViesReply {
+    valid: Option<bool> = .None,
+    name: Option<str> = .None,
+    address: Option<str> = .None,
+    requestIdentifier: Option<str> = .None,
+    userError: Option<str> = .None,
+    actionSucceed: Option<bool> = .None,
+    errorWrappers: Option<Vec<ViesError>> = .None,
+}
+
+@derive(std.Json)
+priv struct ViesError {
+    error: Option<str> = .None,
+}
+
+/// What VIES's `check-vat-number` replied.
+pub fn read_vies(status: u16, body: str) -> TaxVerdict {
+    let reply: Option<ViesReply> = try { .Some(std.json.decode<ViesReply>(body)?) } catch { _ => .None }
+    let .Some(r) = reply else { return no_answer("VIES gave no answer that can be read (HTTP $status).") }
+    let code: str = ""
+    if r.errorWrappers is .Some(errors) {
+        if errors.len() > 0u64 { code = code_word(errors[0u64].error ?? "") }
+    }
+    let said: str = (r.userError ?? "").clone()
+    if said != "" && said != "VALID" && said != "INVALID" { code = code_word(said) }
+    if code.starts_with("INVALID_REQUESTER") { return TaxVerdict { result: "unknown", reason: .Some("VIES would not take the shop's own number."), requester_refused: true } }
+    if status != 200u16 || r.actionSucceed == .Some(false) || code != "" || r.valid == .None {
+        let what: str = if code != "" { code } else { "HTTP $status" }
+        return no_answer("VIES could not check it: $what.")
+    }
+    if r.valid != .Some(true) { return TaxVerdict { result: "invalid", reason: .Some("VIES does not know this number.") } }
+    TaxVerdict { result: "valid", name: kept_words(r.name), address: kept_words(r.address), reference: kept_words(r.requestIdentifier) }
+}
+
+@derive(std.Json)
+priv struct HmrcReply {
+    target: Option<HmrcTarget> = .None,
+    consultationNumber: Option<str> = .None,
+    code: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct HmrcTarget {
+    name: Option<str> = .None,
+    address: Option<HmrcAddress> = .None,
+}
+
+@derive(std.Json)
+priv struct HmrcAddress {
+    line1: Option<str> = .None,
+    line2: Option<str> = .None,
+    line3: Option<str> = .None,
+    line4: Option<str> = .None,
+    line5: Option<str> = .None,
+    postcode: Option<str> = .None,
+    countryCode: Option<str> = .None,
+}
+
+priv fn address_lines(a: HmrcAddress) -> str {
+    let lines: Vec<str> = []
+    for part in [a.line1.clone(), a.line2.clone(), a.line3.clone(), a.line4.clone(), a.line5.clone(), a.postcode.clone(), a.countryCode.clone()] {
+        if part is .Some(line) {
+            if line.len() > 0u64 { lines.push(line.clone()) }
+        }
+    }
+    std.text.join(lines, ", ")
+}
+
+/// What HMRC's VAT number lookup replied; `with_requester` when the shop's own number was sent.
+pub fn read_hmrc(status: u16, body: str, with_requester: bool) -> TaxVerdict {
+    let reply: Option<HmrcReply> = try { .Some(std.json.decode<HmrcReply>(body)?) } catch { _ => .None }
+    let .Some(r) = reply else { return no_answer("HMRC gave no answer that can be read (HTTP $status).") }
+    if status == 200u16 {
+        let .Some(target) = r.target else { return no_answer("HMRC gave no answer that can be read (HTTP $status).") }
+        let address: Option<str> = match target.address {
+            .Some(a) => .Some(address_lines(a)),
+            .None => .None,
+        }
+        return TaxVerdict { result: "valid", name: kept_words(target.name), address: kept_words(address), reference: kept_words(r.consultationNumber) }
+    }
+    let code: str = code_word(r.code ?? "")
+    // A wrong address answers 404 too, so only HMRC's own word counts.
+    if status == 404u16 && code == "NOT_FOUND" { return TaxVerdict { result: "invalid", reason: .Some("HMRC does not know this number.") } }
+    if with_requester && (status == 400u16 || status == 403u16) {
+        return TaxVerdict { result: "unknown", reason: .Some("HMRC would not take the shop's own number."), requester_refused: true }
+    }
+    let what: str = if code != "" { code } else { "HTTP $status" }
+    no_answer("HMRC could not check it: $what.")
+}
