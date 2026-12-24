@@ -32,7 +32,7 @@ priv fn lines_of(store: str, order: str) -> Vec<SoldLine> needs { sql.Db } fails
             id: r.id.clone(), sku: r.sku.clone(), variant: r.variant.clone(), handle: r.handle.clone(),
             shown: decoded<Shown>(r.shown)?, quantity: r.quantity, unit: r.unit, line_charge: r.line_charge,
             discount: r.discount, total: r.total, tax: r.tax, configuration, reference: r.reference.clone(),
-            shipped: r.shipped, returned: r.returned,
+            shipped: r.shipped, returned: r.returned, cancelled: r.cancelled,
             answers: if r.answers == "{}" { .None } else { .Some(r.answers.clone()) },
             gift: r.gift.clone(),
         })
@@ -335,8 +335,8 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
     out.delivery_day = chosen.day.clone()
     out.expected_dispatch = if chosen.day is .Some(_) { chosen.dispatch_by.clone() } else { expected_dispatch(store, out.id, zone, out.lines)? }
     // A line made to order with no lead time: no time is said for the order, as in the basket.
-    let unknown = sql"select exists (select 1 from order_line where store_id = $store and order_id = ${out.id}
-        and shown->>'no_date' = 'true' and quantity > cancelled_quantity)".scalar<bool>()?
+    let unknown: bool = out.lines.any({ line => line.untimed })
+    if unknown && chosen.day is .None { out.expected_dispatch = .None }
     out.delivery_estimate = estimate_of(out, chosen.day is .Some(_), unknown)
     if head.company_id is .Some(_) {
         if cart.approval_people(store, out.id)? is .Some(both) {

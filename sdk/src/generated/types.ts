@@ -6252,8 +6252,13 @@ export interface Line {
   answers: JsonValue;
   /** Steps of a repeated line to ask about again: "still the same?". Set on a cart only. */
   check: string[];
-  /** The lead time the line was sold with. Set on an order only. */
+  /** The lead time the line was sold with. Set on an order only, while some is still to be sent. */
   lead_days: LeadRange | null;
+  /**
+   * Made to order with no lead time and still to be sent: show no arrival date. Set on an
+   * order only.
+   */
+  untimed: boolean;
   /** A service: its `availability` says nothing about a shelf, so show no stock word. */
   service: boolean;
   /** What stock, the product or a custom line allows; `+` stops there. Set on a cart only. */
