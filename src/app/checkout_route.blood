@@ -72,14 +72,21 @@ priv fn for_checkout(req: http.Request, routes: Vec<kit.Route>, plans: Vec<Plan>
         .Go(v) => v,
     }
     let store: str = v.store_id.clone()
+    let own: payment.Settings = match (try { payment.store_settings(payment.Desk.base(), store)? }) {
+        .Ok(own) => own,
+        .Err(e) => return broken(e),
+    }
+    let content_policy: str = policy(own.clone())
     let acting: Acting = if v.session_id.len() == 0u64 {
         Acting.KeyId { id: v.key_id.clone() }
     } else {
         Acting.Session { key_id: v.key_id.clone(), session_id: v.session_id.clone() }
     }
     let client: str = if behind_proxy { kit.client_address(req.header("x-forwarded-for") ?? "") } else { "" }
-    let outcome: Result<checkout.Reply, sql.Error> = provide { Operations.Live(routes.clone(), plans_of(routes), acting, client, secret.clone(), std.sync.Shared.share(counts), std.sync.Shared.share(sending)) } {
+    let outcome: Result<checkout.Reply, sql.Error> = provide { payment.StoreDesk(own) } {
+        provide { Operations.Live(routes.clone(), plans_of(routes), acting, client, secret.clone(), std.sync.Shared.share(counts), std.sync.Shared.share(sending)) } {
         try { .Ok(checkout.serve(settings, v, ask)?) } catch { e => .Err(e) }
+    }
     }
     match outcome {
         .Ok(reply) => Done { res: checkout_reply(reply, content_policy), store },

@@ -94,8 +94,10 @@ fn claim_refund(store: str, id: str) -> Option<RefundClaim> needs { sql.Db } fai
 
 /// Records, before anything is sent, that it is about to be. False when the claim is gone or the
 /// row has ended: then nothing may be sent.
-fn mark_payment_sent(store: str, id: str, until: str) -> bool needs { sql.Db } fails { sql.Error } {
-    sql"update payment set sent_at = now(), sends = sends + 1 where store_id = $store and id = $id and leased_until = ${until}::timestamptz
+fn mark_payment_sent(store: str, id: str, until: str, account: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"update payment set sent_at = now(), sends = sends + 1,
+            account_id = case when sends = 0 and provider_ref is null then nullif(${account}, '') else account_id end
+        where store_id = $store and id = $id and leased_until = ${until}::timestamptz
         and leased_until > now() and status in ('created', 'requires_action') and unrecorded_at is null
         and not exists (select 1 from payment q where q.store_id = payment.store_id and q.order_id = payment.order_id
             and q.id <> payment.id and q.unrecorded_at is not null)".exec()? == 1

@@ -83,7 +83,7 @@ priv struct MemberTerms {
 ///
 /// Refuses: sign_in_required, forbidden (not approved, or not a buyer of it), not_offered (no terms, or another
 /// currency), order_limit, credit_limit. Nothing is written by it.
-pub fn check_terms(locked: LockedCompany, orderer: Orderer, amount: i64, currency: str) -> Terms needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+pub fn check_terms(locked: LockedCompany, location: Option<str>, orderer: Orderer, amount: i64, currency: str) -> Terms needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let owed = company_exposure(locked)?
     let confirming = orderer is Orderer.Confirming(_)
     let customer: str = match orderer {
@@ -95,10 +95,26 @@ pub fn check_terms(locked: LockedCompany, orderer: Orderer, amount: i64, currenc
     } catch {
         e => fail kit.db_error(e),
     }
+    // A branch's own days to pay stand in for the company's; the limit and the currency are the company's.
+    let own: Option<i64> = try {
+        let at: str = location ?? ""
+        let found = sql"select terms_days::bigint as terms_days from company_location
+            where store_id = ${locked.store} and company_id = ${locked.id} and id = $at".query_opt<BranchTerms>()?
+        match found {
+            .Some(row) => row.terms_days,
+            .None => .None,
+        }
+    } catch {
+        e => fail kit.db_error(e),
+    }
+    let terms_days: Option<i64> = match own {
+        .Some(days) => .Some(days),
+        .None => locked.terms_days,
+    }
     let facts = TermsFacts {
         status: status_named(locked.status),
         currency: locked.currency.clone(),
-        terms_days: locked.terms_days,
+        terms_days,
         credit_limit: locked.credit_limit,
         exposure: owed,
         role: match member {
@@ -114,7 +130,7 @@ pub fn check_terms(locked: LockedCompany, orderer: Orderer, amount: i64, currenc
         asked_currency: currency.clone(),
     }
     if terms_refusal(facts) is .Some((code, detail)) { fail kit.refuse(code, detail) }
-    Terms { days: locked.terms_days ?? 0 }
+    Terms { days: terms_days ?? 0 }
 }
 
 @derive(sql.Row)
@@ -124,6 +140,7 @@ priv struct Charged {
     held: bool,
     on_terms: bool,
     currency: str,
+    location: Option<str>,
     charged: bool,
     owed: i64,
 }
@@ -151,7 +168,7 @@ priv struct Charged {
 pub fn check_terms_to_pay(locked: LockedCompany, order_id: str) -> Terms needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     still_held(locked)?
     let found = try {
-        sql"select o.status, o.payment_status, o.hold is not null as held, o.terms_due_at is not null as on_terms, o.currency,
+        sql"select o.status, o.payment_status, o.hold is not null as held, o.terms_due_at is not null as on_terms, o.currency, o.company_location_id as location,
                 coalesce(bool_or(m.kind = 'charge'), false) as charged,
                 coalesce(sum(case when m.kind in ('charge', 'refund') then m.amount else -m.amount end), 0)::bigint as owed
             from orders o
@@ -166,5 +183,24 @@ pub fn check_terms_to_pay(locked: LockedCompany, order_id: str) -> Terms needs {
         fail kit.refuse("conflict", "This order cannot be put on account.")
     }
     let owed = if order.owed < 0 { 0 } else { order.owed }
-    check_terms(locked, Orderer.Buyer, owed, order.currency)?
+    check_terms(locked, order.location, Orderer.Buyer, owed, order.currency)?
+}
+
+/// The branch an order is for.
+pub fn order_location(store: str, order_id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let found = sql"select company_location_id from orders where store_id = $store and id = $order_id".query_opt<OrderBranch>()?
+    match found {
+        .Some(row) => row.company_location_id.clone(),
+        .None => .None,
+    }
+}
+
+@derive(sql.Row)
+priv struct BranchTerms {
+    terms_days: Option<i64>,
+}
+
+@derive(sql.Row)
+priv struct OrderBranch {
+    company_location_id: Option<str>,
 }

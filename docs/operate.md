@@ -228,6 +228,26 @@ A revoked key is refused by every server from its next request on; a request alr
 finishes. Revoking the last secret key is allowed: the reply says so and how to make another. A
 revoked key stays in the list. `used` is noted to the minute.
 
+**By API.** An installation key manages the stores of an installation and nothing inside them.
+It is made by command, shown once, and takes the place of a secret key on
+`/v1/admin/installation` and `/v1/admin/stores` only:
+
+```sh
+app keys create --installation --name provisioning   # prints ik_...
+app keys list --installation
+app keys revoke --installation ikey_...
+```
+
+```sh
+curl -s -X POST "$SHOP/v1/admin/stores" -H "Authorization: Bearer $IK" -H 'Content-Type: application/json' \
+  -d '{"handle":"demo","name":"Demo shop","timezone":"Europe/London","owner_email":"sam@example.com"}'
+```
+
+The reply holds the store, its owner and its first secret key, shown only there. With it,
+`POST /v1/admin/keys` makes the publishable key and everything else is the store's own API.
+`POST /v1/admin/stores/{store}/close` refuses the store's keys and staff sessions until
+`/reopen`; nothing is deleted.
+
 **After loading a shop** (a seed, a migration from another system, a big import), run
 `psql "$DATABASE_URL" -c ANALYZE`. Until PostgreSQL has statistics for the new rows, which
 autovacuum gathers only some time later, the price-sorted product list can take over 10 s and
@@ -385,6 +405,35 @@ EGRESS_HOSTS=api.stripe.com merchant.revolut.com sandbox-merchant.revolut.com ho
 
 Setting `EGRESS_HOSTS` replaces the default, so keep the payment hosts in it.
 
+## A store's own payment keys
+
+The settings under Revolut and Stripe below are what every store of the installation uses until it
+sets its own, by API or in the console:
+
+| Call | What it does |
+|---|---|
+| `PUT /v1/admin/payment_providers/{stripe or revolut}` | `public_key`, `secret_key`, `webhook_secret`, `mode` (`test` or `live`), `methods`, and for Revolut `card_form` (`widget` or `field`; never set, it follows `REVOLUT_CARD_FORM`). What is left out is kept. `capture` takes only `automatic`. |
+| `GET /v1/admin/payment_providers` | Where each provider's settings come from, the last four characters of the secrets and when they were set. |
+| `POST /v1/admin/payment_providers/{provider}/check` | Asks the provider for a list of one payment, which proves the secret key and charges nothing. |
+| `DELETE /v1/admin/payment_providers/{provider}` | Back to the installation's settings. |
+| `POST`, `GET /v1/admin/wallet_domains` | The hosts registered for Apple Pay, and what the provider says of each. |
+
+- A store with any account of its own uses only its own accounts, not the installation's keys.
+- The webhook at the provider points at the same `/v1/webhooks/{provider}` of this server.
+- A payment already under way, a payment session, and their refunds, keep the keys they began
+  with. Do not revoke old keys at the provider until those are over. A basket whose session was
+  opened on the old keys gets a new one on the new keys the next time it asks.
+- Live needs `PAYMENTS_MODE=live`. Going live, and any change on a server in that mode, needs the
+  owner or a secret key with the scope `payments`. On such a server a store that sets test keys
+  takes test money: its orders are confirmed and nothing is paid.
+- `PAYMENTS_MODE=off` stops new payments of every store, with its own keys or not. In `sandbox`
+  a store's live keys take nothing new. Payments under way are still read and refunded.
+- Secrets are stored encrypted under `TOKEN_SECRET`. If that changes, a store with its own keys
+  offers no online payment until it sets them again, and payments it began with the old ones can
+  no longer be read or refunded here: settle those at the provider.
+- A release from before these settings uses the installation's keys for every payment. Rolling
+  back to one leaves payments begun on a store's own keys to be settled at the provider.
+
 ## Revolut
 
 Cards on Revolut's own checkout page and, with a public key, Apple Pay, Google Pay, Revolut Pay and
@@ -415,6 +464,14 @@ list: try them with a report-only policy first; in sandbox the first is
 - `script-src`: `https://merchant.revolut.com https://applepay.cdn-apple.com https://pay.google.com`
 - `frame-src`: `https://merchant.revolut.com https://merchant-redirect.revolut.com https://checkout.revolut.com https://pay.google.com`
 - `connect-src`: `https://merchant.revolut.com https://assets.revolut.com https://pay.google.com https://google.com`
+
+**A card field under our Pay button.** `REVOLUT_CARD_FORM=field` (`widget`, the default, keeps the
+embedded checkout); a store with its own keys may choose for itself with `card_form`. The page then asks `payment_sessions.create` for a Revolut order before there
+is a shop order, draws Revolut's card field with its token, and `carts.checkout` binds that order
+to the new one (`docs/payment-adapters.md`). Leave it at `widget` until your checkout page does
+that and the walk below has passed. Money Revolut takes in such an order while no shop order stands
+for it is recorded, announced as `payment.unordered`, listed by
+`GET /v1/admin/payment_sessions` and given back by `POST /v1/admin/payment_sessions/{id}/refund`.
 
 **Apple Pay** needs every site that shows the button to serve Revolut's domain file and to be
 registered. Download [the file](https://assets.revolut.com/api-docs/merchant-api/files/apple-developer-merchantid-domain-association),
@@ -454,6 +511,23 @@ with a sandbox account before going live, and the last five with a live one:
 - [ ] 3-D Secure on a real card, on a real phone.
 - [ ] The shopper's bank statement shows a name they know.
 - [ ] A real payment of a small amount, and its refund, arrive in the bank account.
+
+**Before `REVOLUT_CARD_FORM=field`**, ten minutes with a sandbox account (Apple Pay: a live one
+and a real iPhone). Revolut's test cards are listed in its "Test in the Sandbox environment" page.
+
+- [ ] Card, paid: the field draws in the page under our Pay button; one press gives one order, paid,
+  and one completed order in Revolut Business for the same sum.
+- [ ] Card, declined: a declined test card shows Revolut's reason, the order waits; a good card then
+  pays that same order. Revolut Business shows one completed order.
+- [ ] Card, 3-D Secure asked: the challenge opens; passed gives a paid order; closed or failed
+  leaves the order waiting and it can be paid again.
+- [ ] A discount code added after the field was drawn: the field is drawn again and the new total
+  is what Revolut takes.
+- [ ] Revolut Pay: its button replaces ours; paid on a computer, and on a phone that leaves the page
+  and comes back.
+- [ ] Apple Pay (live, real iPhone): the sheet's total is the order's, one paid order.
+- [ ] Google Pay: the same, with a test card.
+- [ ] The webhook log in Revolut Business shows 204 for each.
 
 
 ## Stripe

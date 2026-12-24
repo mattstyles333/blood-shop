@@ -1,0 +1,103 @@
+/// `payment_sessions`: the provider order behind a card field (contract section 33c).
+namespace order
+
+@derive(std.Json, kit.Shape)
+pub struct PaymentSessionInput {
+    /// Only `card`.
+    @kit.Shape(example: "card")
+    pub payment_method: str,
+    /// Pay with store credit first; left out, the cart's `use_credit`.
+    pub use_credit: Option<bool> = .None,
+}
+
+/// What a card field is drawn with.
+@derive(std.Json, kit.Shape)
+pub struct PaymentSession {
+    /// Sent to `carts.checkout` as `payment_session`.
+    @kit.Shape(example: "pss_0123456789abcdef")
+    pub id: str,
+    @kit.Shape(example: "revolut")
+    pub provider: str,
+    /// `open`: draw the field with `token`. `paid`: the money for this sum is already taken; draw
+    /// nothing, and `carts.checkout` with this `id` makes the order.
+    @kit.Shape(example: "open")
+    pub state: str,
+    /// Opens the provider's field for this sum. None when `paid`.
+    @kit.Shape(example: "a1b2c3d4")
+    pub token: Option<str>,
+    /// What will be taken, in minor units.
+    pub amount: i64,
+    @kit.Shape(example: "GBP")
+    pub currency: str,
+    /// As `payment_setup[].mode`.
+    @kit.Shape(example: "sandbox")
+    pub mode: str,
+    /// After this a new one is needed. RFC 3339, UTC.
+    @kit.Shape(example: "2026-01-05T11:00:00Z")
+    pub expires_at: str,
+}
+
+priv struct Sum {
+    provider: str,
+    mode: str,
+    amount: i64,
+    currency: str,
+}
+
+priv fn sum_of(cart_id: str, input: PaymentSessionInput) -> Sum needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Stdio } fails { sql.Error, http.Answered, engine.BadMoneyInput } {
+    let store = kit.need_store()?
+    let head = cart.open_cart(cart_id, false)?
+    if head.status != "open" { fail kit.refuse("invalid_state", "This cart is not open.") }
+    let facts = cart.load(cart_id, head, false)?
+    let view = cart.cart_view(move facts)
+    if !view.ready { fail kit.refuse("cart_not_ready", "Something besides payment is still missing; read the cart's `blockers`.") }
+    let .Some(total) = view.totals.total else { fail kit.refuse("not_offered", "This cart has no price to pay.") }
+    let settings = payment.Desk.settings()
+    let provider: str = payment.online_provider(settings)
+    let setups = payment.setups(settings, payment.online_methods(settings, "en"))
+    let mode: str = ""
+    for s in setups {
+        if s.provider == provider && s.card_form == .Some("field") { mode = s.mode.clone() }
+    }
+    if mode.len() == 0u64 || view.needs_confirmation {
+        fail kit.refuse("not_offered", "This shop draws no card field for this cart; follow `carts.checkout`.")
+    }
+    let use_credit: bool = input.use_credit ?? view.use_credit
+    let amount: i64 = left_to_pay(store, head, view, total.amount, use_credit)?
+    if amount <= 0 { fail kit.refuse("not_offered", "Nothing is left to pay by card.") }
+    Sum { provider, mode, amount, currency: head.currency.clone() }
+}
+
+/// Records what this request answered with, for its `Idempotency-Key`.
+fn named(id: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    kit.tx { _ => {
+        kit.Ctx.made(id)
+        .Ok(())
+    } }?
+}
+
+pub fn start_session(cart_id: str, input: PaymentSessionInput) -> PaymentSession needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    if input.payment_method != "card" {
+        fail kit.invalid([kit.field_error("payment_method", "invalid", "Only card.")])
+    }
+    let store = kit.need_store()?
+    // One per basket, so a repeat does the same work again and answers the same session.
+    let _ = kit.replay()
+    let sum: Sum = kit.tx { tx => {
+        provide { sql.InTx(tx) } {
+            try {
+                .Ok(sum_of(cart_id, input)?)
+            } catch {
+                http.Answered { answer } => .Err(http.Answered { answer: move answer }),
+                engine.BadMoneyInput {} => .Err(kit.refuse("invalid_input", "The sums of this cart cannot be worked out.")),
+                e => .Err(kit.db_error(e)),
+            }
+        }
+    } }?
+    let made = payment.open_session(store, cart_id, sum.provider, sum.amount, sum.currency)?
+    named(made.id)?
+    PaymentSession {
+        id: made.id.clone(), provider: sum.provider.clone(), state: if made.token is .Some(_) { "open" } else { "paid" }, token: made.token.clone(), amount: sum.amount,
+        currency: sum.currency.clone(), mode: sum.mode.clone(), expires_at: made.expires_at.clone(),
+    }
+}

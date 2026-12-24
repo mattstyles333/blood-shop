@@ -14,6 +14,12 @@ pub service AdminApi {
     @http.request(req)
     fn customers_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<Customer> fails { http.Answered }
 
+    /// Makes a customer. No mail is sent.
+    ///
+    /// Refuses: invalid_input, conflict.
+    @http.post(path: "/customers")
+    fn customers_create(input: CustomerNew) -> CustomerRecord fails { http.Answered }
+
     /// One customer, with their addresses, companies and past orders.
     ///
     /// Refuses: not_found.
@@ -46,12 +52,67 @@ pub service AdminApi {
     @http.put(path: "/past_orders/{source}/{number}")
     fn past_orders_put(source: str, number: str, input: PastOrderPut) -> PastOrder fails { http.Answered }
 
-    /// Switches a customer off or on. Off ends every session.
+    /// Changes a customer: name, phone, language, address, marketing consent with where and when
+    /// it was given, or switches them off or on. Off ends every session. What is left out stays.
     ///
-    /// Refuses: not_found, invalid_input.
+    /// Refuses: not_found, invalid_input, conflict.
     /// - `id`: the customer's ID.
     @http.patch(path: "/customers/{id}")
     fn customers_update(id: str, input: CustomerChange) -> Customer fails { http.Answered }
+
+    /// The customer's saved addresses.
+    ///
+    /// Refuses: not_found.
+    /// - `id`: the customer's ID.
+    @http.get(path: "/customers/{id}/addresses")
+    fn customers_addresses(id: str) -> Vec<SavedAddress> fails { http.Answered }
+
+    /// One saved address.
+    ///
+    /// Refuses: not_found.
+    /// - `id`: the customer's ID.
+    /// - `address`: the address's ID.
+    @http.get(path: "/customers/{id}/addresses/{address}")
+    fn customers_get_address(id: str, address: str) -> SavedAddress fails { http.Answered }
+
+    /// Saves an address for the customer.
+    ///
+    /// Refuses: not_found, invalid_input, conflict.
+    /// - `id`: the customer's ID.
+    @http.post(path: "/customers/{id}/addresses")
+    fn customers_add_address(id: str, input: AddressBookEntry) -> SavedAddress fails { http.Answered }
+
+    /// Replaces a saved address.
+    ///
+    /// Refuses: not_found, invalid_input, conflict.
+    /// - `id`: the customer's ID.
+    /// - `address`: the address's ID.
+    @http.put(path: "/customers/{id}/addresses/{address}")
+    fn customers_put_address(id: str, address: str, input: AddressBookEntry) -> SavedAddress fails { http.Answered }
+
+    /// Removes a saved address.
+    ///
+    /// Refuses: not_found, conflict.
+    /// - `id`: the customer's ID.
+    /// - `address`: the address's ID.
+    @http.delete(path: "/customers/{id}/addresses/{address}")
+    fn customers_remove_address(id: str, address: str) fails { http.Answered }
+
+    /// Signs the customer out everywhere.
+    ///
+    /// Refuses: not_found, conflict.
+    /// - `id`: the customer's ID.
+    @http.delete(path: "/customers/{id}/sessions")
+    fn customers_end_sessions(id: str) -> SessionsEnded fails { http.Answered }
+
+    /// Merges `from_id` into this customer: orders, quotes, carts, addresses, companies, reviews,
+    /// store credit and past orders move, and the old ID answers with this record. A dry run
+    /// unless `dry_run` is false.
+    ///
+    /// Refuses: not_found, invalid_input, conflict.
+    /// - `id`: the ID of the customer who stays.
+    @http.post(path: "/customers/{id}/merge")
+    fn customers_merge(id: str, input: CustomerMerge) -> CustomerMerged fails { http.Answered }
 
     /// Everything held about a customer, for a request made by letter. Needs the `private` scope
     /// and is written to the access log.
@@ -94,6 +155,15 @@ pub layer AdminApi.Live: AdminApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
         }
     }
 
+    fn customers_create(input: CustomerNew) -> CustomerRecord fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        if kit.replay() is .Some(made) {
+            kit.Ctx.made(made)
+            return record(store, made)?
+        }
+        create_customer(store, input)?
+    }
+
     fn customers_get(id: str) -> CustomerRecord fails { http.Answered } {
         let store = kit.need_scope("read")?
         record(store, id)?
@@ -116,29 +186,76 @@ pub layer AdminApi.Live: AdminApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
 
     fn customers_update(id: str, input: CustomerChange) -> Customer fails { http.Answered } {
         let store = kit.need_scope("write")?
-        if input.status != "active" && input.status != "disabled" {
-            fail kit.invalid([kit.field_error("status", "invalid", "Use active or disabled.")])
-        }
-        try {
-            let changed = sql"update customer set status = ${input.status}, updated_at = now() where store_id = $store and id = $id and status <> 'deleted'".exec()?
-            if changed != 1i64 { fail kit.not_found() }
-            if input.status == "disabled" { let _ = sql"delete from customer_session where store_id = $store and customer_id = $id".exec()? }
-            kit.emit("customer.updated", "customer", id, kit.empty_object())?
-        } catch {
-            http.Answered { answer } => fail http.Answered { answer },
-            e => fail kit.db_error(e),
-        }
+        change_customer(store, id, input)?
         one(store, id)?
+    }
+
+    fn customers_addresses(id: str) -> Vec<SavedAddress> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        record(store, id)?.addresses
+    }
+
+    fn customers_get_address(id: str, address: str) -> SavedAddress fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let person = current(store, id)?
+        owned_address(store, AddressOwner.Customer(person), address)?
+    }
+
+    fn customers_add_address(id: str, input: AddressBookEntry) -> SavedAddress fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        held_customer(store, id)?
+        let owner = AddressOwner.Customer(id.clone())
+        if kit.replay() is .Some(made) {
+            kit.Ctx.made(made)
+            return owned_address(store, owner, made)?
+        }
+        let saved = save_owned_address(store, owner, "", input)?
+        kit.Ctx.made(saved.id)
+        touched(id)?
+        saved
+    }
+
+    fn customers_put_address(id: str, address: str, input: AddressBookEntry) -> SavedAddress fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        held_customer(store, id)?
+        // An empty one would add another.
+        if address.len() == 0u64 { fail kit.not_found() }
+        let saved = save_owned_address(store, AddressOwner.Customer(id.clone()), address, input)?
+        touched(id)?
+        saved
+    }
+
+    fn customers_remove_address(id: str, address: str) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        held_customer(store, id)?
+        if kit.replay() == .None {
+            remove_owned_address(store, AddressOwner.Customer(id.clone()), address)?
+            touched(id)?
+        }
+    }
+
+    fn customers_end_sessions(id: str) -> SessionsEnded fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        held_customer(store, id)?
+        end_sessions(store, id)?
+    }
+
+    fn customers_merge(id: str, input: CustomerMerge) -> CustomerMerged fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        merge(store, id, input)?
     }
 
     fn customers_export(req: http.Request, id: str) -> PersonalData fails { http.Answered } {
         let _ = kit.need_scope("read")?
         let store = kit.need_scope("private")?
-        kit.tx { tx => try read_export(tx, store, id) }?
+        let person = current(store, id)?
+        kit.tx { tx => try read_export(tx, store, person) }?
     }
 
     fn customers_erase(id: str, input: Erasure) -> Erased fails { http.Answered } {
         let store = kit.need_scope("write")?
+        // Never through a merged ID: that would erase the customer who stayed, or miss them.
+        refuse_merged(store, id)?
         // A repeat removes nothing more, so it reports nothing given up or kept.
         let done = Erased { credit_given_up: [], kept: [] }
         if kit.replay() == .None { done = erase(store, id, input.forfeit_credit)? }
