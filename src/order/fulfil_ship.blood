@@ -9,7 +9,10 @@ priv struct ShipRow {
     tracked: bool,
     asked: bool,
     intake: Option<str>,
+    /// Its job is not at a ready stage, and the shop has one.
     unfinished: bool,
+    /// Its job is not at a ready stage.
+    in_work: bool,
 }
 
 priv fn ship_rows(store: str, order: str) -> Vec<ShipRow> needs { sql.Db } fails { sql.Error } {
@@ -17,7 +20,8 @@ priv fn ship_rows(store: str, order: str) -> Vec<ShipRow> needs { sql.Db } fails
             exists (select 1 from order_need n where n.store_id = l.store_id and n.line_id = l.id and n.status = 'open') as asked,
             (select i.status from intake i where i.store_id = l.store_id and i.line_id = l.id order by i.created_at desc limit 1) as intake,
             exists (select 1 from work_job j join work_stage s on s.store_id = $store and s.id = j.stage_id where j.store_id = l.store_id and j.line_id = l.id and not s.ready
-                and exists (select 1 from work_stage r where r.store_id = $store and r.ready and not r.archived)) as unfinished
+                and exists (select 1 from work_stage r where r.store_id = $store and r.ready and not r.archived)) as unfinished,
+            exists (select 1 from work_job j join work_stage s on s.store_id = $store and s.id = j.stage_id where j.store_id = l.store_id and j.line_id = l.id and not s.ready) as in_work
         from order_line l where l.store_id = $store and l.order_id = $order and l.kind is distinct from 'gift_card' order by l.position, l.id".query_as<ShipRow>()?
 }
 
@@ -26,6 +30,29 @@ priv fn not_ready(row: ShipRow) -> Option<str> {
     if row.intake is .Some(status) && status != "ready" && status != "returned" { return .Some("Its service job is not ready.") }
     if row.unfinished { return .Some("Its job has not reached a ready stage.") }
     .None
+}
+
+/// The workshop's part in every change of an order: an order that may be sent gets its jobs, and
+/// readiness is told.
+pub fn after_work(store: str, order: str) needs { sql.Db } fails { sql.Error } {
+    if may_send(store, order)? { work.open_jobs(store, order)? }
+    tell_ready(store, order)?
+}
+
+/// Whether the order may leave as it is paid, held and confirmed now, whatever its lines wait for.
+pub fn may_send(store: str, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let .Some(o) = find_order_row(store, id)? else { return false }
+    may_ship(o.status, o.payment_status, o.held)
+}
+
+/// Tells the workshop whether every line still to be sent is ready. An order that may not leave, as
+/// a cancelled one, is never told of as ready.
+pub fn tell_ready(store: str, order: str) needs { sql.Db } fails { sql.Error } {
+    let lines: Vec<LineWork> = []
+    for r in ship_rows(store, order)? { lines.push(LineWork { left: r.left, waits: r.in_work || not_ready(r.clone()) is .Some(_) }) }
+    let .Some(ready) = all_ready(lines) else { return }
+    if ready && !may_send(store, order)? { return }
+    work.tell_ready(store, order, ready)?
 }
 
 priv fn line_refused(path: str, code: str, message: str) -> http.Answered {

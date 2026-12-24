@@ -6,6 +6,9 @@ pub fn stages(store: str) -> Vec<Stage> needs { sql.Db } fails { sql.Error } {
 }
 
 priv fn put_stages(store: str, list: Vec<StageInput>) needs { sql.Db } fails { sql.Error } {
+    // A shop that had no stages begins now; the stages archived then begin anew with it.
+    let _ = sql"update work_stage set since = now() where store_id = $store
+        and not exists (select 1 from work_stage s where s.store_id = $store and not s.archived)".exec()?
     let _ = sql"update work_stage set archived = true where store_id = $store".exec()?
     for i in 0u64..list.len() {
         let code: str = list[i].code.clone()
@@ -16,26 +19,29 @@ priv fn put_stages(store: str, list: Vec<StageInput>) needs { sql.Db } fails { s
         }
         let ready: bool = list[i].ready
         let position = i.to_i64()
-        let _ = sql"insert into work_stage (store_id, code, name, position, words, ready) values ($store, $code, $name, $position::int, $words, $ready)
+        let _ = sql"insert into work_stage (store_id, code, name, position, words, ready, since)
+            values ($store, $code, $name, $position::int, $words, $ready, coalesce((select min(since) from work_stage where store_id = $store), now()))
             on conflict (store_id, code) do update set name = excluded.name, position = excluded.position, words = excluded.words,
                 ready = excluded.ready, archived = false".exec()?
     }
 }
 
-/// A job for every line of the order that needs work and has none: nothing without stages.
+/// A job for every line of the order that needs work and has none: nothing without stages, and
+/// nothing for an order placed before the shop had them, unless staff `asked`.
 /// Returns the new IDs, comma separated.
-priv fn insert_jobs(store: str, order: str) -> str needs { sql.Db } fails { sql.Error } {
+priv fn insert_jobs(store: str, order: str, asked: bool) -> str needs { sql.Db } fails { sql.Error } {
     // An order that waited for an item gets its day later: the jobs with none take it then.
     let _ = sql"update work_job j set due_on = o.dispatch_by, updated_at = now() from orders o
         where j.store_id = $store and j.order_id = $order and j.due_on is null and o.store_id = j.store_id and o.id = j.order_id
             and o.dispatch_by is not null".exec()?
     sql"with first as (
-            select id from work_stage where store_id = $store and not archived order by position, code limit 1
+            select id, since from work_stage where store_id = $store and not archived order by position, code limit 1
         ), made as (
             insert into work_job (store_id, order_id, line_id, stage_id, due_on)
             select l.store_id, l.order_id, l.id, first.id, o.dispatch_by
             from order_line l join orders o on o.store_id = l.store_id and o.id = l.order_id cross join first
             where l.store_id = $store and l.order_id = $order and l.quantity > l.cancelled_quantity + l.shipped_quantity
+                and ($asked or o.placed_at >= first.since)
                 and l.kind is distinct from 'gift_card'
                 and (l.kind in ('made_to_order', 'service') or l.configurator_version_id is not null
                     or exists (select 1 from intake i where i.store_id = l.store_id and i.line_id = l.id))
@@ -122,10 +128,10 @@ priv fn set_intake(store: str, line: str, to: str) -> bool needs { sql.Db } fail
     sql"update intake set status = $to, updated_at = now() where store_id = $store and line_id = $line and status <> $to".exec()? > 0i64
 }
 
-/// Whether every job of the order stands at a ready stage.
-priv fn all_ready(store: str, order: str) -> bool needs { sql.Db } fails { sql.Error } {
-    sql"select not exists (select 1 from work_job j join work_stage s on s.store_id = j.store_id and s.id = j.stage_id
-        where j.store_id = $store and j.order_id = $order and not s.ready)".scalar<bool>()?
+/// Notes on the order's jobs whether its readiness is told. Returns whether that changed anything:
+/// an order without jobs has nothing to tell.
+priv fn mark_told(store: str, order: str, told: bool) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"update work_job set told = $told where store_id = $store and order_id = $order and told <> $told".exec()? > 0i64
 }
 
 /// Each field: left out keeps, empty clears.
