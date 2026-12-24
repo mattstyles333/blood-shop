@@ -28,6 +28,7 @@ priv fn drop_endpoint(tx: u64, store: str, id: str) -> bool needs { sql.Db, sql.
     provide { sql.InTx(tx) } {
         try {
             delete_webhook(store, id)?
+            kit.emit_for(store, "webhook.deleted", "webhook", id, kit.empty_object())?
             true
         } catch {
             e => fail kit.db_error(e),
@@ -36,10 +37,12 @@ priv fn drop_endpoint(tx: u64, store: str, id: str) -> bool needs { sql.Db, sql.
 }
 
 pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
-    fn events_list(after: Option<u64>, limit: Option<u64>, cursor: Option<str>) -> kit.List<Event> fails { http.Answered } {
+    fn events_list(after: Option<u64>, kind: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<Event> fails { http.Answered } {
         let store = kit.need_scope("read")?
         let size = kit.page_limit(limit)
         let key = kit.cursor_key(cursor)?
+        let only: str = (kind ?? "").clone()
+        if only.len() > 0u64 && !usable_type(only) { fail kit.invalid([kit.field_error("kind", "invalid", "Use a type such as order.paid.")]) }
         let from: i64 = if key.len() == 0u64 {
             let asked = after ?? 0u64
             std.num.min(asked, 9223372036854775807u64).to_i64()
@@ -49,7 +52,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         try {
             // Outside a transaction, so it commits, and lets go of its lock, on its own.
             let _ = number_events()?
-            let rows = events_after(store, from, size + 1u64)?
+            let rows = events_after(store, from, only, size + 1u64)?
             kit.page(move rows, size, |e: Event| "${e.seq}")
         } catch {
             e => fail kit.db_error(e),
@@ -99,6 +102,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
             if faults.len() > 0u64 { fail kit.invalid(faults) }
             let saved = upsert_webhook(store, id, input)?
             let .Some(secret) = saved else { fail kit.refuse("conflict", "This endpoint is being deleted. Send DELETE again, then PUT.") }
+            kit.emit("webhook.updated", "webhook", id, kit.empty_object())?
             WebhookWithSecret { id: id.clone(), url: input.url.clone(), types: input.types.clone(), status: input.status.clone(), secret }
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
@@ -123,4 +127,97 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
             e => fail kit.db_error(e),
         }
     }
+
+    fn webhooks_deliveries(id: str, status: Option<str>, kind: Option<str>, created_since: Option<str>, created_until: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<WebhookDelivery> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let key = kit.cursor_key(cursor)?
+        let before: i64 = if key.len() == 0u64 { 0i64 } else {
+            try { std.text.parse_u64(key)?.to_i64() } catch { _ => fail kit.refuse("bad_request", "The cursor is not one this list gave.") }
+        }
+        let ask = DeliveryAsk {
+            status: (status ?? "").clone(),
+            kind: (kind ?? "").clone(),
+            since: (created_since ?? "").clone(),
+            until: (created_until ?? "").clone(),
+            before,
+            only: 0i64,
+        }
+        let faults: Vec<engine.ProblemField> = []
+        if ask.status != "" && ask.status != "pending" && ask.status != "delivered" && ask.status != "failed" {
+            faults.push(kit.field_error("status", "invalid", "pending, delivered or failed."))
+        }
+        if ask.kind != "" && !usable_type(ask.kind) { faults.push(kit.field_error("kind", "invalid", "Use a type such as order.paid.")) }
+        if kit.moment_fault("created_since", created_since) is .Some(f) { faults.push(f) }
+        if kit.moment_fault("created_until", created_until) is .Some(f) { faults.push(f) }
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        try {
+            if find_webhook(store, id)? is .None { fail kit.not_found() }
+            let rows = deliveries_of(store, id, ask, size + 1u64)?
+            kit.page(move rows, size, |d: WebhookDelivery| "${d.event_id}")
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn webhooks_delivery(id: str, event_id: u64) -> WebhookDelivery fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try {
+            one_delivery(store, id, event_id)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn webhooks_redeliver(id: str, event_id: u64) -> WebhookDelivery fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            if kit.replay() is .None {
+                may_send(store, id)?
+                if !requeue(store, id, event_number(event_id))? { fail kit.not_found() }
+                kit.Ctx.made(id)
+            }
+            one_delivery(store, id, event_id)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn webhooks_test(id: str) -> WebhookDelivery fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            // A repeated call answers with the delivery the first one made.
+            if kit.replay() is .Some(first) { return one_delivery(store, id, number_of(first))? }
+            may_send(store, id)?
+            let made = queue_test(store, id)?
+            kit.Ctx.made("$made")
+            one_delivery(store, id, made.to_u64())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+}
+
+priv fn number_of(text: str) -> u64 { try { std.text.parse_u64(text)? } catch { _ => 0u64 } }
+
+priv fn event_number(event_id: u64) -> i64 { std.num.min(event_id, 9223372036854775807u64).to_i64() }
+
+priv fn one_delivery(store: str, id: str, event_id: u64) -> WebhookDelivery needs { sql.Db } fails { sql.Error, http.Answered } {
+    let ask = DeliveryAsk { status: "", kind: "", since: "", until: "", before: 0i64, only: event_number(event_id) }
+    // 0 would ask for all of them.
+    if event_id == 0u64 { fail kit.not_found() }
+    let rows = deliveries_of(store, id, ask, 1u64)?
+    if rows.len() == 0u64 { fail kit.not_found() }
+    rows[0u64].clone()
+}
+
+/// Refuses a send that would never leave: no such endpoint, a disabled one, or webhooks off.
+priv fn may_send(store: str, id: str) needs { sql.Db } fails { sql.Error, http.Answered } {
+    let .Some(w) = find_webhook(store, id)? else { fail kit.not_found() }
+    if !(w.status == .Active) { fail kit.refuse("invalid_state", "The endpoint is disabled. Enable it with PUT first.") }
+    if !webhooks_on()? { fail kit.refuse("invalid_state", "Webhooks are off on this installation.") }
 }

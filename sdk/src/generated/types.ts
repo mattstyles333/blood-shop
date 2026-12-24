@@ -4251,6 +4251,69 @@ export interface WebhookWithSecret {
   secret: string;
 }
 
+/** One event queued for one endpoint. */
+export interface WebhookDelivery {
+  /**
+   * The event's `id`, as in the body the receiver gets.
+   * @example 41
+   */
+  event_id: number;
+  /**
+   * The event's type.
+   * @example "order.paid"
+   */
+  kind: string;
+  /**
+   * What the event is about.
+   * @example "order"
+   */
+  subject_type: string;
+  /**
+   * The ID of what it is about.
+   * @example "ord_2f9c1a"
+   */
+  subject_id: string;
+  /**
+   * `pending`, `delivered` or `failed`.
+   * @example "delivered"
+   */
+  status: string;
+  /**
+   * Sends made so far.
+   * @example 1
+   */
+  tries: number;
+  /**
+   * The status the receiver last answered with; `null` when nothing answered or nothing was
+   * sent.
+   * @example 200
+   */
+  response_code: number | null;
+  /**
+   * When the event was recorded.
+   * Format: date-time.
+   * @example "2026-01-31T09:30:00Z"
+   */
+  created_at: DateTime;
+  /**
+   * When the delivery last changed.
+   * Format: date-time.
+   * @example "2026-01-31T09:30:01Z"
+   */
+  updated_at: DateTime;
+  /**
+   * When it is sent next; `null` unless `pending`.
+   * Format: date-time.
+   * @example "2026-01-31T09:35:00Z"
+   */
+  next_at: string | null;
+}
+
+export interface WebhookDeliveryList {
+  data: WebhookDelivery[];
+  page: PageInfo;
+}
+
 /** Which step says how many sides the job has; without it a job has two. */
 export interface ResolvedSides {
   /** The choice step. */
