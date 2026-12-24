@@ -521,6 +521,7 @@ export function paying(store: StoreParts) {
       if (order.status === "cancelled") return declined(id, order.cancel_message);
       if (order.status !== "pending_payment") return done(order);
       if (order.payment?.status === "failed") return declined(id, order.payment.message);
+      if (order.payment?.error_code && location.search.includes(order.payment.id)) return wants === id ? changed({ confirming: false, declined: true, message: order.payment.message ?? null }) : declined(id, order.payment.message); // Refused on the bank's page this one came back from.
     }
     const order = await shop.orders.get(id, orderCall(id)).catch(() => null);
     if (order && order.status !== "pending_payment") return done(order);
