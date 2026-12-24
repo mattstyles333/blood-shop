@@ -173,3 +173,21 @@ test "what fits comes before what does not, and the total says the least until t
     assert html.contains("Varifocal") && !html.contains("Echo")
     assert html.contains("From £34.00")
 }
+
+test "a basket the form makes carries the discount of the link, and one already there is told" {
+    let url = "https://a.test/p?discount=WELCOME10"
+    assert cart.app.link_patch(url) == .Some("{\"link_code\":\"WELCOME10\"}")
+    assert cart.app.link_patch("https://a.test/p").is_none()
+    let (came, _) = cart.app.arrived(url, "", 5i64)
+    assert cart.app.create_body(came, "gb", "en-GB", "{\"lines\":[]}") == "{\"market\":\"gb\",\"locale\":\"en-GB\",\"link_code\":\"WELCOME10\",\"lines\":[]}"
+}
+
+test "a choice that only leads to typing or attaching one prescription is one question of three ways" {
+    let s = ready_state()
+    s.doc = parsed("{\"steps\":[{\"id\":\"m\",\"label\":\"Your prescription\",\"kind\":\"choice\",\"required\":true,\"available\":true,\"options\":[{\"id\":\"type\",\"label\":\"Type it in\",\"available\":true},{\"id\":\"photo\",\"label\":\"Upload a photo\",\"available\":true}]},{\"id\":\"rx\",\"label\":\"Values\",\"kind\":\"form\",\"may_defer\":true,\"available\":true,\"read_from\":\"f\",\"when\":{\"is\":[\"m\",\"type\"]},\"fields\":[]},{\"id\":\"f\",\"label\":\"Photo\",\"kind\":\"file\",\"may_defer\":true,\"available\":true,\"when\":{\"is\":[\"m\",\"photo\"]}}]}")
+    s.reply = parsed("{\"visible_steps\":[\"m\",\"rx\"],\"problems\":[]}")
+    let after = told(move s, "{\"type\":\"change\",\"value\":\"later\",\"data\":{\"step\":\"m\",\"join\":\"rx\"}}")
+    let html = view(after.state)
+    assert html.contains("Type it in") && html.contains("Upload a photo") && !html.contains("data-how") && !html.contains("data-defer")
+    assert answers(after.state, false) == "{\"m\":\"type\",\"rx\":{\"defer\":true}}"
+}
