@@ -1,0 +1,75 @@
+/// What is refused in the bodies of this domain.
+namespace supply
+
+priv fn too_long(mut faults: Vec<engine.ProblemField>, path: str, value: str, most: u64) {
+    if value.len() > most { faults.push(kit.field_error(path, "too_long", "Use $most bytes at most.")) }
+}
+
+/// Every refused field of a supplier.
+pub fn supplier_faults(input: SupplierInput) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if input.name.len() == 0u64 { faults.push(kit.field_error("name", "required", "Give the supplier a name.")) }
+    too_long(mut faults, "name", input.name, 200u64)
+    if !stock.location_code_ok(input.code) { faults.push(kit.field_error("code", "invalid", "Use up to 32 of a-z, 0-9, - and _.")) }
+    if (try engine.currency_decimals(input.currency)).is_err() { faults.push(kit.field_error("currency", "invalid", "Use an ISO 4217 code such as GBP.")) }
+    if input.contacts.len() > 20u64 { faults.push(kit.field_error("contacts", "invalid", "Give 20 contacts at most.")) }
+    for i in 0u64..input.contacts.len() {
+        if input.contacts[i].name.len() == 0u64 { faults.push(kit.field_error("contacts[$i].name", "required", "Give a name.")) }
+        too_long(mut faults, "contacts[$i].name", input.contacts[i].name, 200u64)
+        too_long(mut faults, "contacts[$i].email", input.contacts[i].email, 254u64)
+        too_long(mut faults, "contacts[$i].phone", input.contacts[i].phone, 40u64)
+    }
+    if input.address is .Some(a) {
+        if a.line1.len() == 0u64 { faults.push(kit.field_error("address.line1", "required", "Give the street.")) }
+        if a.country.len() != 2u64 { faults.push(kit.field_error("address.country", "invalid", "Use two letters such as GB.")) }
+        too_long(mut faults, "address.line1", a.line1, 200u64)
+        too_long(mut faults, "address.line2", a.line2, 200u64)
+        too_long(mut faults, "address.city", a.city, 100u64)
+        too_long(mut faults, "address.postcode", a.postcode, 20u64)
+    }
+    too_long(mut faults, "payment_terms", input.payment_terms, 500u64)
+    too_long(mut faults, "notes", input.notes, 2000u64)
+    if input.lead_days is .Some(l) {
+        if l.min < 0 || l.max < l.min || l.max > 1000 { faults.push(kit.field_error("lead_days", "invalid", "Use 0 <= min <= max <= 1000.")) }
+    }
+    if input.min_order_amount is .Some(amount) {
+        if amount < 0 || amount > 1000000000000 { faults.push(kit.field_error("min_order_amount", "invalid", "Use 0 or more, in minor units.")) }
+    }
+    if input.status != "active" && input.status != "archived" { faults.push(kit.field_error("status", "invalid", "Use active or archived.")) }
+    faults
+}
+
+/// Every refused field of a supplier's item.
+pub fn item_faults(input: SupplierItemInput) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    too_long(mut faults, "supplier_sku", input.supplier_sku, 100u64)
+    if cost_of(input.unit_cost_decimal) is .None {
+        faults.push(kit.field_error("unit_cost_decimal", "invalid", "Use minor units, 0 or more, with up to four decimals."))
+    }
+    if input.pack_size < 1 || input.pack_size > QUANTITY_MAX { faults.push(kit.field_error("pack_size", "invalid", "Use 1 to 1000000.")) }
+    if input.min_quantity < 1 || input.min_quantity > QUANTITY_MAX { faults.push(kit.field_error("min_quantity", "invalid", "Use 1 to 1000000.")) }
+    faults
+}
+
+/// Every refused field of a purchase order's own words and sums.
+pub fn order_faults(input: PurchaseOrderInput) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if input.lines.len() == 0u64 { faults.push(kit.field_error("lines", "required", "Give at least one line.")) }
+    if input.lines.len() > LINES_MAX { faults.push(kit.field_error("lines", "invalid", "Give 500 lines at most.")) }
+    if input.delivery_cost < 0 || input.delivery_cost > 1000000000000 { faults.push(kit.field_error("delivery_cost", "invalid", "Use 0 or more, in minor units.")) }
+    if input.expected_on is .Some(day) {
+        if !engine.is_date(day.clone()) { faults.push(kit.field_error("expected_on", "invalid", "Use a day such as 2026-03-01.")) }
+    }
+    too_long(mut faults, "reference", input.reference, 200u64)
+    too_long(mut faults, "notes", input.notes, 2000u64)
+    for i in 0u64..input.lines.len() {
+        let line = input.lines[i].clone()
+        if line.quantity < 0 || line.quantity > QUANTITY_MAX { faults.push(kit.field_error("lines[$i].quantity", "invalid", "Use 0 to 1000000.")) }
+        too_long(mut faults, "lines[$i].description", line.description, 500u64)
+        too_long(mut faults, "lines[$i].supplier_sku", line.supplier_sku, 100u64)
+        if line.unit_cost_decimal is .Some(cost) {
+            if cost_of(cost) is .None { faults.push(kit.field_error("lines[$i].unit_cost_decimal", "invalid", "Use minor units, 0 or more, with up to four decimals.")) }
+        }
+    }
+    faults
+}

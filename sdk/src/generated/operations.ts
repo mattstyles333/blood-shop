@@ -1,7 +1,7 @@
 // Written by tools/generate.sh from the server's OpenAPI document. Do not edit.
 
 import type { CallOptions, Operation } from "../index.ts";
-import type { AddressBookEntry, AdminCartCreate, AdminCartLines, AdminCartMade, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKey, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntry, AuditEntryList, BasketDetail, BasketList, BestSellerReport, Blueprint, CancelInput, Carrier, CarrierInput, CarrierList, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerMerge, CustomerMerged, CustomerNew, CustomerPut, CustomerRecord, DiscountReport, DiscountUseList, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, FileRecordList, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, HostedStore, HostedStoreInput, HostedStoreList, HostedStorePatch, Import, ImportList, ImportResultList, InstallationHealth, IntakeInput, InviteRequest, Issued, LeftReport, LineAnswers, Location, LocationInput, LocationList, LowStockReport, MailStopList, MailWording, MailWordingList, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageView, MessageViewList, MoneyEntryList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NewStore, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, OwnerInput, PageCardList, PageInput, PastOrder, PastOrderPut, PastOrderRecordList, PayInput, Payment, PaymentRecord, PaymentRecordList, PaymentSession, PaymentSessionInput, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceSeenList, PriceStatusNow, PrivateAccessList, Product, ProductInput, ProductList, ProfileChange, ProviderAccount, ProviderAccounts, ProviderCheck, ProviderInput, QuantityRule, QuantityRuleInput, QuantityRuleList, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, RefundRecord, RefundRecordList, RefundReport, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReasonReport, ReturnReceiveInput, ReturnSummary, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, SearchReport, SessionsEnded, Settings, SettingsInput, ShipInput, ShipmentEdit, ShipmentRecord, ShipmentRecordList, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StaffUnordered, StockAlert, StockAlertInput, StockAlertRecord, StockAlertRecordList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, TaxReport, TrackingInput, Translation, TranslationEntryList, TranslationInput, UnsoldReport, WalletDomain, WalletDomainInput, WalletDomains, WebhookDelivery, WebhookDeliveryList, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret, Wording } from "./types.ts";
+import type { AddressBookEntry, AdminCartCreate, AdminCartLines, AdminCartMade, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKey, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntry, AuditEntryList, BasketDetail, BasketList, BestSellerReport, Blueprint, CancelInput, Carrier, CarrierInput, CarrierList, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerMerge, CustomerMerged, CustomerNew, CustomerPut, CustomerRecord, DiscountReport, DiscountUseList, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, FileRecordList, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, HostedStore, HostedStoreInput, HostedStoreList, HostedStorePatch, Import, ImportList, ImportResultList, IncomingStockList, InstallationHealth, IntakeInput, InviteRequest, Issued, LeftReport, LineAnswers, Location, LocationInput, LocationList, LowStockReport, MailStopList, MailWording, MailWordingList, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageView, MessageViewList, MoneyEntryList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NewStore, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, OwnerInput, PageCardList, PageInput, PastOrder, PastOrderPut, PastOrderRecordList, PayInput, Payment, PaymentRecord, PaymentRecordList, PaymentSession, PaymentSessionInput, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceSeenList, PriceStatusNow, PrivateAccessList, Product, ProductInput, ProductList, ProfileChange, ProviderAccount, ProviderAccounts, ProviderCheck, ProviderInput, PurchaseOrder, PurchaseOrderInput, PurchaseOrderList, PurchaseReceiptInput, QuantityRule, QuantityRuleInput, QuantityRuleList, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, RefundRecord, RefundRecordList, RefundReport, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReasonReport, ReturnReceiveInput, ReturnSummary, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, SearchReport, SessionsEnded, Settings, SettingsInput, ShipInput, ShipmentEdit, ShipmentRecord, ShipmentRecordList, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StaffUnordered, StockAlert, StockAlertInput, StockAlertRecord, StockAlertRecordList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Supplier, SupplierInput, SupplierItem, SupplierItemInput, SupplierItemList, SupplierList, SupplierRemoved, TaxReport, TrackingInput, Translation, TranslationEntryList, TranslationInput, UnsoldReport, WalletDomain, WalletDomainInput, WalletDomains, WebhookDelivery, WebhookDeliveryList, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret, Wording } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -1665,6 +1665,22 @@ export interface Shop {
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
     alerts_get(id: string, options?: CallOptions): Promise<StockAlertRecord>;
+    /**
+     * Goods on order per variant: what is still to arrive on orders that are `ordered` or
+     * `part_received`.
+     *
+     * `GET /v1/admin/stock/incoming`. Needs the secret key.
+     */
+    incoming(query?: {
+      /** only this SKU. */
+      sku?: string;
+      /** only what is to arrive at the location of this code. */
+      location?: string;
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<IncomingStockList>;
   };
   movements: {
     /**
@@ -4204,6 +4220,196 @@ export interface Shop {
      */
     first_key(store: string, body: ApiKeyInput, options?: CallOptions): Promise<NewApiKey>;
   };
+  suppliers: {
+    /**
+     * Suppliers, newest first. Publishable keys reach none of this: costs need a secret key.
+     *
+     * `GET /v1/admin/suppliers`. Needs the secret key.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** Suppliers whose name or code holds this. */
+      q?: string;
+      /** Only these. One or several of `active`, `archived`, comma separated. */
+      status?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** Changed at or after this moment. */
+      updated_since?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<SupplierList>;
+    /**
+     * Adds a supplier.
+     *
+     * `POST /v1/admin/suppliers`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    create(body: SupplierInput, options?: CallOptions): Promise<Supplier>;
+    /**
+     * One supplier.
+     *
+     * `GET /v1/admin/suppliers/{id}`. Needs the secret key.
+     * @param id the supplier's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(id: string, options?: CallOptions): Promise<Supplier>;
+    /**
+     * Replaces a supplier's details. What it sells stays.
+     *
+     * `PUT /v1/admin/suppliers/{id}`. Needs the secret key.
+     * @param id the supplier's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    put(id: string, body: SupplierInput, options?: CallOptions): Promise<Supplier>;
+    /**
+     * Removes a supplier. One that has purchase orders is archived instead, and the reply says so.
+     *
+     * `DELETE /v1/admin/suppliers/{id}`. Needs the secret key.
+     * @param id the supplier's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    delete(id: string, options?: CallOptions): Promise<SupplierRemoved>;
+    /**
+     * What a supplier sells, by SKU.
+     *
+     * `GET /v1/admin/suppliers/{id}/items`. Needs the secret key.
+     * @param id the supplier's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    items_list(id: string, query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<SupplierItemList>;
+    /**
+     * Says that a supplier sells a variant, or changes on what terms. Idempotent. With
+     * `preferred`, no other supplier of the variant stays preferred.
+     *
+     * `PUT /v1/admin/suppliers/{id}/items/{sku}`. Needs the secret key.
+     * @param id the supplier's ID.
+     * @param sku the variant's SKU.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    items_put(id: string, sku: string, body: SupplierItemInput, options?: CallOptions): Promise<SupplierItem>;
+    /**
+     * Says that a supplier no longer sells a variant.
+     *
+     * `DELETE /v1/admin/suppliers/{id}/items/{sku}`. Needs the secret key.
+     * @param id the supplier's ID.
+     * @param sku the variant's SKU.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    items_delete(id: string, sku: string, options?: CallOptions): Promise<void>;
+  };
+  purchase: {
+    /**
+     * Purchase orders, newest first.
+     *
+     * `GET /v1/admin/purchase_orders`. Needs the secret key.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    orders_list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** Only these. One or several of `draft`, `ordered`, `part_received`, `received`, `cancelled`, comma separated. */
+      status?: string;
+      /** A supplier's ID. */
+      supplier?: string;
+      /** Goods to arrive at the location of this code. */
+      location?: string;
+      /** An order number such as `PO-1001`, or part of the reference. */
+      q?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** Changed at or after this moment. */
+      updated_since?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<PurchaseOrderList>;
+    /**
+     * Starts a draft. A line with a SKU takes the supplier's code and cost when it gives none.
+     *
+     * `POST /v1/admin/purchase_orders`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    orders_create(body: PurchaseOrderInput, options?: CallOptions): Promise<PurchaseOrder>;
+    /**
+     * One purchase order.
+     *
+     * `GET /v1/admin/purchase_orders/{id}`. Needs the secret key.
+     * @param id the order's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    orders_get(id: string, options?: CallOptions): Promise<PurchaseOrder>;
+    /**
+     * Replaces a draft, lines and all. After `ordered`, send every line with its `id`: a quantity
+     * may only fall, to what has arrived at the least; `expected_on`, `reference` and `notes`
+     * change; everything else stays.
+     *
+     * `PUT /v1/admin/purchase_orders/{id}`. Needs the secret key.
+     * @param id the order's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
+     */
+    orders_put(id: string, body: PurchaseOrderInput, options?: CallOptions): Promise<PurchaseOrder>;
+    /**
+     * Marks a draft as ordered. The goods then count as incoming.
+     *
+     * `POST /v1/admin/purchase_orders/{id}/order`. Needs the secret key.
+     * @param id the order's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
+     */
+    orders_order(id: string, options?: CallOptions): Promise<PurchaseOrder>;
+    /**
+     * Cancels an order that is not wholly received. What has arrived stays in stock.
+     *
+     * `POST /v1/admin/purchase_orders/{id}/cancel`. Needs the secret key.
+     * @param id the order's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
+     */
+    orders_cancel(id: string, options?: CallOptions): Promise<PurchaseOrder>;
+    /**
+     * Books what has arrived. Needs `Idempotency-Key`. Good units raise the stock of the order's
+     * location at once; damaged ones are only counted on the order.
+     *
+     * `POST /v1/admin/purchase_orders/{id}/receive`. Needs the secret key.
+     * @param id the order's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
+     */
+    orders_receive(id: string, body: PurchaseReceiptInput, options?: CallOptions): Promise<PurchaseOrder>;
+    /**
+     * The order as a PDF, to send to the supplier.
+     *
+     * `GET /v1/admin/purchase_orders/{id}/document`. Needs the secret key.
+     * @param id the order's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    orders_document(id: string, options?: CallOptions): Promise<Response>;
+  };
 }
 
 export const operations: Record<string, Record<string, Operation>> = {
@@ -4373,6 +4579,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     change: {"method":"POST","path":"/v1/admin/stock","body":"json","idempotent":true},
     alerts_list: {"method":"GET","path":"/v1/admin/stock_alerts","query":true},
     alerts_get: {"method":"GET","path":"/v1/admin/stock_alerts/{id}"},
+    incoming: {"method":"GET","path":"/v1/admin/stock/incoming","query":true},
   },
   movements: {
     list: {"method":"GET","path":"/v1/admin/stock_movements","query":true},
@@ -4652,5 +4859,25 @@ export const operations: Record<string, Record<string, Operation>> = {
     reopen: {"method":"POST","path":"/v1/admin/stores/{store}/reopen","idempotent":true},
     invite_owner: {"method":"POST","path":"/v1/admin/stores/{store}/owners","body":"json","idempotent":true},
     first_key: {"method":"POST","path":"/v1/admin/stores/{store}/keys","body":"json","idempotent":true},
+  },
+  suppliers: {
+    list: {"method":"GET","path":"/v1/admin/suppliers","query":true},
+    create: {"method":"POST","path":"/v1/admin/suppliers","body":"json","idempotent":true},
+    get: {"method":"GET","path":"/v1/admin/suppliers/{id}"},
+    put: {"method":"PUT","path":"/v1/admin/suppliers/{id}","body":"json"},
+    delete: {"method":"DELETE","path":"/v1/admin/suppliers/{id}"},
+    items_list: {"method":"GET","path":"/v1/admin/suppliers/{id}/items","query":true},
+    items_put: {"method":"PUT","path":"/v1/admin/suppliers/{id}/items/{sku}","body":"json"},
+    items_delete: {"method":"DELETE","path":"/v1/admin/suppliers/{id}/items/{sku}","response":"none"},
+  },
+  purchase: {
+    orders_list: {"method":"GET","path":"/v1/admin/purchase_orders","query":true},
+    orders_create: {"method":"POST","path":"/v1/admin/purchase_orders","body":"json","idempotent":true},
+    orders_get: {"method":"GET","path":"/v1/admin/purchase_orders/{id}"},
+    orders_put: {"method":"PUT","path":"/v1/admin/purchase_orders/{id}","body":"json"},
+    orders_order: {"method":"POST","path":"/v1/admin/purchase_orders/{id}/order","idempotent":true},
+    orders_cancel: {"method":"POST","path":"/v1/admin/purchase_orders/{id}/cancel","idempotent":true},
+    orders_receive: {"method":"POST","path":"/v1/admin/purchase_orders/{id}/receive","body":"json","idempotent":true},
+    orders_document: {"method":"GET","path":"/v1/admin/purchase_orders/{id}/document","response":"raw"},
   },
 };
