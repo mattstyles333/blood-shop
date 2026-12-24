@@ -465,7 +465,10 @@ pub fn return_facts(store: str, id: str, back: bool, address: str, secret: str) 
             held.message = said
             for x in exchanged(store, id)? {
                 held.instead = x.items.split("\n")
-                if !back && x.to_pay > 0 { held.to_pay = .Some((x.to_pay, x.currency.clone())) }
+                if !back && x.to_pay > 0 {
+                    held.to_pay = .Some((x.to_pay, x.currency.clone()))
+                    held.on_account = x.on_terms
+                }
             }
             Loaded.Ready(Facts.Order { told: held }, to)
         },
@@ -505,13 +508,17 @@ pub fn delivered_facts(store: str, shipment: str, address: str, secret: str) -> 
 priv struct Exchanged {
     items: str,
     to_pay: i64,
+    on_terms: bool,
     currency: str,
 }
 
-/// What an approved exchange sends out, a line each, and what is left to pay for it.
+/// What an approved exchange sends out, a line each, and what is left to pay for it: no more than
+/// the order owes, and on terms what it adds to the account.
 priv fn exchanged(store: str, id: str) -> Vec<Exchanged> needs { sql.Db } fails { sql.Error } {
     sql"select (select string_agg((i ->> 'quantity') || ' × ' || (i ->> 'title'), chr(10)) from jsonb_array_elements(r.replace_with) i) as items,
-            greatest((r.exchange ->> 'value')::bigint - (r.exchange ->> 'back')::bigint, 0)::bigint as to_pay, o.currency
+            greatest(case when o.terms_due_at is null then least((r.exchange ->> 'value')::bigint - (r.exchange ->> 'back')::bigint,
+                order_owed(o.store_id, o.id, o.currency)) else (r.exchange ->> 'value')::bigint - (r.exchange ->> 'back')::bigint end, 0)::bigint as to_pay,
+            o.terms_due_at is not null as on_terms, o.currency
         from return_request r join orders o on o.store_id = r.store_id and o.id = r.order_id
         where r.store_id = $store and r.id = $id and r.exchange is not null".query_as<Exchanged>()?
 }

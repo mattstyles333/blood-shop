@@ -6420,6 +6420,8 @@ export interface Exchange {
   value: Money;
   /** Left to pay for it, or nothing. */
   to_pay: Money | null;
+  /** On terms: what the replacement adds to the company's account, or nothing. */
+  on_account: Money | null;
   /** Paid back once the items are received, or nothing. */
   to_refund: Money | null;
 }
