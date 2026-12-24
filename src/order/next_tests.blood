@@ -118,3 +118,20 @@ test "a closed order that was only shipped is not called delivered, and says so 
     assert next_told(o) == "placed+ dispatch+ on_way+ delivered+"
     assert next_of(o).steps.any({ s => s.detail == "Your order is complete." })
 }
+
+test "a return that has arrived stays open until it is paid for" {
+    let o = next_order([next_item("a", 1i64, 1i64, false)])
+    o.fulfilment_status = .Delivered
+    o.returns = [cart.types.Return { id: "r", status: .Received }]
+    assert next_told(o) == "placed+ dispatch+ on_way+ delivered+ return*"
+    o.returns = [cart.types.Return { id: "r", status: .Received, refunded: .Some(cart.types.Money { amount: 900i64, currency: "GBP", display: "£9.00" }) }]
+    assert next_told(o) == "placed+ dispatch+ on_way+ delivered+ return+"
+}
+
+test "one parcel ready at the place is not the whole order ready" {
+    let o = next_order([next_item("a", 1i64, 1i64, false), next_item("b", 1i64, 0i64, false)])
+    o.fulfilment_status = .PartShipped
+    o.shipping_option = .Some(cart.types.ChosenShipping { code: "c", name: "Collect", kind: .Collect, place: .Some(cart.types.Place { name: "Shop", address: cart.types.PlaceAddress { line1: "1 High Street", city: "Leeds", country: "GB" } }) })
+    o.shipments = [cart.types.Shipment { shipped_at: "2026-03-02T10:00:00+00:00", ready_at: .Some("2026-03-02T11:00:00+00:00") }]
+    assert next_told(o) == "placed+ dispatch* ready_to_collect collected"
+}
