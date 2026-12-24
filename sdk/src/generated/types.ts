@@ -1325,7 +1325,7 @@ export interface SettingsInput {
   mail?: MailSettingsInput | null;
 }
 
-export type ProductKind = "goods" | "made_to_order" | "service";
+export type ProductKind = "goods" | "made_to_order" | "service" | "gift_card";
 
 export type MediaKind = "image" | "video" | "model";
 
@@ -1581,6 +1581,16 @@ export interface CollectionLink {
   title: string;
 }
 
+/** The amounts a shopper may choose for a gift card in one currency, both ends included. */
+export interface GiftAmount {
+  /** @example "GBP" */
+  currency: string;
+  /** Minor units. */
+  min: number;
+  /** Minor units. */
+  max: number;
+}
+
 /** The shop's own words for the present cart or order. */
 export interface ShopNote {
   key: string;
@@ -1638,6 +1648,8 @@ export interface Product {
   /** Cannot be bought without those choices. */
   requires_configuration: boolean;
   intake_required: boolean;
+  /** Of a gift card: the amounts that may be chosen. */
+  gift_amounts: GiftAmount[];
   /**
    * The shop's notes for `product` (`products.get` only).
    * @example [{"key":"post_in","place":"product","title":null,"text":"Pack it well.","html":"<p>Pack it well.</p>","tone":"plain"}]
@@ -1855,6 +1867,7 @@ export interface AdminProduct {
   /** Most working days before it can be sent. */
   lead_max_days: number | null;
   intake_required: boolean;
+  gift_amounts: GiftAmount[];
   rank: number;
   /** @example "main" */
   storefronts: string[] | null;
@@ -2012,6 +2025,11 @@ export interface ProductInput {
   lead_max_days?: number | null;
   /** The shopper sends their own item in; needs `content.intake_instructions` to be active. */
   intake_required?: boolean;
+  /**
+   * For a `gift_card`: the amounts a shopper may choose, one per currency. Empty: only the
+   * variants' prices.
+   */
+  gift_amounts?: GiftAmount[];
   /** Lists sort by this, lowest first. */
   rank?: number;
   /**
@@ -3641,15 +3659,98 @@ export interface RuleCodesMade {
   data: string[];
 }
 
-/** What is left in one currency. */
-export interface StoreCreditBalance {
+/** The body of `POST /v1/gift_cards/balance`. */
+export interface GiftCardCode {
   /**
-   * ISO 4217.
-   * @example "GBP"
+   * As printed; spaces, dashes and small letters are fine.
+   * @example "ABCD-EFGH-2345-6789"
    */
-  currency: string;
-  /** Never below 0. */
+  code: string;
+}
+
+export interface GiftCardBalance {
+  /**
+   * The end of the code.
+   * @example "6789"
+   */
+  last4: string;
   balance: Money;
+  /**
+   * `active`, `blocked` or `expired`.
+   * @example "active"
+   */
+  status: string;
+  /**
+   * Format: date-time.
+   * @example "2027-12-23T00:00:00+00:00"
+   */
+  expires_at: string | null;
+}
+
+/** A gift card as staff see it. Its code is never here. */
+export interface GiftCard {
+  /** @example "cred_0123456789abcdef" */
+  id: string;
+  /**
+   * The end of the code; empty until the card's mail with the code has gone.
+   * @example "6789"
+   */
+  last4: string;
+  /**
+   * `active` or `blocked`.
+   * @example "active"
+   */
+  status: string;
+  /** Past `expires_at`. */
+  expired: boolean;
+  /** What is left. */
+  balance: Money;
+  /** What it was made with. */
+  issued: Money;
+  /**
+   * Format: date-time.
+   * @example "2027-12-23T00:00:00+00:00"
+   */
+  expires_at: string | null;
+  /**
+   * The order that sold it; none for one staff made.
+   * @example "ord_0123456789abcdef"
+   */
+  order_id: string | null;
+  /** @example "1042" */
+  order_number: string | null;
+  /**
+   * Who it is mailed to.
+   * @example "sam@example.com"
+   */
+  to_email: string | null;
+  /** @example "Sam" */
+  to_name: string | null;
+  /**
+   * The buyer's words to them.
+   * @example "Happy birthday."
+   */
+  message: string | null;
+  /**
+   * The day chosen for the mail.
+   * @example "2027-01-15"
+   */
+  send_on: string | null;
+  /**
+   * Why staff made it.
+   * @example "Prize draw"
+   */
+  reason: string | null;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00+00:00"
+   */
+  created_at: DateTime;
+}
+
+export interface GiftCardList {
+  data: GiftCard[];
+  page: PageInfo;
 }
 
 /** One movement of credit, as staff see it. Entries never change. */
@@ -3692,6 +3793,96 @@ export interface StoreCreditEntry {
    * @example "2026-12-22T10:00:00+00:00"
    */
   created_at: DateTime;
+}
+
+export interface GiftCardDetail {
+  card: GiftCard;
+  /** Newest first, at most 100. */
+  entries: StoreCreditEntry[];
+}
+
+/** The body of `POST /v1/admin/gift_cards`. */
+export interface GiftCardInput {
+  /**
+   * ISO 4217.
+   * @example "GBP"
+   */
+  currency: string;
+  /**
+   * Minor units, above 0.
+   * @example 5000
+   */
+  amount: number;
+  /**
+   * Why, for staff.
+   * @example "Prize draw"
+   */
+  reason: string;
+  /**
+   * Mails the code to this address.
+   * @example "sam@example.com"
+   */
+  to_email?: string | null;
+  /** @example "Sam" */
+  to_name?: string | null;
+  /**
+   * The language of the mail; the shop's own when left out.
+   * @example "en"
+   */
+  locale?: string | null;
+  /**
+   * Words for the mail, at most 500 characters.
+   * @example "Enjoy."
+   */
+  message?: string | null;
+  /**
+   * It pays for nothing from this moment; left out, it never expires.
+   * Format: date-time.
+   * @example "2027-12-23T00:00:00+00:00"
+   */
+  expires_at?: string | null;
+}
+
+export interface GiftCardMade {
+  card: GiftCard;
+  /**
+   * Shown this once. Null on a repeat after the card got a new code.
+   * @example "ABCD-EFGH-2345-6789"
+   */
+  code: string | null;
+}
+
+/** The body of `PATCH /v1/admin/gift_cards/{id}`: what is left out stays. */
+export interface GiftCardPatch {
+  /**
+   * `active` or `blocked`.
+   * @example "blocked"
+   */
+  status?: string | null;
+  /**
+   * A time, or "" for a card that never expires.
+   * @example "2027-12-23T00:00:00+00:00"
+   */
+  expires_at?: string | null;
+}
+
+export interface GiftCardResend {
+  /**
+   * Another address for it; left out, the one it has.
+   * @example "sam@example.com"
+   */
+  to_email?: string | null;
+}
+
+/** What is left in one currency. */
+export interface StoreCreditBalance {
+  /**
+   * ISO 4217.
+   * @example "GBP"
+   */
+  currency: string;
+  /** Never below 0. */
+  balance: Money;
 }
 
 export interface StoreCreditEntryList {
@@ -5634,6 +5825,32 @@ export interface Country {
   postcode: Postcode | null;
 }
 
+/**
+ * What a gift card line asks for. Left out, the card costs the variant's price and is mailed to
+ * the buyer once the order is paid.
+ */
+export interface CartGift {
+  /** Minor units, within the product's `gift_amounts` for the cart's currency. */
+  amount?: number | null;
+  /**
+   * Who the card is mailed to instead of the buyer.
+   * @example "sam@example.com"
+   */
+  to_email?: string | null;
+  /** @example "Sam" */
+  to_name?: string | null;
+  /**
+   * At most 500 characters.
+   * @example "Happy birthday."
+   */
+  message?: string | null;
+  /**
+   * The day it is mailed, at 08:00 UTC; at most a year ahead.
+   * @example "2027-01-15"
+   */
+  send_on?: string | null;
+}
+
 /** One line to add. */
 export interface CartLineInput {
   /**
@@ -5652,6 +5869,8 @@ export interface CartLineInput {
   answers?: JsonValue;
   /** The shopper's own note on the line. */
   reference?: string | null;
+  /** Only for a gift card product. */
+  gift?: CartGift | null;
 }
 
 export interface ExpressQuoteInput {
@@ -5802,6 +6021,17 @@ export interface Swap {
   title: string;
 }
 
+/** What a gift card line asks for: what the card is worth and who it is mailed to. */
+export interface LineGift {
+  amount: Money | null;
+  /** Null: the card goes to the buyer. */
+  to_email: string | null;
+  to_name: string | null;
+  message: string | null;
+  /** The day it is mailed, `2027-01-15`. */
+  send_on: string | null;
+}
+
 /**
  * A line of a cart, order or quote (contract sections 7 and 19).
  * One shape for all three, so one part draws them.
@@ -5860,6 +6090,8 @@ export interface Line {
   returned: number | null;
   /** What could be asked for in exchange; set on a sent line of an order only. */
   swaps: Swap[];
+  /** Of a gift card line. */
+  gift: LineGift | null;
 }
 
 /** Why a way of paying is not offered (contract section 25). */
@@ -5888,6 +6120,20 @@ export interface CartCredit {
   available: Money | null;
   applied: Money | null;
   /** Why none can be used, for example `wrong_currency`. */
+  reason: string | null;
+}
+
+/** A gift card held by a basket, or one that paid towards its order. */
+export interface CartGiftCard {
+  /** Send it back in `gift_cards` to keep the card in the basket. */
+  id: string;
+  /** The end of its code. */
+  last4: string;
+  /** What is left on it. */
+  available: Money | null;
+  /** What it pays of this basket or order. */
+  applied: Money | null;
+  /** Why it pays nothing: `blocked`, `expired`, `wrong_currency`, `empty` or `not_needed`. */
   reason: string | null;
 }
 
@@ -6157,6 +6403,8 @@ export interface Cart {
   duties_unpaid: boolean;
   use_credit: boolean;
   credit: CartCredit | null;
+  /** The gift cards put in, in the order they pay. */
+  gift_cards: CartGiftCard[];
   discounts: Discount[];
   /** The chosen one has `selected`. */
   shipping_options: ShippingOption[];
@@ -6210,6 +6458,11 @@ export interface CartPatch {
   shipping_option?: string | null;
   /** Replaces the typed codes. */
   discount_codes?: string[] | null;
+  /**
+   * Replaces the gift cards, at most 3: each a code, or the `id` of one already in the basket.
+   * A gift card code sent in `discount_codes` is added here by itself.
+   */
+  gift_cards?: string[] | null;
   /** Replaces the code from a link; `null` takes it off. */
   link_code?: JsonValue;
   use_credit?: boolean | null;
@@ -6399,6 +6652,8 @@ export interface Refund {
   status: RefundStatus;
   /** RFC 3339 with the shop's offset. */
   created_at: string;
+  /** It went back to the gift card with this end of code. */
+  to_gift_card: string | null;
 }
 
 /** Units of one line in a shipment or return (contract section 19). */
@@ -6560,6 +6815,12 @@ export interface Payment {
   poll_after_ms: number | null;
 }
 
+/** What one gift card paid of an order. */
+export interface OrderGiftCard {
+  last4: string;
+  applied: Money | null;
+}
+
 /** The order view (contract section 19). */
 export interface Order {
   id: string;
@@ -6627,6 +6888,8 @@ export interface Order {
   expected_dispatch: string | null;
   /** What the shopper was shown at `pay`, as it was, then the shop's notes for `order`. */
   notes: ShopNote[];
+  /** What gift cards paid; `credit` is the customer's own store credit only. */
+  gift_cards: OrderGiftCard[];
 }
 
 export interface OrderList {

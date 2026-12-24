@@ -1,0 +1,169 @@
+/// A gift card has no configurator: the element asks what the card needs instead, and writes the
+/// basket the same way. What is typed is in `ui.values` under `gift.`.
+namespace configure
+
+/// The variant bought, empty for the shopper's own amount.
+priv fn picked(s: State) -> str {
+    let held: str = s.value("gift.pick")
+    let named: str = if held.is_empty() { s.attr("variant") } else { held.clone() }
+    if named == "other" { return "" }
+    let all = items(s.info, "variants")
+    for v in all { if web.part(v, "id") == named || web.part(v, "sku") == named { return web.part(v, "id") } }
+    if all.is_empty() { "" } else { web.part(all[0u64], "id") }
+}
+
+/// The variant the line names: the one picked, or the first for an amount of the shopper's own.
+pub fn gift_variant(s: State) -> str {
+    let id: str = picked(s)
+    let all = items(s.info, "variants")
+    if id.is_empty() && !all.is_empty() { web.part(all[0u64], "id") } else { id }
+}
+
+priv fn currency(s: State) -> str {
+    let all = items(s.info, "variants")
+    if all.is_empty() { return "" }
+    web.of(get(all[0u64], "price"), "unit", "currency")
+}
+
+/// The amounts that may be typed, in minor units, `(0, 0)` when none may.
+priv fn range(s: State) -> (i64, i64) {
+    for a in items(s.info, "gift_amounts") {
+        if web.part(a, "currency") == currency(s) { return (web.whole(a, "min"), web.whole(a, "max")) }
+    }
+    (0i64, 0i64)
+}
+
+/// An end of the range, as `5 GBP`: the variants' own prices come written by the server.
+priv fn money(s: State, amount: i64) -> str {
+    let decimals: i64 = try { engine.currency_decimals(currency(s))? } catch { _ => 2i64 }
+    let scale: i64 = 1i64
+    for _ in 0i64..decimals { scale *= 10i64 }
+    let whole: i64 = amount / scale
+    let left: i64 = amount % scale
+    if left == 0i64 { return "$whole ${currency(s)}" }
+    let part: str = "${left + scale}"
+    "$whole.${part[1u64..part.len()]} ${currency(s)}"
+}
+
+/// `25` or `25,50` in the minor units of `currency`; `None` for anything else.
+pub fn typed_amount(text: str, currency: str) -> Option<i64> {
+    let decimals: i64 = try { engine.currency_decimals(currency)? } catch { _ => 2i64 }
+    let parts = web.split(web.join(web.split(std.text.trim_bytes(text, |b| b == 32u8 || (b >= 9u8 && b <= 13u8)), ","), "."), ".")
+    if parts.len() > 2u64 || parts[0u64].is_empty() || parts[0u64].len() > 9u64 { return .None }
+    let part: str = if parts.len() == 2u64 { parts[1u64].clone() } else { "" }
+    if part.len().to_i64() > decimals { return .None }
+    let digits: str = "${parts[0u64]}$part"
+    for i in 0u64..digits.len() { if digits.byte(i) < '0' || digits.byte(i) > '9' { return .None } }
+    for _ in part.len().to_i64()..decimals { digits.push("0") }
+    try { .Some(std.num.parse_i64(digits)?) } catch { _ => .None }
+}
+
+/// What is wrong with the amount typed, empty when nothing is or a variant is picked.
+pub fn amount_fault(s: State) -> str {
+    if !picked(s).is_empty() { return "" }
+    let (low, high) = range(s)
+    let .Some(n) = typed_amount(s.value("gift.amount"), currency(s)) else { return say(s, .Number, []) }
+    if n < low || n > high { return say(s, .Range, [("min", money(s, low)), ("max", money(s, high))]) }
+    ""
+}
+
+/// Sending to someone else needs their address: without one the card would go to the buyer.
+pub fn email_fault(s: State) -> str {
+    if s.ui.same.contains("gift") && std.text.trim_bytes(s.value("gift.to_email"), |b| b == 32u8 || (b >= 9u8 && b <= 13u8)).is_empty() { say(s, .GiftEmail, []) } else { "" }
+}
+
+/// The line as it is sent.
+pub fn gift_line(s: State) -> str {
+    let gift: Vec<str> = []
+    if picked(s).is_empty() {
+        if typed_amount(s.value("gift.amount"), currency(s)) is .Some(n) { gift.push("\"amount\":$n") }
+    }
+    if s.ui.same.contains("gift") {
+        for name in ["to_email", "to_name", "message", "send_on"] {
+            let value: str = std.text.trim_bytes(s.value("gift.$name"), |b| b == 32u8 || (b >= 9u8 && b <= 13u8))
+            if !value.is_empty() { gift.push("\"$name\":${std.json.encode(value)}") }
+        }
+    }
+    let asked: str = web.join(gift, ",")
+    "{\"variant\":${std.json.encode(gift_variant(s))},\"quantity\":1,\"gift\":{$asked}}"
+}
+
+/// What the server said of a field of the line.
+priv fn refusal(s: State, name: str) -> str {
+    if name == "to_email" && s.ui.tried && !email_fault(s).is_empty() { return email_fault(s) }
+    let found: str = ""
+    for (at, said) in s.ui.faults.entries() { if at.ends_with("gift.$name") { found = said.clone() } }
+    found
+}
+
+priv fn field(s: State, name: str, label: Word, extra: Vec<cart.html.Attr>, fault: str, long: bool) -> cart.html.Html {
+    let path: str = "gift.$name"
+    let attrs: Vec<cart.html.Attr> = [
+        cart.html.attr("name", path), cart.html.attr("data-step", "gift"), cart.html.attr("data-path", path),
+        cart.html.attr("aria-describedby", "e-$path"),
+    ]
+    for a in extra { attrs.push(a.clone()) }
+    if !fault.is_empty() { attrs.push(cart.html.attr("aria-invalid", "true")) }
+    let control = if long {
+        cart.html.el("textarea", attrs, [cart.html.text(s.value(path))])
+    } else {
+        attrs.push(cart.html.attr("value", s.value(path)))
+        cart.html.el("input", attrs, [])
+    }
+    cart.html.el("div", [cart.html.attr("data-key", path)], [
+        cart.html.el("label", [cart.html.attr("class", "field")], [cart.html.el("span", [], [cart.html.text(say(s, label, []))]), control]),
+        cart.html.el("p", [cart.html.attr("class", "error"), cart.html.attr("id", "e-$path")], [cart.html.text(fault)]),
+    ])
+}
+
+priv fn choice(value: str, words: str, checked: bool) -> cart.html.Html {
+    let attrs: Vec<cart.html.Attr> = [
+        cart.html.attr("type", "radio"), cart.html.attr("name", "gift.pick"), cart.html.attr("value", value),
+        cart.html.attr("data-step", "gift"), cart.html.attr("data-path", "gift.pick"),
+    ]
+    if checked { attrs.push(cart.html.flag("checked")) }
+    cart.html.el("label", [cart.html.attr("class", "option")], [cart.html.el("input", attrs, []), cart.html.el("span", [cart.html.attr("class", "name")], [cart.html.text(words)])])
+}
+
+/// The form of a gift card.
+pub fn gift_view(s: State) -> cart.html.Html {
+    let bought: str = picked(s)
+    let (low, high) = range(s)
+    let amounts: Vec<cart.html.Html> = []
+    for v in items(s.info, "variants") {
+        amounts.push(choice(web.part(v, "id"), web.of(get(v, "price"), "unit", "display"), web.part(v, "id") == bought))
+    }
+    if high > 0i64 { amounts.push(choice("other", say(s, .GiftOther, []), bought.is_empty())) }
+    let top: Vec<cart.html.Html> = [
+        cart.html.el("legend", [], [cart.html.text(say(s, .GiftAmount, []))]),
+        cart.html.el("div", [cart.html.attr("class", "options"), cart.html.attr("role", "radiogroup")], amounts),
+    ]
+    if bought.is_empty() {
+        let fault: str = refusal(s, "amount")
+        if fault.is_empty() && (s.ui.tried || !s.value("gift.amount").is_empty()) { fault = amount_fault(s) }
+        top.push(cart.html.el("p", [cart.html.attr("class", "help")], [cart.html.text(say(s, .Range, [("min", money(s, low)), ("max", money(s, high))]))]))
+        top.push(field(s, "amount", .GiftYours, [cart.html.attr("type", "text"), cart.html.attr("inputmode", "decimal")], fault, false))
+    }
+    let out: Vec<cart.html.Html> = [cart.html.el("fieldset", [cart.html.attr("class", "step")], top)]
+    let other: bool = s.ui.same.contains("gift")
+    let tick: Vec<cart.html.Attr> = [cart.html.attr("type", "checkbox"), cart.html.attr("name", "gift.other"), cart.html.attr("data-step", "gift"), cart.html.attr("data-same", "1")]
+    if other { tick.push(cart.html.flag("checked")) }
+    let to: Vec<cart.html.Html> = [
+        cart.html.el("label", [cart.html.attr("class", "option")], [cart.html.el("input", tick, []), cart.html.el("span", [cart.html.attr("class", "name")], [cart.html.text(say(s, .GiftSend, []))])]),
+    ]
+    if other {
+        to.push(field(s, "to_email", .GiftTo, [cart.html.attr("type", "email"), cart.html.attr("autocomplete", "off")], refusal(s, "to_email"), false))
+        to.push(field(s, "to_name", .GiftName, [cart.html.attr("type", "text"), cart.html.attr("maxlength", "100")], refusal(s, "to_name"), false))
+        to.push(field(s, "message", .GiftMessage, [cart.html.attr("rows", "3"), cart.html.attr("maxlength", "500")], refusal(s, "message"), true))
+        to.push(field(s, "send_on", .GiftDay, [cart.html.attr("type", "date")], refusal(s, "send_on"), false))
+    }
+    out.push(cart.html.el("div", [cart.html.attr("class", "step")], to))
+    let go: Vec<cart.html.Attr> = [cart.html.attr("type", "submit"), cart.html.attr("class", "go"), cart.html.attr("part", "add")]
+    if !s.ui.doing.is_empty() { go.push(cart.html.attr("aria-busy", "true")) }
+    out.push(cart.html.el("div", [cart.html.attr("class", "sum")], [
+        cart.html.el("p", [cart.html.attr("class", "note")], [cart.html.text(say(s, .GiftHow, []))]),
+        cart.html.el("button", go, [cart.html.text(say(s, .Add, []))]),
+        cart.html.el("p", [cart.html.attr("class", if s.ui.bad { "status bad" } else { "status ok" }), cart.html.attr("role", "status"), cart.html.attr("tabindex", "-1")], [cart.html.text(s.ui.status)]),
+    ]))
+    cart.html.el("form", [cart.html.flag("novalidate")], out)
+}

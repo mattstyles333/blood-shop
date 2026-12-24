@@ -47,11 +47,12 @@ pub fn taken_skus(store: str, handle: str, body: str) -> str needs { sql.Db } fa
 pub fn upsert_product_row(store: str, handle: str, body: str, configurator: Option<str>) needs { sql.Db } fails { sql.Error } {
     let _ = sql"insert into product (store_id, handle, title, subtitle, description, brand, kind, status, tax_class,
             attributes, content, seo, configurator_id, configurator_limits, requires_configuration,
-            lead_min_days, lead_max_days, intake_required, rank, all_storefronts)
+            lead_min_days, lead_max_days, intake_required, rank, all_storefronts, gift_amounts)
         select $store, $handle, d->>'title', d->>'subtitle', d->>'description', d->>'brand', d->>'kind', d->>'status', d->>'tax_class',
             d->'attributes', d->'content', d->'seo', ${configurator}::text, nullif(d->'configurator_limits', 'null'::jsonb),
             (d->>'requires_configuration')::bool, (d->>'lead_min_days')::int, (d->>'lead_max_days')::int,
-            (d->>'intake_required')::bool, (d->>'rank')::int, d->'storefronts' is null or d->'storefronts' = 'null'::jsonb
+            (d->>'intake_required')::bool, (d->>'rank')::int, d->'storefronts' is null or d->'storefronts' = 'null'::jsonb,
+            coalesce(d->'gift_amounts', '[]')
         from (select ${body}::jsonb as d) x
         on conflict (store_id, handle) do update set title = excluded.title, subtitle = excluded.subtitle,
             description = excluded.description, brand = excluded.brand, kind = excluded.kind, status = excluded.status,
@@ -59,16 +60,16 @@ pub fn upsert_product_row(store: str, handle: str, body: str, configurator: Opti
             configurator_id = excluded.configurator_id, configurator_limits = excluded.configurator_limits,
             requires_configuration = excluded.requires_configuration, lead_min_days = excluded.lead_min_days,
             lead_max_days = excluded.lead_max_days, intake_required = excluded.intake_required, rank = excluded.rank,
-            all_storefronts = excluded.all_storefronts
+            all_storefronts = excluded.all_storefronts, gift_amounts = excluded.gift_amounts
         where (product.title, product.subtitle, product.description, product.brand, product.kind, product.status,
                 product.tax_class, product.attributes, product.content, product.seo, product.configurator_id,
                 product.configurator_limits, product.requires_configuration, product.lead_min_days, product.lead_max_days,
-                product.intake_required, product.rank, product.all_storefronts)
+                product.intake_required, product.rank, product.all_storefronts, product.gift_amounts)
             is distinct from (excluded.title, excluded.subtitle, excluded.description, excluded.brand, excluded.kind,
                 excluded.status, excluded.tax_class, excluded.attributes, excluded.content, excluded.seo,
                 excluded.configurator_id, excluded.configurator_limits, excluded.requires_configuration,
                 excluded.lead_min_days, excluded.lead_max_days, excluded.intake_required, excluded.rank,
-                excluded.all_storefronts)".exec()?
+                excluded.all_storefronts, excluded.gift_amounts)".exec()?
 }
 
 pub fn write_options(store: str, id: str, body: str) needs { sql.Db } fails { sql.Error } {

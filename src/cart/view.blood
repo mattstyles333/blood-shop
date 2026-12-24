@@ -22,6 +22,8 @@ pub struct Head {
     pub note: Option<str>,
     pub marketing_consent: bool,
     pub use_credit: bool,
+    /// The accounts of the gift cards put in, a JSON array.
+    pub gift_cards: str = "[]",
     pub shipping_rate_code: Option<str>,
     pub expires_at: str,
 }
@@ -52,6 +54,8 @@ pub struct Facts {
     pub tax_names: Map<i64, str>,
     /// Credit the signed-in owner can spend on this cart, minor units.
     pub credit_available: Option<i64>,
+    /// The gift cards put in, soonest expiry first.
+    pub gift_cards: Vec<credit.Card> = [],
     /// Filled by the payment code; empty until there is one.
     /// The server's payment settings: what may be offered.
     pub money: payment.Settings = payment.Settings {},
@@ -202,6 +206,7 @@ priv fn engine_facts(f: Facts) -> engine.CartFacts {
             quantity: line.quantity,
             weight_g: good.weight_g,
             ships: good.ships,
+            voucher: good.voucher,
         })
     }
     let codes: Vec<str> = []
@@ -281,6 +286,16 @@ priv fn source_of(codes: Vec<(str, cart.types.DiscountSource)>, code: Option<str
         }
     }
     found
+}
+
+/// What a gift card line carries, `gift` being the stored JSON; `amount` is what the card is worth.
+pub fn shown_gift(gift: str, move amount: Option<cart.types.Money>) -> Option<cart.types.LineGift> {
+    if gift.is_empty() { return .None }
+    let held: LineGift = try { std.json.decode<LineGift>(gift)? } catch { _ => return .None }
+    .Some(cart.types.LineGift {
+        amount, to_email: held.to_email.clone(), to_name: held.to_name.clone(),
+        message: held.message.clone(), send_on: held.send_on.clone(),
+    })
 }
 
 /// A configuration without its amounts, for a caller who may not see them.
@@ -604,6 +619,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
             max_quantity: most(line.max_quantity, room_for(good.free, of_variant, line.quantity)),
             url: good.url.clone(),
             problems,
+            gift: shown_gift(line.gift, ink.of(unit)),
         })
     }
 
@@ -783,22 +799,53 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         .Some(id) => .Some(cart.types.CustomerRef { id: id.clone() }),
         .None => .None,
     }
+    // Gift cards pay first, never for the gift cards in the basket.
+    let vouchers: i64 = 0
+    if totals is .Some(t) {
+        for l in t.lines {
+            if f.goods.by_line.get_view_str(l.id) is .Some(found) {
+                let good: Good = found.to_owned()
+                if good.voucher { vouchers = vouchers.saturating_add(l.total ?? 0) }
+            }
+        }
+    }
+    let balances: Vec<i64> = []
+    let held: i64 = 0
+    for c in f.gift_cards {
+        let usable: i64 = if c.blocked || c.expired || c.currency != currency { 0 } else { c.balance }
+        balances.push(usable)
+        held += usable
+    }
+    let parts = credit.gift_parts(balances, credit.gift_limit(total_minor, vouchers, held, engine.smallest_charge(currency)))
+    let gifted: i64 = 0
+    let gift_cards: Vec<cart.types.CartGiftCard> = []
+    for i in 0u64..f.gift_cards.len() {
+        let c = f.gift_cards[i].clone()
+        let part: i64 = if totals is .Some(_) { parts[i] } else { 0 }
+        gifted += part
+        let reason: Option<str> = if c.blocked { .Some("blocked") } else if c.expired { .Some("expired") }
+            else if c.currency != currency { .Some("wrong_currency") } else if c.balance <= 0 { .Some("empty") }
+            else if part == 0 && totals is .Some(_) { .Some("not_needed") } else { .None }
+        gift_cards.push(cart.types.CartGiftCard {
+            id: c.id.clone(), last4: c.last4.clone(), available: .Some(kit.money(c.balance, c.currency.clone(), locale)),
+            applied: ink.of(.Some(part)), reason,
+        })
+    }
+    let payable: i64 = total_minor - gifted
     let credit: Option<cart.types.CartCredit> = match f.credit_available {
         .Some(a) => .Some(cart.types.CartCredit {
             available: ink.of(.Some(a)),
-            applied: if f.head.use_credit { ink.of(.Some(spent_of(a, total_minor))) } else { .None },
+            applied: if f.head.use_credit { ink.of(.Some(spent_of(a, payable))) } else { .None },
         }),
         .None => .None,
     }
-    if f.head.use_credit && f.credit_available is .Some(a) && totals is .Some(_) && !f.hidden {
-        sums.due = ink.of(.Some(total_minor - spent_of(a, total_minor)))
-    }
+    let due: i64 = if f.head.use_credit && f.credit_available is .Some(a) { payable - spent_of(a, payable) } else { payable }
+    if totals is .Some(_) && !f.hidden { sums.due = ink.of(.Some(due)) }
     if f.hidden { blockers.push(next_of(if f.known { .AccountNotApproved } else { .SignInRequired }, locale, .None)) }
     // A quote with every amount in it is settled: nothing is left for staff to confirm.
     let quoted: bool = f.head.status is cart.types.CartStatus.Quoted
     let unsettled: bool = (needs_confirmation || on_request) && !(quoted && !partial && !delivery_unpriced)
     let methods: Vec<cart.types.PaymentMethod> = if f.hidden || f.lines.len() == 0u64 || totals is .None { [] } else {
-        let due: i64 = if f.head.use_credit && f.credit_available is .Some(a) { total_minor - spent_of(a, total_minor) } else { total_minor }
         payment.cart_methods(f.money, f.company.clone(), total_minor, due, currency, unsettled, locale)
     }
     if totals is .None { blockers.push(next_of(.TooLarge, locale, .None)) }
@@ -812,7 +859,6 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         .None
     }
     let withheld: Vec<cart.types.WithheldMethod> = if f.hidden || f.lines.len() == 0u64 || totals is .None { [] } else {
-        let due: i64 = if f.head.use_credit && f.credit_available is .Some(a) { total_minor - spent_of(a, total_minor) } else { total_minor }
         payment.cart_withheld(f.money, f.company.clone(), total_minor, due, currency, unsettled, locale)
     }
     let tax_words = cart.tax_words(f.country, locale, f.tax_inclusive, match f.company { .Some(c) => c.tax_exempt, .None => false }, rated)
@@ -873,6 +919,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         duties_unpaid,
         use_credit: head.use_credit,
         credit,
+        gift_cards,
         discounts,
         shipping_options: options,
         payment_methods: methods,

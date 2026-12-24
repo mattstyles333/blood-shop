@@ -135,7 +135,8 @@ priv fn sold_facts(store: str, order: str, address: str, secret: str, live: bool
             o.discount_total as discount, o.shipping_total as delivery, o.tax_total as tax, o.total,
             (o.total_is_partial and o.shipping_rate is not null and o.shipping_total = 0) as rate_on_request,
             (select coalesce(sum(p.amount), 0)::bigint from payment p where p.store_id = o.store_id and p.order_id = o.id
-                and p.provider = 'store_credit') as credit_used,
+                and p.provider = 'store_credit' and not exists (select 1 from credit_entry e join credit_account c on c.store_id = e.store_id and c.id = e.account_id
+                    where e.store_id = p.store_id and e.payment_id = p.id and e.kind = 'spend' and c.kind = 'gift_card')) as credit_used,
             (select coalesce(sum(m.amount), 0)::bigint from money_entry m left join payment p on p.store_id = m.store_id and p.id = m.payment_id
                 where m.store_id = o.store_id and m.order_id = o.id and m.kind = 'payment' and m.currency = o.currency
                     and p.provider is distinct from 'store_credit') as paid,
@@ -185,10 +186,17 @@ priv fn sold_facts(store: str, order: str, address: str, secret: str, live: bool
         partial: o.partial,
         total: o.total - gone.total,
     }
+    let cards = sql"select coalesce(c.last4, '') as last4, sum(p.amount)::bigint as amount
+        from payment p join credit_entry e on e.store_id = p.store_id and e.payment_id = p.id and e.kind = 'spend'
+        join credit_account c on c.store_id = e.store_id and c.id = e.account_id and c.kind = 'gift_card'
+        where p.store_id = $store and p.order_id = $order and p.provider = 'store_credit'
+        group by c.id, c.last4 order by c.last4".query_as<GiftUsed>()?
+    let gift_used: Vec<(str, i64)> = []
+    for g in cards { gift_used.push((g.last4.clone(), g.amount)) }
     Loaded.Ready(Facts.OrderPlaced { order: OrderFacts {
         number: o.number.clone(), page: page_of(store, order, secret)?, currency: o.currency.clone(), items: move lines, sums,
         credit_used: .Some(o.credit_used), paid: .Some(o.paid), due: .Some(o.due), ship_to: move ship_to,
-        po: o.po.clone(), invoiced: o.invoiced,
+        po: o.po.clone(), invoiced: o.invoiced, gift_used: move gift_used,
     } }, address.clone())
 }
 
@@ -208,7 +216,7 @@ pub fn shipped_facts(store: str, shipment: str, address: str, secret: str) -> Lo
     let left = sql"select title, variant_title, image_url as picture, (quantity - shipped_quantity - cancelled_quantity)::bigint as quantity,
             jsonb_build_object('summary', configuration -> 'summary', 'lead', shown -> 'lead_days', 'reference', reference,
             'locale', (select locale from orders where store_id = $store and id = $order))::text as about
-        from order_line where store_id = $store and order_id = $order and quantity > shipped_quantity + cancelled_quantity
+        from order_line where store_id = $store and order_id = $order and quantity > shipped_quantity + cancelled_quantity and kind is distinct from 'gift_card'
         order by position, id".query_as<ItemRow>()?
     Loaded.Ready(Facts.Shipped {
         number: r.number.clone(), page: page_of(store, order, secret)?, items: items(sent), to_come: items(left), carrier: r.carrier.clone(),
@@ -348,12 +356,18 @@ pub fn units_off_facts(store: str, order: str, address: str, secret: str) -> Loa
     let left = sql"select title, variant_title, image_url as picture, (quantity - shipped_quantity - cancelled_quantity)::bigint as quantity,
             jsonb_build_object('summary', configuration -> 'summary', 'lead', shown -> 'lead_days', 'reference', reference,
             'locale', (select locale from orders where store_id = $store and id = $order))::text as about
-        from order_line where store_id = $store and order_id = $order and quantity > shipped_quantity + cancelled_quantity
+        from order_line where store_id = $store and order_id = $order and quantity > shipped_quantity + cancelled_quantity and kind is distinct from 'gift_card'
         order by position, id".query_as<ItemRow>()?
     Loaded.Ready(Facts.Refunded { refund: RefundFacts {
         number: o.number.clone(), page: page_of(store, order, secret)?, currency: o.currency.clone(),
         taken_off: move taken, parts: [], to_come: items(left), po: o.po.clone(),
     } }, address.clone())
+}
+
+@derive(sql.Row)
+priv struct GiftUsed {
+    last4: str,
+    amount: i64,
 }
 
 @derive(sql.Row)
@@ -366,23 +380,28 @@ priv struct SentBack {
     by_hand: bool,
     po: Option<str>,
     credit_note: bool,
+    /// The end of the code of the gift card it went back to, `""` for none.
+    gift_card: str,
 }
 
 /// Money that has gone back: one refund, and where it went.
 pub fn refunded_facts(store: str, refund: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
     let found = sql"select r.order_id, coalesce(o.number::text, '') as number, p.captured_currency as currency, r.amount,
             p.provider, r.by_hand, o.po_number as po,
+            coalesce((select c.last4 from credit_entry e join credit_account c on c.store_id = e.store_id and c.id = e.account_id
+                where e.store_id = p.store_id and e.payment_id = p.id and e.kind = 'spend' and c.kind = 'gift_card' limit 1), '') as gift_card,
             exists (select 1 from invoice i where i.store_id = r.store_id and i.refund_id = r.id and i.kind = 'credit_note') as credit_note
         from refund r join orders o on o.store_id = r.store_id and o.id = r.order_id
             join payment p on p.store_id = r.store_id and p.id = r.payment_id
         where r.store_id = $store and r.id = $refund and r.status = 'done'".query_opt<SentBack>()?
     let .Some(r) = found else { return Loaded.Stale }
     let order: str = r.order_id.clone()
-    let to: RefundTo = if r.provider == "store_credit" { RefundTo.StoreCredit }
+    let to: RefundTo = if !r.gift_card.is_empty() { RefundTo.GiftCard }
+        else if r.provider == "store_credit" { RefundTo.StoreCredit }
         else if r.by_hand || r.provider == "manual" { RefundTo.ByHand }
         else { RefundTo.Card }
     Loaded.Ready(Facts.Refunded { refund: RefundFacts {
-        number: r.number.clone(), page: page_of(store, order, secret)?, currency: r.currency.clone(), parts: [(to, r.amount)], po: r.po.clone(), credit_note: r.credit_note,
+        number: r.number.clone(), page: page_of(store, order, secret)?, currency: r.currency.clone(), parts: [(to, r.amount)], po: r.po.clone(), credit_note: r.credit_note, gift_card: r.gift_card.clone(),
     } }, address.clone())
 }
 
