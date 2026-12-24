@@ -208,6 +208,8 @@ export function start(config) {
   const exposed = {};
   let run, dead, state = "", loading, sheet = "", box, live, root, host, own, open = [];
   let keyed = false;
+  // While a press is under way nothing is drawn: what moves under the finger is never clicked.
+  let down, late;
   let restarts = 0;
   // Which instance stands, the keyed writes it has not read the answer of, and those a trapped one left.
   let age = 0;
@@ -328,6 +330,8 @@ export function start(config) {
   }
 
   function draw(html) {
+    late = down && html;
+    if (down) return;
     const focused = root.activeElement;
     morph(box, parse(html), focused);
     for (const at of open) show(at, true);
@@ -489,7 +493,11 @@ export function start(config) {
   const choice = (el) => el.matches("select,[type=checkbox],[type=radio],[type=file]");
 
   function listen(at) {
+    // Before the focus leaves a field; the click comes in the same task as `mouseup`.
+    at.addEventListener("mousedown", () => (down = true), true);
+    addEventListener("mouseup", () => setTimeout(() => ((down = false), late && draw(late))), true);
     at.addEventListener("click", (event) => {
+      down = false;
       const el = event.target.closest("button,a[href^='#'],[data-on]");
       if (!el || event.button || event.metaKey || event.ctrlKey) return;
       // A submit button is heard as its form's submit; a popover's button is the browser's.

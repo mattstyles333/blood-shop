@@ -106,6 +106,11 @@ priv fn line_faults(lines: Vec<CartLineInput>) -> Vec<engine.ProblemField> {
         if line.sku is .None && line.variant is .None { faults.push(kit.field_error("lines[$i].sku", "required", "Give a sku or a variant.")) }
         if !quantity_ok(line.quantity) { faults.push(kit.field_error("lines[$i].quantity", "invalid", "Use a quantity from 1 to 9999.")) }
         if (line.reference ?? "").len() > 200u64 { faults.push(kit.field_error("lines[$i].reference", "too_long", "Use at most 200 characters.")) }
+        if line.gift is .Some(gift) {
+            if gift.to_email is .Some(email) && !email_ok(email) { faults.push(kit.field_error("lines[$i].gift.to_email", "invalid", "Enter a complete email address.")) }
+            if (gift.to_name ?? "").len() > 100u64 { faults.push(kit.field_error("lines[$i].gift.to_name", "too_long", "Use at most 100 characters.")) }
+            if (gift.message ?? "").len() > 500u64 { faults.push(kit.field_error("lines[$i].gift.message", "too_long", "Use at most 500 characters.")) }
+        }
         if sent_answers(line.answers).len() > 20000u64 { faults.push(kit.field_error("lines[$i].answers", "too_long", "These answers are too long.")) }
     }
     faults
@@ -149,9 +154,11 @@ pub fn add(id: str, head: HeadRow, inputs: Vec<CartLineInput>) needs { sql.Db, s
                 .None => .None,
             }
             let quantity: i64 = inputs[i].quantity
+            let gift: Option<str> = gift_of(store, picked.variant_id.clone(), head.currency.clone(), inputs[i].gift, i)?
             let twin: str = ""
             let total: i64 = quantity
-            for row in twins(store, id, picked.variant_id, picked.public, reference)? {
+            let held_twins: Vec<TwinRow> = if gift is .Some(_) { [] } else { twins(store, id, picked.variant_id, picked.public, reference)? }
+            for row in held_twins {
                 let own: Vec<(str, str)> = []
                 if kept.get_view_str(row.id) is .Some(list) { own = pairs(list.to_owned()) }
                 if twin.len() == 0u64 && same_answers(own, pairs(picked.private.clone())) {
@@ -164,6 +171,7 @@ pub fn add(id: str, head: HeadRow, inputs: Vec<CartLineInput>) needs { sql.Db, s
                 set_quantity(store, id, twin, total)?
             } else {
                 let line_id = insert_line(store, id, picked.variant_id, quantity, picked.public, picked.version_id.clone(), reference)?
+                if gift is .Some(sent) { set_gift(store, line_id, sent)? }
                 if picked.private.len() > 0u64 {
                     files.write_cart_answers(store, line_id, picked.private.clone(), false)?
                     kept.insert(line_id, picked.private.clone())
@@ -183,6 +191,34 @@ pub fn add(id: str, head: HeadRow, inputs: Vec<CartLineInput>) needs { sql.Db, s
         http.Answered { answer } => fail http.Answered { answer },
         e => fail kit.db_error(e),
     }
+}
+
+/// What a gift card line stores, checked against the product. None for no `gift`.
+///
+/// Refuses: `invalid_input`, for `gift` on another product, an amount outside the product's range
+/// or a day that is not within the coming year.
+priv fn gift_of(store: str, variant: str, currency: str, sent: Option<CartGift>, i: u64) -> Option<str> needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let .Some(gift) = sent else { return .None }
+    let found = gift_variant(store, variant)?
+    let .Some(v) = found else { return .None }
+    if !v.gift_card { fail kit.invalid([kit.field_error("lines[$i].gift", "not_allowed", "Only a gift card takes `gift`.")]) }
+    let kept = LineGift {
+        amount: gift.amount, currency: .Some(currency.clone()), to_email: gift.to_email.clone(), to_name: gift.to_name.clone(),
+        message: gift.message.clone(), send_on: gift.send_on.clone(),
+    }
+    let text: str = std.json.encode(kept)
+    if gift.amount is .Some(_) {
+        if !amount_allowed(text, v.amounts, currency) {
+            fail kit.invalid([kit.field_error("lines[$i].gift.amount", "out_of_range", "This amount cannot be chosen.")])
+        }
+    }
+    if gift.send_on is .Some(day) {
+        let now = kit.Ctx.caller().now.clone()
+        let soon = day.len() == 10u64 && sql"select coalesce((pg_input_is_valid($day, 'date')
+                and $day::date between ${now}::timestamptz::date and ${now}::timestamptz::date + 366), false)".scalar<bool>()?
+        if !soon { fail kit.invalid([kit.field_error("lines[$i].gift.send_on", "invalid", "Choose a day within the coming year, like 2027-01-15.")]) }
+    }
+    .Some(text)
 }
 
 /// `carts.line_answers`, for a caller who has opened the cart.
@@ -348,11 +384,12 @@ pub struct ExpressAnswer {
     pub email: str,
     /// Never required from a wallet.
     pub phone: Option<str> = .None,
-    pub shipping_address: cart.types.Address,
+    /// Not read while the cart has a way to collect chosen: the sheet asks for none.
+    pub shipping_address: Option<cart.types.Address> = .None,
     /// Kept as it came.
     pub billing_address: Option<cart.types.Address> = .None,
-    /// A `shipping_options[].code` of the quote the sheet showed.
-    pub shipping_option: str,
+    /// A `shipping_options[].code` of the quote the sheet showed; left out where it showed none.
+    pub shipping_option: str = "",
 }
 
 /// Writes what a wallet handed over into the cart, inside checkout's transaction, so that a
@@ -362,15 +399,27 @@ pub fn take_express(id: str, locale: str, sent: ExpressAnswer) needs { sql.Db, k
     if !email_ok(sent.email) { fail kit.invalid([kit.field_error("express.email", "invalid", "Enter a complete email address.")]) }
     if (sent.phone ?? "").len() > 50u64 { fail kit.invalid([kit.field_error("express.phone", "too_long", "Use at most 50 characters.")]) }
     if sent.shipping_option.len() > 100u64 { fail kit.invalid([kit.field_error("express.shipping_option", "unknown", "No delivery option of this cart has this code.")]) }
-    let shipping: cart.types.Address = sent.shipping_address.clone()
-    if shipping.r#region is .Some(named) { shipping.r#region = Option<str>.Some(cart.address.region_code(shipping.country, named)) }
-    let address = address_text(.Some(shipping), "express.shipping_address", locale)?
     let billing: Option<str> = match sent.billing_address {
         .Some(a) => .Some(std.json.encode(a)),
         .None => .None,
     }
     if (billing ?? "").len() > 4000u64 { fail kit.invalid([kit.field_error("express.billing_address", "too_long", "This address is too long.")]) }
-    write_express(store, id, sent.email, sent.phone, sent.shipping_address.first_name, sent.shipping_address.last_name, address, billing, sent.shipping_option)?
+    // A cart the shopper collects: the sheet asked for no delivery address.
+    let held: Option<str> = sql"select c.shipping_rate_code from cart c join shipping_rate r on r.store_id = c.store_id
+            and r.code = c.shipping_rate_code and r.kind = 'collect' where c.store_id = $store and c.id = $id limit 1".scalar_opt<str>()?
+    if held is .Some(code) && (sent.shipping_option.is_empty() || sent.shipping_option == code) {
+        let first: str = match sent.billing_address { .Some(a) => a.first_name.clone(), .None => "" }
+        let last: str = match sent.billing_address { .Some(a) => a.last_name.clone(), .None => "" }
+        write_express(store, id, sent.email, sent.phone, first, last, .None, billing, code.clone())?
+        return
+    }
+    let .Some(to) = sent.shipping_address else {
+        fail kit.invalid([kit.field_error("express.shipping_address", "required", "Send the delivery address.")])
+    }
+    let shipping: cart.types.Address = to.clone()
+    if shipping.r#region is .Some(named) { shipping.r#region = Option<str>.Some(cart.address.region_code(shipping.country, named)) }
+    let address = address_text(.Some(shipping), "express.shipping_address", locale)?
+    write_express(store, id, sent.email, sent.phone, to.first_name, to.last_name, address, billing, sent.shipping_option)?
 }
 
 pub fn address_text(a: Option<cart.types.Address>, field: str, locale: str) -> Option<str> fails { http.Answered } {
@@ -406,9 +455,78 @@ priv fn fail_list(mut faults: Vec<engine.ProblemField>) {
     faults.push(kit.field_error("discount_codes", "too_many", "A cart takes at most 5 discount codes."))
 }
 
+/// What the codes typed leave for the discounts once the gift card codes among them are put with
+/// the gift cards. A discount code of the same letters wins.
+priv fn gifts_typed(store: str, front: str, id: str, typed: Vec<str>) -> Vec<str> needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let rest: Vec<str> = []
+    let added: Vec<str> = []
+    let now = kit.Ctx.caller().now.clone()
+    for code in typed {
+        // A caller out of guesses is told nothing about any code.
+        if rules.codes_spent() { rest.push(code.clone()); continue }
+        let card: Option<str> = match credit.normal_code(code) {
+            .Some(normal) => match credit.card_of_code(store, normal)? {
+                .Some(found) => if rules.find_banner(store, code, .Some(front.clone()), now.clone())? is .None { .Some(found.id.clone()) } else { .None },
+                .None => .None,
+            },
+            .None => .None,
+        }
+        match card {
+            .Some(one) => added.push(one.clone()),
+            .None => rest.push(code.clone()),
+        }
+    }
+    if added.len() > 0u64 {
+        let cards: Vec<str> = held_gifts(store, id)?
+        for one in added { if !cards.contains(one) { cards.push(one.clone()) } }
+        keep_gifts(store, id, cards)?
+    }
+    rest
+}
+
+priv fn held_gifts(store: str, id: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let held = sql"select gift_cards::text from cart where store_id = $store and id = $id".scalar<str>()?
+    try { std.json.decode<Vec<str>>(held)? } catch { _ => [] }
+}
+
+priv fn keep_gifts(store: str, id: str, cards: Vec<str>) needs { sql.Db } fails { sql.Error, http.Answered } {
+    if cards.len() > credit.MOST_CARDS { fail kit.refuse("too_many_codes", "A cart takes at most 3 gift cards.") }
+    save_gift_cards(store, id, std.json.encode(cards))?
+}
+
+/// Writes the gift cards sent: each a code, or the ID of one the cart holds. A code no card has is
+/// counted like an unknown discount code.
+priv fn change_gifts(store: str, id: str, sent: Option<Vec<str>>) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let .Some(list) = sent else { return }
+    if list.len() > credit.MOST_CARDS { fail kit.refuse("too_many_codes", "A cart takes at most 3 gift cards.") }
+    let held = held_gifts(store, id)?
+    let cards: Vec<str> = []
+    for i in 0u64..list.len() {
+        let text: str = list[i].clone()
+        let card: str = if held.contains(text) { text.clone() } else {
+            if rules.codes_spent() { fail rules.codes_slow_down() }
+            let found: Option<credit.Card> = match credit.normal_code(text) {
+                .Some(normal) => credit.card_of_code(store, normal)?,
+                .None => .None,
+            }
+            let .Some(card) = found else {
+                rules.count_unknown()
+                fail kit.invalid([kit.field_error("gift_cards[$i]", "unknown", "This is not a gift card code.")])
+            }
+            card.id.clone()
+        }
+        if !cards.contains(card) { cards.push(card.clone()) }
+    }
+    keep_gifts(store, id, cards)?
+}
+
 /// Writes the codes of a cart after a change; `link` empty takes the link's code off.
 priv fn change_codes(store: str, front: str, id: str, typed: Option<Vec<str>>, link: Option<str>) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
     if typed is .None && link is .None { return }
+    let typed: Option<Vec<str>> = match typed {
+        .Some(list) => .Some(gifts_typed(store, front, id, list)?),
+        .None => .None,
+    }
     let held: Vec<HeldCode> = []
     for row in codes_of(store, id)? { held.push(HeldCode { code: row.code.clone(), from_link: row.source == "link" }) }
     // A link's code is an offer: one that is no code at all is dropped, never refused.
@@ -464,6 +582,7 @@ priv fn update(id: str, head: HeadRow, input: CartPatch) -> bool needs { sql.Db,
     length_faults(mut faults, "po_number", input.po_number, 100u64)
     length_faults(mut faults, "note", input.note, 2000u64)
     length_faults(mut faults, "shipping_option", input.shipping_option, 100u64)
+    length_faults(mut faults, "delivery_day", input.delivery_day, 10u64)
     base_faults(mut faults, input.page_base)
     if faults.len() > 0u64 { fail kit.invalid(faults) }
     let link = link_of(input.link_code)?
@@ -493,6 +612,19 @@ priv fn update(id: str, head: HeadRow, input: CartPatch) -> bool needs { sql.Db,
         let address: cart.types.Address = try { std.json.decode<cart.types.Address>(held)? } catch { _ => fail kit.refuse("internal", "The stored address cannot be read.") }
         dropped = !market.countries.contains(address.country)
     }
+    // Collecting asks and keeps no delivery address; a new address without a choice means sending.
+    let collecting: bool = false
+    let sending_again: bool = false
+    try {
+        match input.shipping_option {
+            .Some(code) => { collecting = collects(store, code)? },
+            .None => {
+                if input.shipping_address is .Some(_) && head.shipping_rate_code is .Some(held) { sending_again = collects(store, held)? }
+            },
+        }
+    } catch {
+        e => fail kit.db_error(e),
+    }
     try {
         if moved is .Some(_) || currency is .Some(_) {
             for line in lines_of(store, id, kit.Ctx.caller().now.clone())? {
@@ -505,9 +637,14 @@ priv fn update(id: str, head: HeadRow, input: CartPatch) -> bool needs { sql.Db,
             phone: input.phone.clone(),
             first_name: input.first_name.clone(),
             last_name: input.last_name.clone(),
-            shipping_address: if dropped { .Some("") } else { address_text(input.shipping_address.clone(), "shipping_address", locale)? },
+            shipping_address: if dropped || collecting { .Some("") } else { address_text(input.shipping_address.clone(), "shipping_address", locale)? },
             billing_address: address_text(input.billing_address.clone(), "billing_address", locale)?,
-            shipping_rate_code: input.shipping_option.clone(),
+            shipping_rate_code: if sending_again { .Some("") } else { input.shipping_option.clone() },
+            // A day belongs to the way of delivery it was chosen for.
+            delivery_day: match input.delivery_day {
+                .Some(day) => .Some(day.clone()),
+                .None => if sending_again || (input.shipping_option is .Some(code) && code != (head.shipping_rate_code ?? "")) { .Some("") } else { .None },
+            },
             po_number: input.po_number.clone(),
             note: input.note.clone(),
             marketing_consent: input.marketing_consent,
@@ -517,6 +654,7 @@ priv fn update(id: str, head: HeadRow, input: CartPatch) -> bool needs { sql.Db,
             locale: if input.locale is .Some(_) { .Some(locale.clone()) } else { .None },
             page_base: input.page_base.clone(),
         })?
+        change_gifts(store, id, input.gift_cards.clone())?
         change_codes(store, head.storefront_id.clone(), id, input.discount_codes.clone(), link)?
     } catch {
         http.Answered { answer } => fail http.Answered { answer },
