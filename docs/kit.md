@@ -1597,6 +1597,18 @@ Both work on any admin list through the store's own operations, run by the job t
 - A customer's erasure deletes the store's export files and the kept values of customers,
   companies and gift cards (`bulk.forget`).
 
+## Planned changes (`src/planned`)
+
+One call of a listed operation (`plannable` in `logic.blood`) kept until its time and run by the job
+of the bulk changes, as the key or person that planned it.
+
+- Planning tries the call with `dry_run` in a transaction of its own (`rehearse_plan` in
+  `src/app/inside.blood`), so a new operation in the list must take `dry_run`. What it refuses is the
+  answer.
+- When due, the change and its mark are one transaction: what is refused then is rolled back alone,
+  and stays `refused` with the reason, an event and a finding in the checkup.
+- The audit row has the plan's ID as its request.
+
 ## What an agent reads: the guide, the blueprint, the checkup and MCP
 
 - `GET /llms.txt` and `/v1/guide` (Markdown), `/v1/blueprint`, `/v1/admin/checkup` and `bloodshop doctor <store>`. Pure text in `src/agent`; `src/app/agent.blood` gathers the facts by running operations with the caller's key.

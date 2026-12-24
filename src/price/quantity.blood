@@ -70,8 +70,9 @@ priv struct QuantityFound {
     step: i64,
 }
 
-/// The rules of these products and variants that count for `company` in this market now.
-pub fn quantity_rows(store: str, market: str, company: Option<str>, now: str, products: Vec<str>, variants: Vec<str>) -> Vec<QuantityRow> needs { sql.Db } fails { sql.Error } {
+/// The rules of these products and variants that count in this market now for `buyer`: a company,
+/// or a customer acting for themselves.
+pub fn quantity_rows(store: str, market: str, buyer: Option<str>, now: str, products: Vec<str>, variants: Vec<str>) -> Vec<QuantityRow> needs { sql.Db } fails { sql.Error } {
     let out: Vec<QuantityRow> = []
     if variants.len() == 0u64 { return out }
     let of_products = std.json.encode(products)
@@ -81,9 +82,7 @@ pub fn quantity_rows(store: str, market: str, company: Option<str>, now: str, pr
         from quantity_rule r
         left join price_list l on l.store_id = r.store_id and l.id = r.price_list_id and l.market_id = $market and l.status = 'active'
             and (l.starts_at is null or l.starts_at <= ${now}::timestamptz) and (l.ends_at is null or ${now}::timestamptz < l.ends_at)
-            and (l.audience = 'everyone' or exists (select 1 from price_list_company m
-                join company co on co.store_id = m.store_id and co.id = m.company_id and co.status = 'approved'
-                where m.store_id = l.store_id and m.price_list_id = l.id and m.company_id = ${company}))
+            and (l.audience = 'everyone' or l.id = any(string_to_array(price_book($store, $market, ${buyer}), ',')))
         where r.store_id = $store and (r.price_list_id is null or l.id is not null)
             and (r.variant_id in (select jsonb_array_elements_text(${of_variants}::jsonb))
                 or r.product_id in (select jsonb_array_elements_text(${of_products}::jsonb)))".query_as<QuantityFound>()?

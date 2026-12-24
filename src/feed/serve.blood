@@ -47,13 +47,15 @@ pub fn serve(store_handle: str, storefront: str, name: str, pairs: Vec<(str, str
 }
 
 priv fn sitemap(front: FrontRow, base: str) -> Reply needs { sql.Db } fails { sql.Error } {
+    // A file anyone may fetch: what a range holds is in none of them.
+    let kept = catalog.hidden_from(front.store_id.clone(), .None, .None)?
     let out = std.bytes.Bytes.new()
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n")
     let store: str = front.store_id.clone()
     let after: str = ""
     let held: u64 = 0u64
     while held < MOST_PRODUCT_ADDRESSES {
-        let rows = product_rows(store, front.front_id, after, BATCH)?
+        let rows = product_rows(store, front.front_id, kept.products.clone(), after, BATCH)?
         if rows.len() == 0u64 { break }
         after = rows[rows.len() - 1u64].id.clone()
         for p in rows {
@@ -61,7 +63,7 @@ priv fn sitemap(front: FrontRow, base: str) -> Reply needs { sql.Db } fails { sq
         }
         held += rows.len()
     }
-    for c in collection_rows(store, front.front_id)? {
+    for c in collection_rows(store, front.front_id, kept.collections.clone())? {
         url(mut out, page_url(front.url, base, "/collections/${c.handle}"), c.changed)
     }
     for p in page_rows(store, front.front_id)? {
@@ -96,11 +98,12 @@ priv fn products(front: FrontRow, code: str, base: str, asked: str) -> Reply nee
     tag(mut out, "link", page_url(front.url, base, "/"))
     tag(mut out, "description", front.name)
     let after: str = ""
+    let kept = catalog.hidden_from(front.store_id.clone(), .None, .None)?
     while market.price_access == "public" {
-        let rows = product_rows(store, front.front_id, after, BATCH)?
+        let rows = product_rows(store, front.front_id, kept.products.clone(), after, BATCH)?
         if rows.len() == 0u64 { break }
         after = rows[rows.len() - 1u64].id.clone()
-        batch(mut out, front, market, locale, base, rows, delivery)?
+        batch(mut out, front, market, locale, base, kept.collections.clone(), rows, delivery)?
         // Never a feed with products silently missing: a channel would delist them.
         if out.len() > MOST_BYTES { return refused(500u16, "The catalogue is too large for one feed.") }
     }
@@ -109,7 +112,7 @@ priv fn products(front: FrontRow, code: str, base: str, asked: str) -> Reply nee
 }
 
 priv fn batch(
-    mut out: std.bytes.Bytes, front: FrontRow, market: MarketRow, locale: str, base: str, rows: Vec<ProductRow>, delivery: Vec<Delivery>,
+    mut out: std.bytes.Bytes, front: FrontRow, market: MarketRow, locale: str, base: str, closed: str, rows: Vec<ProductRow>, delivery: Vec<Delivery>,
 ) needs { sql.Db } fails { sql.Error } {
     let store: str = front.store_id.clone()
     let ids: Vec<str> = []
@@ -134,7 +137,7 @@ priv fn batch(
     let stock: Map<str, i64> = Map.new()
     for row in catalog.stock_of(store, id_list)? { stock.insert(row.variant_id.clone(), row.available) }
     let pictures = picture_rows(store, id_list)?
-    let types = type_rows(store, front.front_id, id_list)?
+    let types = type_rows(store, front.front_id, closed, id_list)?
     let type_ids: Vec<str> = []
     for t in types { if !type_ids.contains(t.collection_id) { type_ids.push(t.collection_id.clone()) } }
     let words = text.overlay(store, text.Kind.Product, ids, locale)?
