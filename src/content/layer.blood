@@ -111,7 +111,8 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
                 let path: str = (paths.get_view(i) ?? "").to_owned()
                 labels.push(texts.pick(menu.id, path, words[i]))
             }
-            Menu { handle: menu.handle.clone(), items: menu_entries(menu.links, labels) }
+            let (products, collections) = hidden_handles(store, catalog.hidden_here(store)?)?
+            Menu { handle: menu.handle.clone(), items: without_entries(menu_entries(menu.links, labels), products, collections) }
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),
@@ -152,7 +153,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         let size = kit.page_limit(limit)
         let after = kit.cursor_key(cursor)?
         try {
-            let .Some(product) = sold_product(store, front.id, handle)? else { fail missing("No product has this handle.") }
+            let .Some(product) = sold_product(store, front.id, catalog.hidden_here(store)?.products, handle)? else { fail missing("No product has this handle.") }
             let rows = product_reviews(store, product, after, size + 1u64, zone)?
             let listed = kit.page(move rows, size, |r: Review| r.id.clone())
             ReviewList { rating: rating_of(store, product)?, data: listed.data.clone(), page: listed.page.clone() }
@@ -174,7 +175,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
                 kit.Ctx.made(id)
                 return review
             }
-            let .Some(product) = sold_product(store, front.id, handle)? else { fail missing("No product has this handle.") }
+            let .Some(product) = sold_product(store, front.id, catalog.hidden_here(store)?.products, handle)? else { fail missing("No product has this handle.") }
             kit.hold_person(store, customer)?
             let (first, last) = lock_customer(store, customer)?
             let faults = review_faults(input, last)

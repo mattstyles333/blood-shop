@@ -128,9 +128,9 @@ pub fn unit_hits(store: str, chain: str, language: str, collections: Vec<(i64, A
 
 /// Which units find a product this storefront shows, and how: in its own words, or only by a
 /// label, a choice or a collection's title.
-priv fn probe(store: str, storefront: str, units: str, chain: str, language: str, shown: Vec<AdminCollection>) -> (Vec<Probe>, Vec<(i64, AdminCollection)>) needs { sql.Db } fails { sql.Error } {
+priv fn probe(store: str, storefront: str, hidden: str, units: str, chain: str, language: str, shown: Vec<AdminCollection>) -> (Vec<Probe>, Vec<(i64, AdminCollection)>) needs { sql.Db } fails { sql.Error } {
     let rows = unit_rows(store, units, language, chain)
-    let visible = visible_condition(store, storefront)
+    let visible = visible_condition(store, storefront, hidden)
     let locales = chain.clone()
     let is_offered = offered()
     let found = sql"with $rows
@@ -226,17 +226,17 @@ priv fn units_missing(found: Vec<Probe>, held: Vec<(i64, AdminCollection)>) -> u
 }
 
 /// Plan the search of `q`: nothing is replaced while every word finds something as typed.
-pub fn plan_search(store: str, storefront: str, q: str, locales: Vec<str>) -> Search needs { sql.Db } fails { sql.Error } {
+pub fn plan_search(store: str, storefront: str, hidden: Hidden, q: str, locales: Vec<str>) -> Search needs { sql.Db } fails { sql.Error } {
     let chain = std.json.encode(locales)
     let read = read_words(store, q, chain)?
     let language = language_of(locales, read.own)
     let words: Vec<Word> = []
     for w in read.words { words.push(w.clone()) }
     if words.len() == 0u64 { return Search { q: q.clone(), wider: .None } }
-    let shown = shown_collections(store, storefront)?
+    let shown = shown_collections(store, storefront, hidden.collections.clone())?
     let changed = false
     let made = plan(words, read.lists, true)
-    let (found, held) = probe(store, storefront, std.json.encode(made.units), chain, language, shown)?
+    let (found, held) = probe(store, storefront, hidden.products.clone(), std.json.encode(made.units), chain, language, shown)?
     let missing = units_missing(found, held)
     // Each word that finds nothing is tried as two words run together, then as a word nearby:
     // the first that leaves fewer words finding nothing stays.
@@ -246,7 +246,7 @@ pub fn plan_search(store: str, storefront: str, q: str, locales: Vec<str>) -> Se
         let alone: Vec<Word> = [words[at].clone()]
         // Only the last word may be half typed.
         let one = plan(alone, read.lists, at + 1u64 == words.len())
-        let (alone_found, alone_held) = probe(store, storefront, std.json.encode(one.units), chain, language, shown)?
+        let (alone_found, alone_held) = probe(store, storefront, hidden.products.clone(), std.json.encode(one.units), chain, language, shown)?
         if units_missing(alone_found, alone_held) == 0u64 {
             at += 1u64
             continue
@@ -264,7 +264,7 @@ pub fn plan_search(store: str, storefront: str, q: str, locales: Vec<str>) -> Se
             tries += 1u64
             let next = replaced(words, at, taken, by)
             let tried = plan(next, read.lists, true)
-            let (next_found, next_held) = probe(store, storefront, std.json.encode(tried.units), chain, language, shown)?
+            let (next_found, next_held) = probe(store, storefront, hidden.products.clone(), std.json.encode(tried.units), chain, language, shown)?
             let now = units_missing(next_found, next_held)
             if now < missing {
                 words = next
@@ -276,7 +276,7 @@ pub fn plan_search(store: str, storefront: str, q: str, locales: Vec<str>) -> Se
         at += 1u64
     }
     let last = plan(words, read.lists, true)
-    let (end_found, end_held) = probe(store, storefront, std.json.encode(last.units), chain, language, shown)?
+    let (end_found, end_held) = probe(store, storefront, hidden.products.clone(), std.json.encode(last.units), chain, language, shown)?
     let wider = last.wider || end_held.len() > 0u64
     for p in end_found {
         if p.other { wider = true }

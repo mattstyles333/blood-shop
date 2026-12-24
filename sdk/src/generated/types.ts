@@ -2534,6 +2534,8 @@ export interface PriceListDetail {
   audience: Audience;
   /** @example [] */
   companies: string[];
+  /** @example [] */
+  groups: string[];
   /**
    * Format: date-time.
    * @example "2027-01-01T00:00:00Z"
@@ -2582,6 +2584,11 @@ export interface PriceListInput {
    * @example []
    */
   companies?: string[];
+  /**
+   * Customer group IDs, for `companies`: every company and customer in them uses the list.
+   * @example []
+   */
+  groups?: string[];
   /**
    * First moment the list applies, RFC 3339.
    * Format: date-time.
@@ -3087,6 +3094,91 @@ export interface AddressBookEntry {
   address: AddressInput;
   is_default_shipping?: boolean;
   is_default_billing?: boolean;
+}
+
+/** A customer group as stored. */
+export interface CustomerGroup {
+  /**
+   * What price lists and ranges name it by.
+   * @example "cgrp_4f1a"
+   */
+  id: string;
+  /** @example "opticians" */
+  code: string;
+  /** @example "Opticians" */
+  name: string;
+  /** @example [] */
+  companies: string[];
+  /** @example [] */
+  customers: string[];
+}
+
+export interface CustomerGroupList {
+  data: CustomerGroup[];
+  page: PageInfo;
+}
+
+/** The body of `PUT /v1/admin/customer_groups/{code}`: the whole group; what is left out is empty. */
+export interface CustomerGroupInput {
+  /** @example "Opticians" */
+  name: string;
+  /**
+   * Company IDs. They count while the company is approved.
+   * @example []
+   */
+  companies?: string[];
+  /**
+   * Customer IDs, for people acting for themselves.
+   * @example []
+   */
+  customers?: string[];
+}
+
+/** An own range as stored. */
+export interface OwnRange {
+  /** @example "trade-only" */
+  code: string;
+  /** @example "Trade only" */
+  name: string;
+  /** @example [] */
+  products: string[];
+  /** @example [] */
+  collections: string[];
+  /** @example [] */
+  companies: string[];
+  /** @example [] */
+  groups: string[];
+}
+
+export interface OwnRangeList {
+  data: OwnRange[];
+  page: PageInfo;
+}
+
+/** The body of `PUT /v1/admin/own_ranges/{code}`: the whole range; what is left out is empty. */
+export interface OwnRangeInput {
+  /** @example "Trade only" */
+  name: string;
+  /**
+   * Product IDs.
+   * @example []
+   */
+  products?: string[];
+  /**
+   * Collection IDs: the collection and every product in it.
+   * @example []
+   */
+  collections?: string[];
+  /**
+   * Company IDs that may see and buy the range while approved.
+   * @example []
+   */
+  companies?: string[];
+  /**
+   * Customer group IDs that may see and buy the range.
+   * @example []
+   */
+  groups?: string[];
 }
 
 /** A place stock is held. */
