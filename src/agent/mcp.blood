@@ -14,6 +14,12 @@ pub struct ToolOp {
     pub summary: str,
     pub params: Vec<str> = [],
     pub query: Vec<str> = [],
+    /// Request headers the OpenAPI document names, `If-Match`; each is an argument.
+    pub headers: Vec<str> = [],
+    /// Only reads, whatever its method.
+    pub reads_only: bool = false,
+    /// Its body is a file's bytes, given as the argument `file`.
+    pub file: bool = false,
 }
 
 /// The tool arguments that are not a path, query or body field.
@@ -27,16 +33,19 @@ pub struct ToolArgs {
     pub quote_token: str = "",
     pub customer_token: str = "",
     pub idempotency_key: Option<str> = .None,
+    /// Other request headers, by their wire names.
+    pub headers: Vec<(str, str)> = [],
+    /// The `file` argument of an operation whose body is a file.
+    pub file: Option<std.json.Value> = .None,
 }
 
 /// The tool's name: the operation ID with dots as underscores (contract section 5).
 pub fn tool_name(id: str) -> str { id.replace(".", "_") }
 
-/// Operations a tool call cannot carry (raw bytes in or out), or that no client calls.
+/// Operations no tool is made of: the guide is a resource too, the rest no client calls.
 /// `staff` is whether the key may run the shop: a shopper's page has no use for staff sign-in.
 pub fn is_tool(id: str, path: str, staff: bool) -> bool {
-    id != "store.llms" && id != "files.create" && id != "files.get" && id != "me.file" && id != "imports.create"
-        && !path.starts_with("/v1/webhooks/") && !path.starts_with("/v1/test_payments/")
+    id != "store.llms" && !path.starts_with("/v1/webhooks/") && !path.starts_with("/v1/test_payments/")
         && (staff || !path.starts_with("/v1/admin"))
 }
 
@@ -100,6 +109,10 @@ pub fn split_args(op: ToolOp, arguments: std.json.Value) -> ToolArgs {
                 out.customer_token = plain_text(value)
             } else if name == "idempotency_key" {
                 out.idempotency_key = .Some(plain_text(value))
+            } else if op.file && name == "file" {
+                out.file = .Some(value)
+            } else if header_of(op.headers, name) is .Some(header) {
+                out.headers.push((header.clone(), plain_text(value)))
             } else if op.params.contains(name.clone()) {
                 out.params.push((name, plain_text(value)))
             } else if op.query.contains(name.clone()) || op.method == "GET" || op.method == "DELETE" {
@@ -111,7 +124,7 @@ pub fn split_args(op: ToolOp, arguments: std.json.Value) -> ToolArgs {
             }
         }
     }
-    if op.method != "GET" && op.method != "DELETE" { out.body = "{$body}" }
+    if op.method != "GET" && op.method != "DELETE" && !op.file { out.body = "{$body}" }
     out
 }
 
@@ -133,6 +146,51 @@ priv fn refs_of(value: std.json.Value, mut names: Vec<str>) {
         },
         _ => (),
     }
+}
+
+/// The argument's name of a request header: `If-Match` is `if_match`.
+pub fn header_argument(header: str) -> str {
+    let out: Vec<u8> = []
+    let bytes: [u8] = header
+    for i in 0u64..bytes.len {
+        let c = bytes[i]
+        out.push(if c == '-' { '_' } else if c >= 'A' && c <= 'Z' { c + 32u8 } else { c })
+    }
+    std.bytes.to_str(out.view_of()) ?? ""
+}
+
+priv fn header_of(headers: Vec<str>, argument: str) -> Option<str> {
+    for header in headers {
+        if header_argument(header) == argument { return .Some(header.clone()) }
+    }
+    .None
+}
+
+/// The operation's object in the OpenAPI document.
+pub fn operation_of_spec(spec: std.json.Value, op: ToolOp) -> std.json.Value {
+    let paths = member(spec, "paths") ?? std.json.Value.Null
+    let item = member(paths, op.path) ?? std.json.Value.Null
+    member(item, lower(op.method)) ?? std.json.Value.Null
+}
+
+/// `op` with what only the OpenAPI document says: query parameters and headers added around the
+/// handler, and whether the body is a file.
+pub fn with_spec(spec: std.json.Value, move op: ToolOp) -> ToolOp {
+    let operation = operation_of_spec(spec, op)
+    if member(operation, "parameters") is .Some(std.json.Value.List { items }) {
+        for i in 0u64..items.len() {
+            let name = text_of(items[i].clone(), "name")
+            let at = text_of(items[i].clone(), "in")
+            if at == "query" && !op.query.contains(name.clone()) {
+                op.query.push(name)
+            } else if at == "header" && name != "Idempotency-Key" {
+                op.headers.push(name)
+            }
+        }
+    }
+    let content = member(member(operation, "requestBody") ?? std.json.Value.Null, "content") ?? std.json.Value.Null
+    op.file = member(content, "application/octet-stream") is .Some(_)
+    op
 }
 
 priv fn local_refs(value: std.json.Value) -> str {
@@ -163,9 +221,7 @@ pub fn is_legacy(version: str) -> bool { MCP_LEGACY[0u64] == version || MCP_LEGA
 /// fields, side by side.
 pub fn input_schema(spec: std.json.Value, op: ToolOp) -> str {
     let components = member(member(spec, "components") ?? std.json.Value.Null, "schemas") ?? std.json.Value.Null
-    let paths = member(spec, "paths") ?? std.json.Value.Null
-    let item = member(paths, op.path) ?? std.json.Value.Null
-    let operation = member(item, lower(op.method)) ?? std.json.Value.Null
+    let operation = operation_of_spec(spec, op)
     let properties: str = ""
     let taken: Vec<str> = []
     let required: Vec<str> = []
@@ -175,8 +231,7 @@ pub fn input_schema(spec: std.json.Value, op: ToolOp) -> str {
             let parameter = items[i].clone()
             let at = text_of(parameter.clone(), "in")
             let name = if at == "header" {
-                if text_of(parameter.clone(), "name") != "Idempotency-Key" { continue }
-                "idempotency_key"
+                header_argument(text_of(parameter.clone(), "name"))
             } else {
                 text_of(parameter.clone(), "name")
             }
@@ -217,6 +272,10 @@ pub fn input_schema(spec: std.json.Value, op: ToolOp) -> str {
             }
         }
     }
+    if op.file {
+        property(mut properties, mut taken, "file", FILE_SCHEMA)
+        required.push("file")
+    }
     // What the refs refer to, and what that refers to.
     let defs: str = ""
     let at: u64 = 0u64
@@ -239,19 +298,26 @@ pub fn tools_json(spec: std.json.Value, ops: Vec<ToolOp>) -> str {
     let out: str = ""
     for op in ops {
         if out.len() > 0u64 { out.push(",") }
-        let reads: bool = op.method == "GET"
-        out.push("{\"name\":${std.json.encode(tool_name(op.id))},\"description\":${std.json.encode(op.summary)},\"inputSchema\":${input_schema(spec.clone(), op.clone())},\"annotations\":{\"readOnlyHint\":$reads}}")
+        out.push(tool_json(op.id, title_of(op.summary), op.summary, input_schema(spec.clone(), op.clone()), annotations(op.clone())))
     }
     "[$out]"
 }
 
+pub fn tool_json(id: str, title: str, description: str, schema: str, hints: str) -> str {
+    "{\"name\":${std.json.encode(tool_name(id))},\"title\":${std.json.encode(title)},\"description\":${std.json.encode(description)},\"inputSchema\":$schema,\"annotations\":$hints}"
+}
+
 /// A tool result: the reply's JSON as text and, when it is an object, structured.
-pub fn tool_result(status: u16, body: str) -> str {
+pub fn tool_result(status: u16, body: str) -> str { tool_result_tagged(status, body, "") }
+
+/// As `tool_result`, with the record's `ETag` when the reply carried one.
+pub fn tool_result_tagged(status: u16, body: str, etag: str) -> str {
     let failed: bool = status >= 300u16
     let structured: str = match (try std.json.Value.parse(body)).ok() {
         .Some(std.json.Value.Object { .. }) => ",\"structuredContent\":$body",
         _ => "",
     }
     let text: str = if body.len() > 0u64 { body.clone() } else { "{\"status\":$status}" }
-    "{\"resultType\":\"complete\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}]$structured,\"isError\":$failed}"
+    let tag: str = if etag.len() > 0u64 { ",{\"type\":\"text\",\"text\":${std.json.encode("ETag: $etag (send it as `if_match` to change this record only while it is unchanged)")}}" } else { "" }
+    "{\"resultType\":\"complete\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}$tag]$structured,\"isError\":$failed}"
 }

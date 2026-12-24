@@ -42,6 +42,17 @@ pub shareable service Mailer {
     fn echoes() -> bool
     /// `CODE_MAILS_AN_HOUR`: sign-in codes one address may be sent in an hour.
     fn codes_an_hour() -> i64
+    /// What this request's mail goes out with: the installation's, or the store's over it.
+    fn current() -> Transport
+    /// The server's own, whatever store the request is of.
+    fn installation() -> Transport
+    /// Takes a place for a mail that really leaves, whatever the installation's mode is.
+    fn hold() -> bool
+    fn let_go()
+    /// Hands one message over now and says what became of it.
+    fn probe(with: Transport, name: str, store: str, to: str) -> Delivery
+    /// `send` with these settings, for a layer that holds a store's own.
+    fn send_as(with: Transport, shop: Shop, letter: Letter)
 }
 
 /// How long the request waits for the receiver, connect and reply together.
@@ -54,6 +65,12 @@ pub layer LogMailer(echo: bool): Mailer needs { std.sys.Stdio } {
     fn delivers() -> bool { false }
     fn reserve() -> bool { true }
     fn release() {}
+    fn current() -> Transport { Transport { mode: Mode.Log, from: "", smtp_host: "", smtp_port: 25u16, webhook_url: "", webhook_secret: "", proxy: "", public_url: "" } }
+    fn installation() -> Transport { Transport { mode: Mode.Log, from: "", smtp_host: "", smtp_port: 25u16, webhook_url: "", webhook_secret: "", proxy: "", public_url: "" } }
+    fn hold() -> bool { true }
+    fn let_go() {}
+    fn probe(with: Transport, name: str, store: str, to: str) -> Delivery { Delivery.Sent }
+    fn send_as(with: Transport, shop: Shop, letter: Letter) {}
 
     fn send(shop: Shop, letter: Letter) {
         let what: str = urgent_kind(letter.kind)
@@ -76,6 +93,9 @@ pub layer Sender(echo: bool, transport: Transport, most: u64, move waiting: std.
     fn codes_an_hour() -> i64 { transport.codes_an_hour }
     fn delivers() -> bool { transport.mode != Mode.Log }
 
+    fn current() -> Transport { transport.clone() }
+    fn installation() -> Transport { transport.clone() }
+
     fn reserve() -> bool {
         if transport.mode == Mode.Log { return true }
         std.sync.Shared.with_mutex(waiting, |mut n: u64| -> bool {
@@ -89,6 +109,21 @@ pub layer Sender(echo: bool, transport: Transport, most: u64, move waiting: std.
         if transport.mode == Mode.Log { return }
         std.sync.Shared.with_mutex(waiting, |mut n: u64| { if n > 0u64 { n -= 1u64 } })
     }
+
+    fn hold() -> bool {
+        std.sync.Shared.with_mutex(waiting, |mut n: u64| -> bool {
+            if n >= most { return false }
+            n += 1u64
+            true
+        })
+    }
+
+    fn let_go() {
+        std.sync.Shared.with_mutex(waiting, |mut n: u64| { if n > 0u64 { n -= 1u64 } })
+    }
+
+    fn probe(with: Transport, name: str, store: str, to: str) -> Delivery { deliver(with, test_message(with, name, store, to), URGENT_MS) }
+    fn send_as(with: Transport, shop: Shop, letter: Letter) { send_urgent(with, shop, letter) }
 
     fn send(shop: Shop, letter: Letter) {
         send_urgent(transport, shop, letter)
@@ -113,7 +148,34 @@ pub fn send_urgent(transport: Transport, shop: Shop, letter: Letter) needs { htt
 pub fn outgoing(transport: Transport, shop: Shop, id: str, kind: str, store: str, locale: str, to: str, facts: Facts) -> Outgoing {
     Outgoing {
         id: id.clone(), kind: kind.clone(), store_id: store.clone(), locale: locale.clone(),
-        from_name: shop.name.clone(), from_address: transport.from.clone(), reply_to: shop.contact.email.clone(),
+        from_name: shop.name.clone(), from_address: transport.from.clone(), reply_to: if transport.reply_to.len() > 0u64 { .Some(transport.reply_to.clone()) } else { shop.contact.email.clone() },
         to: to.clone(), mail: render(shop, locale, facts),
+    }
+}
+
+/// The server's mailer with one store's settings over the installation's.
+pub layer StoreMailer(own: Transport): Mailer needs { Mailer } {
+    fn echoes() -> bool { Mailer.echoes() }
+    fn codes_an_hour() -> i64 { own.codes_an_hour }
+    fn delivers() -> bool { own.mode != Mode.Log }
+    fn current() -> Transport { own.clone() }
+    fn installation() -> Transport { Mailer.installation() }
+    fn reserve() -> bool { if own.mode == Mode.Log { true } else { Mailer.hold() } }
+    fn release() { if own.mode != Mode.Log { Mailer.let_go() } }
+    fn hold() -> bool { Mailer.hold() }
+    fn let_go() { Mailer.let_go() }
+    fn probe(with: Transport, name: str, store: str, to: str) -> Delivery { Mailer.probe(with, name, store, to) }
+    fn send_as(with: Transport, shop: Shop, letter: Letter) { Mailer.send_as(with, shop, letter) }
+    fn send(shop: Shop, letter: Letter) { Mailer.send_as(own, shop, letter) }
+}
+
+/// The mail `POST /v1/admin/sending/test` sends.
+pub fn test_message(with: Transport, name: str, store: str, to: str) -> Outgoing needs { std.sys.Clock } {
+    let text: str = "This is a test mail of $name. It arrived, so mail from the shop arrives."
+    Outgoing {
+        id: "t${std.time.wall_ns()}.${std.sys.Clock.now()}", kind: "test", store_id: store.clone(), locale: "en",
+        from_name: name.clone(), from_address: with.from.clone(),
+        reply_to: if with.reply_to.len() > 0u64 { .Some(with.reply_to.clone()) } else { .None },
+        to: to.clone(), mail: Mail { subject: "Test mail", text: text.clone(), html: "" },
     }
 }

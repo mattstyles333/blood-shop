@@ -6,6 +6,8 @@ namespace app
 priv fn holders(method: str, path: str) -> Vec<Vec<str>> {
     if path == "/v1/carts" { return [[], ["customerToken"]] }
     if path.starts_with("/v1/carts/") { return [["cartToken"], ["cartToken", "customerToken"]] }
+    // A signed-in customer, or the token of the basket named by `cart_id`.
+    if path == "/v1/addresses" || path.starts_with("/v1/addresses/") { return [["cartToken"], ["customerToken"], ["cartToken", "customerToken"]] }
     if path == "/v1/files" || path.starts_with("/v1/files/") { return [["cartToken"], ["orderToken"], ["cartToken", "customerToken"]] }
     if path.starts_with("/v1/orders/") || path.starts_with("/v1/payments/") { return [["orderToken"], ["customerToken"]] }
     if path.starts_with("/v1/quotes/") { return [["quoteToken"], ["customerToken"]] }
@@ -53,15 +55,13 @@ pub fn takes_token(method: str, path: str, scheme: str) -> bool {
     false
 }
 
-/// Whether a POST takes `Idempotency-Key` (contract section 3).
+/// Whether a write takes `Idempotency-Key` (contract section 3).
 pub fn takes_idempotency_key(method: str, path: str) -> bool {
-    // A lost reply to a change of a cart is repeated too, so those two methods take one there.
-    let repeats = method == "post" || ((method == "patch" || method == "delete") && path.starts_with("/v1/carts/{"))
-    repeats && kit.takes_key(path)
+    (method == "post" || method == "put" || method == "patch" || method == "delete") && kit.takes_key(path)
 }
 
 /// `components.securitySchemes`.
 pub const SCHEMES: str = "{\"publishableKey\":{\"type\":\"http\",\"scheme\":\"bearer\",\"description\":\"A publishable key, pk_..., of one store: storefront operations. Safe in a browser.\"},\"secretKey\":{\"type\":\"http\",\"scheme\":\"bearer\",\"description\":\"A secret key, sk_..., of one store: everything. Keep it on a server.\"},\"cartToken\":{\"type\":\"apiKey\",\"in\":\"header\",\"name\":\"Cart-Token\",\"description\":\"The token carts.create returned.\"},\"orderToken\":{\"type\":\"apiKey\",\"in\":\"header\",\"name\":\"Order-Token\",\"description\":\"The token checkout returned for the order.\"},\"quoteToken\":{\"type\":\"apiKey\",\"in\":\"header\",\"name\":\"Quote-Token\",\"description\":\"The token of a requested quote.\"},\"customerToken\":{\"type\":\"apiKey\",\"in\":\"header\",\"name\":\"Customer-Token\",\"description\":\"The session token of a signed-in customer.\"}}"
 
-/// The header parameter of a POST that writes.
+/// The header parameter of a write.
 pub const IDEMPOTENCY_PARAMETER: str = "{\"name\":\"Idempotency-Key\",\"in\":\"header\",\"required\":false,\"schema\":{\"type\":\"string\",\"minLength\":16,\"maxLength\":200},\"description\":\"Send the same key again to repeat a call without doing it twice. A random key of 16 to 200 visible ASCII characters.\"}"

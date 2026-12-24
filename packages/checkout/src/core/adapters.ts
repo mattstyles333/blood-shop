@@ -3,7 +3,7 @@
  * (`docs/payment-adapters.md`). The server's own pages build the same messages in
  * `packages/cart/wallet`.
  */
-import type { Address, AddressInput, Cart, ExpressQuote, PaymentAction, PaymentSetup, ShippingOption } from "../../../../sdk/src/generated/types.ts";
+import type { Address, AddressInput, Cart, ExpressQuote, Order, PaymentAction, PaymentSetup, ShippingOption } from "../../../../sdk/src/generated/types.ts";
 
 import { splitName } from "./name.ts";
 
@@ -76,6 +76,45 @@ export function cardMessage(setup: PaymentSetup, locale: string, cart: Pick<Cart
   return null;
 }
 
+/** A card field under the page's own Pay button: it is drawn for one order of the provider. */
+export const hasField = (setup: PaymentSetup | undefined) => setup?.card_form === "field";
+
+export const fieldMessage = (setup: PaymentSetup, locale: string, token: string) => ({
+  do: "card",
+  box: "card",
+  form: "field",
+  token,
+  public_key: setup.public_key ?? "",
+  mode: setup.mode === "live" ? "prod" : "sandbox",
+  locale: revolutLocale(locale),
+});
+
+/** Revolut Pay's own button, for the page that offers it beside the card field. */
+export const payButtonMessage = (setup: PaymentSetup, locale: string, due: { amount: number; currency: string }) => ({
+  do: "pay_button",
+  box: "card",
+  public_key: setup.public_key ?? "",
+  mode: setup.mode === "live" ? "prod" : "sandbox",
+  locale: revolutLocale(locale),
+  amount: due.amount,
+  currency: due.currency,
+});
+
+/** Submits the field, only once the order answers `submit`. */
+export function submitMessage(provider: string, token: string, outcome: string, order: Pick<Order, "email" | "billing_address" | "shipping_address">): object {
+  if (provider === "test") return { do: "submit", box: "card", confirm: { payment: token, outcome } };
+  const at: Address | null = order.billing_address ?? order.shipping_address;
+  return {
+    do: "submit",
+    box: "card",
+    confirm: {
+      token,
+      email: order.email ?? "",
+      ...(at && { name: `${at.first_name} ${at.last_name}`.trim(), billing: { countryCode: at.country, postcode: at.postcode ?? "", city: at.city, streetLine1: at.line1 } }),
+    },
+  };
+}
+
 /** What the card box is sent once the order and its payment exist. */
 export function payMessage(action: PaymentAction, payment: string, returnUrl: string, outcome: string, ask: number): object | null {
   const token = action.token;
@@ -116,6 +155,9 @@ function stripeRates(quote: ExpressQuote) {
   return rates.some((each) => each.amount === null) ? null : rates;
 }
 
+/** The page says which colour a provider's wallet button is to be, to stand out on its ground. */
+export const walletButton = { colour: (): "black" | "white" => "black" };
+
 /** The wallet buttons for a quote; null: draw none. */
 export function expressMessage(setup: PaymentSetup, locale: string, box: string, quote: ExpressQuote): object | null {
   const methods = quote.payment_methods.filter((each) => each.express && each.provider === setup.provider);
@@ -139,6 +181,7 @@ export function expressMessage(setup: PaymentSetup, locale: string, box: string,
     elements: { mode: "payment", amount, currency: quote.currency.toLowerCase(), paymentMethodTypes: ["card", "link"] },
     element: {
       buttonHeight: 48,
+      buttonTheme: { applePay: walletButton.colour(), googlePay: walletButton.colour() },
       paymentMethods: { applePay: shown("apple_pay"), googlePay: shown("google_pay"), link: shown("link"), amazonPay: "never", paypal: "never", klarna: "never" },
     },
     sheet,

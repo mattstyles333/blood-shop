@@ -1,24 +1,8 @@
 /// The implementation of [[PlannedApi]].
 namespace planned
 
-/// What may wait for its time.
-priv const PLANNABLE: [str; 6] = ["products.put", "products.delete", "collections.put", "collections.delete", "price.lists_put", "price.lists_delete"]
-
 priv fn checked(input: PlannedChangeInput) needs { sql.Db } fails { sql.Error, http.Answered } {
-    let faults: Vec<engine.ProblemField> = []
-    let known = false
-    for name in PLANNABLE {
-        if name == input.operation { known = true }
-    }
-    if !known { faults.push(kit.field_error("operation", "invalid", "Use products.put, products.delete, collections.put, collections.delete, price.lists_put or price.lists_delete.")) }
-    if input.key.len() == 0u64 || input.key.len() > 200u64 { faults.push(kit.field_error("key", "required", "Name the handle or code.")) }
-    let takes_body = input.operation.ends_with("put")
-    let has_object: bool = match input.body {
-        .Some(b) => b.text.starts_with("{"),
-        .None => false,
-    }
-    if takes_body && !has_object { faults.push(kit.field_error("body", "required", "Give the object the operation takes.")) }
-    if !takes_body && input.body.is_some() { faults.push(kit.field_error("body", "invalid", "A delete takes none.")) }
+    let faults = plan_faults(input)
     if kit.moment_fault("at", .Some(input.at.clone())) is .Some(f) {
         faults.push(move f)
     } else if !sql"select ${input.at}::timestamptz > now()".scalar<bool>()? {
@@ -34,11 +18,11 @@ priv fn one(store: str, id: str) -> PlannedChange needs { sql.Db } fails { sql.E
     row.clone()
 }
 
-/// Locks a change that may still be changed.
+/// Locks a change that may still be rewritten.
 priv fn lock_pending(store: str, id: str) needs { sql.Db } fails { sql.Error, http.Answered } {
     let status = sql"select status from planned_change where store_id = $store and id = $id for update".scalar_opt<str>()?
     let .Some(status) = status else { fail kit.not_found() }
-    if status != "pending" { fail kit.refuse("invalid_state", "Only a pending change can be changed or cancelled.") }
+    if status != "planned" { fail kit.refuse("invalid_state", "This change is $status: only a planned one can be rewritten. Plan a new one.") }
 }
 
 pub layer PlannedApi.Live: PlannedApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
@@ -47,7 +31,7 @@ pub layer PlannedApi.Live: PlannedApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sy
         let given = kit.need_list("planned_changes", req, cursor)?
         try {
             let parts: Vec<sql.Query> = [sql"c.store_id = $store"]
-            if kit.given_value(given, "q") is .Some(v) { parts.push(sql"strpos(lower(c.key), lower(${v})) > 0") }
+            if kit.given_value(given, "q") is .Some(v) { parts.push(sql"strpos(lower(c.params || ' ' || c.note), lower(${v})) > 0") }
             let found = kit.list_page(given, "planned_change c", move parts, limit)?
             kit.List { data: rows_of(store, found.ids, kit.list_order(given))?, page: found.page.clone() }
         } catch {
@@ -97,8 +81,8 @@ pub layer PlannedApi.Live: PlannedApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sy
         try {
             let found = sql"select status from planned_change where store_id = $store and id = $id for update".scalar_opt<str>()?
             let .Some(status) = found else { fail kit.not_found() }
-            if status != "pending" && status != "refused" { fail kit.refuse("invalid_state", "Only a pending or refused change can be cancelled.") }
-            let _ = sql"update planned_change set status = 'cancelled', done_at = now(), updated_at = now()
+            if status != "planned" && status != "refused" { fail kit.refuse("invalid_state", "This change is $status: only a planned or refused one can be cancelled.") }
+            let _ = sql"update planned_change set status = 'cancelled', finished_at = now(), updated_at = now()
                 where store_id = $store and id = $id".exec()?
             kit.emit("planned_change.cancelled", "planned_change", id, kit.empty_object())?
         } catch {

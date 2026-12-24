@@ -80,6 +80,18 @@ pub struct FactMember {
     pub status: str = "",
 }
 
+@derive(std.Json)
+pub struct FactSending {
+    pub mail: str = "",
+    pub from: str = "",
+    pub webhooks: bool = true,
+}
+
+@derive(std.Json)
+pub struct FactEndpoints {
+    pub data: Vec<std.json.Value> = [],
+}
+
 /// What was read for one storefront.
 pub struct FactCheck {
     pub storefront: str = "main",
@@ -98,6 +110,9 @@ pub struct FactCheck {
     /// Language and how many of its texts are missing or stale, up to 100.
     pub untranslated: Vec<(str, u64)> = [],
     pub sends_mail: bool = true,
+    /// `sending.get`; none when it could not be read.
+    pub sending: Option<FactSending> = .None,
+    pub has_endpoints: bool = false,
     /// The messages given up in the last seven days, 100 at most.
     pub mail_failed: Vec<FactMessage> = [],
 }
@@ -186,10 +201,16 @@ pub fn checkup(facts: FactCheck, served: Vec<Served>) -> Checkup {
         finding(mut found, "price_problems", false, "${facts.price_problems} products show no price in lists.", "GET /v1/admin/price_problems, then PUT /v1/admin/price_lists/{code}")
     }
     if facts.payment_methods is .Some(methods) && methods.len() == 0u64 {
-        finding(mut found, "no_payment", true, "Nothing can be paid: no way of paying is offered.", "Set PAYMENTS_MODE and the provider's keys on the server")
+        finding(mut found, "no_payment", true, "Nothing can be paid: no way of paying is offered.", "PUT /v1/admin/payment_providers/{provider}, then POST /v1/admin/payment_providers/{provider}/check; the server needs PAYMENTS_MODE sandbox or live")
     }
     if !facts.sends_mail {
-        finding(mut found, "no_mail", false, "No mail arrives: no receipt, order news or sign-in code.", "Set MAIL_MODE to smtp or webhook on the server, with MAIL_FROM")
+        finding(mut found, "no_mail", false, "No mail arrives: no receipt, order news or sign-in code.", "PUT /v1/admin/sending with webhook_url, webhook_secret and from, or set MAIL_MODE on the server")
+    }
+    if facts.sends_mail && facts.sending is .Some(s) && s.from.len() == 0u64 {
+        finding(mut found, "no_sender", false, "No mail arrives: it has no address to come from.", "PUT /v1/admin/sending with from, or set MAIL_FROM on the server")
+    }
+    if facts.has_endpoints && facts.sending is .Some(s) && !s.webhooks {
+        finding(mut found, "webhooks_off", false, "Nothing; but no event reaches your webhook endpoints.", "PUT /v1/admin/sending with webhooks true; a server with webhooks off also needs WEBHOOKS_ENABLED=true")
     }
     if facts.mail_failed.len() > 0u64 {
         let kinds: Vec<str> = []
@@ -197,7 +218,7 @@ pub fn checkup(facts: FactCheck, served: Vec<Served>) -> Checkup {
             if !kinds.contains(message.kind.clone()) { kinds.push(message.kind.clone()) }
         }
         let count: str = if facts.mail_failed.len() < 100u64 { "${facts.mail_failed.len()}" } else { "100 or more" }
-        finding(mut found, "mail_failed", false, "Messages given up in the last seven days: $count (${comma(kinds, 8u64)}).", "GET /v1/admin/messages?status=failed&days=7 says why; see docs/operate.md")
+        finding(mut found, "mail_failed", false, "Messages given up in the last seven days: $count (${comma(kinds, 8u64)}).", "GET /v1/admin/messages?status=failed&days=7 says why; POST /v1/admin/sending/test tries the sender again")
     }
     if facts.front.urls.len() == 0u64 {
         finding(mut found, "no_urls", false, "Links in mails and after payment lead nowhere, and return_url is refused.", "PUT /v1/admin/storefronts/{code} with urls")

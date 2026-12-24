@@ -49,6 +49,10 @@ pub fn export_data(store: str, customer: str, own: bool = false) -> PersonalData
             'customer', (select to_jsonb(me) - 'store_id' - 'exports' from me),
             'sessions', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id' - 'token_hash'), '[]') from customer_session x where x.store_id = $store and x.customer_id = $customer),
             'sign_in_codes', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id' - 'code_hash' - 'link_hash' - 'request_id'), '[]') from sign_in_code x where x.store_id = $store and x.id in (select id from mine_s)),
+            'tags', (select coalesce(jsonb_agg(x.tag), '[]') from tag x where x.store_id = $store and x.record_kind = 'customer' and x.record_id = $customer),
+            'external_ids', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id'), '[]') from external_id x where x.store_id = $store and x.record_kind = 'customer' and x.record_id = $customer),
+            'own_fields', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id'), '[]') from field_value x where x.store_id = $store and (x.record_kind = 'customer' and x.record_id = $customer
+                or x.record_kind = 'order' and x.record_id in (select id from o) or x.record_kind = 'quote' and x.record_id in (select id from q))),
             'addresses', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id'), '[]') from address x where x.store_id = $store and x.customer_id = $customer),
             'past_orders', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id'), '[]') from past_order x where x.store_id = $store and x.email = (select email from me)),
             'company_memberships', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id' || jsonb_build_object('company_name', co.name)), '[]') from company_member x join company co on co.store_id = x.store_id and co.id = x.company_id where x.store_id = $store and x.customer_id = $customer),
@@ -57,6 +61,10 @@ pub fn export_data(store: str, customer: str, own: bool = false) -> PersonalData
                 union select i.id from former f join company_invite i on i.store_id = $store and i.email = f.to_email::citext
                     and i.created_at <= f.created_at + interval '10 minutes')),
             'company_orders', (select coalesce(jsonb_agg(jsonb_build_object('number', x.number, 'created_at', x.created_at)), '[]') from orders x where x.store_id = $store and x.id in (select id from mine_o) and x.company_id is not null),
+            'order_lists', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id' || jsonb_build_object('lines',
+                    (select coalesce(jsonb_agg(to_jsonb(n) - 'store_id' - 'list_id' order by n.position), '[]') from order_list_line n where n.store_id = x.store_id and n.list_id = x.id))), '[]')
+                from order_list x where x.store_id = $store and x.customer_id = $customer and x.company_id is null),
+            'company_order_lists', (select coalesce(jsonb_agg(jsonb_build_object('name', x.name, 'created_at', x.created_at)), '[]') from order_list x where x.store_id = $store and x.customer_id = $customer and x.company_id is not null),
             'company_quotes', (select coalesce(jsonb_agg(jsonb_build_object('number', x.number, 'created_at', x.created_at)), '[]') from quote x where x.store_id = $store and x.id in (select id from mine_q) and x.company_id is not null),
             'messages', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id' - 'leased_until'), '[]') from message x where x.store_id = $store and x.id in (select id from mine_m)),
             'stock_alerts', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id'), '[]') from stock_alert x where x.store_id = $store and x.email = (select email from me)),

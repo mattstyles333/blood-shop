@@ -1,0 +1,265 @@
+/**
+ * An order's own page: the thank you after checkout, and the same page from the mail's link weeks
+ * later. The steps, the headline and what is waited for are the server's; nothing is worked out here.
+ */
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useOrder, useStore, type UseOrder } from "../../react/index.ts";
+import type { Order } from "../../core/types.ts";
+import { useParts } from "../context.ts";
+import { chosen, Picture } from "../parts/lines.tsx";
+import { Skeleton } from "../page/checkout.tsx";
+import { days, useWords } from "../words.ts";
+import { Action, Said, type NextStep } from "./action.tsx";
+
+export interface OrderPageProps {
+  /** The order of a mail's link; left out, the one just placed. */
+  order?: { id: string; token?: string };
+  /** Lead with the thank you. Default: the order is less than a day old. */
+  fresh?: boolean;
+}
+
+export function OrderPage({ order: asked, fresh }: OrderPageProps) {
+  const say = useWords();
+  const { Notice } = useParts();
+  const use = useOrder(asked);
+  // The store may still hold the order this browser placed last: only the one asked for is drawn.
+  const other = !!asked && !!use.order && use.order.id !== asked.id;
+  const order = other ? null : use.order;
+  const { loading, error, refresh } = use;
+  useEffect(() => {
+    if (other && !loading && !error) refresh();
+  }, [other, loading, error, refresh]);
+  // Straight after paying, the page that was there is gone: the thank you takes focus.
+  const head = useRef<HTMLHeadingElement>(null);
+  const shown = !!order;
+  useEffect(() => {
+    if (fresh && shown) head.current?.focus();
+  }, [fresh, shown]);
+  if (!order)
+    return use.error && !use.error.ok ? (
+      <div className="bsc-order">
+        <Notice tone="bad" role="alert" title={use.error.message}>
+          <button type="button" className="bsc-quiet" onClick={use.refresh}>
+            {say("broke.reload")}
+          </button>
+        </Notice>
+      </div>
+    ) : (
+      <Skeleton />
+    );
+  const thank = fresh ?? (order.status !== "cancelled" && Date.now() - Date.parse(order.created_at) < 86_400_000);
+  const name = order.shipping_address?.first_name || order.billing_address?.first_name;
+  const needs = order.needs_you;
+  return (
+    <div className="bsc-order">
+      <div className="bsc-top">
+        <Logo />
+        <div className="bsc-o-lead">
+          <h1 ref={head} tabIndex={-1}>{thank && name ? say("ck.thanks", { name }) : order.headline}</h1>
+          <p>{thank ? say("ck.emailed", { n: order.number ?? "", email: order.email }) : say("order.h", { n: order.number ?? "" })}</p>
+          {thank && order.headline && !needs && <p className="bsc-o-head">{order.headline}</p>}
+          {needs && <Action key={needs.code} step={needs} order={order} use={use} />}
+        </div>
+        <div className="bsc-o-pictures">
+          {order.lines.slice(0, 4).map((line) => (
+            <Picture key={line.id} src={line.image?.url ?? null} srcset={line.image?.srcset} sizes={order.lines.length > 1 ? "96px" : "(min-width: 880px) 480px, 100vw"} alt={line.title} eager />
+          ))}
+        </div>
+      </div>
+      <div className="bsc-o-steps">
+        <ol>
+          {(order.next_steps ?? []).map((step) => (
+            <Row key={step.code} step={step} shownAbove={step.code === needs?.code} />
+          ))}
+        </ol>
+      </div>
+      <div className="bsc-o-rest">
+        <Going order={order} />
+        <Bought order={order} use={use} />
+        <Sums order={order} use={use} />
+        <Return order={order} use={use} />
+        <Contact />
+      </div>
+    </div>
+  );
+}
+
+function Logo() {
+  const store = useStore();
+  const logo = store?.brand.logo;
+  return <div className="bsc-head">{logo ? <img className="bsc-logo" src={logo.url} alt={logo.alt || store.name} width={logo.width} height={logo.height} /> : <p className="bsc-logo">{store?.name}</p>}</div>;
+}
+
+function Row({ step, shownAbove }: { step: NextStep; shownAbove: boolean }) {
+  const say = useWords();
+  const when = step.display ?? (step.date ? days(say, step.date) : step.date_from ? days(say, step.date_from, step.date_to) : "");
+  return (
+    <li data-state={step.state} aria-current={step.state === "now" ? "step" : undefined}>
+      <h2>
+        {step.title}
+        {step.state === "done" && <span className="bsc-sr">: {say("ck.done")}</span>}
+      </h2>
+      {when && <p>{when}</p>}
+      {!shownAbove && <Said text={step.detail} />}
+      {step.tracking_url && (
+        <a className="bsc-link" href={step.tracking_url} rel="noreferrer">
+          {say("track")}
+        </a>
+      )}
+    </li>
+  );
+}
+
+function Going({ order }: { order: Order }) {
+  const say = useWords();
+  const to = order.shipping_address;
+  const place = order.shipping_option?.place;
+  if (!to && !place) return null;
+  return (
+    <section>
+      <h2>{place ? order.shipping_option!.name : say("ck.going")}</h2>
+      <p>{place ? place.name : [`${to!.first_name} ${to!.last_name}`, to!.company, to!.line1, to!.line2, to!.city, to!.postcode, to!.country].filter(Boolean).join(", ")}</p>
+    </section>
+  );
+}
+
+function Bought({ order, use }: { order: Order; use: UseOrder }) {
+  const say = useWords();
+  const [entered, setEntered] = useState<Record<string, [string, string][]>>({});
+  return (
+    <section>
+      <ul className="bsc-o-lines">
+        {order.lines.map((line) => {
+          const rows = line.configuration?.summary ?? [];
+          return (
+            <li key={line.id}>
+              <h2>
+                {line.title}
+                {line.quantity > 1 && ` × ${line.quantity}`}
+              </h2>
+              {!rows.length && <p>{chosen(line)}</p>}
+              <dl>
+                {(entered[line.id] ?? rows.map((row) => [row.label, row.value ?? ""] as [string, string])).filter(([, value]) => value).map(([label, value], at) => (
+                  <div key={at}>
+                    <dt>{label}</dt>
+                    <dd>{value}</dd>
+                  </div>
+                ))}
+              </dl>
+              {line.total && <p className="bsc-money">{line.total.display}</p>}
+              {rows.some((row) => row.private) && !entered[line.id] && (
+                <button
+                  type="button"
+                  className="bsc-link"
+                  onClick={() =>
+                    void use.lineAnswers(line.id).then((result) => {
+                      if (result.ok) setEntered((was) => ({ ...was, [line.id]: result.answers.rows.map((row) => [row.label, row.value] as [string, string]) }));
+                    })
+                  }
+                >
+                  {say("ck.entered")}
+                </button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+function Sums({ order, use }: { order: Order; use: UseOrder }) {
+  const say = useWords();
+  const [error, setError] = useState("");
+  const { totals } = order;
+  const paid = order.payment_status === "paid";
+  const rows = [
+    [say("subtotal"), totals.subtotal],
+    ...order.discounts.filter((each) => each.applied && each.amount && each.amount.amount !== 0).map((each) => [each.code ?? each.title, each.amount] as const),
+    [say("delivery"), totals.shipping],
+  ] as const;
+  return (
+    <section>
+      <dl className="bsc-sums">
+        {rows.map(([label, money], at) =>
+          money ? (
+            <div key={at}>
+              <dt>{label}</dt>
+              <dd>{money.display}</dd>
+            </div>
+          ) : null,
+        )}
+      </dl>
+      {totals.total && <p className="bsc-o-total">{paid ? say("ck.paid", { x: totals.total.display }) : `${say("order.total")} ${totals.total.display}`}</p>}
+      {order.tax_included && totals.tax && totals.tax.amount > 0 && <p className="bsc-hint">{say("tax.incl", { x: totals.tax.display })}</p>}
+      {order.documents.map((each) => (
+        <button key={each.id} type="button" className="bsc-link bsc-o-doc" onClick={() => void use.openDocument(each.id).then((result) => setError(result.ok ? "" : result.message))}>
+          {say(each.kind === "credit_note" ? "doc.credit" : "doc.invoice", { n: each.number, d: days(say, each.issued_at) })}
+        </button>
+      ))}
+      <p className="bsc-error" role="alert">
+        {error}
+      </p>
+    </section>
+  );
+}
+
+/** Send something back, or say something is wrong with it: offered once any of it has left. */
+function Return({ order, use }: { order: Order; use: UseOrder }) {
+  const say = useWords();
+  const { Field, Select } = useParts();
+  const [open, setOpen] = useState(false);
+  const [said, setSaid] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  if (!["shipped", "part_shipped", "delivered"].includes(order.fulfilment_status)) return null;
+  const send = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (busy) return;
+    const form = new FormData(event.currentTarget);
+    const lines = order.lines.map((line) => ({ line_id: line.id, quantity: Number(form.get(line.id)) })).filter((each) => each.quantity > 0);
+    setBusy(true);
+    const result = await use.requestReturn({ lines, reason: String(form.get("reason")).trim() });
+    setBusy(false);
+    if (result.ok) {
+      setOpen(false);
+      setError("");
+      setSaid(say("return.next"));
+    } else setError([result.message, ...Object.values(result.fields)].filter((each, at, all) => each && all.indexOf(each) === at).join(" "));
+  };
+  return (
+    <section>
+      <h2>{say("returns.h")}</h2>
+      <p role="status">{said}</p>
+      <button type="button" className="bsc-link" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {say("return.start")}
+      </button>
+      {open && (
+        <form onSubmit={send} noValidate>
+          {order.lines.map((line) => (
+            <Select key={line.id} name={line.id} label={say("return.units", { t: line.title })} options={Array.from({ length: line.quantity + 1 }, (_, n) => ({ value: String(n), label: String(n) }))} />
+          ))}
+          <Field name="reason" label={say("return.why")} />
+          <p className="bsc-error" role="alert">
+            {error}
+          </p>
+          <button type="submit" className="bsc-quiet" aria-busy={busy}>
+            {say("return.ask")}
+          </button>
+        </form>
+      )}
+    </section>
+  );
+}
+
+function Contact() {
+  const say = useWords();
+  const contact = useStore()?.contact;
+  if (!contact) return null;
+  return (
+    <section>
+      {contact.email && <a className="bsc-link" href={`mailto:${contact.email}`}>{say("help", { mail: contact.email })}</a>}
+      <p className="bsc-hint">{[contact.phone, contact.hours].filter(Boolean).join(" · ")}</p>
+    </section>
+  );
+}

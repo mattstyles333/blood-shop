@@ -1,25 +1,32 @@
-/// The rows of planned changes, and applying the ones that are due.
+/// The rows of planned changes.
 namespace planned
 
+priv fn body_text(input: PlannedChangeInput) -> Option<str> {
+    match input.body {
+        .Some(b) => .Some(b.text.clone()),
+        .None => .None,
+    }
+}
+
 priv fn insert(store: str, actor: str, input: PlannedChangeInput) -> str needs { sql.Db } fails { sql.Error } {
-    let body: Option<str> = match input.body { .Some(b) => .Some(b.text.clone()), .None => .None }
-    sql"insert into planned_change (id, store_id, operation, key, body, at, planned_by)
-        values ('plan_' || encode(gen_random_bytes(16), 'hex'), $store, ${input.operation}, ${input.key}, $body,
-            ${input.at}::timestamptz, $actor)
+    let body = body_text(input)
+    sql"insert into planned_change (store_id, operation, params, body, note, at, planned_by)
+        values ($store, ${input.operation}, ${input.params.text}, $body, ${input.note}, ${input.at}::timestamptz, $actor)
         returning id".scalar<str>()?
 }
 
 priv fn rewrite(store: str, id: str, actor: str, input: PlannedChangeInput) needs { sql.Db } fails { sql.Error } {
-    let body: Option<str> = match input.body { .Some(b) => .Some(b.text.clone()), .None => .None }
-    let _ = sql"update planned_change set operation = ${input.operation}, key = ${input.key}, body = $body,
-            at = ${input.at}::timestamptz, planned_by = $actor, updated_at = now()
+    let body = body_text(input)
+    let _ = sql"update planned_change set operation = ${input.operation}, params = ${input.params.text}, body = $body,
+            note = ${input.note}, at = ${input.at}::timestamptz, planned_by = $actor, updated_at = now(),
+            starts = 0, claimed_until = '-infinity'
         where store_id = $store and id = $id".exec()?
 }
 
 priv fn rows_of(store: str, ids: str, order: sql.Query) -> Vec<PlannedChange> needs { sql.Db } fails { sql.Error } {
-    sql"select c.id, c.operation, c.key, c.body, to_jsonb(c.at) #>> '{}' as at, c.status, c.refusal, c.planned_by,
+    sql"select c.id, to_jsonb(c.at) #>> '{}' as at, c.operation, c.params, c.body, c.note, c.status, c.refusal, c.planned_by,
             to_jsonb(c.created_at) #>> '{}' as created_at, to_jsonb(c.updated_at) #>> '{}' as updated_at,
-            to_jsonb(c.done_at) #>> '{}' as done_at
+            to_jsonb(c.finished_at) #>> '{}' as finished_at
         from planned_change c
         where c.store_id = $store and c.id in (select jsonb_array_elements_text(${ids}::jsonb))
         order by ${order}".query_as<PlannedChange>()?
@@ -31,33 +38,37 @@ pub struct Due {
     pub id: str,
     pub store_id: str,
     pub operation: str,
-    pub key: str,
+    pub params: str,
     pub body: Option<str>,
     pub planned_by: str,
+    /// How often it was begun, this time included.
+    pub starts: i64,
 }
 
-/// Takes the next due change, locked until the caller's transaction ends.
+/// Takes the next due change for half a minute and counts the start, by itself, so that a change
+/// that takes the server down is known.
 pub fn claim() -> Option<Due> needs { sql.Db } fails { sql.Error } {
-    sql"select id, store_id, operation, key, body, planned_by from planned_change
-        where status = 'pending' and at <= now() order by at, id limit 1 for update skip locked".query_opt<Due>()?
+    sql"update planned_change set claimed_until = now() + interval '30 seconds', starts = starts + 1
+        where id = (select id from planned_change where status = 'planned' and at <= now() and claimed_until < now()
+            order by at, id limit 1 for no key update skip locked)
+        returning id, store_id, operation, params, body, planned_by, starts::bigint as starts".query_opt<Due>()?
 }
 
-/// Runs `due` in the transaction `tx` and records how it went; a refusal changes nothing else.
-/// False when the database gave up and the whole transaction is to be run again.
-pub fn apply(due: Due, tx: u64) -> bool needs { sql.Db, kit.Operations } fails { sql.Error } {
-    let name: str = if due.operation.starts_with("price.") { "code" } else { "handle" }
-    let body: str = due.body.clone() ?? ""
-    let call = kit.Call { operation: due.operation.clone(), params: [kit.Arg { name, value: due.key.clone() }], body: std.bytes.of_str(body) }
-    let reply = kit.Operations.run(call, kit.Txn.Inside { tx })
-    if reply.retry { return false }
-    provide { sql.InTx(tx) } {
-        let done: bool = reply.status < 300u16
-        let status: str = if done { "applied" } else { "refused" }
-        let refusal: str = if done { "" } else { reply.body.clone() }
-        let _ = sql"update planned_change set status = $status, done_at = now(), updated_at = now(),
-                refusal = case when ${refusal} = '' then null else left(${refusal}, 4000) end
-            where id = ${due.id}".exec()?
-        kit.emit_for(due.store_id, "planned_change.$status", "planned_change", due.id, kit.empty_object())?
-    }
-    true
+/// Locks a claimed change until the transaction ends. None when it was made, cancelled or
+/// rewritten since.
+priv fn lock_due(due: Due) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select id from planned_change where store_id = ${due.store_id} and id = ${due.id} and status = 'planned'
+        and at <= now() and starts = ${due.starts} and planned_by = ${due.planned_by} for update".scalar_opt<str>()?.is_some()
+}
+
+/// The database was busy: the start does not count, and the claim runs out before the next try.
+priv fn uncount(due: Due) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update planned_change set starts = greatest(starts - 1, 0)
+        where store_id = ${due.store_id} and id = ${due.id} and status = 'planned' and starts = ${due.starts}".exec()?
+}
+
+priv fn finish(due: Due, status: str, refusal: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update planned_change set status = $status, refusal = nullif($refusal, ''), finished_at = now(), updated_at = now()
+        where store_id = ${due.store_id} and id = ${due.id}".exec()?
+    kit.emit_for(due.store_id, "planned_change.$status", "planned_change", due.id, kit.empty_object())?
 }

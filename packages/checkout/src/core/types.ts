@@ -166,6 +166,8 @@ export interface PaymentState {
   method: PaymentCode | null;
   /** The provider's card fields, drawn where `fieldsRef` was put. */
   fieldsState: "none" | "loading" | "ready" | "failed";
+  /** The money for this sum is already taken: there is nothing to type, and a press places the order. */
+  taken: boolean;
   /** The provider draws its own Pay button: show none of yours. */
   ownButton: boolean;
   /** What a press pays now, the server's words. Null: show no amount. */

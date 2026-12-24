@@ -1,0 +1,134 @@
+/// Saved prescriptions, the pure rules: values in, values out.
+namespace files
+
+/// The most a person keeps.
+pub const MAX_SAVED: i64 = 20
+
+/// What the shop asks of the age of a test.
+pub struct RxRule {
+    pub max_age_months: Option<i64> = .None,
+    pub refuse: bool = false,
+}
+
+/// How one saved prescription stands today. `stale` is older than the shop's rule, or with a
+/// rule and no test date; `expired` is past its own expiry date.
+pub struct Standing {
+    pub usable: bool,
+    /// What the form shows beside it.
+    pub notice: Option<str>,
+}
+
+pub fn month_words(months: i64) -> str {
+    if months % 12 == 0 {
+        let years: i64 = months / 12
+        if years == 1 { "1 year" } else { "$years years" }
+    } else if months == 1 {
+        "1 month"
+    } else {
+        "$months months"
+    }
+}
+
+/// The words of the shop's rule, for a form; none without a rule.
+pub fn rule_words(rule: RxRule) -> Option<str> {
+    let .Some(months) = rule.max_age_months else { return .None }
+    let age: str = month_words(months)
+    .Some("Your eye test should be no more than $age old.")
+}
+
+/// `dated` is whether a test date is known. An old or expired one is refused only when the shop
+/// set that; otherwise it is said.
+pub fn standing(rule: RxRule, dated: bool, too_old: bool, expired: bool) -> Standing {
+    let notice: Option<str> = if expired {
+        .Some("This prescription has expired.")
+    } else {
+        match rule.max_age_months {
+            .None => .None,
+            .Some(months) => {
+                let age: str = month_words(months)
+                if !dated {
+                    .Some("We do not know when this eye test was. It should be no more than $age old.")
+                } else if too_old {
+                    .Some("This eye test is more than $age old.")
+                } else {
+                    .None
+                }
+            },
+        }
+    }
+    let broken: bool = expired || (rule.max_age_months is .Some(_) && (!dated || too_old))
+    Standing { usable: !(rule.refuse && broken), notice }
+}
+
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn two_digits(b: [u8], at: u64) -> i64 { (b[at] - '0').to_i64() * 10 + (b[at + 1u64] - '0').to_i64() }
+
+/// `YYYY-MM-DD` naming a day that exists, from 1900 to 2199.
+pub fn day_ok(text: str) -> bool {
+    let b: [u8] = text
+    if b.len != 10u64 || b[4u64] != '-' || b[7u64] != '-' { return false }
+    for i in 0u64..10u64 {
+        if i != 4u64 && i != 7u64 && !digit(b[i]) { return false }
+    }
+    let year: i64 = two_digits(b, 0u64) * 100 + two_digits(b, 2u64)
+    let month: i64 = two_digits(b, 5u64)
+    let day: i64 = two_digits(b, 8u64)
+    if year < 1900 || year > 2199 || month < 1 || month > 12 || day < 1 { return false }
+    let leap: bool = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    let last: i64 = match month {
+        2 => if leap { 29 } else { 28 },
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+    day <= last
+}
+
+priv fn rx_member(name: str) -> bool {
+    if name == "pd" { return true }
+    let rest: str = if name.starts_with("right_") { name.replace("right_", "") }
+        else if name.starts_with("left_") { name.replace("left_", "") }
+        else { return false }
+    match rest {
+        "sphere" | "cylinder" | "axis" | "add" | "pd" | "prism" | "base" | "prism_2" | "base_2" => true,
+        _ => false,
+    }
+}
+
+/// Typed values as they are kept: an object of the `optical_rx` form's own members with at least
+/// one of them, each a number or a short text. The product's form judges the numbers when it is
+/// used. None for anything else.
+pub fn typed_values(text: str) -> Option<str> {
+    if text.len() > 2000u64 { return .None }
+    let object: Map<str, kit.Json> = try { std.json.decode<Map<str, kit.Json>>(text)? } catch { _ => return .None }
+    let members: Vec<str> = []
+    let bad = false
+    object.for_each { name, value =>
+        let v: str = value.text.clone()
+        if !rx_member(name) || v.len() > 24u64 || v.starts_with("{") || v.starts_with("[") {
+            bad = true
+        } else if v != "null" && v != "\"\"" {
+            members.push("${std.json.encode(name)}:$v")
+        }
+    }
+    if bad || members.len() == 0u64 { return .None }
+    .Some("{${std.text.join(members, ",")}}")
+}
+
+/// The values without the PD members, for a form that asks no PD.
+pub fn without_pd(text: str) -> str {
+    let object: Map<str, kit.Json> = try { std.json.decode<Map<str, kit.Json>>(text)? } catch { _ => return text.clone() }
+    let members: Vec<str> = []
+    object.for_each { name, value =>
+        if name != "pd" && !name.ends_with("_pd") { members.push("${std.json.encode(name)}:${value.text}") }
+    }
+    "{${std.text.join(members, ",")}}"
+}
+
+/// The members of a line's form answer that a saved prescription keeps; custom fields are left.
+pub fn rx_part(text: str) -> Option<str> {
+    let object: Map<str, kit.Json> = try { std.json.decode<Map<str, kit.Json>>(text)? } catch { _ => return .None }
+    let members: Vec<str> = []
+    object.for_each { name, value => if rx_member(name) { members.push("${std.json.encode(name)}:${value.text}") } }
+    typed_values("{${std.text.join(members, ",")}}")
+}
