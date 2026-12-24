@@ -34,6 +34,7 @@ export function useDraft() {
   const live = useRef({ draft, value, country, checkout });
   live.current = { draft, value, country, checkout };
   const sent = useRef<Record<string, string>>({});
+  const bad = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const running = useRef<Promise<unknown>>(Promise.resolve());
 
@@ -45,6 +46,7 @@ export function useDraft() {
       setRefused((was) => {
         const next = Object.fromEntries(Object.entries(was).filter(([, each]) => !each.startsWith(`${name}\n`)));
         if (!result.ok) {
+          bad.current++;
           for (const [field, message] of Object.entries(result.fields)) next[field.replace(prefix, "")] = `${name}\n${message}`;
           delete sent.current[name];
         }
@@ -100,6 +102,8 @@ export function useDraft() {
     change,
     fill,
     flush,
+    /** How many saves the server has refused: a press compares it before and after. */
+    refusals: () => bad.current,
     country,
     /** The server's refusal of what was sent, by field. */
     refused: (key: string): string | undefined => refused[key]?.split("\n")[1],
