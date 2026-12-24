@@ -94,10 +94,10 @@ export function Payment({ waiting }: { waiting: boolean }) {
         <Choice legend={say("ck.payment")} value={payment.method} onChange={(code) => payment.choose(code as PaymentCode)} options={payment.methods.map((each) => ({ value: each.code, label: each.label }))} />
       )}
       {/* The provider's own fields: the element stays, so that they are drawn once. */}
-      <div className="bsc-card" ref={payment.fieldsRef} hidden={status.step !== "payment"} />
+      <div className="bsc-card" ref={payment.fieldsRef} hidden={payment.ownButton ? status.step !== "payment" : !pays} />
       {payment.fieldsState === "loading" && <div className="bsc-bone" />}
       {payment.fieldsState === "failed" && <Notice tone="bad" role="alert" title={say("broke.msg")} />}
-      {status.step === "payment" && payment.methods.find((each) => each.code === payment.method)?.provider === "test" && <p className="bsc-hint">{say("test.note")}</p>}
+      {pays && payment.methods.find((each) => each.code === payment.method)?.provider === "test" && <p className="bsc-hint">{say("test.note")}</p>}
       {/* Card first: every other way is one quiet line under its fields. */}
       {pays && !listed && others.length > 0 && (
         <p className="bsc-ways">
