@@ -1,7 +1,7 @@
 // Written by tools/generate.sh from the server's OpenAPI document. Do not edit.
 
 import type { CallOptions, Operation } from "../index.ts";
-import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntryList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerPut, CustomerRecord, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, Issued, LineAnswers, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PastOrder, PastOrderPut, PayInput, Payment, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, Settings, SettingsInput, ShipInput, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StockAlert, StockAlertInput, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
+import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntryList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerMerge, CustomerMerged, CustomerNew, CustomerPut, CustomerRecord, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, Issued, LineAnswers, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PastOrder, PastOrderPut, PayInput, Payment, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, SessionsEnded, Settings, SettingsInput, ShipInput, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StockAlert, StockAlertInput, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -1681,6 +1681,14 @@ export interface Shop {
       sort?: string;
     }, options?: CallOptions): Promise<CustomerList>;
     /**
+     * Makes a customer. No mail is sent.
+     *
+     * `POST /v1/admin/customers`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    create(body: CustomerNew, options?: CallOptions): Promise<CustomerRecord>;
+    /**
      * One customer, with their addresses, companies and past orders.
      *
      * `GET /v1/admin/customers/{id}`. Needs the secret key.
@@ -1700,14 +1708,85 @@ export interface Shop {
      */
     put(id: string, body: CustomerPut, options?: CallOptions): Promise<CustomerRecord>;
     /**
-     * Switches a customer off or on. Off ends every session.
+     * Changes a customer: name, phone, language, address, marketing consent with where and when
+     * it was given, or switches them off or on. Off ends every session. What is left out stays.
      *
      * `PATCH /v1/admin/customers/{id}`. Needs the secret key.
      * @param id the customer's ID.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
     update(id: string, body: CustomerChange, options?: CallOptions): Promise<Customer>;
+    /**
+     * The customer's saved addresses.
+     *
+     * `GET /v1/admin/customers/{id}/addresses`. Needs the secret key.
+     * @param id the customer's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    addresses(id: string, options?: CallOptions): Promise<SavedAddress[]>;
+    /**
+     * Saves an address for the customer.
+     *
+     * `POST /v1/admin/customers/{id}/addresses`. Needs the secret key.
+     * @param id the customer's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    add_address(id: string, body: AddressBookEntry, options?: CallOptions): Promise<SavedAddress>;
+    /**
+     * One saved address.
+     *
+     * `GET /v1/admin/customers/{id}/addresses/{address}`. Needs the secret key.
+     * @param id the customer's ID.
+     * @param address the address's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get_address(id: string, address: string, options?: CallOptions): Promise<SavedAddress>;
+    /**
+     * Replaces a saved address.
+     *
+     * `PUT /v1/admin/customers/{id}/addresses/{address}`. Needs the secret key.
+     * @param id the customer's ID.
+     * @param address the address's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    put_address(id: string, address: string, body: AddressBookEntry, options?: CallOptions): Promise<SavedAddress>;
+    /**
+     * Removes a saved address.
+     *
+     * `DELETE /v1/admin/customers/{id}/addresses/{address}`. Needs the secret key.
+     * @param id the customer's ID.
+     * @param address the address's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    remove_address(id: string, address: string, options?: CallOptions): Promise<void>;
+    /**
+     * Signs the customer out everywhere.
+     *
+     * `DELETE /v1/admin/customers/{id}/sessions`. Needs the secret key.
+     * @param id the customer's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    end_sessions(id: string, options?: CallOptions): Promise<SessionsEnded>;
+    /**
+     * Merges `from_id` into this customer: orders, quotes, carts, addresses, companies, reviews,
+     * store credit and past orders move, and the old ID answers with this record. A dry run
+     * unless `dry_run` is false.
+     *
+     * `POST /v1/admin/customers/{id}/merge`. Needs the secret key.
+     * @param id the ID of the customer who stays.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    merge(id: string, body: CustomerMerge, options?: CallOptions): Promise<CustomerMerged>;
     /**
      * Everything held about a customer, for a request made by letter. Needs the `private` scope
      * and is written to the access log.
@@ -3129,9 +3208,17 @@ export const operations: Record<string, Record<string, Operation>> = {
     credit: {"method":"GET","path":"/v1/admin/customers/{id}/credit","query":true},
     change_credit: {"method":"POST","path":"/v1/admin/customers/{id}/credit","body":"json","idempotent":true},
     list: {"method":"GET","path":"/v1/admin/customers","query":true},
+    create: {"method":"POST","path":"/v1/admin/customers","body":"json","idempotent":true},
     get: {"method":"GET","path":"/v1/admin/customers/{id}"},
     put: {"method":"PUT","path":"/v1/admin/customers/{id}","body":"json"},
     update: {"method":"PATCH","path":"/v1/admin/customers/{id}","body":"json"},
+    addresses: {"method":"GET","path":"/v1/admin/customers/{id}/addresses"},
+    add_address: {"method":"POST","path":"/v1/admin/customers/{id}/addresses","body":"json","idempotent":true},
+    get_address: {"method":"GET","path":"/v1/admin/customers/{id}/addresses/{address}"},
+    put_address: {"method":"PUT","path":"/v1/admin/customers/{id}/addresses/{address}","body":"json"},
+    remove_address: {"method":"DELETE","path":"/v1/admin/customers/{id}/addresses/{address}","response":"none"},
+    end_sessions: {"method":"DELETE","path":"/v1/admin/customers/{id}/sessions"},
+    merge: {"method":"POST","path":"/v1/admin/customers/{id}/merge","body":"json","idempotent":true},
     export: {"method":"GET","path":"/v1/admin/customers/{id}/export"},
     erase: {"method":"POST","path":"/v1/admin/customers/{id}/erase","body":"json","idempotent":true},
   },

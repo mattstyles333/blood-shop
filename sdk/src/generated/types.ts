@@ -5763,6 +5763,39 @@ export interface CustomerList {
   page: PageInfo;
 }
 
+/** What the shopper chose about marketing, and when. */
+export interface ConsentGiven {
+  given: boolean;
+  /**
+   * Format: date-time.
+   * @example "2025-03-01T10:00:00Z"
+   */
+  at: DateTime;
+  /**
+   * Where it was chosen. Staff must say; an import may.
+   * @example "trade show 2025"
+   */
+  source?: string | null;
+}
+
+/** The body of `POST /v1/admin/customers`. */
+export interface CustomerNew {
+  /**
+   * Format: email.
+   * @example "new.person@example.com"
+   */
+  email: string;
+  /** @example "Sam" */
+  first_name?: string | null;
+  /** @example "Reed" */
+  last_name?: string | null;
+  /** @example "+44 20 7946 0000" */
+  phone?: string | null;
+  /** @example "en-GB" */
+  locale?: string | null;
+  marketing_consent?: ConsentGiven | null;
+}
+
 /** A company and what the customer may do for it. */
 export interface CompanyPlace {
   /** @example "Reed Opticians" */
@@ -5857,6 +5890,21 @@ export interface CustomerRecord {
    */
   consented_at: string | null;
   /**
+   * Where it was chosen, as staff or an import said; null for the person's own choice.
+   * @example "trade show 2025"
+   */
+  consent_source: string | null;
+  /**
+   * BCP 47.
+   * @example "en-GB"
+   */
+  locale: string | null;
+  /**
+   * Customers merged into this one: their IDs answer with this record.
+   * @example ["cus_06c3w8kqjz0000000000000000"]
+   */
+  merged_ids: string[];
+  /**
    * Answers to `profile_fields`, by field name.
    * @example {}
    */
@@ -5877,16 +5925,6 @@ export interface CustomerRecord {
   past_orders: PastOrder[];
 }
 
-/** What the shopper chose about marketing, and when. */
-export interface ConsentGiven {
-  given: boolean;
-  /**
-   * Format: date-time.
-   * @example "2025-03-01T10:00:00Z"
-   */
-  at: DateTime;
-}
-
 export interface CustomerPut {
   /**
    * This and the next two fill what is empty; what the customer has is left.
@@ -5895,6 +5933,11 @@ export interface CustomerPut {
   first_name?: string | null;
   last_name?: string | null;
   phone?: string | null;
+  /**
+   * BCP 47; fills an empty one.
+   * @example "en-GB"
+   */
+  locale?: string | null;
   /** Added when the customer does not have them; none is removed, and no default they have moves. */
   addresses?: AddressBookEntry[];
   /** Left alone when the shopper has chosen since `at`. */
@@ -5937,9 +5980,90 @@ export interface PastOrderPut {
 export interface CustomerChange {
   /**
    * `disabled` signs the person out and stops new sign-ins; `active` lets them in again.
-   * @example "disabled"
+   * @example "active"
    */
-  status: string;
+  status?: string | null;
+  /** @example "Sam" */
+  first_name?: string | null;
+  /** @example "Reed" */
+  last_name?: string | null;
+  /**
+   * An empty one removes it.
+   * @example "+44 20 7946 0000"
+   */
+  phone?: string | null;
+  /**
+   * BCP 47; an empty one removes it.
+   * @example "en-GB"
+   */
+  locale?: string | null;
+  /**
+   * The new address, taken without a code: 409 when another customer has it. It ends the
+   * person's sessions.
+   * Format: email.
+   * @example "sam.reed@example.com"
+   */
+  email?: string | null;
+  marketing_consent?: ConsentGiven | null;
+}
+
+/** How many sessions ended. */
+export interface SessionsEnded {
+  /** @example 2 */
+  ended: number;
+}
+
+/** The body of `POST /v1/admin/customers/{id}/merge`. */
+export interface CustomerMerge {
+  /**
+   * The customer who goes, by ID. Everything of theirs moves to the one in the path.
+   * @example "cus_06c3w8kqjz0000000000000000"
+   */
+  from_id: string;
+  /** Only says what would move. Send false to do it: it cannot be undone. */
+  dry_run?: boolean;
+}
+
+/** What moved, or would move. */
+export interface MergedCounts {
+  /** @example 3 */
+  orders: number;
+  /** @example 0 */
+  quotes: number;
+  /** @example 1 */
+  carts: number;
+  /** @example 1 */
+  addresses: number;
+  /** @example 0 */
+  companies: number;
+  /** @example 0 */
+  reviews: number;
+  /** @example 0 */
+  past_orders: number;
+  /** @example 1 */
+  sessions_ended: number;
+}
+
+/** Store credit that moves. */
+export interface MergedCredit {
+  /** @example "GBP" */
+  currency: string;
+  /**
+   * In minor units.
+   * @example 500
+   */
+  amount: number;
+}
+
+/** What `customers.merge` returns. */
+export interface CustomerMerged {
+  /** @example "cus_06c3w8kqjz0000000000000001" */
+  customer_id: string;
+  /** @example "cus_06c3w8kqjz0000000000000000" */
+  from_id: string;
+  dry_run: boolean;
+  moved: MergedCounts;
+  credit: MergedCredit[];
 }
 
 /** The body of `POST /v1/admin/customers/{id}/erase`. */
