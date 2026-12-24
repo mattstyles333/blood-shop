@@ -72,7 +72,9 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
   const cart = useCart();
   const { status, shippingOptions, chooseShipping, set } = useCheckout();
   const payment = usePayment();
-  const shown = useOrder();
+  /** An order another tab placed, once the shopper asks to see it. */
+  const [see, setSee] = useState("");
+  const shown = useOrder(see ? { id: see } : undefined);
   /** The amount on the button at the last press. */
   const [pressed, setPressed] = useState("");
   const draft = useDraft();
@@ -179,12 +181,24 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
   if (cart.offline && !cart.cart) return <Unreached />;
   if (status.step === "empty" || status.step === "unavailable") {
     const closed = status.step === "unavailable";
+    // Paid in another tab: said with a way to the order, not as an empty basket.
+    const placed = cart.notices.find((each) => each.code === "order_placed" && each.ref);
+    if (placed && !closed)
+      return (
+        <div className="bsc-page bsc-done">
+          <div className="bsc-top">
+            <h1 role="status">{sentence(placed, say)}</h1>
+            <button type="button" className="bsc-button" onClick={() => setSee(placed.ref!)}>
+              {say("say.see.order")}
+            </button>
+            <a href={continueUrl}>{say("empty.keep")}</a>
+          </div>
+        </div>
+      );
     return (
       <div className="bsc-page bsc-done">
         <div className="bsc-top">
           <h1>{say(closed ? "closed.h" : "empty.msg")}</h1>
-          {/* Paid in another tab or before a reload: said, not only an empty basket. */}
-          {cart.notices.filter((each) => each.code === "order_placed").map((each) => <p key={each.code} role="status">{sentence(each, say)}</p>)}
           {closed && <p>{say("closed.msg")}</p>}
           <a className="bsc-button" href={continueUrl}>
             {say("empty.keep")}

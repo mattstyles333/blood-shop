@@ -66,6 +66,15 @@ export interface UseCart {
   remove(lineId: string): void;
   /** The line's reference or answers. A gift card's recipient cannot be changed: remove and add. */
   updateLine(lineId: string, change: LineChange): Promise<Result>;
+  /** Takes the new price of a line whose price moved; until then `line.was` stays set. */
+  keepPrice(lineId: string): Promise<void>;
+  /**
+   * Call before `<shop-configurator line="…">` opens on a line: ends an unpaid order and saves what
+   * is queued. The id for `line`, or null when it cannot be changed now (a notice says why).
+   */
+  openLine(lineId: string): Promise<string | null>;
+  /** Call with that id at the form's `shop:added`: the basket is read again. */
+  lineSaved(line: string): Promise<void>;
   /** What was entered on a line. */
   lineAnswers(lineId: string): Promise<AnswersResult>;
   /** A file for a line's answers, e.g. a prescription photo: put `file.id` into `configuration`. */

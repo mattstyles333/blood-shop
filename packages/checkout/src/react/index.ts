@@ -47,11 +47,16 @@ export function useStore(): import("../core/types.ts").Store | null {
   return useShopStore().snapshot.shop;
 }
 
+/** Where the shop's server is, for a part that loads one of its own files. */
+export function useServer(): { url: string; publishableKey: string } {
+  return useShopStore().store.options;
+}
+
 export function useCart(): UseCart {
   const { store, snapshot } = useShopStore();
   const { cart, lines, count, totals, amountsCurrent, useCredit, saving, offline, notices } = snapshot;
-  const { add, setQuantity, remove, updateLine, lineAnswers, uploadFile, applyCode, removeCode, removeGiftCard, setUseCredit, use, dismiss } = store;
-  return { cart, lines, count, totals, amountsCurrent, useCredit, saving, offline, notices, add, setQuantity, remove, updateLine, lineAnswers, uploadFile, applyCode, removeCode, removeGiftCard, setUseCredit, use, dismiss, refresh: () => void store.refresh() };
+  const { add, setQuantity, remove, updateLine, keepPrice, openLine, lineSaved, lineAnswers, uploadFile, applyCode, removeCode, removeGiftCard, setUseCredit, use, dismiss } = store;
+  return { cart, lines, count, totals, amountsCurrent, useCredit, saving, offline, notices, add, setQuantity, remove, updateLine, keepPrice, openLine, lineSaved, lineAnswers, uploadFile, applyCode, removeCode, removeGiftCard, setUseCredit, use, dismiss, refresh: () => void store.refresh() };
 }
 
 export function useCheckout(): UseCheckout {
