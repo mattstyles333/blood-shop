@@ -4,12 +4,13 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { useCart } from "../react/index.ts";
+import { useParts } from "../ui/context.ts";
 import { BasketDrawer, useWords } from "../ui/index.ts";
 
 /** Where `cart.js` keeps the page's one cart, also one made by npm (`sdk/src/cart/index.ts`). */
 const CART = Symbol.for("bloodshop.cart");
 interface CartJs {
-  cart: { on(event: "added", heard: () => void): () => void; open(): Promise<void>; close(): void };
+  cart: { on(event: "added" | "refused", heard: (said?: { detail?: string; fields?: { message: string }[] }) => void): () => void; open(): Promise<void>; close(): void };
 }
 
 /** Every basket button of a page opens the same drawer, which the first of them draws. */
@@ -33,6 +34,9 @@ export function Basket({ checkoutUrl, first }: { checkoutUrl: string; first: boo
 
 function Drawer({ checkoutUrl }: { checkoutUrl: string }) {
   const [open, setOpen] = useState(false);
+  // Why the shop did not take what `cart.js` added, until the next press.
+  const [refusal, setRefusal] = useState("");
+  const { Notice } = useParts();
   const { refresh } = useCart();
   const read = useRef(refresh);
   read.current = refresh;
@@ -43,32 +47,47 @@ function Drawer({ checkoutUrl }: { checkoutUrl: string }) {
       setOpen(true);
     };
     // An order's question answered says `shop:added` too.
-    const added = (event: Event) => !(event as CustomEvent).detail?.order && read.current();
+    const added = (event: Event) => (wire(), !(event as CustomEvent).detail?.order && read.current());
+    const pressed = () => (wire(), setRefusal(""));
     let off: (() => void) | undefined;
     // Its own drawer is not shown beside this one (`OWN` in `app.tsx`): its calls open and close this.
     const wire = () => {
       const cart = (window as unknown as Record<symbol, CartJs | undefined>)[CART]?.cart;
       if (off || !cart) return;
       const { open: before, close } = cart;
-      const unheard = cart.on("added", opened);
+      const unheard = [cart.on("added", opened), cart.on("refused", (said) => setRefusal(said?.fields?.[0]?.message ?? said?.detail ?? ""))];
       Object.assign(cart, { open: async () => opened(), close: () => setOpen(false) });
       off = () => {
-        unheard();
+        for (const each of unheard) each();
         Object.assign(cart, { open: before, close });
       };
     };
     wire();
-    // `cart.js` may stand after this tag: `load` of a script does not bubble, so it is caught.
+    // `cart.js` may stand after this tag, or be made by npm later: looked for as scripts load
+    // (`load` does not bubble, so it is caught) and at each press.
     document.addEventListener("load", wire, true);
+    document.addEventListener("click", pressed, true);
     document.addEventListener("shop:added", added);
     document.addEventListener("shop:open-cart", opened);
     return () => {
       show = null;
       off?.();
       document.removeEventListener("load", wire, true);
+      document.removeEventListener("click", pressed, true);
       document.removeEventListener("shop:added", added);
       document.removeEventListener("shop:open-cart", opened);
     };
   }, []);
-  return <BasketDrawer open={open} onOpenChange={setOpen} checkoutUrl={checkoutUrl} />;
+  return (
+    <>
+      {refusal && (
+        <div className="bsc-refusal">
+          <Notice tone="bad" role="alert">
+            <p>{refusal}</p>
+          </Notice>
+        </div>
+      )}
+      <BasketDrawer open={open} onOpenChange={setOpen} checkoutUrl={checkoutUrl} />
+    </>
+  );
 }
