@@ -44,5 +44,21 @@ The store setting `checkout_ui: "react"` makes the server's own checkout address
 Inside this repository the package imports `sdk/` by a relative path, so the npm way
 (`examples/checkout-astro`) works from a checkout of the repository, not yet from a published package.
 
+## In a site's own repository
+
+`sh tools/site-package.sh <site>/vendor/bloodshop-checkout` writes four files to commit there:
+`index.js` (the pages, the provider with its hooks, the bare store and the client of the server;
+React and react-dom stay the site's own), `checkout.css`, `index.d.ts` (the public types in one
+file) and `VERSION` (commit, its date, sizes). The same commit gives the same bytes, so taking a
+newer checkout is that one command and a commit. `dist-tools/site.ts` says what is exported.
+
+```tsx
+import { BloodShop, CheckoutPage } from "../vendor/bloodshop-checkout/index.js";
+import "../vendor/bloodshop-checkout/checkout.css";
+```
+
+It draws in the browser (`client:only="react"` in Astro). A part of a page without React puts goods
+into the same basket with `createStore({ url, publishableKey })`, then `start()` and `add(…)`.
+
 `tools/checkout.sh` type-checks, builds and says the compressed sizes. `dev/serve.sh` serves a page
 without styles that goes the whole way against a shop.
