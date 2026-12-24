@@ -32,24 +32,38 @@ pub fn make_store(handle: str, name: str, zone: str, locale: str) -> Option<str>
         select id from made".scalar_opt<str>()?
 }
 
-/// Stores by handle, after the handle `after`. An empty filter takes everything; `only` is a
-/// handle or an ID.
-pub fn stores_after(after: str, only: str, q: str, status: str, since: str, until: str, updated: str, limit: u64) -> Vec<StoreRow> needs { sql.Db } fails { sql.Error } {
-    let most: i64 = limit.to_i64()
+/// The store with the handle or ID.
+pub fn one_store(key: str) -> Option<StoreRow> needs { sql.Db } fails { sql.Error } {
     sql"select s.id, s.handle, s.name, s.locale, coalesce(s.settings->>'timezone', 'UTC') as timezone,
             to_jsonb(s.created_at) #>> '{}' as created_at, to_jsonb(s.updated_at) #>> '{}' as updated_at,
             to_jsonb(s.closed_at) #>> '{}' as closed_at,
             (select count(*) from staff m where m.store_id = s.id and m.role = 'owner' and m.status = 'active') as owners,
             (select count(*) from api_key k where k.store_id = s.id and k.kind = 'secret' and k.revoked_at is null) as secret_keys,
-            s.handle as sort
+            '' as sort
         from store s
-        where s.handle > $after and ($only = '' or s.handle = $only or s.id = $only)
-            and ($q = '' or position(lower($q) in lower(s.handle || ' ' || s.name)) > 0)
-            and ($status = '' or (s.closed_at is null) = ($status = 'open'))
-            and ($since = '' or s.created_at >= nullif($since, '')::timestamptz)
-            and ($until = '' or s.created_at < nullif($until, '')::timestamptz)
-            and ($updated = '' or s.updated_at >= nullif($updated, '')::timestamptz)
-        order by s.handle limit $most".query_as<StoreRow>()?
+        where s.handle = $key or s.id = $key".query_opt<StoreRow>()?
+}
+
+/// A page of stores, filtered and sorted as `kit.list_of("stores")` describes.
+pub fn listed_stores(given: kit.Given, size: u64) -> Vec<StoreRow> needs { sql.Db } fails { sql.Error } {
+    let take = (size + 1u64).to_i64()
+    let parts = kit.list_conditions(given)
+    parts.push(sql"true")
+    for (name, value) in given.values {
+        let v: str = value.clone()
+        if name == "q" { parts.push(sql"position(lower($v) in lower(s.handle || ' ' || s.name)) > 0") }
+    }
+    let wanted = sql.and_all(parts)
+    let key = kit.list_key(given)
+    let order = kit.list_order(given)
+    sql"select s.id, s.handle, s.name, s.locale, coalesce(s.settings->>'timezone', 'UTC') as timezone,
+            to_jsonb(s.created_at) #>> '{}' as created_at, to_jsonb(s.updated_at) #>> '{}' as updated_at,
+            to_jsonb(s.closed_at) #>> '{}' as closed_at,
+            (select count(*) from staff m where m.store_id = s.id and m.role = 'owner' and m.status = 'active') as owners,
+            (select count(*) from api_key k where k.store_id = s.id and k.kind = 'secret' and k.revoked_at is null) as secret_keys,
+            ${key} as sort
+        from store s
+        where ${wanted} order by ${order} limit $take".query_as<StoreRow>()?
 }
 
 pub fn rename(id: str, name: str) -> i64 needs { sql.Db } fails { sql.Error } {

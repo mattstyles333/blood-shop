@@ -2953,27 +2953,30 @@ export interface Shop {
   };
   stores: {
     /**
-     * The stores, by handle.
+     * The installation's stores, by handle.
      *
      * `GET /v1/admin/stores`. Needs the secret key.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
      */
     list(query?: {
-      /** part of a handle or a name. */
-      q?: string;
-      /** `open` or `closed`. */
-      status?: string;
-      /** made from this time on, as RFC 3339. */
-      created_since?: string;
-      /** made before this time. */
-      created_until?: string;
-      /** changed from this time on. */
-      updated_since?: string;
       /** page size, 1 to 100, default 20. */
       limit?: number;
       /** `page.next_cursor` of the page before. */
       cursor?: string;
+      /** Stores whose handle or name holds this. */
+      q?: string;
+      /** Only these. One or several of `open`, `closed`, comma separated. */
+      status?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** Changed at or after this moment. */
+      updated_since?: string;
+      /** One of `handle`, `created`, `oldest`; the first is the default. */
+      sort?: string;
     }, options?: CallOptions): Promise<HostedStoreList>;
     /**
      * Makes a store with its storefront `main`, its first owner and its first secret key. The

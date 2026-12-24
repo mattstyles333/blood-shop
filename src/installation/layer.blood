@@ -33,9 +33,8 @@ priv fn store_of(r: StoreRow) -> HostedStore {
 }
 
 priv fn found(key: str) -> HostedStore needs { sql.Db } fails { http.Answered, sql.Error } {
-    let rows = if key.len() == 0u64 { [] } else { stores_after("", key, "", "", "", "", "", 1u64)? }
-    if rows.len() == 0u64 { fail kit.refuse("not_found", "No store has this handle or ID.") }
-    store_of(rows[0u64].clone())
+    let .Some(row) = one_store(key)? else { fail kit.refuse("not_found", "No store has this handle or ID.") }
+    store_of(row)
 }
 
 /// The store, taken as this request's own: its events and its record of changes go there.
@@ -101,28 +100,17 @@ pub layer Api.Live: Api needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.M
         }
     }
 
-    fn stores_list(q: Option<str>, status: Option<str>, created_since: Option<str>, created_until: Option<str>, updated_since: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<HostedStore> fails { http.Answered } {
+    fn stores_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<HostedStore> fails { http.Answered } {
         need_installation()?
         let size = kit.page_limit(limit)
-        let after = kit.cursor_key(cursor)?
-        let wanted: str = (status ?? "").clone()
-        let since: str = (created_since ?? "").clone()
-        let until: str = (created_until ?? "").clone()
-        let updated: str = (updated_since ?? "").clone()
+        let given = kit.need_list("stores", req, cursor)?
         try {
-            let faults: Vec<engine.ProblemField> = []
-            if wanted.len() > 0u64 && wanted != "open" && wanted != "closed" { faults.push(kit.field_error("status", "unknown", "Either open or closed.")) }
-            for (name, value) in [("created_since", since.clone()), ("created_until", until.clone()), ("updated_since", updated.clone())] {
-                if value.len() > 0u64 && !staff.is_time(value)? { faults.push(kit.field_error(name, "invalid", "A time, such as 2026-01-31T00:00:00Z.")) }
-            }
-            if faults.len() > 0u64 { fail kit.invalid(faults) }
-            let rows = stores_after(after, "", (q ?? "").clone(), wanted, since, until, updated, size + 1u64)?
-            let page = kit.page(move rows, size, |r: StoreRow| r.sort.clone())
+            let rows = listed_stores(given, size)?
+            let page = kit.page(move rows, size, |r: StoreRow| kit.list_cursor(given, r.sort, r.id))
             let out: Vec<HostedStore> = []
             for r in page.data { out.push(store_of(r.clone())) }
             kit.List { data: out, page: page.page.clone() }
         } catch {
-            http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),
         }
     }
