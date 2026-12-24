@@ -105,11 +105,20 @@ priv fn stripe_get_session(ref: str, started_ns: u64) -> Option<StripeSession> n
     .Some(stripe_session_of(text)?)
 }
 
+/// A session as it is, with its intent where only that knows.
+priv fn stripe_session_here(session: StripeSession, started_ns: u64) -> Found needs { Desk, std.sys.Clock } fails { ProviderError } {
+    let found = stripe_session_found(session)
+    if session.status != "complete" || found.said != .Waits { return found }
+    let .Some(ref) = session.payment_intent else { return found }
+    let .Some(intent) = stripe_get_intent(ref, started_ns)? else { return found }
+    stripe_session_behind(session, intent)
+}
+
 fn stripe_read(ref: str) -> Option<Found> needs { Desk, std.sys.Clock } fails { ProviderError } {
     let started = std.sys.Clock.now()
     if ref.starts_with("cs_") {
         return match stripe_get_session(ref, started)? {
-            .Some(one) => .Some(stripe_session_found(one)),
+            .Some(one) => .Some(stripe_session_here(one, started)?),
             .None => .None,
         }
     }
@@ -135,7 +144,7 @@ fn stripe_create(ask: CreateAsk) -> Found needs { sql.Db, Desk, std.sys.Clock } 
     let in_page: bool = settings.stripe_publishable_key.len() > 0u64 && ask.method is .Some(code) && !(code is cart.types.PaymentCode.Page)
     if in_page {
         let pairs: Vec<(str, str)> = [
-            ("amount", "$amount"), ("currency", ask.currency.clone()), ("capture_method", "automatic"),
+            ("amount", "$amount"), ("currency", ask.currency.clone()), ("capture_method", if ask.later { "manual" } else { "automatic" }),
             ("metadata[payment_id]", ask.payment_id.clone()), ("expand[]", "latest_charge"), ("payment_method_types[]", "card"),
         ]
         // The wallet buttons draw elements for card and Link, and Stripe wants the intent to match.
@@ -150,6 +159,7 @@ fn stripe_create(ask: CreateAsk) -> Found needs { sql.Db, Desk, std.sys.Clock } 
         ("payment_method_types[]", "card"), ("line_items[0][quantity]", "1"), ("line_items[0][price_data][currency]", ask.currency.clone()),
         ("line_items[0][price_data][unit_amount]", "$amount"), ("line_items[0][price_data][product_data][name]", "Order"),
     ]
+    if ask.later { pairs.push(("payment_intent_data[capture_method]", "manual")) }
     if ask.due_at is .Some(due) && stripe_ends(due) is .Some(at) { pairs.push(("expires_at", "$at")) }
     let text = ask_stripe("POST", "/v1/checkout/sessions", stripe_form(pairs), ask.payment_id, started)?
     stripe_session_found(stripe_session_of(text)?)
@@ -198,7 +208,7 @@ fn stripe_find(store_id: str, payment_id: str) -> Vec<Found> needs { sql.Db, Des
         for one in list.data {
             if !is_ref(one.id) { fail stripe_unsure(200u16) }
             after = "&starting_after=${one.id}"
-            if one.client_reference_id == .Some(payment_id.clone()) { out.push(stripe_session_found(one)) }
+            if one.client_reference_id == .Some(payment_id.clone()) { out.push(stripe_session_here(one, started)?) }
         }
     }
     out
@@ -216,8 +226,29 @@ fn stripe_close(ref: str) -> Found needs { Desk, std.sys.Clock } fails { Provide
         ProviderError { status: said } => { status = said },
     }
     let .Some(found) = stripe_read(ref)? else { fail stripe_unsure(404u16) }
-    if found.said == .NeedsAction { fail stripe_unsure(status) }
+    // A finished session cannot be expired: what it holds is let go at its intent.
+    if ref.starts_with("cs_") && found.said is Said.Authorised { .. } { return Found { ref: ref.clone(), ..stripe_close(stripe_behind(ref, std.sys.Clock.now())?)? } }
+    if found.said == .NeedsAction || found.said is Said.Authorised { .. } { fail stripe_unsure(status) }
     found
+}
+
+/// Takes held money, once: with no `final_capture` Stripe gives the rest back. After a lost answer
+/// the same key, and then the intent itself, says that it was taken.
+fn stripe_capture(ask: CaptureAsk) needs { Desk, std.sys.Clock } fails { ProviderError } {
+    let started = std.sys.Clock.now()
+    let .Some(amount) = cart.wallet.stripe_units(ask.amount, ask.currency) else { fail ProviderError { refused: true } }
+    let intent = stripe_behind(ask.payment_ref, started)?
+    let failed: Option<u16> = try {
+        let text = ask_stripe("POST", "/v1/payment_intents/$intent/capture", stripe_form([("amount_to_capture", "$amount")]), ask.key, started)?
+        if stripe_took(stripe_intent_of(text)?, amount) { return }
+        .Some(200u16)
+    } catch {
+        ProviderError { status } => .Some(status),
+    }
+    let status: u16 = failed ?? 0u16
+    let .Some(now) = stripe_get_intent(intent, started)? else { fail stripe_unsure(status) }
+    if stripe_took(now, amount) { return }
+    fail ProviderError { refused: now.status == "canceled" || now.status == "succeeded" || capture_refused(status), status }
 }
 
 /// The intent behind a payment's reference: the reference itself, or the one its session made.

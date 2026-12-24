@@ -6779,7 +6779,8 @@ export interface ProviderInput {
   mode?: ProviderMode | null;
   /**
    * `automatic`: the money is taken as the order is placed. `later`: it is held and captured
-   * later, only where `can_hold`.
+   * later, only where `can_hold`. Left out: as before. Sent with only `capture_when_sent`
+   * beside it, or alone, it needs no keys and leaves them as they are.
    * @example "automatic"
    */
   capture?: string | null;
@@ -6788,7 +6789,10 @@ export interface ProviderInput {
    * @example ["card","page"]
    */
   methods?: string[] | null;
-  /** With `later`: a parcel marked sent captures its share. Left out: true. */
+  /**
+   * With `later`: a parcel marked sent captures its share. Stripe and Revolut take one capture
+   * for a hold, so there the last parcel captures for all. Left out: as before, at first true.
+   */
   capture_when_sent?: boolean | null;
   /**
    * Revolut only: `widget`, its embedded checkout, or `field`, its card field under the
@@ -7849,6 +7853,8 @@ export interface PaymentSetup {
    * under the shop's Pay button, which needs a payment session. None where it does not apply.
    */
   card_form: string | null;
+  /** `later`: the money is held and taken later, which Stripe's fields must be told. None: at once. */
+  capture: string | null;
 }
 
 /** The reply of `carts.express_quote`, which stores nothing (contract section 18). */
@@ -10852,6 +10858,72 @@ export interface LowStockReport {
   rows: LowStockRow[];
 }
 
+/** Goods with a cost in one currency. Sums of different currencies are never added up. */
+export interface StockValueSum {
+  /**
+   * The currency the goods were bought in.
+   * @example "GBP"
+   */
+  currency: string;
+  /**
+   * Variants counted here.
+   * @example 12
+   */
+  variants: number;
+  /** @example 340 */
+  units: number;
+  /**
+   * Units times last cost, in minor units of `currency`. Rounded once per place.
+   * @example 72250
+   */
+  value: number;
+  /**
+   * Those of `variants` that no purchase order has brought yet: they count at the supplier's
+   * present price.
+   * @example 3
+   */
+  variants_at_supplier_price: number;
+}
+
+/** The goods of one place. */
+export interface StockValuePlace {
+  /**
+   * Location code.
+   * @example "main"
+   */
+  location: string;
+  /** @example "Main" */
+  name: string;
+  /** One for each currency. */
+  values: StockValueSum[];
+  /**
+   * Variants on the shelf here whose cost nobody knows; in no value.
+   * @example 2
+   */
+  variants_without_cost: number;
+  /** @example 15 */
+  units_without_cost: number;
+}
+
+export interface StockValueReport {
+  /**
+   * What this report counts and leaves out, in words.
+   * @example "What this report counts and leaves out, in words."
+   */
+  counts: string;
+  /** Places with goods on the shelf, by code. */
+  places: StockValuePlace[];
+  /** All places together, one for each currency. A variant in two places is one variant. */
+  totals: StockValueSum[];
+  /**
+   * Variants in any place whose cost nobody knows.
+   * @example 2
+   */
+  variants_without_cost: number;
+  /** @example 15 */
+  units_without_cost: number;
+}
+
 export interface SearchRow {
   /** @example "monocle" */
   word: string;
@@ -12356,6 +12428,189 @@ export interface IncomingStock {
 export interface IncomingStockList {
   data: IncomingStock[];
   page: PageInfo;
+}
+
+/** Whom to order a variant of. The preferred supplier, or the only active one that sells it. */
+export interface ReorderSupplier {
+  /** @example "supp_01" */
+  id: string;
+  /** @example "Northern Cases Ltd" */
+  name: string;
+  /** @example "NC-100" */
+  supplier_sku: string;
+  /** @example "GBP" */
+  currency: string;
+  /**
+   * Minor units of `currency`, up to four decimals.
+   * @example "212.5"
+   */
+  unit_cost_decimal: string;
+  /**
+   * Units in a pack: only whole packs are suggested.
+   * @example 10
+   */
+  pack_size: number;
+  /**
+   * Fewest units it takes.
+   * @example 50
+   */
+  min_quantity: number;
+}
+
+/** Whether to order a variant again, how many, and every number that says so. */
+export interface ReorderAdvice {
+  /** @example "CASE-BLACK" */
+  sku: string;
+  /** @example "Case, Black" */
+  title: string;
+  /**
+   * True when `available`, `incoming`, `on_the_way` and `in_drafts` together are at `point` or below.
+   * @example true
+   */
+  short: boolean;
+  /**
+   * Units to order now, 0 when not short. A quantity set by hand, as often as needed to get
+   * above the point; else enough for `point` plus `quantity`. Then at least the supplier's
+   * smallest quantity, in whole packs.
+   * @example 20
+   */
+  suggested: number;
+  /**
+   * `suggested` times the unit cost in minor units of the supplier's currency; null without a supplier.
+   * @example 4250
+   */
+  suggested_cost: number | null;
+  /** @example 5 */
+  point: number;
+  /**
+   * `set` by hand or worked out from `sales`: `sold` x `lead_days` / `days`, rounded up.
+   * @example "sales"
+   */
+  point_from: string;
+  /** @example 15 */
+  quantity: number;
+  /**
+   * `set` by hand or worked out from `sales`: `sold` x `cover_days` / `days`, rounded up.
+   * @example "sales"
+   */
+  quantity_from: string;
+  /**
+   * Units free in the active places, below 0 when more is promised than there is.
+   * @example 3
+   */
+  available: number;
+  /**
+   * Units still to arrive on sent purchase orders.
+   * @example 0
+   */
+  incoming: number;
+  /**
+   * Units on the way between two places.
+   * @example 0
+   */
+  on_the_way: number;
+  /**
+   * Units on purchase orders that are still drafts.
+   * @example 0
+   */
+  in_drafts: number;
+  /**
+   * Units in orders placed in the last `days` days, without cancelled ones. Returns are not
+   * taken off.
+   * @example 45
+   */
+  sold: number;
+  /** @example 90 */
+  days: number;
+  /**
+   * Longest days from ordering to arrival.
+   * @example 10
+   */
+  lead_days: number;
+  /**
+   * `supplier`, or `assumed` when it gives none or there is none: then 14.
+   * @example "supplier"
+   */
+  lead_days_from: string;
+  /** @example 30 */
+  cover_days: number;
+  supplier: ReorderSupplier | null;
+  /**
+   * Why there is no `supplier`: `no_supplier` (no active one sells it) or `none_preferred`
+   * (several do and none is preferred).
+   * @example "no_supplier"
+   */
+  supplier_missing: string | null;
+}
+
+export interface ReorderAdviceList {
+  data: ReorderAdvice[];
+  page: PageInfo;
+}
+
+/** What to make drafts of. */
+export interface ReorderInput {
+  /**
+   * Days of sales to look at, 1 to 365.
+   * @example 90
+   */
+  days?: number;
+  /**
+   * Days a worked-out quantity should last, 1 to 365.
+   * @example 30
+   */
+  cover_days?: number;
+  /**
+   * Only what is ordered of this supplier.
+   * @example "supp_01"
+   */
+  supplier_id?: string | null;
+  /**
+   * Code of the location the goods arrive at; the default one when left out.
+   * @example "main"
+   */
+  location?: string | null;
+}
+
+/** A short variant that got no order. */
+export interface ReorderLeftOut {
+  /** @example "CASE-RED" */
+  sku: string;
+  /**
+   * Units that would have been ordered.
+   * @example 12
+   */
+  quantity: number;
+  /**
+   * `no_supplier` or `none_preferred`.
+   * @example "no_supplier"
+   */
+  reason: string;
+  /** @example "No active supplier sells it. Say who does with PUT /v1/admin/suppliers/{id}/items/{sku}." */
+  message: string;
+}
+
+/** The drafts one call made. A repeat with the same key answers with the same ones, as they are now. */
+export interface ReorderRun {
+  /** @example "rorun_01" */
+  id: string;
+  /** One for each supplier, by its name. Never added up: currencies may differ. */
+  orders: PurchaseOrder[];
+  left_out: ReorderLeftOut[];
+}
+
+/** A point and a quantity set by hand; at least one. */
+export interface ReorderRuleInput {
+  /**
+   * Order again when this many units or fewer are free or coming, 0 to 1000000.
+   * @example 20
+   */
+  point?: number | null;
+  /**
+   * Units to order each time, 1 to 1000000.
+   * @example 50
+   */
+  quantity?: number | null;
 }
 
 /** The products pinned and hidden for one term. */

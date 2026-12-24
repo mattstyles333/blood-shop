@@ -41,6 +41,10 @@ pub struct RevolutOrder {
     /// Opens Revolut's widget for this order.
     pub token: Option<str> = .None,
     pub metadata: Option<RevolutVia> = .None,
+    /// `automatic` or `manual`.
+    pub capture_mode: str = "",
+    /// Of an order that is `authorised`: when Revolut lets the money go.
+    pub capture_deadline: Option<str> = .None,
 }
 
 /// How the page pays an order: `sheet` for one a wallet, button or card box pays, `field` for one
@@ -80,13 +84,21 @@ priv fn refused_attempt(state: str) -> bool {
     state == "declined" || state == "soft_declined" || state == "failed"
 }
 
+/// A time as Unix seconds; 0 when it cannot be read.
+priv fn revolut_seconds(at: Option<str>) -> i64 {
+    let .Some(text) = at else { return 0i64 }
+    try { std.time.parse_rfc3339(text)?.ns / 1000000000i64 } catch { _ => 0i64 }
+}
+
 /// What an order says about its payment. A `pending` order can still be paid, whatever its
 /// attempts did: a refused card is `NeedsAction` with `last_error`, never `Declined`.
 pub fn revolut_found(order: RevolutOrder) -> Found {
     let said: Said = match order.state {
         "pending" => .NeedsAction,
         "processing" => .Waits,
-        "authorised" => .Authorised,
+        "authorised" => .Authorised {
+            amount: order.amount, currency: order.currency.clone(), later: order.capture_mode == "manual", ends_s: revolut_seconds(order.capture_deadline.clone()),
+        },
         "completed" => .Captured { amount: order.amount, currency: order.currency.clone() },
         "cancelled" => .Closed,
         "failed" => .Expired,

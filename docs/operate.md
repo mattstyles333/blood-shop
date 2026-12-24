@@ -435,7 +435,7 @@ sets its own, by API or in the console:
 
 | Call | What it does |
 |---|---|
-| `PUT /v1/admin/payment_providers/{stripe or revolut}` | `public_key`, `secret_key`, `webhook_secret`, `mode` (`test` or `live`), `methods`, and for Revolut `card_form` (`widget` or `field`; never set, it follows `REVOLUT_CARD_FORM`). What is left out is kept. `capture` takes only `automatic`. |
+| `PUT /v1/admin/payment_providers/{stripe or revolut}` | `public_key`, `secret_key`, `webhook_secret`, `mode` (`test` or `live`), `methods`, and for Revolut `card_form` (`widget` or `field`; never set, it follows `REVOLUT_CARD_FORM`). What is left out is kept. `capture` (`automatic` or `later`) and `capture_when_sent` may be sent alone, without keys: [payment-adapters.md](payment-adapters.md#holding-money-and-taking-it-later). |
 | `GET /v1/admin/payment_providers` | Where each provider's settings come from, the last four characters of the secrets and when they were set. |
 | `POST /v1/admin/payment_providers/{provider}/check` | Asks the provider for a list of one payment, which proves the secret key and charges nothing. |
 | `DELETE /v1/admin/payment_providers/{provider}` | Back to the installation's settings. |

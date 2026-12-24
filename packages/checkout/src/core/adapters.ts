@@ -53,6 +53,9 @@ export const loadMessage = (setup: PaymentSetup, locale: string, box: string) =>
   options: { locale: stripeLocale(locale) },
 });
 
+/** Fields drawn before the intent exists must name the capture it will have. */
+const stripeLater = (setup: PaymentSetup) => (setup.capture === "later" ? { captureMethod: "manual" } : {});
+
 /** Card fields before any order exists. Null: they cannot be drawn, so the provider's page pays. */
 export function cardMessage(setup: PaymentSetup, locale: string, cart: Pick<Cart, "totals" | "email" | "billing_address" | "shipping_address">): object | null {
   const due = cart.totals.due ?? cart.totals.total;
@@ -60,7 +63,7 @@ export function cardMessage(setup: PaymentSetup, locale: string, cart: Pick<Cart
   if (setup.provider === "test") return base;
   if (setup.provider === "stripe") {
     const amount = due && stripeUnits(due.amount, due.currency);
-    return amount ? { ...base, elements: { mode: "payment", amount, currency: due!.currency.toLowerCase(), paymentMethodTypes: ["card"] }, element: {} } : null;
+    return amount ? { ...base, elements: { mode: "payment", amount, currency: due!.currency.toLowerCase(), paymentMethodTypes: ["card"], ...stripeLater(setup) }, element: {} } : null;
   }
   if (setup.provider === "revolut") {
     const at: Address | null = cart.billing_address ?? cart.shipping_address;
@@ -178,7 +181,7 @@ export function expressMessage(setup: PaymentSetup, locale: string, box: string,
   return {
     do: "express",
     box,
-    elements: { mode: "payment", amount, currency: quote.currency.toLowerCase(), paymentMethodTypes: ["card", "link"] },
+    elements: { mode: "payment", amount, currency: quote.currency.toLowerCase(), paymentMethodTypes: ["card", "link"], ...stripeLater(setup) },
     element: {
       buttonHeight: 48,
       buttonTheme: { applePay: walletButton.colour(), googlePay: walletButton.colour() },

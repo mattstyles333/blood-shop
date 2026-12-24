@@ -303,6 +303,10 @@
    "description": "purchase"
   },
   {
+   "name": "reorder",
+   "description": "reorder"
+  },
+  {
    "name": "search",
    "description": "search"
   },
@@ -3933,7 +3937,7 @@
     ],
     "operationId": "products.put",
     "summary": "Creates or replaces a product with its options, variants and media. Idempotent.",
-    "description": "Creates or replaces a product with its options, variants and media. Idempotent.\n\nVariants are matched by `sku` and keep their IDs. A variant left out is removed, or\narchived when a cart or an order names it. Stock is not changed.",
+    "description": "Creates or replaces a product with its options, variants and media. Idempotent.\n\nVariants are matched by `sku` and keep their IDs. A variant left out is removed, or\narchived when a cart or an order names it. One that would be removed while an open purchase\norder or transfer names it is refused, and the refusal says which. Stock is not changed.",
     "tags": [
      "products"
     ],
@@ -4161,7 +4165,8 @@
    },
    "delete": {
     "x-problem-codes": [
-     "not_found"
+     "not_found",
+     "conflict"
     ],
     "security": [
      {
@@ -4169,8 +4174,8 @@
      }
     ],
     "operationId": "products.delete",
-    "summary": "Removes a product, or archives it when a cart or an order names one of its variants.",
-    "description": "Removes a product, or archives it when a cart or an order names one of its variants.",
+    "summary": "Removes a product, or archives it when a cart or an order names one of its variants. Refused",
+    "description": "Removes a product, or archives it when a cart or an order names one of its variants. Refused\nwhile an open purchase order or transfer names a variant that would go.",
     "tags": [
      "products"
     ],
@@ -21800,6 +21805,8 @@
            "webhook_secret_last4": "c01d",
            "mode": "test",
            "capture": "automatic",
+           "capture_when_sent": false,
+           "can_hold": false,
            "methods": [
             "card",
             "page"
@@ -21861,7 +21868,7 @@
       "schema": {
        "type": "string"
       },
-      "description": "`stripe` or `revolut`."
+      "description": "`stripe`, `revolut`, or `test`, which takes only `capture` and `capture_when_sent`."
      },
      {
       "name": "Idempotency-Key",
@@ -21910,6 +21917,8 @@
          "webhook_secret_last4": "c01d",
          "mode": "test",
          "capture": "automatic",
+         "capture_when_sent": false,
+         "can_hold": false,
          "methods": [
           "card",
           "page"
@@ -39309,6 +39318,7 @@
         "example": {
          "data": [
           {
+           "capture_failed": false,
            "id": "ord_0123456789abcdef",
            "number": null,
            "email": "sam@example.test",
@@ -39649,7 +39659,10 @@
            "created_at": "2026-01-05T10:00:00+00:00",
            "edited_at": "2026-01-05T09:00:00+00:00"
           }
-         ]
+         ],
+         "amount_held": 1,
+         "amount_captured": 1,
+         "hold_ends_at": null
         }
        }
       }
@@ -39990,7 +40003,10 @@
            "created_at": "2026-01-05T10:00:00+00:00",
            "edited_at": "2026-01-05T09:00:00+00:00"
           }
-         ]
+         ],
+         "amount_held": 1,
+         "amount_captured": 1,
+         "hold_ends_at": null
         }
        }
       }
@@ -40330,7 +40346,10 @@
            "created_at": "2026-01-05T10:00:00+00:00",
            "edited_at": "2026-01-05T09:00:00+00:00"
           }
-         ]
+         ],
+         "amount_held": 1,
+         "amount_captured": 1,
+         "hold_ends_at": null
         }
        }
       }
@@ -40691,7 +40710,10 @@
             "created_at": "2026-01-05T10:00:00+00:00",
             "edited_at": "2026-01-05T09:00:00+00:00"
            }
-          ]
+          ],
+          "amount_held": 1,
+          "amount_captured": 1,
+          "hold_ends_at": null
          }
         }
        }
@@ -41031,7 +41053,10 @@
            "created_at": "2026-01-05T10:00:00+00:00",
            "edited_at": "2026-01-05T09:00:00+00:00"
           }
-         ]
+         ],
+         "amount_held": 1,
+         "amount_captured": 1,
+         "hold_ends_at": null
         }
        }
       }
@@ -41372,7 +41397,10 @@
            "created_at": "2026-01-05T10:00:00+00:00",
            "edited_at": "2026-01-05T09:00:00+00:00"
           }
-         ]
+         ],
+         "amount_held": 1,
+         "amount_captured": 1,
+         "hold_ends_at": null
         }
        }
       }
@@ -41711,7 +41739,10 @@
            "created_at": "2026-01-05T10:00:00+00:00",
            "edited_at": "2026-01-05T09:00:00+00:00"
           }
-         ]
+         ],
+         "amount_held": 1,
+         "amount_captured": 1,
+         "hold_ends_at": null
         }
        }
       }
@@ -42050,7 +42081,708 @@
            "created_at": "2026-01-05T10:00:00+00:00",
            "edited_at": "2026-01-05T09:00:00+00:00"
           }
-         ]
+         ],
+         "amount_held": 1,
+         "amount_captured": 1,
+         "hold_ends_at": null
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/orders/{id}/capture": {
+   "post": {
+    "x-problem-codes": [
+     "not_found",
+     "invalid_state",
+     "invalid_input",
+     "conflict"
+    ],
+    "security": [
+     {
+      "publishableKey": [],
+      "orderToken": []
+     },
+     {
+      "secretKey": [],
+      "orderToken": []
+     },
+     {
+      "publishableKey": [],
+      "customerToken": []
+     },
+     {
+      "secretKey": [],
+      "customerToken": []
+     }
+    ],
+    "operationId": "orders.capture",
+    "summary": "Takes held money, whole or in part, until the held sum is used.",
+    "description": "Takes held money, whole or in part, until the held sum is used.",
+    "tags": [
+     "orders"
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "the order."
+     },
+     {
+      "name": "Idempotency-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "minLength": 16,
+       "maxLength": 200
+      },
+      "description": "Send the same key again to repeat a call without doing it twice. A random key of 16 to 200 visible ASCII characters."
+     }
+    ],
+    "requestBody": {
+     "required": false,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CaptureInput"
+       },
+       "example": {
+        "amount": 500
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/StaffOrder"
+        },
+        "example": {
+         "tags": [
+          "vip"
+         ],
+         "fields": {
+          "frame_width": 54
+         },
+         "external_ids": {
+          "erp": "A-100"
+         },
+         "order": {
+          "id": "ord_06c3w8kqjz0000000000000000",
+          "number": "1001",
+          "status": "confirmed",
+          "cancel_reason": null,
+          "payment_status": "paid",
+          "fulfilment_status": "unfulfilled",
+          "being_checked": false,
+          "created_at": "2026-01-31T12:00:00+00:00",
+          "placed_at": null,
+          "payment_due_at": null,
+          "terms_due_at": null,
+          "completed_at": null,
+          "cancelled_at": null,
+          "market": "uk",
+          "currency": "GBP",
+          "locale": "en-GB",
+          "email": "shopper@example.com",
+          "phone": null,
+          "company": null,
+          "po_number": null,
+          "note": null,
+          "shipping_address": {
+           "first_name": "Sam",
+           "last_name": "Lee",
+           "company": null,
+           "line1": "1 High Street",
+           "line2": null,
+           "city": "York",
+           "region": null,
+           "postcode": "YO1 1AA",
+           "country": "GB",
+           "phone": null
+          },
+          "billing_address": null,
+          "shipping_option": {
+           "code": "std",
+           "name": "Standard",
+           "min_days": 2,
+           "max_days": 3,
+           "arrives": null
+          },
+          "lines": [
+           {
+            "id": "oln_06c3w8kqjz0000000000000000",
+            "sku": null,
+            "variant_id": null,
+            "product": null,
+            "title": "Engraved tray",
+            "variant_title": null,
+            "options": [],
+            "image": null,
+            "quantity": 2,
+            "unit": {
+             "amount": 1000,
+             "currency": "GBP",
+             "display": "£10.00"
+            },
+            "total": {
+             "amount": 2500,
+             "currency": "GBP",
+             "display": "£25.00"
+            },
+            "subtotal": {
+             "amount": 2500,
+             "currency": "GBP",
+             "display": "£25.00"
+            },
+            "discount": null,
+            "compare_at": null,
+            "was": null,
+            "configuration": null,
+            "availability": null,
+            "reference": null,
+            "max_quantity": null,
+            "url": null,
+            "problems": [],
+            "shipped": 1,
+            "returned": 0
+           }
+          ],
+          "totals": {
+           "subtotal": {
+            "amount": 2500,
+            "currency": "GBP",
+            "display": "£25.00"
+           },
+           "discount": null,
+           "shipping": {
+            "amount": 395,
+            "currency": "GBP",
+            "display": "£3.95"
+           },
+           "tax": {
+            "amount": 482,
+            "currency": "GBP",
+            "display": "£4.82"
+           },
+           "total": {
+            "amount": 2895,
+            "currency": "GBP",
+            "display": "£28.95"
+           },
+           "due": {
+            "amount": 0,
+            "currency": "GBP",
+            "display": "£0.00"
+           }
+          },
+          "tax_included": true,
+          "prices_hidden": false,
+          "taxes": [
+           {
+            "name": "VAT",
+            "rate_ppm": 200000,
+            "amount": {
+             "amount": 482,
+             "currency": "GBP",
+             "display": "£4.82"
+            }
+           }
+          ],
+          "tax_estimated": false,
+          "tax_exempt": false,
+          "total_is_partial": false,
+          "duties_unpaid": false,
+          "discounts": [],
+          "credit": null,
+          "refunded": null,
+          "refunds": [
+           {
+            "amount": {
+             "amount": 100,
+             "currency": "GBP",
+             "display": "£1.00"
+            },
+            "to": "original",
+            "status": "pending",
+            "created_at": "2026-02-02T12:00:00+00:00"
+           }
+          ],
+          "shipments": [
+           {
+            "carrier": "RM",
+            "tracking_number": "AB123",
+            "tracking_url": null,
+            "shipped_at": "2026-02-01T12:00:00+00:00",
+            "lines": [
+             {
+              "line_id": "oln_06c3w8kqjz0000000000000000",
+              "quantity": 1
+             }
+            ]
+           }
+          ],
+          "returns": [],
+          "intakes": [
+           {
+            "line_id": "oln_06c3w8kqjz0000000000000000",
+            "status": "awaiting_item",
+            "instructions": "Post your frame to us.",
+            "carrier": null,
+            "tracking_number": null,
+            "tracking_url": null,
+            "label_url": null,
+            "received_at": null
+           }
+          ],
+          "needs": [
+           {
+            "code": "answer_needed",
+            "message": "Your prescription",
+            "field": "rx",
+            "line_id": "oln_06c3w8kqjz0000000000000000",
+            "operation": "orders.answer",
+            "status": "open",
+            "input": null
+           }
+          ],
+          "payment": {
+           "id": "pay_a",
+           "status": "paid",
+           "method": "card",
+           "error_code": null,
+           "action": null
+          },
+          "payment_methods": [],
+          "payment_setup": [],
+          "needs_you": null
+         },
+         "version": 1,
+         "hold": null,
+         "captured": 1,
+         "owed": 1,
+         "refund_due": 1,
+         "given_off": 1,
+         "lines": [
+          {
+           "line_id": "oln_0123456789abcdef",
+           "quantity": 1,
+           "shipped": 1,
+           "cancelled": 1
+          }
+         ],
+         "payments": [
+          {
+           "id": "pay_0123456789abcdef",
+           "provider": "test",
+           "status": "paid",
+           "amount": 1,
+           "captured": null,
+           "currency": "GBP",
+           "late": false,
+           "dispute": null
+          }
+         ],
+         "refunds": [
+          {
+           "id": "rfnd_0123456789abcdef",
+           "payment_id": "pay_0123456789abcdef",
+           "amount": 1,
+           "note": 1,
+           "status": "paid",
+           "by_hand": false
+          }
+         ],
+         "reversed": [
+          {
+           "refund_id": "rfd_01",
+           "amount": 1,
+           "direction": "taken_back"
+          }
+         ],
+         "notes": [
+          {
+           "id": "onte_01",
+           "note": "Called the shopper",
+           "created_at": "2026-01-05T10:00:00+00:00",
+           "edited_at": "2026-01-05T09:00:00+00:00"
+          }
+         ],
+         "amount_held": 1,
+         "amount_captured": 1,
+         "hold_ends_at": null
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/orders/{id}/release": {
+   "post": {
+    "x-problem-codes": [
+     "not_found",
+     "invalid_state",
+     "conflict"
+    ],
+    "security": [
+     {
+      "publishableKey": [],
+      "orderToken": []
+     },
+     {
+      "secretKey": [],
+      "orderToken": []
+     },
+     {
+      "publishableKey": [],
+      "customerToken": []
+     },
+     {
+      "secretKey": [],
+      "customerToken": []
+     }
+    ],
+    "operationId": "orders.release",
+    "summary": "Gives back to the shopper what is still held.",
+    "description": "Gives back to the shopper what is still held.",
+    "tags": [
+     "orders"
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "the order."
+     },
+     {
+      "name": "Idempotency-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "minLength": 16,
+       "maxLength": 200
+      },
+      "description": "Send the same key again to repeat a call without doing it twice. A random key of 16 to 200 visible ASCII characters."
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/StaffOrder"
+        },
+        "example": {
+         "tags": [
+          "vip"
+         ],
+         "fields": {
+          "frame_width": 54
+         },
+         "external_ids": {
+          "erp": "A-100"
+         },
+         "order": {
+          "id": "ord_06c3w8kqjz0000000000000000",
+          "number": "1001",
+          "status": "confirmed",
+          "cancel_reason": null,
+          "payment_status": "paid",
+          "fulfilment_status": "unfulfilled",
+          "being_checked": false,
+          "created_at": "2026-01-31T12:00:00+00:00",
+          "placed_at": null,
+          "payment_due_at": null,
+          "terms_due_at": null,
+          "completed_at": null,
+          "cancelled_at": null,
+          "market": "uk",
+          "currency": "GBP",
+          "locale": "en-GB",
+          "email": "shopper@example.com",
+          "phone": null,
+          "company": null,
+          "po_number": null,
+          "note": null,
+          "shipping_address": {
+           "first_name": "Sam",
+           "last_name": "Lee",
+           "company": null,
+           "line1": "1 High Street",
+           "line2": null,
+           "city": "York",
+           "region": null,
+           "postcode": "YO1 1AA",
+           "country": "GB",
+           "phone": null
+          },
+          "billing_address": null,
+          "shipping_option": {
+           "code": "std",
+           "name": "Standard",
+           "min_days": 2,
+           "max_days": 3,
+           "arrives": null
+          },
+          "lines": [
+           {
+            "id": "oln_06c3w8kqjz0000000000000000",
+            "sku": null,
+            "variant_id": null,
+            "product": null,
+            "title": "Engraved tray",
+            "variant_title": null,
+            "options": [],
+            "image": null,
+            "quantity": 2,
+            "unit": {
+             "amount": 1000,
+             "currency": "GBP",
+             "display": "£10.00"
+            },
+            "total": {
+             "amount": 2500,
+             "currency": "GBP",
+             "display": "£25.00"
+            },
+            "subtotal": {
+             "amount": 2500,
+             "currency": "GBP",
+             "display": "£25.00"
+            },
+            "discount": null,
+            "compare_at": null,
+            "was": null,
+            "configuration": null,
+            "availability": null,
+            "reference": null,
+            "max_quantity": null,
+            "url": null,
+            "problems": [],
+            "shipped": 1,
+            "returned": 0
+           }
+          ],
+          "totals": {
+           "subtotal": {
+            "amount": 2500,
+            "currency": "GBP",
+            "display": "£25.00"
+           },
+           "discount": null,
+           "shipping": {
+            "amount": 395,
+            "currency": "GBP",
+            "display": "£3.95"
+           },
+           "tax": {
+            "amount": 482,
+            "currency": "GBP",
+            "display": "£4.82"
+           },
+           "total": {
+            "amount": 2895,
+            "currency": "GBP",
+            "display": "£28.95"
+           },
+           "due": {
+            "amount": 0,
+            "currency": "GBP",
+            "display": "£0.00"
+           }
+          },
+          "tax_included": true,
+          "prices_hidden": false,
+          "taxes": [
+           {
+            "name": "VAT",
+            "rate_ppm": 200000,
+            "amount": {
+             "amount": 482,
+             "currency": "GBP",
+             "display": "£4.82"
+            }
+           }
+          ],
+          "tax_estimated": false,
+          "tax_exempt": false,
+          "total_is_partial": false,
+          "duties_unpaid": false,
+          "discounts": [],
+          "credit": null,
+          "refunded": null,
+          "refunds": [
+           {
+            "amount": {
+             "amount": 100,
+             "currency": "GBP",
+             "display": "£1.00"
+            },
+            "to": "original",
+            "status": "pending",
+            "created_at": "2026-02-02T12:00:00+00:00"
+           }
+          ],
+          "shipments": [
+           {
+            "carrier": "RM",
+            "tracking_number": "AB123",
+            "tracking_url": null,
+            "shipped_at": "2026-02-01T12:00:00+00:00",
+            "lines": [
+             {
+              "line_id": "oln_06c3w8kqjz0000000000000000",
+              "quantity": 1
+             }
+            ]
+           }
+          ],
+          "returns": [],
+          "intakes": [
+           {
+            "line_id": "oln_06c3w8kqjz0000000000000000",
+            "status": "awaiting_item",
+            "instructions": "Post your frame to us.",
+            "carrier": null,
+            "tracking_number": null,
+            "tracking_url": null,
+            "label_url": null,
+            "received_at": null
+           }
+          ],
+          "needs": [
+           {
+            "code": "answer_needed",
+            "message": "Your prescription",
+            "field": "rx",
+            "line_id": "oln_06c3w8kqjz0000000000000000",
+            "operation": "orders.answer",
+            "status": "open",
+            "input": null
+           }
+          ],
+          "payment": {
+           "id": "pay_a",
+           "status": "paid",
+           "method": "card",
+           "error_code": null,
+           "action": null
+          },
+          "payment_methods": [],
+          "payment_setup": [],
+          "needs_you": null
+         },
+         "version": 1,
+         "hold": null,
+         "captured": 1,
+         "owed": 1,
+         "refund_due": 1,
+         "given_off": 1,
+         "lines": [
+          {
+           "line_id": "oln_0123456789abcdef",
+           "quantity": 1,
+           "shipped": 1,
+           "cancelled": 1
+          }
+         ],
+         "payments": [
+          {
+           "id": "pay_0123456789abcdef",
+           "provider": "test",
+           "status": "paid",
+           "amount": 1,
+           "captured": null,
+           "currency": "GBP",
+           "late": false,
+           "dispute": null
+          }
+         ],
+         "refunds": [
+          {
+           "id": "rfnd_0123456789abcdef",
+           "payment_id": "pay_0123456789abcdef",
+           "amount": 1,
+           "note": 1,
+           "status": "paid",
+           "by_hand": false
+          }
+         ],
+         "reversed": [
+          {
+           "refund_id": "rfd_01",
+           "amount": 1,
+           "direction": "taken_back"
+          }
+         ],
+         "notes": [
+          {
+           "id": "onte_01",
+           "note": "Called the shopper",
+           "created_at": "2026-01-05T10:00:00+00:00",
+           "edited_at": "2026-01-05T09:00:00+00:00"
+          }
+         ],
+         "amount_held": 1,
+         "amount_captured": 1,
+         "hold_ends_at": null
         }
        }
       }
@@ -42539,7 +43271,10 @@
            "created_at": "2026-01-05T10:00:00+00:00",
            "edited_at": "2026-01-05T09:00:00+00:00"
           }
-         ]
+         ],
+         "amount_held": 1,
+         "amount_captured": 1,
+         "hold_ends_at": null
         }
        }
       }
@@ -42886,7 +43621,10 @@
            "created_at": "2026-01-05T10:00:00+00:00",
            "edited_at": "2026-01-05T09:00:00+00:00"
           }
-         ]
+         ],
+         "amount_held": 1,
+         "amount_captured": 1,
+         "hold_ends_at": null
         }
        }
       }
@@ -43226,7 +43964,10 @@
            "created_at": "2026-01-05T10:00:00+00:00",
            "edited_at": "2026-01-05T09:00:00+00:00"
           }
-         ]
+         ],
+         "amount_held": 1,
+         "amount_captured": 1,
+         "hold_ends_at": null
         }
        }
       }
@@ -43551,7 +44292,10 @@
            "created_at": "2026-01-05T10:00:00+00:00",
            "edited_at": "2026-01-05T09:00:00+00:00"
           }
-         ]
+         ],
+         "amount_held": 1,
+         "amount_captured": 1,
+         "hold_ends_at": null
         }
        }
       }
@@ -45767,6 +46511,85 @@
            "available": 1
           }
          ]
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/admin/reports/stock_value": {
+   "get": {
+    "security": [
+     {
+      "secretKey": []
+     }
+    ],
+    "operationId": "reports.stock_value",
+    "summary": "What the goods on the shelf now cost, per place and currency, at the last cost paid for each",
+    "description": "What the goods on the shelf now cost, per place and currency, at the last cost paid for each\nvariant. `counts` says in words what is in it and what is not; variants without a cost are\ncounted beside the values.",
+    "tags": [
+     "reports"
+    ],
+    "parameters": [],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/StockValueReport"
+        },
+        "example": {
+         "counts": "What this report counts and leaves out, in words.",
+         "places": [
+          {
+           "location": "main",
+           "name": "Main",
+           "values": [
+            {
+             "currency": "GBP",
+             "variants": 12,
+             "units": 340,
+             "value": 72250,
+             "variants_at_supplier_price": 3
+            }
+           ],
+           "variants_without_cost": 2,
+           "units_without_cost": 15
+          }
+         ],
+         "totals": [
+          {
+           "currency": "GBP",
+           "variants": 12,
+           "units": 340,
+           "value": 72250,
+           "variants_at_supplier_price": 3
+          }
+         ],
+         "variants_without_cost": 2,
+         "units_without_cost": 15
         }
        }
       }
@@ -54427,6 +55250,596 @@
         }
        }
       }
+     },
+     "4XX": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/admin/reorder": {
+   "get": {
+    "x-problem-codes": [
+     "invalid_input"
+    ],
+    "security": [
+     {
+      "secretKey": []
+     }
+    ],
+    "operationId": "reorder.list",
+    "summary": "Variants at their point to order again or below, by SKU, with how many to order and of whom.",
+    "description": "Variants at their point to order again or below, by SKU, with how many to order and of whom.\nA point or quantity not set by hand is worked out: what sold in the last `days` days, spread\nover the supplier's longest lead days (point) and over `cover_days` (quantity). Every row\nshows the numbers used. Only active variants whose stock is counted.",
+    "tags": [
+     "reorder"
+    ],
+    "parameters": [
+     {
+      "name": "days",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "format": "int64"
+      },
+      "description": "days of sales to look at, 1 to 365, default 90."
+     },
+     {
+      "name": "cover_days",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "format": "int64"
+      },
+      "description": "days a worked-out quantity should last, 1 to 365, default 30."
+     },
+     {
+      "name": "supplier",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "only what would be ordered of the supplier with this ID."
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "description": "page size, 1 to 100, default 20."
+     },
+     {
+      "name": "cursor",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "`page.next_cursor` of the page before."
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ReorderAdviceList"
+        },
+        "example": {
+         "data": [
+          {
+           "sku": "CASE-BLACK",
+           "title": "Case, Black",
+           "short": true,
+           "suggested": 20,
+           "suggested_cost": 4250,
+           "point": 5,
+           "point_from": "sales",
+           "quantity": 15,
+           "quantity_from": "sales",
+           "available": 3,
+           "incoming": 0,
+           "on_the_way": 0,
+           "in_drafts": 0,
+           "sold": 45,
+           "days": 90,
+           "lead_days": 10,
+           "lead_days_from": "supplier",
+           "cover_days": 30,
+           "supplier": {
+            "id": "supp_01",
+            "name": "Northern Cases Ltd",
+            "supplier_sku": "NC-100",
+            "currency": "GBP",
+            "unit_cost_decimal": "212.5",
+            "pack_size": 10,
+            "min_quantity": 50
+           },
+           "supplier_missing": "no_supplier"
+          }
+         ],
+         "page": {
+          "next_cursor": null,
+          "has_more": false,
+          "total": null
+         }
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/admin/reorder/orders": {
+   "post": {
+    "x-problem-codes": [
+     "invalid_input"
+    ],
+    "security": [
+     {
+      "secretKey": []
+     }
+    ],
+    "operationId": "reorder.orders",
+    "summary": "Makes a draft purchase order for each supplier of everything the list shows as short, in",
+    "description": "Makes a draft purchase order for each supplier of everything the list shows as short, in\nthat supplier's currency; more than 500 lines make a second draft. Needs `Idempotency-Key`.\nUnits in drafts count as coming, so pressing again orders nothing twice. What gets no order\nis named in `left_out`. Nothing is sent to a supplier.",
+    "tags": [
+     "reorder"
+    ],
+    "parameters": [
+     {
+      "name": "Idempotency-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "minLength": 16,
+       "maxLength": 200
+      },
+      "description": "Send the same key again to repeat a call without doing it twice. A random key of 16 to 200 visible ASCII characters."
+     }
+    ],
+    "requestBody": {
+     "required": false,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ReorderInput"
+       },
+       "example": {
+        "days": 90,
+        "cover_days": 30,
+        "supplier_id": "supp_01",
+        "location": "main"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ReorderRun"
+        },
+        "example": {
+         "id": "rorun_01",
+         "orders": [
+          {
+           "id": "po_01",
+           "number": "PO-1001",
+           "supplier_id": "supp_01",
+           "supplier_name": "Northern Cases Ltd",
+           "location": "main",
+           "status": "ordered",
+           "currency": "GBP",
+           "lines": [
+            {
+             "id": "poline_01",
+             "sku": "CASE-BLACK",
+             "description": "Black case",
+             "supplier_sku": "NC-100",
+             "quantity": 100,
+             "unit_cost_decimal": "212.5",
+             "total": 21250,
+             "received": 60,
+             "damaged": 2
+            }
+           ],
+           "lines_total": 21250,
+           "delivery_cost": 1500,
+           "total": 22750,
+           "below_minimum": false,
+           "expected_on": "2026-03-01",
+           "reference": "Spring restock",
+           "notes": "Deliver to the side door",
+           "arrivals": [
+            {
+             "at": "2026-03-01T10:00:00Z",
+             "reference": "DN-55",
+             "lines": [
+              {
+               "line_id": "poline_01",
+               "quantity": 60,
+               "damaged": 2
+              }
+             ]
+            }
+           ]
+          }
+         ],
+         "left_out": [
+          {
+           "sku": "CASE-RED",
+           "quantity": 12,
+           "reason": "no_supplier",
+           "message": "No active supplier sells it. Say who does with PUT /v1/admin/suppliers/{id}/items/{sku}."
+          }
+         ]
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/admin/reorder/rules/{sku}": {
+   "get": {
+    "x-problem-codes": [
+     "not_found",
+     "invalid_input"
+    ],
+    "security": [
+     {
+      "secretKey": []
+     }
+    ],
+    "operationId": "reorder.rules_get",
+    "summary": "One variant's point and quantity to order again, whether it is short or not.",
+    "description": "One variant's point and quantity to order again, whether it is short or not.",
+    "tags": [
+     "reorder"
+    ],
+    "parameters": [
+     {
+      "name": "sku",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "the variant's SKU."
+     },
+     {
+      "name": "days",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "format": "int64"
+      },
+      "description": "days of sales to look at, 1 to 365, default 90."
+     },
+     {
+      "name": "cover_days",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "format": "int64"
+      },
+      "description": "days a worked-out quantity should last, 1 to 365, default 30."
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ReorderAdvice"
+        },
+        "example": {
+         "sku": "CASE-BLACK",
+         "title": "Case, Black",
+         "short": true,
+         "suggested": 20,
+         "suggested_cost": 4250,
+         "point": 5,
+         "point_from": "sales",
+         "quantity": 15,
+         "quantity_from": "sales",
+         "available": 3,
+         "incoming": 0,
+         "on_the_way": 0,
+         "in_drafts": 0,
+         "sold": 45,
+         "days": 90,
+         "lead_days": 10,
+         "lead_days_from": "supplier",
+         "cover_days": 30,
+         "supplier": {
+          "id": "supp_01",
+          "name": "Northern Cases Ltd",
+          "supplier_sku": "NC-100",
+          "currency": "GBP",
+          "unit_cost_decimal": "212.5",
+          "pack_size": 10,
+          "min_quantity": 50
+         },
+         "supplier_missing": "no_supplier"
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "x-problem-codes": [
+     "not_found",
+     "invalid_input"
+    ],
+    "security": [
+     {
+      "secretKey": []
+     }
+    ],
+    "operationId": "reorder.rules_put",
+    "summary": "Sets a variant's point, its quantity or both by hand. What is left out is worked out from",
+    "description": "Sets a variant's point, its quantity or both by hand. What is left out is worked out from\nsales. Idempotent.",
+    "tags": [
+     "reorder"
+    ],
+    "parameters": [
+     {
+      "name": "sku",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "the variant's SKU."
+     },
+     {
+      "name": "Idempotency-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "minLength": 16,
+       "maxLength": 200
+      },
+      "description": "Send the same key again to repeat a call without doing it twice. A random key of 16 to 200 visible ASCII characters."
+     },
+     {
+      "name": "If-Match",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "The ETag of your read of this record. 412 when it has changed since, naming the fields."
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ReorderRuleInput"
+       },
+       "example": {
+        "point": 20,
+        "quantity": 50
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ReorderAdvice"
+        },
+        "example": {
+         "sku": "CASE-BLACK",
+         "title": "Case, Black",
+         "short": true,
+         "suggested": 20,
+         "suggested_cost": 4250,
+         "point": 5,
+         "point_from": "sales",
+         "quantity": 15,
+         "quantity_from": "sales",
+         "available": 3,
+         "incoming": 0,
+         "on_the_way": 0,
+         "in_drafts": 0,
+         "sold": 45,
+         "days": 90,
+         "lead_days": 10,
+         "lead_days_from": "supplier",
+         "cover_days": 30,
+         "supplier": {
+          "id": "supp_01",
+          "name": "Northern Cases Ltd",
+          "supplier_sku": "NC-100",
+          "currency": "GBP",
+          "unit_cost_decimal": "212.5",
+          "pack_size": 10,
+          "min_quantity": 50
+         },
+         "supplier_missing": "no_supplier"
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "x-problem-codes": [
+     "not_found"
+    ],
+    "security": [
+     {
+      "secretKey": []
+     }
+    ],
+    "operationId": "reorder.rules_delete",
+    "summary": "Takes back what was set by hand: both are worked out from sales again.",
+    "description": "Takes back what was set by hand: both are worked out from sales again.",
+    "tags": [
+     "reorder"
+    ],
+    "parameters": [
+     {
+      "name": "sku",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "the variant's SKU."
+     },
+     {
+      "name": "Idempotency-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "minLength": 16,
+       "maxLength": 200
+      },
+      "description": "Send the same key again to repeat a call without doing it twice. A random key of 16 to 200 visible ASCII characters."
+     },
+     {
+      "name": "If-Match",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "The ETag of your read of this record. 412 when it has changed since, naming the fields."
+     },
+     {
+      "name": "dry_run",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean"
+      },
+      "description": "true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing."
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Done, with no body."
      },
      "4XX": {
       "description": "Refused.",
@@ -71653,6 +73066,13 @@
       "type": "string",
       "example": "automatic"
      },
+     "capture_when_sent": {
+      "type": "boolean"
+     },
+     "can_hold": {
+      "type": "boolean",
+      "description": "Whether `capture: later` can be set."
+     },
      "methods": {
       "type": "array",
       "items": {
@@ -71696,6 +73116,8 @@
      "webhook_secret_last4",
      "mode",
      "capture",
+     "capture_when_sent",
+     "can_hold",
      "methods",
      "card_form",
      "set_at"
@@ -71776,7 +73198,7 @@
        }
       ],
       "example": "automatic",
-      "description": "Only `automatic`: the money is taken as the order is placed."
+      "description": "`automatic`: the money is taken as the order is placed. `later`: it is held and captured\nlater, only where `can_hold`. Left out: as before. Sent with only `capture_when_sent`\nbeside it, or alone, it needs no keys and leaves them as they are."
      },
      "methods": {
       "anyOf": [
@@ -71795,6 +73217,17 @@
        "page"
       ],
       "description": "Which payment methods are offered; empty or left out offers all the provider has."
+     },
+     "capture_when_sent": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "With `later`: a parcel marked sent captures its share. Stripe and Revolut take one capture\nfor a hold, so there the last parcel captures for all. Left out: as before, at first true."
      },
      "card_form": {
       "anyOf": [
@@ -74604,6 +76037,17 @@
        }
       ],
       "description": "How card is drawn: `widget`, the provider's own form and button, or `field`, a card field\nunder the shop's Pay button, which needs a payment session. None where it does not apply."
+     },
+     "capture": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "`later`: the money is held and taken later, which Stripe's fields must be told. None: at once."
      }
     },
     "required": [
@@ -74611,7 +76055,8 @@
      "mode",
      "public_key",
      "script",
-     "card_form"
+     "card_form",
+     "capture"
     ]
    },
    "ExpressQuote": {
@@ -82008,6 +83453,10 @@
     "description": "One row of staff's order list.",
     "additionalProperties": false,
     "properties": {
+     "capture_failed": {
+      "type": "boolean",
+      "description": "The last capture of held money was refused."
+     },
      "id": {
       "type": "string",
       "example": "ord_0123456789abcdef"
@@ -82094,6 +83543,7 @@
      }
     },
     "required": [
+     "capture_failed",
      "id",
      "number",
      "email",
@@ -82420,6 +83870,26 @@
       "items": {
        "$ref": "#/components/schemas/StaffNote"
       }
+     },
+     "amount_held": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Minor units still held by the provider."
+     },
+     "amount_captured": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Minor units taken from a held sum."
+     },
+     "hold_ends_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
      }
     },
     "required": [
@@ -82434,7 +83904,10 @@
      "payments",
      "refunds",
      "reversed",
-     "notes"
+     "notes",
+     "amount_held",
+     "amount_captured",
+     "hold_ends_at"
     ]
    },
    "ConfirmLine": {
@@ -82930,6 +84403,25 @@
       ],
       "example": 2999,
       "description": "`captured` of the order as staff read it; not needed for `stock_short`."
+     }
+    }
+   },
+   "CaptureInput": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+     "amount": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "format": "int64"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "example": 500,
+      "description": "Minor units; left out: all that is held and owed."
      }
     }
    },
@@ -84436,6 +85928,132 @@
      "at_most",
      "counts",
      "rows"
+    ]
+   },
+   "StockValueSum": {
+    "type": "object",
+    "description": "Goods with a cost in one currency. Sums of different currencies are never added up.",
+    "additionalProperties": false,
+    "properties": {
+     "currency": {
+      "type": "string",
+      "example": "GBP",
+      "description": "The currency the goods were bought in."
+     },
+     "variants": {
+      "type": "integer",
+      "format": "int64",
+      "example": 12,
+      "description": "Variants counted here."
+     },
+     "units": {
+      "type": "integer",
+      "format": "int64",
+      "example": 340
+     },
+     "value": {
+      "type": "integer",
+      "format": "int64",
+      "example": 72250,
+      "description": "Units times last cost, in minor units of `currency`. Rounded once per place."
+     },
+     "variants_at_supplier_price": {
+      "type": "integer",
+      "format": "int64",
+      "example": 3,
+      "description": "Those of `variants` that no purchase order has brought yet: they count at the supplier's\npresent price."
+     }
+    },
+    "required": [
+     "currency",
+     "variants",
+     "units",
+     "value",
+     "variants_at_supplier_price"
+    ]
+   },
+   "StockValuePlace": {
+    "type": "object",
+    "description": "The goods of one place.",
+    "additionalProperties": false,
+    "properties": {
+     "location": {
+      "type": "string",
+      "example": "main",
+      "description": "Location code."
+     },
+     "name": {
+      "type": "string",
+      "example": "Main"
+     },
+     "values": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/StockValueSum"
+      },
+      "description": "One for each currency."
+     },
+     "variants_without_cost": {
+      "type": "integer",
+      "format": "int64",
+      "example": 2,
+      "description": "Variants on the shelf here whose cost nobody knows; in no value."
+     },
+     "units_without_cost": {
+      "type": "integer",
+      "format": "int64",
+      "example": 15
+     }
+    },
+    "required": [
+     "location",
+     "name",
+     "values",
+     "variants_without_cost",
+     "units_without_cost"
+    ]
+   },
+   "StockValueReport": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+     "counts": {
+      "type": "string",
+      "example": "What this report counts and leaves out, in words.",
+      "description": "What this report counts and leaves out, in words."
+     },
+     "places": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/StockValuePlace"
+      },
+      "description": "Places with goods on the shelf, by code."
+     },
+     "totals": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/StockValueSum"
+      },
+      "description": "All places together, one for each currency. A variant in two places is one variant."
+     },
+     "variants_without_cost": {
+      "type": "integer",
+      "format": "int64",
+      "example": 2,
+      "description": "Variants in any place whose cost nobody knows."
+     },
+     "units_without_cost": {
+      "type": "integer",
+      "format": "int64",
+      "example": 15
+     }
+    },
+    "required": [
+     "counts",
+     "places",
+     "totals",
+     "variants_without_cost",
+     "units_without_cost"
     ]
    },
    "SearchRow": {
@@ -88263,6 +89881,365 @@
      "data",
      "page"
     ]
+   },
+   "ReorderSupplier": {
+    "type": "object",
+    "description": "Whom to order a variant of. The preferred supplier, or the only active one that sells it.",
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "type": "string",
+      "example": "supp_01"
+     },
+     "name": {
+      "type": "string",
+      "example": "Northern Cases Ltd"
+     },
+     "supplier_sku": {
+      "type": "string",
+      "example": "NC-100"
+     },
+     "currency": {
+      "type": "string",
+      "example": "GBP"
+     },
+     "unit_cost_decimal": {
+      "type": "string",
+      "example": "212.5",
+      "description": "Minor units of `currency`, up to four decimals."
+     },
+     "pack_size": {
+      "type": "integer",
+      "format": "int64",
+      "example": 10,
+      "description": "Units in a pack: only whole packs are suggested."
+     },
+     "min_quantity": {
+      "type": "integer",
+      "format": "int64",
+      "example": 50,
+      "description": "Fewest units it takes."
+     }
+    },
+    "required": [
+     "id",
+     "name",
+     "supplier_sku",
+     "currency",
+     "unit_cost_decimal",
+     "pack_size",
+     "min_quantity"
+    ]
+   },
+   "ReorderAdvice": {
+    "type": "object",
+    "description": "Whether to order a variant again, how many, and every number that says so.",
+    "additionalProperties": false,
+    "properties": {
+     "sku": {
+      "type": "string",
+      "example": "CASE-BLACK"
+     },
+     "title": {
+      "type": "string",
+      "example": "Case, Black"
+     },
+     "short": {
+      "type": "boolean",
+      "example": true,
+      "description": "True when `available`, `incoming`, `on_the_way` and `in_drafts` together are at `point` or below."
+     },
+     "suggested": {
+      "type": "integer",
+      "format": "int64",
+      "example": 20,
+      "description": "Units to order now, 0 when not short. A quantity set by hand, as often as needed to get\nabove the point; else enough for `point` plus `quantity`. Then at least the supplier's\nsmallest quantity, in whole packs."
+     },
+     "suggested_cost": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "format": "int64"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "example": 4250,
+      "description": "`suggested` times the unit cost in minor units of the supplier's currency; null without a supplier."
+     },
+     "point": {
+      "type": "integer",
+      "format": "int64",
+      "example": 5
+     },
+     "point_from": {
+      "type": "string",
+      "example": "sales",
+      "description": "`set` by hand or worked out from `sales`: `sold` x `lead_days` / `days`, rounded up."
+     },
+     "quantity": {
+      "type": "integer",
+      "format": "int64",
+      "example": 15
+     },
+     "quantity_from": {
+      "type": "string",
+      "example": "sales",
+      "description": "`set` by hand or worked out from `sales`: `sold` x `cover_days` / `days`, rounded up."
+     },
+     "available": {
+      "type": "integer",
+      "format": "int64",
+      "example": 3,
+      "description": "Units free in the active places, below 0 when more is promised than there is."
+     },
+     "incoming": {
+      "type": "integer",
+      "format": "int64",
+      "example": 0,
+      "description": "Units still to arrive on sent purchase orders."
+     },
+     "on_the_way": {
+      "type": "integer",
+      "format": "int64",
+      "example": 0,
+      "description": "Units on the way between two places."
+     },
+     "in_drafts": {
+      "type": "integer",
+      "format": "int64",
+      "example": 0,
+      "description": "Units on purchase orders that are still drafts."
+     },
+     "sold": {
+      "type": "integer",
+      "format": "int64",
+      "example": 45,
+      "description": "Units in orders placed in the last `days` days, without cancelled ones. Returns are not\ntaken off."
+     },
+     "days": {
+      "type": "integer",
+      "format": "int64",
+      "example": 90
+     },
+     "lead_days": {
+      "type": "integer",
+      "format": "int64",
+      "example": 10,
+      "description": "Longest days from ordering to arrival."
+     },
+     "lead_days_from": {
+      "type": "string",
+      "example": "supplier",
+      "description": "`supplier`, or `assumed` when it gives none or there is none: then 14."
+     },
+     "cover_days": {
+      "type": "integer",
+      "format": "int64",
+      "example": 30
+     },
+     "supplier": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/ReorderSupplier"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "supplier_missing": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "example": "no_supplier",
+      "description": "Why there is no `supplier`: `no_supplier` (no active one sells it) or `none_preferred`\n(several do and none is preferred)."
+     }
+    },
+    "required": [
+     "sku",
+     "title",
+     "short",
+     "suggested",
+     "suggested_cost",
+     "point",
+     "point_from",
+     "quantity",
+     "quantity_from",
+     "available",
+     "incoming",
+     "on_the_way",
+     "in_drafts",
+     "sold",
+     "days",
+     "lead_days",
+     "lead_days_from",
+     "cover_days",
+     "supplier",
+     "supplier_missing"
+    ]
+   },
+   "ReorderAdviceList": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+     "data": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/ReorderAdvice"
+      }
+     },
+     "page": {
+      "$ref": "#/components/schemas/PageInfo"
+     }
+    },
+    "required": [
+     "data",
+     "page"
+    ]
+   },
+   "ReorderInput": {
+    "type": "object",
+    "description": "What to make drafts of.",
+    "additionalProperties": false,
+    "properties": {
+     "days": {
+      "type": "integer",
+      "format": "int64",
+      "example": 90,
+      "description": "Days of sales to look at, 1 to 365."
+     },
+     "cover_days": {
+      "type": "integer",
+      "format": "int64",
+      "example": 30,
+      "description": "Days a worked-out quantity should last, 1 to 365."
+     },
+     "supplier_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "example": "supp_01",
+      "description": "Only what is ordered of this supplier."
+     },
+     "location": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "example": "main",
+      "description": "Code of the location the goods arrive at; the default one when left out."
+     }
+    }
+   },
+   "ReorderLeftOut": {
+    "type": "object",
+    "description": "A short variant that got no order.",
+    "additionalProperties": false,
+    "properties": {
+     "sku": {
+      "type": "string",
+      "example": "CASE-RED"
+     },
+     "quantity": {
+      "type": "integer",
+      "format": "int64",
+      "example": 12,
+      "description": "Units that would have been ordered."
+     },
+     "reason": {
+      "type": "string",
+      "example": "no_supplier",
+      "description": "`no_supplier` or `none_preferred`."
+     },
+     "message": {
+      "type": "string",
+      "example": "No active supplier sells it. Say who does with PUT /v1/admin/suppliers/{id}/items/{sku}."
+     }
+    },
+    "required": [
+     "sku",
+     "quantity",
+     "reason",
+     "message"
+    ]
+   },
+   "ReorderRun": {
+    "type": "object",
+    "description": "The drafts one call made. A repeat with the same key answers with the same ones, as they are now.",
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "type": "string",
+      "example": "rorun_01"
+     },
+     "orders": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/PurchaseOrder"
+      },
+      "description": "One for each supplier, by its name. Never added up: currencies may differ."
+     },
+     "left_out": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/ReorderLeftOut"
+      }
+     }
+    },
+    "required": [
+     "id",
+     "orders",
+     "left_out"
+    ]
+   },
+   "ReorderRuleInput": {
+    "type": "object",
+    "description": "A point and a quantity set by hand; at least one.",
+    "additionalProperties": false,
+    "properties": {
+     "point": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "format": "int64"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "example": 20,
+      "description": "Order again when this many units or fewer are free or coming, 0 to 1000000."
+     },
+     "quantity": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "format": "int64"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "example": 50,
+      "description": "Units to order each time, 1 to 1000000."
+     }
+    }
    },
    "SearchPin": {
     "type": "object",

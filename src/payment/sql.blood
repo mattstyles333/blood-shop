@@ -65,10 +65,13 @@ fn claim_payment(store: str, id: str) -> Option<PaymentClaim> needs { sql.Db } f
 }
 
 /// A payment as a reader finds it, with no claim (`until` is empty). Stamps `read_at`; `false`
-/// when it was asked less than `LOOK_GAP_S` ago and `force` is not set.
+/// when it was asked less than `LOOK_GAP_S` ago and `force` is not set, or its money is held: then
+/// its captures write what is taken, and a webhook about one has nothing to add.
 fn look_payment(store: str, id: str, force: bool) -> Option<(PaymentClaim, bool)> needs { sql.Db } fails { sql.Error } {
     let due = sql"update payment set read_at = now() where store_id = $store and id = $id
-        and ($force or read_at is null or read_at <= now() - interval '3 seconds')".exec()? == 1
+        and ($force or read_at is null or read_at <= now() - interval '3 seconds')
+        and not (status in ('held', 'paid') and unrecorded_at is null and not extra_open
+            and exists (select 1 from payment_hold h where h.store_id = payment.store_id and h.payment_id = payment.id and h.ends_at is not null))".exec()? == 1
     let row = sql"select '' as until, order_id, provider, case when status = 'held' then 'paid' else status end as status, amount, currency, coalesce(provider_ref, '') as ref,
             floor(extract(epoch from now() - sent_at))::bigint as sent_age, sends::bigint as sends,
             (unrecorded_at is not null or extra_open) as marked, null::text as due_at,
@@ -177,9 +180,9 @@ fn keep_ref_claimed(store: str, id: str, ref: str, until: str) -> bool needs { s
         and leased_until = ${until}::timestamptz and leased_until > now()".exec()? == 1
 }
 
-/// Whether a `paid` payment row stands for this order at the provider.
+/// Whether a `paid` payment row, or one whose money is held, stands for this order at the provider.
 fn is_recorded(store: str, provider: str, ref: str) -> bool needs { sql.Db } fails { sql.Error } {
-    sql"select exists (select 1 from payment where store_id = $store and provider = $provider and provider <> 'manual' and provider_ref = $ref and status = 'paid')".scalar<bool>()?
+    sql"select exists (select 1 from payment where store_id = $store and provider = $provider and provider <> 'manual' and provider_ref = $ref and status in ('held', 'paid'))".scalar<bool>()?
 }
 
 /// Money the provider took that could not be written: the mark, where it is (`ref`, empty to leave
@@ -395,7 +398,7 @@ priv struct NowRow {
 /// The payment as `decide` wants it. Call it under the payment's lock (`after` holds it).
 fn read_now(store: str, payment_id: str) -> Option<PaymentNow> needs { sql.Db } fails { sql.Error } {
     let row = sql"select case when status = 'held' then 'paid' else status end as status,
-            exists (select 1 from payment_hold h where h.store_id = $store and h.payment_id = payment.id) as later, amount, captured_amount, captured_currency, floor(extract(epoch from now() - created_at))::bigint as age_s
+            exists (select 1 from payment_hold h where h.store_id = $store and h.payment_id = payment.id and h.ends_at is not null) as later, amount, captured_amount, captured_currency, floor(extract(epoch from now() - created_at))::bigint as age_s
         from payment where store_id = $store and id = $payment_id".query_opt<NowRow>()?
     let .Some(r) = row else { return .None }
     .Some(PaymentNow { status: status_of(r.status), amount: r.amount, captured_amount: r.captured_amount, captured_currency: r.captured_currency.clone(), age_s: r.age_s, later: r.later })

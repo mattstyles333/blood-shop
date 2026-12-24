@@ -3,7 +3,8 @@
 //   node server.mjs [port]
 // Control: POST /_/pay/<order id> {"outcome":"paid"|"declined","reason":…,"method":"card"|…},
 //          POST /_/dispute/<order id> {"state":…,"id":<to change one>},
-//          POST /_/fault {"create":"lost"}, GET /_/state.
+//          POST /_/fault {"create":"lost"} or {"capture":"lost"|"refused"} (the next one only), GET /_/state.
+// Money to be captured later is held by "paid"; {"hold_s":60} ends the hold sooner than 7 days.
 // Stripe's paths begin /v1/; `<order id>` above is then a `pi_` or `cs_` ID, and
 // POST /_/refund/<re_ id> {"status":"failed"} makes a refund fail afterwards.
 import { createServer } from "node:http";
@@ -32,21 +33,27 @@ const made = (prefix, object, fields) => {
 const stripeError = (code) => ({ error: { type: "invalid_request_error", code } });
 const all = (object) => [...stripe.values()].filter((each) => each.object === object);
 
+const WEEK = 7 * 24 * 3600;
+
 function stripePay(one, body) {
   if (one.object === "checkout.session") {
     if (body.outcome !== "paid") return one;
-    const intent = made("pi", "payment_intent", { amount: one.amount_total, currency: one.currency });
+    const intent = made("pi", "payment_intent", { amount: one.amount_total, currency: one.currency, capture_method: one.capture_method });
     stripePay(intent, body);
-    return Object.assign(one, { status: "complete", payment_status: "paid", payment_intent: intent.id });
+    const payment_status = intent.status === "succeeded" ? "paid" : "unpaid";
+    return Object.assign(one, { status: "complete", payment_status, payment_intent: intent.id });
   }
   if (body.outcome !== "paid") {
     one.last_payment_error = { type: "card_error", code: "card_declined", decline_code: body.reason };
     return one;
   }
   const card = body.method ? { wallet: { type: body.method } } : {};
+  const manual = one.capture_method === "manual";
+  if (manual) card.capture_before = now() + (body.hold_s ?? WEEK);
   return Object.assign(one, {
-    status: "succeeded",
-    amount_received: one.amount,
+    status: manual ? "requires_capture" : "succeeded",
+    amount_received: manual ? 0 : one.amount,
+    amount_capturable: manual ? one.amount : 0,
     last_payment_error: null,
     latest_charge: { payment_method_details: { type: "card", card } },
   });
@@ -62,12 +69,13 @@ function stripeMake(kind, body) {
     const amount = Number(body.amount);
     if (!Number.isInteger(amount) || !body.currency) return [400, stripeError("parameter_invalid")];
     const one = made("pi", "payment_intent", { amount, amount_received: 0, currency: body.currency.toLowerCase() });
-    return [200, Object.assign(one, { status: "requires_payment_method", client_secret: `${one.id}_secret`, metadata })];
+    return [200, Object.assign(one, { status: "requires_payment_method", capture_method: body.capture_method, client_secret: `${one.id}_secret`, metadata })];
   }
   if (kind === "checkout/sessions") {
     const amount = Number(body["line_items[0][price_data][unit_amount]"]);
     const one = made("cs", "checkout.session", { amount_total: amount, status: "open", payment_status: "unpaid" });
     return [200, Object.assign(one, {
+      capture_method: body["payment_intent_data[capture_method]"] ?? "automatic",
       currency: body["line_items[0][price_data][currency]"].toLowerCase(),
       client_reference_id: body.client_reference_id,
       url: `http://127.0.0.1:${port}/checkout/${one.id}`,
@@ -82,6 +90,26 @@ function stripeMake(kind, body) {
   }
   if (!(amount <= intent.amount_received - given)) return [400, stripeError("amount_too_large")];
   return [200, made("re", "refund", { amount, currency: intent.currency, payment_intent: intent.id, status: "succeeded", metadata })];
+}
+
+// One capture; what it leaves is given back. A key answers again as it did the first time.
+function stripeCapture(one, body, key) {
+  const seen = stripeKeys.get(`capture ${key}`);
+  if (seen) return seen.body === JSON.stringify(body) ? seen.reply : [400, { error: { type: "idempotency_error" } }];
+  const amount = Number(body.amount_to_capture ?? one.amount_capturable);
+  let reply;
+  if (fault.capture === "refused") {
+    delete fault.capture;
+    reply = [402, { error: { type: "card_error", code: "capture_charge_authorization_expired" } }];
+  } else if (one.status !== "requires_capture") reply = [400, stripeError("payment_intent_unexpected_state")];
+  else if (!(amount > 0 && amount <= one.amount_capturable)) reply = [400, stripeError("amount_too_large")];
+  else reply = [200, Object.assign(one, { status: "succeeded", amount_received: amount, amount_capturable: 0 })];
+  if (key) stripeKeys.set(`capture ${key}`, { body: JSON.stringify(body), reply });
+  if (reply[0] === 200 && fault.capture === "lost") {
+    delete fault.capture;
+    return [0];
+  }
+  return reply;
 }
 
 function stripeAnswer(method, url, headers, body) {
@@ -100,7 +128,8 @@ function stripeAnswer(method, url, headers, body) {
     const one = stripe.get(id);
     if (one?.object !== object) return [404, stripeError("resource_missing")];
     if (!verb) return [200, one];
-    if (verb === "cancel" && one.status !== "succeeded") return [200, Object.assign(one, { status: "canceled" })];
+    if (verb === "cancel" && one.status !== "succeeded") return [200, Object.assign(one, { status: "canceled", amount_capturable: 0 })];
+    if (verb === "capture") return stripeCapture(one, body, headers["idempotency-key"]);
     if (verb === "expire" && one.status === "open") return [200, Object.assign(one, { status: "expired" })];
     return [400, stripeError("unexpected_state")];
   }
@@ -129,7 +158,7 @@ function control(path, body) {
   if (path[1] === "fault") return [200, Object.assign(fault, body)];
   const theirs = stripe.get(path[2]);
   if (theirs) {
-    if (path[1] === "pay" && theirs.status === "succeeded") {
+    if (path[1] === "pay" && ["succeeded", "requires_capture"].includes(theirs.status)) {
       return [400, { error: { type: "invalid_request_error", code: "payment_intent_unexpected_state", payment_intent: theirs } }];
     }
     if (path[1] === "pay") return [200, stripePay(theirs, body)];
@@ -147,14 +176,16 @@ function control(path, body) {
     return [200, disputes.get(id)];
   }
   const paid = body.outcome === "paid";
+  const manual = order.capture_mode === "manual";
   order.payments.push({
     id: randomUUID(),
     amount: order.amount,
     payment_method: { type: body.method ?? "card" },
-    state: paid ? "captured" : "declined",
+    state: paid ? (manual ? "authorised" : "captured") : "declined",
     ...(paid ? {} : { decline_reason: body.reason ?? "do_not_honour" }),
   });
-  if (paid) order.state = "completed";
+  if (paid) order.state = manual ? "authorised" : "completed";
+  if (paid && manual) order.capture_deadline = new Date(Date.now() + (body.hold_s ?? WEEK) * 1000).toISOString();
   return [200, order];
 }
 
@@ -167,6 +198,7 @@ function create(body) {
     token: `tok_${id}`,
     type: "payment",
     state: "pending",
+    capture_mode: body.capture_mode ?? "automatic",
     payments: [],
     checkout_url: `http://127.0.0.1:${port}/checkout/${id}`,
   });
@@ -183,11 +215,27 @@ function change(order, what, body, key) {
     order.state = "cancelled";
     return [200, order];
   }
+  if (what === "capture") {
+    // The same sum again answers the order as it is; another is refused.
+    if (order.captured !== undefined) return order.captured === body.amount ? [200, order] : [422, problem("validation")];
+    if (fault.capture === "refused") {
+      delete fault.capture;
+      return [422, problem("validation")];
+    }
+    if (order.state !== "authorised" || !(body.amount > 0 && body.amount <= order.amount)) return [422, problem("validation")];
+    Object.assign(order, { state: "completed", captured: body.amount });
+    delete order.capture_deadline;
+    if (fault.capture === "lost") {
+      delete fault.capture;
+      return [0];
+    }
+    return [200, order];
+  }
   if (what !== "refund") return [404, problem("not_found")];
   if (refundKeys.has(key)) return [201, orders.get(refundKeys.get(key))];
   let given = 0;
   for (const each of orders.values()) if (each.related_order_id === order.id) given += each.amount;
-  if (order.state !== "completed" || !(body.amount <= order.amount - given)) return [422, problem("validation")];
+  if (order.state !== "completed" || !(body.amount <= (order.captured ?? order.amount) - given)) return [422, problem("validation")];
   const id = randomUUID();
   orders.set(id, { ...body, id, type: "refund", state: "completed", payments: [], related_order_id: order.id });
   if (key) refundKeys.set(key, id);
@@ -232,7 +280,7 @@ createServer(async (req, res) => {
   } catch {
     [status, reply] = [400, problem("bad_request")];
   }
-  // A create whose reply is lost: the order is made and the connection is dropped.
+  // A create or capture whose reply is lost: it is done and the connection is dropped.
   if (status === 0) return req.socket.destroy();
   res.writeHead(status, { "Content-Type": "application/json" });
   res.end(status === 204 ? undefined : JSON.stringify(reply));
