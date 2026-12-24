@@ -26,7 +26,7 @@ priv fn page_row(id: str) -> PageRow needs { sql.Db, sql.pg.Pg, kit.Ctx, Desk, s
     if !offered("test", settings.mode, real_keys(settings)) { fail kit.not_found() }
     try {
         let row = sql"select t.store_id, s.name as shop, t.amount, t.currency, t.state, t.return_url from test_order t
-            join store s on s.id = t.store_id where t.payment_id = $id and t.visible_at <= now()
+            join store s on s.id = t.store_id where (t.payment_id = $id or t.id = $id) and t.visible_at <= now()
             order by (t.state = 'paid') desc, (t.state = 'waiting') desc, t.id desc limit 1".query_opt<PageRow>()?
         let .Some(found) = row else { fail kit.not_found() }
         kit.adopt_store(found.store_id)?
@@ -71,9 +71,10 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, Desk, std.sys.Stdio 
         let off: i64 = if outcome == "other_amount" { 1i64 } else { 0i64 }
         try {
             let _ = sql"update test_order set amount = case when amount > $off then amount - $off else amount + $off end, state = $state, error = case when $state = 'waiting' then 'declined' end
-                where store_id = ${row.store_id} and payment_id = $id and state = 'waiting'".exec()?
+                where store_id = ${row.store_id} and (payment_id = $id or id = $id) and state = 'waiting'".exec()?
             // As a provider's webhook would: the runner reads this payment now.
-            let _ = sql"update payment set next_at = now() where store_id = ${row.store_id} and id = $id".exec()?
+            let _ = sql"update payment set next_at = now() where store_id = ${row.store_id} and (id = $id or provider_ref = $id or provider_ref in
+                (select id from test_order where store_id = ${row.store_id} and payment_id = $id))".exec()?
         } catch {
             e => fail kit.db_error(e),
         }

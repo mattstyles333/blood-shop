@@ -199,6 +199,29 @@ pub struct NoteInput {
     pub note: str,
 }
 
+/// Money a provider took for a basket that has no order.
+@derive(std.Json, kit.Shape, sql.Row)
+pub struct StaffUnordered {
+    @kit.Shape(example: "pss_0123456789abcdef")
+    pub id: str,
+    @kit.Shape(example: "crt_0123456789abcdef")
+    pub cart_id: str,
+    @kit.Shape(example: "revolut")
+    pub provider: str,
+    /// The provider's ID of the order that took the money.
+    @kit.Shape(example: "6516e61c-d279-a454-a837-bc52ce55ed49")
+    pub provider_ref: str,
+    /// `captured`: to be refunded, or taken by the basket's next checkout. `refunding`, `refunded`.
+    @kit.Shape(example: "captured")
+    pub state: str,
+    /// Minor units.
+    pub amount: i64,
+    @kit.Shape(example: "GBP")
+    pub currency: str,
+    @kit.Shape(example: "2026-01-05T10:00:00+00:00")
+    pub captured_at: str,
+}
+
 /// Orders, for staff.
 @derive(http.Api, kit.Docs)
 @http.api(prefix: "/v1", summary: "Staff orders")
@@ -262,6 +285,18 @@ pub service StaffOrderApi {
     /// Refuses: not_found, invalid_state, conflict.
     @http.post(path: "/admin/orders/{id}/release_hold")
     fn orders_release_hold(id: str, input: ReleaseInput) -> StaffOrder fails { http.Answered }
+
+    /// Card payments taken for a basket that became no order (event `payment.unordered`), newest
+    /// first, at most 100.
+    /// Refuses: forbidden.
+    @http.get(path: "/admin/payment_sessions")
+    fn payment_sessions_list() -> Vec<StaffUnordered> fails { http.Answered }
+
+    /// Gives back, whole, money taken without an order. Call again while it answers `refunding`.
+    /// - `id`: the payment session.
+    /// Refuses: not_found, invalid_state, conflict, unavailable.
+    @http.post(path: "/admin/payment_sessions/{id}/refund")
+    fn payment_sessions_refund(id: str) -> StaffUnordered fails { http.Answered }
 
     /// Adds a staff note.
     /// - `id`: the order.
