@@ -7331,7 +7331,7 @@ export interface AdminCartLine {
    * @example 1
    */
   quantity?: number;
-  /** What the shopper may raise the quantity to. */
+  /** What the shopper may raise the quantity to; `quantity` when left out. */
   max_quantity?: number | null;
   /** @example "standard" */
   tax_class?: string;
