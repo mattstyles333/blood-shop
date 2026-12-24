@@ -2729,12 +2729,12 @@ export interface CompanySelection {
    * The company to act for; null or left out to act for yourself.
    * @example "comp_06c3w8kqjz0000000000000000"
    */
-  company?: string | null;
+  company_id?: string | null;
   /**
    * The cart in hand; send its `Cart-Token` with it.
    * @example "cart_06c3w8kqjz0000000000000000"
    */
-  cart?: string | null;
+  cart_id?: string | null;
 }
 
 /** A cart to go on with. */
@@ -5650,7 +5650,7 @@ export interface KeptOrder {
    * The order.
    * @example "ord_01j9z3k4m5n6p7q8r9s0t1v2w3"
    */
-  order: string;
+  order_id: string;
   /**
    * When the purge takes it.
    * Format: date-time.
@@ -5888,7 +5888,10 @@ export interface ConsentGiven {
 }
 
 export interface CustomerPut {
-  /** This and the next two fill what is empty; what the customer has is left. */
+  /**
+   * This and the next two fill what is empty; what the customer has is left.
+   * @example "Ada"
+   */
   first_name?: string | null;
   last_name?: string | null;
   phone?: string | null;
@@ -5941,7 +5944,10 @@ export interface CustomerChange {
 
 /** The body of `POST /v1/admin/customers/{id}/erase`. */
 export interface Erasure {
-  /** Erase although store credit is left; it is removed. */
+  /**
+   * Erase although store credit is left; it is removed.
+   * @example false
+   */
   forfeit_credit?: boolean;
 }
 
@@ -6008,12 +6014,12 @@ export interface CartGift {
 /** One line to add. */
 export interface CartLineInput {
   /**
-   * The SKU to buy; or give `variant`.
+   * The SKU to buy; or give `variant_id`.
    * @example "TEE-M"
    */
   sku?: string | null;
   /** A variant ID. */
-  variant?: string | null;
+  variant_id?: string | null;
   /**
    * 1 to 9999.
    * @example 1
@@ -6029,7 +6035,7 @@ export interface CartLineInput {
 
 export interface ExpressQuoteInput {
   /** The cart to price, with its `Cart-Token`; or give `lines`. */
-  cart?: string | null;
+  cart_id?: string | null;
   /** What is bought on its own, as on a product page. */
   lines?: CartLineInput[];
   discount_codes?: string[] | null;
@@ -6193,7 +6199,7 @@ export type AvailabilityStatus = "in_stock" | "low_stock" | "made_to_order" | "b
 
 /** Another variant of a product sent, to ask for in exchange. */
 export interface Swap {
-  variant: string;
+  variant_id: string;
   title: string;
 }
 
@@ -6217,7 +6223,7 @@ export interface Line {
   /** Null for a custom line (contract section 17). */
   sku: string | null;
   /** Variant id; null for a custom line. */
-  variant: string | null;
+  variant_id: string | null;
   /** Null for a custom line. */
   product: ProductRef | null;
   title: string;
@@ -6638,6 +6644,7 @@ export interface CartCreated {
 export interface CartPatch {
   /** The version the cart was read at. */
   version?: number | null;
+  /** @example "buyer@example.com" */
   email?: string | null;
   phone?: string | null;
   first_name?: string | null;
@@ -6678,6 +6685,7 @@ export interface CartAdd {
 }
 
 export interface CartLinePatch {
+  /** @example 2 */
   quantity?: number | null;
   answers?: JsonValue;
   /** Empty text clears it. */
@@ -6890,7 +6898,7 @@ export interface Replacement {
   title: string;
   quantity: number;
   /** Of a wish only. */
-  variant: string;
+  variant_id: string;
 }
 
 /** What an exchange came to, worked out once. */
@@ -7189,7 +7197,10 @@ export interface PayInput {
    * address too.
    */
   return_url?: string | null;
-  /** Pay with store credit first. */
+  /**
+   * Pay with store credit first.
+   * @example false
+   */
   use_credit?: boolean;
   /** What the button showed as left to pay. */
   expected_due?: number | null;
@@ -7199,7 +7210,10 @@ export interface PayInput {
 
 /** What `orders.cancel` sends. */
 export interface CancelInput {
-  /** `full` or `none`; needed once money was taken. */
+  /**
+   * `full` or `none`; needed once money was taken.
+   * @example "full"
+   */
   refund?: string | null;
 }
 
@@ -7209,7 +7223,7 @@ export interface ReopenInput {
    * The cart's current order. Leave it, or the whole body, out to end whatever order is open.
    * @example "ord_06c3w8kqjz0000000000000000"
    */
-  order?: string | null;
+  order_id?: string | null;
 }
 
 /** What `carts.reopen` found (contract section 18). */
@@ -7225,7 +7239,10 @@ export interface Reopened {
 }
 
 export interface CheckoutLinkInput {
-  /** The page the shopper is on: a page of this storefront. */
+  /**
+   * The page the shopper is on: a page of this storefront.
+   * @example "https://shop.example.com/checkout/return"
+   */
   return_url?: string | null;
 }
 
@@ -7235,7 +7252,10 @@ export interface CheckoutLink {
 }
 
 export interface QuoteRequest {
-  /** The shopper's words to the shop. */
+  /**
+   * The shopper's words to the shop.
+   * @example "Delivery before the end of the month, please."
+   */
   note?: string | null;
   /** The version the cart was read at. */
   version?: number | null;
@@ -7300,7 +7320,10 @@ export interface QuotePatch {
   shipping_address?: AddressInput | null;
   /** A `shipping_options[].code`. */
   shipping_option?: string | null;
-  /** Empty text clears it. */
+  /**
+   * Empty text clears it.
+   * @example "PO-1041"
+   */
   po_number?: string | null;
 }
 
@@ -7358,7 +7381,10 @@ export interface OfferLine {
 
 export interface QuoteOffer {
   lines?: OfferLine[];
-  /** What staff write to the shopper. */
+  /**
+   * What staff write to the shopper.
+   * @example "Here is your price."
+   */
   message?: string | null;
   /** How long the offer stands: 1 to 365 days. */
   valid_days?: number;
@@ -7384,9 +7410,9 @@ export interface OrderAnswerInput {
    * The line answered for, from `needs[].line_id`. Left out only for the phone number.
    * @example "oln_01"
    */
-  line?: string | null;
+  line_id?: string | null;
   /**
-   * Step ID (`needs[].field`) to answer, as `products.configure` takes them; without `line`,
+   * Step ID (`needs[].field`) to answer, as `products.configure` takes them; without `line_id`,
    * only `phone`.
    * @example {"engraving":"Ada"}
    */
@@ -7406,7 +7432,7 @@ export interface LineUnits {
 /** Another size or colour the shopper would like. */
 export interface SwapWish {
   /** @example "var_01" */
-  variant: string;
+  variant_id: string;
   /** @example 1 */
   quantity: number;
 }
@@ -7431,7 +7457,7 @@ export interface SkippedLine {
   /** @example "Nothing with this can be bought here." */
   message: string;
   /** To buy it anew: its variant and the choices it had, private ones left out. */
-  variant: string | null;
+  variant_id: string | null;
   answers: JsonValue;
 }
 
@@ -7461,7 +7487,7 @@ export interface ShipInput {
 /** A step of a service job. */
 export interface IntakeInput {
   /** @example "oln_01" */
-  line: string;
+  line_id: string;
   /**
    * `received`, `in_work`, `ready` or `returned`.
    * @example "received"
@@ -7488,7 +7514,7 @@ export interface IntakeInput {
 /** The answer to one question. */
 export interface NeedAnswerInput {
   /** @example "oln_01" */
-  line: string;
+  line_id: string;
   /**
    * As `products.configure` takes this step.
    * @example "Ada"
@@ -7499,7 +7525,7 @@ export interface NeedAnswerInput {
 /** Which question is waived. */
 export interface NeedWaiveInput {
   /** @example "oln_01" */
-  line: string;
+  line_id: string;
 }
 
 /** One return as staff list it. */
@@ -7722,7 +7748,7 @@ export interface ConfirmLine {
    * The order line.
    * @example "oln_0123456789abcdef"
    */
-  line: string;
+  line_id: string;
   unit_amount: number;
   line_charge_amount?: number | null;
 }
@@ -7730,12 +7756,18 @@ export interface ConfirmLine {
 export interface ConfirmInput {
   /** Every line without a price, and any to reprice. */
   lines?: ConfirmLine[] | null;
-  /** Required when the delivery was on request. */
+  /**
+   * Required when the delivery was on request.
+   * @example 495
+   */
   shipping_amount?: number | null;
 }
 
 export interface StaffCancelInput {
-  /** `full` or `none`; required when money was taken. */
+  /**
+   * `full` or `none`; required when money was taken.
+   * @example "full"
+   */
   refund?: string | null;
 }
 
@@ -7745,7 +7777,7 @@ export interface ChangeQuantity {
    * The order line.
    * @example "oln_0123456789abcdef"
    */
-  line: string;
+  line_id: string;
   /** Units to keep, from 0. Fewer takes units off; more adds them as a new line at today's price. */
   quantity: number;
 }
@@ -7819,6 +7851,7 @@ export interface RefundLine {
 }
 
 export interface RefundInput {
+  /** @example 500 */
   amount?: number | null;
   /** A received return: pays its `worth` less its `refunded`; `amount` beside it says less. */
   return_id?: string | null;
@@ -7852,7 +7885,10 @@ export interface HoldInput {
 }
 
 export interface ReleaseInput {
-  /** `captured` of the order as staff read it; not needed for `stock_short`. */
+  /**
+   * `captured` of the order as staff read it; not needed for `stock_short`.
+   * @example 2999
+   */
   captured?: number | null;
 }
 

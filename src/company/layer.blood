@@ -166,8 +166,8 @@ pub layer Accounts.Live: Accounts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
         let customer = kit.need_customer()?
         let session: str = (kit.Ctx.caller().session_id ?? "").clone()
         let repeat = kit.replay() is .Some(_)
-        let wanted: str = (input.company ?? "").clone()
-        let in_hand: str = (input.cart ?? "").clone()
+        let wanted: str = (input.company_id ?? "").clone()
+        let in_hand: str = (input.cart_id ?? "").clone()
         // A repeat reads what the session acts for now; it does not choose again.
         let target: str = if repeat {
             match kit.Ctx.caller().company {
@@ -256,20 +256,20 @@ pub layer Accounts.Live: Accounts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
         found[0u64].clone()
     }
 
-    fn me_set_member(customer: str, input: MemberChange) -> CompanyMember fails { http.Answered } {
+    fn me_set_member(customer_id: str, input: MemberChange) -> CompanyMember fails { http.Answered } {
         let store = kit.need_store()?
         let (company, _) = admin_of_locked(store)?
-        change_member(store, company, customer, input)?
+        change_member(store, company, customer_id, input)?
     }
 
-    fn me_remove_member(customer: str, company: Option<str>) fails { http.Answered } {
+    fn me_remove_member(customer_id: str, company: Option<str>) fails { http.Answered } {
         let store = kit.need_store()?
         let me = kit.need_customer()?
         let asked: str = (company ?? "").clone()
-        if customer != me {
+        if customer_id != me {
             let (acting, _) = admin_of_locked(store)?
             if asked.len() > 0u64 && asked != acting { fail kit.not_found() }
-            drop_member(store, acting, customer, false)?
+            drop_member(store, acting, customer_id, false)?
             return
         }
         // Leaving needs no role, and no approval of the company.
@@ -282,14 +282,14 @@ pub layer Accounts.Live: Accounts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
             }
         }
         try { let _ = lock_row(store, left)? } catch { e => fail kit.db_error(e) }
-        drop_member(store, left, customer, false)?
+        drop_member(store, left, customer_id, false)?
     }
 
-    fn companies_set_member(id: str, customer: str, input: MemberChange) -> CompanyMember fails { http.Answered } {
+    fn companies_set_member(id: str, customer_id: str, input: MemberChange) -> CompanyMember fails { http.Answered } {
         let store = kit.need_scope("write")?
         let found = try { lock_row(store, id)? } catch { e => fail kit.db_error(e) }
         if found == .None { fail kit.not_found() }
-        change_member(store, id, customer, input)?
+        change_member(store, id, customer_id, input)?
     }
 
     fn me_accept_invite(id: str) -> Company fails { http.Answered } {
@@ -471,32 +471,32 @@ pub layer Accounts.Live: Accounts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
         saved
     }
 
-    fn companies_set_address(id: str, address: str, input: people.AddressBookEntry) -> people.SavedAddress fails { http.Answered } {
+    fn companies_set_address(id: str, address_id: str, input: people.AddressBookEntry) -> people.SavedAddress fails { http.Answered } {
         let store = kit.need_scope("write")?
         held_company(store, id)?
         // An empty ID would add instead.
-        if address.len() == 0u64 { fail kit.not_found() }
-        let saved = people.save_owned_address(store, people.AddressOwner.Company(id.clone()), address, input)?
+        if address_id.len() == 0u64 { fail kit.not_found() }
+        let saved = people.save_owned_address(store, people.AddressOwner.Company(id.clone()), address_id, input)?
         address_changed(id, saved.id)?
         saved
     }
 
-    fn companies_remove_address(id: str, address: str) fails { http.Answered } {
+    fn companies_remove_address(id: str, address_id: str) fails { http.Answered } {
         let store = kit.need_scope("write")?
         held_company(store, id)?
-        people.remove_owned_address(store, people.AddressOwner.Company(id.clone()), address)?
-        address_changed(id, address)?
+        people.remove_owned_address(store, people.AddressOwner.Company(id.clone()), address_id)?
+        address_changed(id, address_id)?
     }
 
-    fn companies_revoke_invite(id: str, invite: str) fails { http.Answered } {
+    fn companies_revoke_invite(id: str, invite_id: str) fails { http.Answered } {
         let store = kit.need_scope("write")?
         held_company(store, id)?
-        revoke_invite(store, id, invite)?
+        revoke_invite(store, id, invite_id)?
     }
 
-    fn companies_remove_member(id: str, customer: str) fails { http.Answered } {
+    fn companies_remove_member(id: str, customer_id: str) fails { http.Answered } {
         let store = kit.need_scope("write")?
         held_company(store, id)?
-        drop_member(store, id, customer, true)?
+        drop_member(store, id, customer_id, true)?
     }
 }
