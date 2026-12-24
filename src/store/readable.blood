@@ -1,0 +1,175 @@
+/// Every colour a part puts text or an edge in, worked out to read where the parts put it: text
+/// 4.5:1, field edges and icons 3:1 (contract section 19).
+namespace store
+
+/// The colours of one scheme, and what was changed of the colours the shop named.
+pub struct Palette {
+    pub colours: cart.types.BrandColours,
+    pub warnings: Vec<engine.ProblemField>,
+}
+
+/// `share` of `top` over `under`, both `#rgb` or `#rrggbb`.
+pub fn blend(top: str, under: str, share: f64) -> str {
+    let .Some(a) = channels(top) else { return under.clone() }
+    let .Some(b) = channels(under) else { return under.clone() }
+    let out: Vec<u8> = []
+    for i in 0u64..3u64 {
+        let mixed: f64 = a[i].to_f64() * share + b[i].to_f64() * (1.0 - share)
+        out.push((mixed + 0.5).to_u8())
+    }
+    written(out)
+}
+
+/// The nearest shade of `colour` that reads on every one of `backs`, else on the first of them.
+priv fn readable(colour: str, backs: Vec<str>, least: f64) -> str {
+    match nearest_passing(colour, backs.clone(), least) {
+        .Some(v) => v.clone(),
+        .None => nearest_passing(colour, [backs[0u64].clone()], least) ?? colour.clone(),
+    }
+}
+
+/// One line of warning for a colour the shop named and the pages change.
+priv fn warning(path: str, name: str, colour: str, backs: Vec<(str, str)>, least: f64, used: str) -> engine.ProblemField {
+    // The background it reads worst on is the one worth naming.
+    let on: str = ""
+    let back: str = ""
+    let worst: f64 = 22.0
+    for (label, value) in backs {
+        let ratio = contrast(colour, value) ?? 22.0
+        if ratio < worst {
+            worst = ratio
+            on = label.clone()
+            back = value.clone()
+        }
+    }
+    let tenths: u64 = (worst * 10.0).to_u64()
+    let said = "${tenths / 10u64}.${tenths % 10u64}"
+    let needs: str = if least < 4.0 { "3" } else { "4.5" }
+    kit.field_error("$path.$name", "contrast", "$name $colour on $on $back has a contrast of $said:1 and needs $needs:1: the pages use $used.")
+}
+
+/// What a scheme takes for a colour the shop left out.
+struct Fallbacks {
+    accent: str, on_accent: str, ink: str, muted: str, paper: str, line: str, edge: str, head_bg: str, head_ink: str,
+    /// Empty: a tint of the paper.
+    wash: str,
+}
+
+/// The colours the shop named for one scheme.
+struct Named {
+    accent: Option<str>, on_accent: Option<str>, ink: Option<str>, muted: Option<str>, paper: Option<str>, wash: Option<str>,
+    picture_bg: Option<str>, line: Option<str>, edge: Option<str>, head_bg: Option<str>, head_ink: Option<str>,
+}
+
+priv fn palette(named: Named, base: Fallbacks, path: str) -> Palette {
+    let warnings: Vec<engine.ProblemField> = []
+    let paper: str = (named.paper ?? base.paper.clone()).clone()
+    let ink0: str = (named.ink ?? base.ink.clone()).clone()
+    let tinted: str = blend("#8b7d5c", paper, 0.07)
+    let wash: str = match named.wash {
+        .Some(v) => v.clone(),
+        .None => if !base.wash.is_empty() && (contrast(ink0, base.wash) ?? 0.0) >= 4.5 { base.wash.clone() } else { tinted },
+    }
+    let muted0: str = (named.muted ?? base.muted.clone()).clone()
+    // A wash on which no shade of the text reads beside the paper gives way.
+    if nearest_passing(ink0, [paper.clone(), wash.clone()], 4.5) == .None || nearest_passing(muted0, [paper.clone(), wash.clone()], 4.5) == .None {
+        let used: str = paper.clone()
+        if named.wash.is_some() { warnings.push(warning(path, "wash", wash, [("the text", ink0.clone())], 4.5, used)) }
+        wash = used
+    }
+    // The tints of the status boxes, as the stylesheet mixes them.
+    let bad_wash: str = blend("#e03020", paper, 0.06)
+    let ok_wash: str = blend("#1e8c3c", paper, 0.06)
+    let warn_wash: str = blend("#e89c00", paper, 0.08)
+    let backs: Vec<str> = [paper.clone(), wash.clone(), bad_wash.clone(), ok_wash.clone(), warn_wash.clone()]
+    let places: Vec<(str, str)> = [("paper", paper.clone()), ("wash", wash.clone())]
+    let ink: str = readable(ink0, backs.clone(), 4.5)
+    let muted: str = readable(muted0, backs.clone(), 4.5)
+    let accent0: str = (named.accent ?? base.accent.clone()).clone()
+    let accent: str = readable(accent0, [paper.clone(), wash.clone()], 4.5)
+    let edge0: str = (named.edge ?? base.edge.clone()).clone()
+    let edge: str = readable(edge0, [paper.clone(), wash.clone()], 3.0)
+    let on0: str = (named.on_accent ?? base.on_accent.clone()).clone()
+    let on_accent: str = if (contrast(on0, accent) ?? 0.0) >= 4.5 {
+        on0.clone()
+    } else if named.on_accent.is_some() {
+        readable(on0, [accent.clone()], 4.5)
+    } else if (contrast("#ffffff", accent) ?? 0.0) >= (contrast("#000000", accent) ?? 0.0) {
+        "#ffffff"
+    } else {
+        "#000000"
+    }
+    let head_bg: str = (named.head_bg ?? base.head_bg.clone()).clone()
+    let head0: str = (named.head_ink ?? base.head_ink.clone()).clone()
+    let head_ink: str = readable(head0, [head_bg.clone()], 4.5)
+    let changed: Vec<(str, Option<str>, str, Vec<(str, str)>, f64)> = [
+        ("ink", named.ink.clone(), ink.clone(), places.clone(), 4.5),
+        ("muted", named.muted.clone(), muted.clone(), places.clone(), 4.5),
+        ("accent", named.accent.clone(), accent.clone(), places.clone(), 4.5),
+        ("on_accent", named.on_accent.clone(), on_accent.clone(), [("accent", accent.clone())], 4.5),
+        ("edge", named.edge.clone(), edge.clone(), places.clone(), 3.0),
+        ("head_ink", named.head_ink.clone(), head_ink.clone(), [("head_bg", head_bg.clone())], 4.5),
+    ]
+    for (name, given, used, on, least) in changed {
+        if given is .Some(colour) && colour != used { warnings.push(warning(path, name, colour, on, least, used)) }
+    }
+    Palette {
+        colours: cart.types.BrandColours {
+            accent, on_accent, ink, muted, paper: paper.clone(), wash,
+            picture_bg: (named.picture_bg ?? "").clone(),
+            line: (named.line ?? base.line.clone()).clone(),
+            edge, head_bg, head_ink,
+            bad_text: readable("#a3231a", backs.clone(), 4.5),
+            ok_text: readable("#17643a", backs.clone(), 4.5),
+            warn_text: readable("#7a4d00", backs.clone(), 4.5),
+        },
+        warnings,
+    }
+}
+
+/// The light colours of `look`; `path` is where the brand stands in a body.
+pub fn light_palette(look: BrandSettings, path: str) -> Palette {
+    let named = Named {
+        accent: look.accent.clone(), on_accent: look.on_accent.clone(), ink: look.ink.clone(), muted: look.muted.clone(),
+        paper: look.paper.clone(), wash: look.wash.clone(), picture_bg: look.picture_bg.clone(), line: look.line.clone(),
+        edge: look.edge.clone(), head_bg: look.head_bg.clone(), head_ink: look.head_ink.clone(),
+    }
+    palette(named, Fallbacks {
+        accent: "#0f5c63", on_accent: "#ffffff", ink: "#1c2430", muted: "#535c6b", paper: "#ffffff", line: "#d5d1c9",
+        edge: "#767d89", head_bg: "#ffffff", head_ink: "#1c2430", wash: "#f4f2ee",
+    }, "${path}brand")
+}
+
+/// The dark colours of `look`; nothing when the shop gave none.
+pub fn dark_palette(look: BrandSettings, path: str) -> Option<Palette> {
+    let .Some(d) = look.dark else { return .None }
+    let paper: str = (d.paper ?? "#15181c").clone()
+    let ink: str = (d.ink ?? "#eef0f3").clone()
+    let named = Named {
+        // A shop's own accent is lightened until it reads, rather than swapped for another.
+        accent: match d.accent { .Some(v) => .Some(v.clone()), .None => look.accent.clone() },
+        on_accent: d.on_accent.clone(), ink: d.ink.clone(), muted: d.muted.clone(), paper: d.paper.clone(),
+        wash: d.wash.clone(), picture_bg: match d.picture_bg { .Some(v) => .Some(v.clone()), .None => look.picture_bg.clone() },
+        line: d.line.clone(), edge: d.edge.clone(), head_bg: d.head_bg.clone(), head_ink: d.head_ink.clone(),
+    }
+    let made = palette(named, Fallbacks {
+        accent: "#5cc4cc", on_accent: "#0b1418", ink: ink.clone(), muted: "#a9b0bb", paper: paper.clone(),
+        line: blend(ink, paper, 0.19), edge: "#8b93a0", head_bg: paper.clone(), head_ink: ink.clone(), wash: "",
+    }, "${path}brand.dark")
+    // The accent taken from the light colours was not named for dark: nothing to warn of.
+    if d.accent.is_some() { return .Some(made) }
+    let warnings: Vec<engine.ProblemField> = []
+    for w in made.warnings {
+        if !w.path.ends_with(".accent") { warnings.push(w.clone()) }
+    }
+    .Some(Palette { colours: made.colours.clone(), warnings })
+}
+
+/// What the pages do otherwise than `look` asks, for the reply to a save.
+pub fn contrast_warnings(look: BrandSettings, path: str) -> Vec<engine.ProblemField> {
+    let out = light_palette(look, path).warnings
+    if dark_palette(look, path) is .Some(dark) {
+        for w in dark.warnings { out.push(w.clone()) }
+    }
+    out
+}

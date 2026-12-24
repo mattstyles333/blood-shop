@@ -38,11 +38,15 @@ export interface Money {
 
 /** The sums of a cart, order or quote (contract sections 7 and 15). */
 export interface Totals {
+  /** The goods before discount. Null when no line has a price yet, never 0. */
   subtotal: Money | null;
   discount: Money | null;
   shipping: Money | null;
   tax: Money | null;
-  /** What the goods cost. */
+  /**
+   * What the goods cost. Null when no line has a price yet; with only some priced, the sum of
+   * what is known (`total_is_partial`). A line given for nothing is a price.
+   */
   total: Money | null;
   /** What is left to pay; on an order, what is owed now. */
   due: Money | null;
@@ -123,6 +127,28 @@ export interface FontInput {
 /** How headings are cased (contract section 19, Brand). */
 export type HeadCase = "none" | "uppercase";
 
+/** The colours of a dark page: the names of `Brand`, every value filled in. */
+export interface BrandColours {
+  /** A CSS colour, as each colour here. */
+  accent: string;
+  on_accent: string;
+  ink: string;
+  muted: string;
+  paper: string;
+  wash: string;
+  picture_bg: string;
+  line: string;
+  edge: string;
+  head_bg: string;
+  head_ink: string;
+  /** Error text, readable on this paper. */
+  bad_text: string;
+  /** Good news, such as a discount. */
+  ok_text: string;
+  /** Text of a warning. */
+  warn_text: string;
+}
+
 /** How the pages look; the field names are the CSS variables (contract section 19, Brand). */
 export interface Brand {
   logo: Logo | null;
@@ -134,7 +160,7 @@ export interface Brand {
   paper: string;
   wash: string;
   /** Behind product pictures; empty for the wash. */
-  picture_bg: string;
+  picture_bg?: string;
   line: string;
   edge: string;
   head_bg: string;
@@ -144,6 +170,14 @@ export interface Brand {
   font_head: Font;
   weight_head: number;
   case_head: HeadCase;
+  /** Error text where the paper is not white; empty for the pages' own. */
+  bad_text?: string;
+  /** Good news, as `bad_text`. */
+  ok_text?: string;
+  /** A warning, as `bad_text`. */
+  warn_text?: string;
+  /** For a visitor who asks for dark pages; left out when the shop gave no dark colours. */
+  dark?: BrandColours;
 }
 
 /** How to reach the store (contract section 19, Store). */
@@ -445,9 +479,128 @@ export type StorefrontStatus = "active" | "disabled";
 
 export type SignUp = "open" | "invite_only";
 
+/** The colours of dark pages, for a visitor who asks for them. What is left out is worked out. */
+export interface BrandDarkSettings {
+  /**
+   * Links and buttons; left out, the light accent, lightened until it reads.
+   * @example "#5cc4cc"
+   */
+  accent: string | null;
+  /**
+   * Text on the accent colour.
+   * @example "#0b1418"
+   */
+  on_accent: string | null;
+  /**
+   * Text.
+   * @example "#eef0f3"
+   */
+  ink: string | null;
+  /**
+   * Quieter text.
+   * @example "#a9b0bb"
+   */
+  muted: string | null;
+  /**
+   * The page.
+   * @example "#15181c"
+   */
+  paper: string | null;
+  /**
+   * Panels on the page.
+   * @example "#1f2328"
+   */
+  wash: string | null;
+  /**
+   * Behind product pictures.
+   * @example "#ffffff"
+   */
+  picture_bg: string | null;
+  /**
+   * Dividing lines.
+   * @example "#383d45"
+   */
+  line: string | null;
+  /**
+   * Edges of fields.
+   * @example "#8b93a0"
+   */
+  edge: string | null;
+  /**
+   * The header.
+   * @example "#15181c"
+   */
+  head_bg: string | null;
+  /**
+   * Text of the header.
+   * @example "#eef0f3"
+   */
+  head_ink: string | null;
+}
+
+/** The colours of dark pages, for a visitor who asks for them. What is left out is worked out. */
+export interface BrandDarkSettingsInput {
+  /**
+   * Links and buttons; left out, the light accent, lightened until it reads.
+   * @example "#5cc4cc"
+   */
+  accent?: string | null;
+  /**
+   * Text on the accent colour.
+   * @example "#0b1418"
+   */
+  on_accent?: string | null;
+  /**
+   * Text.
+   * @example "#eef0f3"
+   */
+  ink?: string | null;
+  /**
+   * Quieter text.
+   * @example "#a9b0bb"
+   */
+  muted?: string | null;
+  /**
+   * The page.
+   * @example "#15181c"
+   */
+  paper?: string | null;
+  /**
+   * Panels on the page.
+   * @example "#1f2328"
+   */
+  wash?: string | null;
+  /**
+   * Behind product pictures.
+   * @example "#ffffff"
+   */
+  picture_bg?: string | null;
+  /**
+   * Dividing lines.
+   * @example "#383d45"
+   */
+  line?: string | null;
+  /**
+   * Edges of fields.
+   * @example "#8b93a0"
+   */
+  edge?: string | null;
+  /**
+   * The header.
+   * @example "#15181c"
+   */
+  head_bg?: string | null;
+  /**
+   * Text of the header.
+   * @example "#eef0f3"
+   */
+  head_ink?: string | null;
+}
+
 /**
  * The look of the pages. The names are the CSS variables; what is left out takes the page's
- * default. Colours are `#rgb` or `#rrggbb`.
+ * default. Colours are `#rgb` or `#rrggbb`. A colour too weak to read is not refused: the pages use
+ * the nearest shade that reads, and the reply's `warnings` say which.
  */
 export interface BrandSettings {
   /** @example {"url":"https://shop.example.com/logo.svg","alt":"Example Shop","width":160,"height":40} */
@@ -522,11 +675,17 @@ export interface BrandSettings {
    */
   weight_head: number | null;
   case_head: HeadCase | null;
+  /**
+   * Dark colours. The hosted pages, drawer and lens form then follow the visitor's
+   * `prefers-color-scheme`; mails stay light.
+   */
+  dark: BrandDarkSettings | null;
 }
 
 /**
  * The look of the pages. The names are the CSS variables; what is left out takes the page's
- * default. Colours are `#rgb` or `#rrggbb`.
+ * default. Colours are `#rgb` or `#rrggbb`. A colour too weak to read is not refused: the pages use
+ * the nearest shade that reads, and the reply's `warnings` say which.
  */
 export interface BrandSettingsInput {
   /** @example {"url":"https://shop.example.com/logo.svg","alt":"Example Shop","width":160,"height":40} */
@@ -601,6 +760,11 @@ export interface BrandSettingsInput {
    */
   weight_head?: number | null;
   case_head?: HeadCase | null;
+  /**
+   * Dark colours. The hosted pages, drawer and lens form then follow the visitor's
+   * `prefers-color-scheme`; mails stay light.
+   */
+  dark?: BrandDarkSettingsInput | null;
 }
 
 /** Whose order page a shopper is sent to after paying. */
@@ -1276,6 +1440,11 @@ export interface Settings {
   invoices: InvoiceSettings;
   /** The mails that are off until the shop turns them on. */
   mail: MailSettings;
+  /**
+   * Colours of `brand` the pages shade until they read.
+   * @example [{"path":"brand.accent","code":"contrast","message":"accent #ffee00 on paper #ffffff has a contrast of 1.2:1 and needs 4.5:1: the pages use #7a7100."}]
+   */
+  warnings: ProblemField[];
 }
 
 /** The body of `PUT /v1/admin/settings`. */
@@ -4692,7 +4861,11 @@ export interface Configuration {
 
 /** Products that take a prescription. */
 export interface Alternatives {
-  /** As `products.list` shows them; `handle` links to each. */
+  /**
+   * As `products.list` shows them, except `price`: it is what one unit costs with the answers
+   * sent, and its `unit` is null (with `status` `from`) while that cannot be known, as for
+   * answers not yet complete. `handle` links to each.
+   */
   data: ProductCard[];
 }
 
@@ -7097,7 +7270,8 @@ export interface Order {
   shipping_option: ChosenShipping | null;
   /**
    * When what is made or worked on to order is ready; null once it is sent, and for what leaves
-   * at once, and left out of a cancelled, delivered or returned order.
+   * at once, and left out of a cancelled, delivered or returned order. `after` names what
+   * the shop still waits for, a photo it has not typed in included; no date is given then.
    */
   delivery_estimate: DeliveryEstimate | null;
   lines: Line[];
@@ -7175,8 +7349,11 @@ export interface CheckoutInput {
   version: number;
   /** Left out: the first online method offered. */
   payment_method?: PaymentCode | null;
-  /** The total the button showed, in minor units. */
-  expected_total: number;
+  /**
+   * The total the button showed, in minor units. Needed, except while `totals.total` is null
+   * (no line has a price yet), when it is not compared.
+   */
+  expected_total?: number | null;
   /** Pay with store credit first. */
   use_credit?: boolean | null;
   /** What the button showed as left to pay; needed with `use_credit`. */
@@ -7648,7 +7825,8 @@ export interface StaffOrderRow {
   hold: string | null;
   /** @example "GBP" */
   currency: string;
-  total: number;
+  /** Minor units. Null when no line of the order has a price yet, never 0. */
+  total: number | null;
   /** @example "2026-01-05T10:00:00+00:00" */
   created_at: string;
   /**

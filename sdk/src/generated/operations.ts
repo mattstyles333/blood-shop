@@ -282,6 +282,7 @@ export interface Shop {
     /**
      * The configurator of a product as this caller sees it: the steps with the product's limits,
      * the market's prices and the shopper's language. A caller who may not see prices gets none.
+     * A product without a configurator answers with no steps.
      *
      * `GET /v1/products/{handle}/configurator`. Any key of the store. Also reads the customer token.
      * @param handle the product's handle or ID.

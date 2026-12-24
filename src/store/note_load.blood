@@ -30,7 +30,16 @@ pub fn mail_notes(store: str, kind: str, subject: str, locale: str) -> Vec<cart.
             exists (select 1 from intake i where i.store_id = o.store_id and i.order_id = o.id) as posts_in,
             exists (select 1 from order_line l where l.store_id = o.store_id and l.order_id = o.id and l.configuration is not null) as configured,
             o.payment_status = 'on_account' as on_terms,
-            exists (select 1 from order_need n where n.store_id = o.store_id and n.order_id = o.id and n.status = 'open') as needs_open,
+            -- What the shopper still has to do: a form whose photo is here is the shop's to type in.
+            exists (select 1 from order_need n where n.store_id = o.store_id and n.order_id = o.id and n.status = 'open'
+                and not (n.kind <> 'confirm_pd' and exists (select 1 from order_line l
+                    join configurator_version v on v.store_id = l.store_id and v.id = l.configurator_version_id
+                    cross join lateral jsonb_array_elements(v.doc -> 'steps') step
+                    left join cart_line c on c.store_id = l.store_id and c.id = l.cart_line_id
+                    where l.store_id = n.store_id and l.id = n.line_id and step ->> 'id' = n.field
+                        and (jsonb_typeof((coalesce(c.answers, '{}') || coalesce(l.answers, '{}')) -> (step ->> 'read_from')) = 'string'
+                            or exists (select 1 from private_answer a where a.store_id = l.store_id and a.order_line_id = l.id
+                                and a.field = step ->> 'read_from' and a.value is not null and a.value::text not like '%defer%'))))) as needs_open,
             (o.total_is_partial or exists (select 1 from order_line l where l.store_id = o.store_id and l.order_id = o.id
                 and l.unit_amount is null and l.quantity > l.cancelled_quantity)) as on_request
         from orders o where o.store_id = $store and o.id =

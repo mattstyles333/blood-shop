@@ -203,6 +203,10 @@ priv fn tax_named(locale: str, sums: Sums) -> str {
     match sums.tax_name { .Some(n) => clean(n, 60u64), .None => say(locale, "tax_name", []) }
 }
 
+priv fn nothing_priced(items: Vec<Item>) -> bool {
+    !items.is_empty() && !items.any({ i => i.priced })
+}
+
 /// `ex VAT` or `inc VAT`: what the amounts of the lines and the subtotal are. Empty with no tax.
 priv fn basis(locale: str, sums: Sums) -> str {
     let taxed: bool = sums.before_tax || (sums.tax is .Some(t) && t > 0)
@@ -210,33 +214,38 @@ priv fn basis(locale: str, sums: Sums) -> str {
     say(locale, if sums.tax_included { "basis.inc" } else { "basis.ex" }, [("tax", tax_named(locale, sums))])
 }
 
-priv fn sum_parts(mut parts: Vec<Part>, locale: str, currency: str, sums: Sums) {
+priv fn sum_parts(mut parts: Vec<Part>, locale: str, currency: str, sums: Sums, unpriced: bool = false) {
     parts.push(Part.Gap)
     let said: str = basis(locale, sums)
-    if sums.subtotal is .Some(a) {
+    // No line has a price: no sum of the goods, and the delivery stays its own line.
+    let onreq: str = cart.words.word(cart.words.Lang.of(locale), .Onreq)
+    if unpriced { parts.push(Part.Sum(say(locale, "subtotal", []), onreq.clone(), false)) }
+    if !unpriced && sums.subtotal is .Some(a) {
         parts.push(Part.Sum(with_basis(say(locale, "subtotal", []), said), engine.money_display(a, currency, locale), false))
     }
     if sums.discount is .Some(d) && d > 0 { sum(mut parts, locale, "discount", .Some(0 - d), currency, false) }
     if sums.delivery == .Some(0i64) { parts.push(Part.Sum(say(locale, "delivery", []), cart.words.word(cart.words.Lang.of(locale), .Free), false)) }
     else { sum(mut parts, locale, "delivery", sums.delivery, currency, false) }
     let tax_name: str = tax_named(locale, sums)
-    if !sums.tax_included && sums.tax is .Some(t) {
+    if !unpriced && !sums.tax_included && sums.tax is .Some(t) {
         parts.push(Part.Sum(tax_name.clone(), engine.money_display(t, currency, locale), false))
     }
     let total_key: str = if sums.before_tax { "total_before_tax" } else if sums.partial { "total_so_far" } else { "total" }
     // Of an order on request with nothing priced, a total would read as free.
-    if !sums.partial || sums.total > 0 {
+    if unpriced {
+        parts.push(Part.Sum(say(locale, "total", []), onreq, true))
+    } else {
         let with: str = if !sums.before_tax && sums.tax is .Some(t) && t > 0 { say(locale, "basis.inc", [("tax", tax_name.clone())]) } else { "" }
         parts.push(Part.Sum(with_basis(say(locale, total_key, []), with), engine.money_display(sums.total, currency, locale), true))
     }
-    if sums.tax_included && sums.tax is .Some(t) && t > 0 {
+    if !unpriced && sums.tax_included && sums.tax is .Some(t) && t > 0 {
         parts.push(Part.Sum(say(locale, "tax_included", [("tax", tax_name)]), engine.money_display(t, currency, locale), false))
     }
 }
 
 priv fn order_parts(mut parts: Vec<Part>, shop: Shop, locale: str, order: OrderFacts, most: u64) {
     goods(mut parts, shop, locale, order.currency, order.items, true, basis(locale, order.sums), most, "more_lines")
-    sum_parts(mut parts, locale, order.currency, order.sums)
+    sum_parts(mut parts, locale, order.currency, order.sums, nothing_priced(order.items.clone()))
     if order.day is .Some((d, collected)) {
         let key: str = if collected { "order.collect_on" } else { "order.delivery_on" }
         parts.push(Part.Para(say(locale, key, [("date", day(locale, d.clone()))])))
@@ -254,7 +263,7 @@ priv fn order_parts(mut parts: Vec<Part>, shop: Shop, locale: str, order: OrderF
         for item in order.items {
             if !item.priced { unpriced = true }
         }
-        if unpriced && order.sums.total > 0 { parts.push(Part.Para(cart.words.word(lang, .PartialMsg))) }
+        if unpriced && !nothing_priced(order.items.clone()) && order.sums.total > 0 { parts.push(Part.Para(cart.words.word(lang, .PartialMsg))) }
         // No line without a price: it is the delivery that is still to be priced.
         parts.push(Part.Para(cart.words.word(lang, if unpriced { .OnreqMsg } else { .ReqPay })))
     }

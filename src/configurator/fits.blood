@@ -13,12 +13,30 @@ priv fn attributes_read(doc: str) -> Vec<str> {
     out
 }
 
-/// The IDs of up to `most` products that can be bought with the prescription in `answers`, typed for
+/// A product that takes the prescription, and what one unit of it costs with what was sent:
+/// none where that cannot be known yet.
+pub struct Fit {
+    pub product_id: str,
+    pub price: Option<cart.types.Money>,
+}
+
+/// What the pair asked for costs. No amount while the answers are incomplete or refused, since a
+/// part of the price would read lower than the whole, nor where a charge per line cannot be
+/// shared over several units.
+pub fn asked_price(of: cart.types.Configuration, quantity: u32) -> Option<cart.types.Money> {
+    if !of.complete || !of.valid || of.status != .Priced { return .None }
+    if quantity == 1u32 { return of.line_total.clone() }
+    if of.line_charge is .Some(charge) && charge.amount != 0 { return .None }
+    of.unit.clone()
+}
+
+/// Up to `most` products that can be bought with the prescription in `answers`, typed for
 /// `source`, nearest first. Candidates that share a configurator, limits and facts get one verdict.
 pub fn fitting(
-    ctx: price.Context, storefront: str, source: Setup, quantity: u32, answers: std.json.Value, most: u64,
-) -> Vec<str> needs { sql.Db } fails { sql.Error } {
-    let out: Vec<str> = []
+    ctx: price.Context, storefront: str, source: Setup, quantity: u32, files: Map<str, str>,
+    answers: std.json.Value, most: u64,
+) -> Vec<Fit> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<Fit> = []
     if source.configurator_id.len() == 0u64 { return out }
     let parsed: Option<engine.configure.Doc> = try { .Some(engine.configure.parse(source.doc)?) } catch { _ => .None }
     let .Some(doc) = parsed else { return out }
@@ -84,7 +102,13 @@ pub fn fitting(
                     verdict
                 },
             }
-            if fits { out.push(found[at + i].product_id.clone()) }
+            if fits {
+                let priced_at: Option<cart.types.Money> = match evaluate_on(priced, held, setup, base, quantity, files.clone(), answers)? {
+                    .Some(e) => asked_price(e.configuration, quantity),
+                    .None => .None,
+                }
+                out.push(Fit { product_id: found[at + i].product_id.clone(), price: priced_at })
+            }
         }
         at += ids.len()
     }
