@@ -175,6 +175,7 @@ priv fn returned(lang: cart.words.Lang, o: cart.types.Order) -> cart.html.Html {
         }
         out.push(para(cart.words.word(lang, key)))
         out.push(cart.html.el("ul", [], back))
+        out.push(exchanged(lang, r.clone()))
         // The shop's own words, a paragraph for each line it wrote.
         if r.message is .Some(m) {
             let said: Vec<cart.html.Html> = []
@@ -184,6 +185,31 @@ priv fn returned(lang: cart.words.Lang, o: cart.types.Order) -> cart.html.Html {
     }
     if out.is_empty() { return cart.html.none() }
     cart.html.join([cart.html.el("h2", [], [cart.html.text(cart.words.word(lang, .ReturnsH))]), cart.html.join(out)])
+}
+
+/// An exchange of one return: what goes out instead, and what it costs or gives back.
+priv fn exchanged(lang: cart.words.Lang, r: cart.types.Return) -> cart.html.Html {
+    if r.replace_with.is_empty() || r.status == .Rejected { return cart.html.none() }
+    let items: Vec<cart.html.Html> = []
+    for i in r.replace_with { items.push(cart.html.el("li", [], [cart.html.text("${i.title} × ${i.quantity}")])) }
+    let out: Vec<cart.html.Html> = []
+    let head: cart.words.Key = if r.exchange is .Some(_) { .ExchangeH } else { .ExchangeWish }
+    out.push(cart.html.el("h3", [], [cart.html.text(cart.words.word(lang, head))]))
+    out.push(cart.html.el("ul", [], items))
+    if r.exchange is .Some(x) && r.status != .Closed {
+        if x.to_pay is .Some(m) { out.push(para(cart.words.filled(lang, .ExchangePay, [("x", m.display.clone())]))) }
+        if x.to_refund is .Some(m) && r.status != .Received { out.push(para(cart.words.filled(lang, .ExchangeBack, [("x", m.display.clone())]))) }
+    }
+    cart.html.join(out)
+}
+
+/// What a line's units could be exchanged for, when the product has another variant.
+priv fn swap_choice(lang: cart.words.Lang, v: OrderView, line: cart.types.Line, move what: str) -> cart.html.Html {
+    if line.swaps.is_empty() { return cart.html.none() }
+    let name: str = "swap.${line.id}"
+    let options: Vec<(str, str)> = [("", cart.words.word(lang, .ExchangeNone))]
+    for s in line.swaps { options.push((s.variant.clone(), s.title.clone())) }
+    field(lang, Field { id: "swap-${line.id}", name: name, label: cart.words.filled(lang, .ExchangeFor, [("t", what)]), control: Control.Select { options }, value: v.refusal.said(name), required: false })
 }
 
 priv fn refunds(lang: cart.words.Lang, o: cart.types.Order) -> cart.html.Html {
@@ -257,7 +283,8 @@ priv fn return_form(lang: cart.words.Lang, site: Site, v: OrderView) -> cart.htm
         let options: Vec<(str, str)> = []
         for n in 0i64..(room + 1i64) { options.push(("$n", "$n")) }
         let what: str = match l.variant_title { .Some(t) => "${l.title} – $t", .None => l.title.clone() }
-        inside.push(field(lang, Field { id: "return-${l.id}", name: name, label: cart.words.filled(lang, .ReturnUnits, [("t", what)]), control: Control.Select { options }, value: typed, required: false }))
+        inside.push(field(lang, Field { id: "return-${l.id}", name: name, label: cart.words.filled(lang, .ReturnUnits, [("t", what.clone())]), control: Control.Select { options }, value: typed, required: false }))
+        inside.push(swap_choice(lang, v.clone(), l.clone(), what))
     }
     if inside.is_empty() { return cart.html.none() }
     inside.push(field(lang, Field { id: "return-reason", name: "reason", label: cart.words.word(lang, .ReturnWhy), value: v.refusal.said("reason"), max_length: 1000i64 }))
