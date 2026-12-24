@@ -9,15 +9,24 @@ pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio 
     kit.serve<WorkApi.Routes>(mut w, { () -> http.ApiContract => WorkApi.contract() }, { () -> Vec<kit.OpDoc> => WorkApi.docs() }, []) { mut at => answer(mut at) }
 }
 
-/// The jobs an order needs, each with its event. The order code calls it when the lines of a placed
-/// order are settled; a shop without stages gets none.
-pub fn open_jobs(store: str, order: str) needs { sql.Db, kit.Ctx } fails { sql.Error } {
-    let made: str = insert_jobs(store, order)?
+/// The jobs an order needs, each with its event. The order code calls it after every change of an
+/// order that may be sent. A shop without stages gets none, nor does an order placed before the
+/// shop had stages, unless staff `asked`.
+pub fn open_jobs(store: str, order: str, asked: bool = false) needs { sql.Db } fails { sql.Error } {
+    let made: str = insert_jobs(store, order, asked)?
     for id in made.split(",") {
         if id.len() == 0u64 { continue }
         kit.emit_for(store, "job.made", "job", id.clone(), kit.json("{\"order_id\":${std.json.encode(order)}}"))?
     }
 }
+
+/// Tells `order.ready_to_send` once when the order becomes ready. One that goes back to work is told
+/// again when it is ready again.
+pub fn tell_ready(store: str, order: str, ready: bool) needs { sql.Db } fails { sql.Error } {
+    if mark_told(store, order, ready)? && ready { kit.emit_for(store, "order.ready_to_send", "order", order, kit.empty_object())? }
+}
+
+priv fn may_send(store: str, id: str) -> bool needs { sql.Db } fails { sql.Error } { order.may_send(store, id)? }
 
 priv fn like_id(id: str, prefix: str) -> bool { id.starts_with(prefix) && id.len() < 60u64 }
 
@@ -113,9 +122,10 @@ pub layer WorkApi.Live: WorkApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
             let status = sql"select status from orders where store_id = $store and id = $order for no key update".scalar_opt<str>()?
             let .Some(s) = status else { fail kit.not_found() }
             if s != "confirmed" { fail kit.refuse("conflict", "Only a confirmed order gets jobs.") }
+            if !may_send(store, order)? { fail kit.refuse("conflict", "Only an order that is paid or on account, with no hold, gets jobs.") }
             if stages(store)?.len() == 0u64 { fail kit.refuse("conflict", "Set the stages first: PUT /v1/admin/work_stages.") }
             if kit.replay() is .None {
-                open_jobs(store, order)?
+                open_jobs(store, order, true)?
                 kit.Ctx.made(order)
             }
             OrderJobs { jobs: jobs_where(store, "j.order_id", order)? }
@@ -149,9 +159,7 @@ pub layer WorkApi.Live: WorkApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
                 move_job(store, id, to.id, actor(), input.note)?
                 let data: str = "{\"order_id\":${std.json.encode(held.order_id)},\"stage\":${std.json.encode(code)}}"
                 kit.emit("job.stage_changed", "job", id, kit.json(data))?
-                if to.ready && all_ready(store, held.order_id)? {
-                    kit.emit("order.ready_to_send", "order", held.order_id, kit.empty_object())?
-                }
+                order.tell_ready(store, held.order_id)?
             }
             detail(store, id)?
         } catch {

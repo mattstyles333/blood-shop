@@ -18,14 +18,18 @@ pub struct LockedOrder {
 
 /// Locks an order of the store. 404 when there is none. The caller checks who may have it.
 pub fn lock_order_row(store: str, id: str) -> LockedOrder needs { sql.Db } fails { sql.Error, http.Answered } {
-    let found = sql"select id, number::text as number, status,
+    let .Some(order) = find_order_row(store, id)? else { fail kit.not_found() }
+    order
+}
+
+/// Locks an order of the store, when there is one.
+priv fn find_order_row(store: str, id: str) -> Option<LockedOrder> needs { sql.Db } fails { sql.Error } {
+    sql"select id, number::text as number, status,
             case when payment_status = 'unpaid' and exists (select 1 from payment_hold h join payment p on p.store_id = h.store_id and p.id = h.payment_id
                 where h.store_id = $store and h.order_id = $id and h.ends_at > now() and p.status in ('held', 'paid')
                     and h.amount - h.captured - h.released >= order_owed($store, $id, orders.currency)) then 'held' else payment_status end as payment_status, hold is not null as held, email::text as email,
             locale, storefront_id, customer_id, company_id
         from orders where store_id = $store and id = $id for no key update".query_opt<LockedOrder>()?
-    let .Some(order) = found else { fail kit.not_found() }
-    order
 }
 
 @derive(sql.Row)
