@@ -130,6 +130,63 @@ function card(data: any, say: Say, box: HTMLElement) {
     });
 }
 
+/**
+ * With `token` (a payment session's), Revolut's card field: card inputs only, submitted by the
+ * page's own Pay button. It is opened for that one order.
+ */
+type Field = { submit(meta: object): void; validate(): void; destroy(): void };
+let field: { made: Field; token: string; wrong: string[] } | undefined;
+/** One `card` supersedes the last: a field that loads late is thrown away. */
+let drawing = 0;
+
+async function cardField(data: any, say: Say, box: HTMLElement) {
+  const turn = ++drawing;
+  const revolut = await script()(data.token, data.mode);
+  if (turn !== drawing) return void revolut.destroy?.();
+  field?.made.destroy();
+  const wrong: string[] = [];
+  const made: Field = revolut.createCardField({
+    target: box,
+    ...(data.locale ? { locale: data.locale } : {}),
+    onValidation: (errors: any[]) => wrong.splice(0, wrong.length, ...errors.map((each) => String(each?.message ?? each))),
+    onSuccess: () => say("ended", { status: "approved" }),
+    onError: (error: any) => say("ended", { status: "declined", error: error?.message }),
+    onCancel: () => say("ended", { closed: true }),
+  });
+  field = { made, token: data.token, wrong };
+  say("ready");
+}
+
+/** Revolut Pay's own button, for the page that offers it beside the card field. */
+const buttons: Record<string, { destroy(): void }> = {};
+
+async function payButton(data: any, say: Say, box: HTMLElement) {
+  const { revolutPay } = await script().payments({ publicToken: data.public_key ?? key, mode: data.mode, locale: data.locale });
+  buttons[data.box]?.destroy();
+  const back = location.href;
+  const target = document.createElement("div");
+  box.append(target);
+  revolutPay.mount(target, {
+    currency: data.currency,
+    totalAmount: data.amount,
+    createOrder: () => order(say, "authorise", {}),
+    mobileRedirectUrls: { success: back, failure: back, cancel: back },
+  });
+  revolutPay.on("click", () => say("opened"));
+  revolutPay.on("payment", (event: any) => {
+    if (event.type === "success") say("ended", { status: "approved" });
+    else if (event.type === "error") say("ended", { status: "declined", error: event.error?.message });
+    else say("ended", { closed: true });
+  });
+  buttons[data.box] = {
+    destroy: () => {
+      revolutPay.destroy?.();
+      target.remove();
+    },
+  };
+  say("ready", { own: true });
+}
+
 export function inline(data: any, tell: (told: any) => void, box: HTMLElement): void {
   const say: Say = (is, more) => tell({ is, box: data.box, ...more });
   const fail = () => say("failed", { do: data.do });
@@ -142,12 +199,32 @@ export function inline(data: any, tell: (told: any) => void, box: HTMLElement): 
     delete asks[data.ask];
     return;
   }
+  if (data.do === "check") {
+    field?.made.validate();
+    return say("checked", { error: field?.wrong[0] });
+  }
+  if (data.do === "submit") {
+    const { token, name, email, billing } = data.confirm ?? {};
+    // A field drawn for another order never pays this one.
+    if (!field || field.token !== token) return fail();
+    try {
+      return field.made.submit({ ...(name ? { name } : {}), ...(email ? { email } : {}), ...(billing ? { billingAddress: billing } : {}) });
+    } catch {
+      return fail();
+    }
+  }
   if (data.do === "remove") {
+    drawing++;
+    field?.made.destroy();
+    field = undefined;
+    buttons[data.box]?.destroy();
+    delete buttons[data.box];
     widget?.destroy();
     widget = undefined;
     for (const each of drawn[data.box]?.splice(0) ?? []) each.destroy();
     return;
   }
   if (data.do === "express") express(data, say, box).catch(fail);
-  if (data.do === "card") card(data, say, box).catch(fail);
+  if (data.do === "card") (data.token ? cardField : card)(data, say, box)?.catch(fail);
+  if (data.do === "pay_button") payButton(data, say, box).catch(fail);
 }
