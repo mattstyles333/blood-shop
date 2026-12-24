@@ -1249,7 +1249,8 @@ Nothing here is written per record (`src/app/guard.blood`, rules in `src/kit/ver
   reply (without a query string). Such a write takes `If-Match`: the server holds an advisory lock on
   the record, reads it through that `GET` in the write's transaction and answers 412
   `precondition_failed` with the present `ETag` and the fields that changed. So give a record staff
-  can change a single `GET` on the same path. An `own_tx` write refuses `If-Match`.
+  can change a single `GET` on the same path (a list, with `limit` or `cursor`, gives no version).
+  When that read refuses or finds nothing, the write with `If-Match` is refused. An `own_tx` write refuses `If-Match`.
 - `?dry_run=true` runs the handler and never commits. It is taken on every `DELETE` and on any write
   of the resources in `kit.REHEARSED`; never on an `own_tx` write. **A handler of those must do
   nothing outside its database transaction.**

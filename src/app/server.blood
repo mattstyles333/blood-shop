@@ -68,6 +68,14 @@ priv fn method_name(method: http.Method) -> str {
 
 priv fn declares(names: Vec<kit.QueryName>, name: str) -> bool { names.any({ n => n.name == name }) }
 
+priv fn times_sent(query: str, name: str) -> u64 {
+    let n: u64 = 0u64
+    for pair in query.split("&") {
+        if pair == name || pair.starts_with("$name=") { n += 1u64 }
+    }
+    n
+}
+
 priv fn without(query: str, name: str) -> str {
     let out: str = ""
     for pair in query.split("&") {
@@ -147,7 +155,7 @@ priv fn reading_of(routes: Vec<kit.Route>, route: kit.Route) -> Option<Reading> 
     if !changes(route.ep.method) || !kit.admin_path(route.ep.path) { return .None }
     let at: u64 = 0u64
     for other in routes {
-        if other.ep.method is http.Method.Get && other.ep.path == route.ep.path {
+        if single_read(other) && other.ep.path == route.ep.path {
             return .Some(Reading { at, service: other.service, base: other.base, pattern: other.ep.path.clone() })
         }
         at += 1u64
@@ -173,7 +181,7 @@ priv fn plans_of(routes: Vec<kit.Route>) -> Vec<Plan> {
             form: kit.takes_form(route),
             query: kit.query_names(route),
             see: kit.described(route),
-            versioned: route.ep.method is http.Method.Get && kit.admin_path(route.ep.path) && routes.any({ r => r.ep.path == route.ep.path && changes(r.ep.method) }),
+            versioned: single_read(route) && kit.admin_path(route.ep.path) && routes.any({ r => r.ep.path == route.ep.path && changes(r.ep.method) }),
             reading: reading_of(routes, route),
         })
     }
@@ -242,7 +250,8 @@ priv fn in_transaction(mut w: kit.Walk, read_only: bool, guard: Guard) needs { s
                 .None => 500u16,
             }
             if status < 400u16 {
-                if repeat_missed() {
+                // A POST handler answers its own repeats: nothing of its reply is kept for it.
+                if (kit.Ctx.held().keeps && repeat_missed()) || (!kit.Ctx.held().keeps && replay_missed()) {
                     w.response = .Some(kit.unasked())
                 } else {
                     // Before the key's row, which is a write of its own.
@@ -512,6 +521,9 @@ priv fn serve_scoped(plan: Plan, mut req: http.Request, move who: kit.Caller, ap
             return Done { res: move refused, store }
         }
         let rehearsable = kit.takes_dry_run(method_name(req.head.method), plan.path, plan.own_tx) && !declares(plan.query, "dry_run")
+        if !declares(plan.query, "dry_run") && times_sent(sent_query, "dry_run") > 1u64 {
+            return Done { res: kit.problem_response(kit.problem("invalid_input", "Send dry_run once.")), store }
+        }
         let rehearse = rehearsable && query_value(sent_query, "dry_run") == .Some("true")
         if !declares(plan.query, "dry_run") && query_value(sent_query, "dry_run") is .Some(value) {
             if !rehearsable || (value != "true" && value != "false") {
