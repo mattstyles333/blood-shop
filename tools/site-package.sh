@@ -14,8 +14,9 @@ types=$pkg/dist-tools
 [ -x "$types/node_modules/.bin/dts-bundle-generator" ] || npm ci --prefix "$types" --ignore-scripts --no-audit --no-fund >&2
 "$pkg/node_modules/.bin/tsc" -p "$types"
 
-# Made beside the target first: a build that fails leaves the site's copy as it was.
-new=$(mktemp -d)
+# Made here first, where React's types are found: a build that fails leaves the site's copy as it was.
+mkdir -p "$pkg/dist"
+new=$(mktemp -d "$pkg/dist/site.XXXXXX")
 trap 'rm -rf "$new"' EXIT
 "$pkg/node_modules/.bin/esbuild" "$types/site.ts" --bundle --format=esm --minify --target=es2022 --jsx=automatic \
     --external:react --external:react/jsx-runtime --external:react-dom --legal-comments=none \
