@@ -1,6 +1,14 @@
 /** What the hooks return. This is the surface the `ui` layer is built on. */
 import type {
   AddressSearch,
+  AnswersResult,
+  LineChange,
+  ReturnInput,
+  QuoteResult,
+  ShopEvent,
+  Store,
+  UploadFor,
+  UploadResult,
   BasketLine,
   Cart,
   CheckoutFields,
@@ -33,6 +41,8 @@ export interface CheckoutProviderProps {
   searchAddress?: AddressSearch;
   /** How the `test` provider's payment should end (`paid`, `declined`, …). Others ignore it. */
   testOutcome?: () => string | undefined;
+  /** For the shop's own measuring, behind its own consent. */
+  onEvent?: (event: ShopEvent) => void;
   children: import("react").ReactNode;
 }
 
@@ -54,6 +64,13 @@ export interface UseCart {
   /** 0 removes nothing: it raises `confirm_remove`. */
   setQuantity(lineId: string, quantity: number): void;
   remove(lineId: string): void;
+  /** The line's reference or answers. A gift card's recipient cannot be changed: remove and add. */
+  updateLine(lineId: string, change: LineChange): Promise<Result>;
+  /** What was entered on a line. */
+  lineAnswers(lineId: string): Promise<AnswersResult>;
+  /** A file for a line's answers, e.g. a prescription photo: put `file.id` into `configuration`. */
+  uploadFile(file: Blob, to: UploadFor): Promise<UploadResult>;
+  /** A `?discount=` in the page's address is applied by itself, as the basket drawer does. */
   applyCode(code: string): Promise<Result>;
   removeCode(code: string): void;
   removeGiftCard(id: string): void;
@@ -85,6 +102,12 @@ export interface UseCheckout {
   signOut(): void;
   /** Asks the company's approver, when `status.step` is `approval`. */
   requestApproval(note?: string): Promise<Result>;
+  /** Takes the asking back. */
+  withdrawApproval(): Promise<Result>;
+  /** The approver says no. */
+  declineApproval(message?: string): Promise<Result>;
+  /** When `status.step` is `quote`. The basket stays full afterwards: say so. */
+  requestQuote(note?: string): Promise<QuoteResult>;
 }
 
 export interface UseOrder {
@@ -95,6 +118,14 @@ export interface UseOrder {
   refresh(): void;
   /** Answers what the order still needs (`order.needs`), e.g. a prescription. */
   answer(body: { line_id?: string; answers?: Record<string, unknown> }): Promise<Result>;
+  /** What was entered on a line of the order. */
+  lineAnswers(lineId: string): Promise<AnswersResult>;
+  /** A file for `answer`, e.g. a prescription sent after ordering. */
+  uploadFile(file: Blob, to: UploadFor): Promise<UploadResult>;
+  /** Opens an invoice or other document of `order.documents`. Call from the press itself. */
+  openDocument(id: string): Promise<Result>;
+  /** Asks to send items back; the request shows in `order.returns`. */
+  requestReturn(body: ReturnInput): Promise<Result>;
   cancel(): Promise<Result>;
   /** Puts its items into the basket again. */
   reorder(): Promise<Result>;
@@ -120,5 +151,8 @@ export interface UseExpress extends ExpressState {
 export type UseCartHook = () => UseCart;
 export type UseCheckoutHook = () => UseCheckout;
 export type UseOrderHook = (order?: { id: string; token?: string }) => UseOrder;
-export type UsePaymentHook = () => UsePayment;
+/** With an order, pays that unpaid order (an order page); without, the basket. One per page. */
+export type UsePaymentHook = (order?: { id: string; token?: string }) => UsePayment;
+/** `GET /v1/store`: brand, contact, policies, locales, payment methods. Null until read. */
+export type UseStoreHook = () => Store | null;
 export type UseExpressHook = (product?: ExpressProduct) => UseExpress;

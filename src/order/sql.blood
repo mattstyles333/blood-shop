@@ -8,7 +8,7 @@ pub fn head_of(store: str, id: str, zone: str) -> Option<HeadRow> needs { sql.Db
             shop_time(case when o.status = 'pending_payment' then o.payment_due_at end, ${zone}) as payment_due_at,
             shop_time(o.terms_due_at, ${zone}) as terms_due_at, shop_time(o.completed_at, ${zone}) as completed_at,
             shop_time(o.cancelled_at, ${zone}) as cancelled_at, o.market_code, o.currency, o.locale, o.email::text as email, o.phone,
-            o.customer_id, o.company_id, (select c.name from company c where c.store_id = o.store_id and c.id = o.company_id) as company_name,
+            o.customer_id, o.company_id, o.company_location_id, (select c.name from company c where c.store_id = o.store_id and c.id = o.company_id) as company_name,
             o.po_number, o.note, o.shipping_address::text as shipping_address, o.billing_address::text as billing_address,
             o.shipping_rate::text as shipping_rate, o.discounts::text as discounts, o.taxes::text as taxes,
             o.tax_inclusive, (select m.countries[1] from market m where m.store_id = o.store_id and m.code = o.market_code) as country,
@@ -266,7 +266,8 @@ fn pays_on_account(store: str, order: str, member: Option<kit.Membership>) -> bo
     sql"select exists (select 1 from orders o join company c on c.store_id = o.store_id and c.id = o.company_id
         where o.store_id = $store and o.id = $order and o.company_id = $company and o.hold is null
             and o.payment_status = 'unpaid' and o.terms_due_at is null
-            and c.status = 'approved' and c.terms_days is not null and c.currency = o.currency)".scalar<bool>()?
+            and c.status = 'approved' and coalesce((select b.terms_days from company_location b where b.store_id = o.store_id
+                and b.id = o.company_location_id), c.terms_days) is not null and c.currency = o.currency)".scalar<bool>()?
 }
 
 @derive(sql.Row)
@@ -280,7 +281,8 @@ pub fn company_on_terms(store: str, order: str) -> bool needs { sql.Db } fails {
     sql"select exists (select 1 from orders o join company c on c.store_id = o.store_id and c.id = o.company_id
         where o.store_id = $store and o.id = $order and o.hold is null
             and o.payment_status = 'unpaid' and o.terms_due_at is null
-            and c.status = 'approved' and c.terms_days is not null and c.currency = o.currency)".scalar<bool>()?
+            and c.status = 'approved' and coalesce((select b.terms_days from company_location b where b.store_id = o.store_id
+                and b.id = o.company_location_id), c.terms_days) is not null and c.currency = o.currency)".scalar<bool>()?
 }
 
 /// The public answers of one line of the order.

@@ -1,0 +1,243 @@
+/// The handlers of the provider accounts.
+namespace payment
+
+/// Adds the operations to the server.
+pub fn mount_accounts(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, Desk, std.sys.Stdio } {
+    kit.serve<AccountsApi.Routes>(mut w, { () -> http.ApiContract => AccountsApi.contract() }, { () -> Vec<kit.OpDoc> => AccountsApi.docs() }, []) { mut at => answer_accounts(mut at) }
+}
+
+priv fn answer_accounts(mut at: http.At<AccountsApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, Desk, std.sys.Stdio } {
+    provide { AccountsApi.Live } { AccountsApi.handle(mut at) }
+}
+
+priv fn known(provider: str) fails { http.Answered } {
+    if provider != "stripe" && provider != "revolut" { fail kit.refuse("not_found", "The providers are stripe and revolut.") }
+}
+
+priv fn last4(text: str) -> str {
+    let bytes: [u8] = text
+    if bytes.len < 4u64 { return "" }
+    (std.bytes.to_str(bytes[bytes.len - 4u64..bytes.len]) ?? "").clone()
+}
+
+priv fn methods_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if text.len() == 0u64 || text == "none" { return out }
+    for m in text.split(",") { out.push("$m") }
+    out
+}
+
+priv fn form_of(provider: str, own: str, base: Settings) -> Option<str> {
+    if provider != "revolut" { return .None }
+    .Some(if own.len() > 0u64 { own.clone() } else if base.revolut_card_field { "field" } else { "widget" })
+}
+
+priv fn shown(provider: str, base: Settings, accounts: Vec<Account>) -> ProviderAccount {
+    for a in accounts {
+        if a.provider == provider {
+            return ProviderAccount {
+                provider: provider.clone(), source: "store", public_key: a.public_key.clone(),
+                secret_key_last4: a.secret_last4.clone(), webhook_secret_last4: a.webhook_last4.clone(),
+                mode: if a.live { ProviderMode.Live } else { ProviderMode.Test }, capture: "automatic",
+                methods: methods_of(a.methods), card_form: form_of(provider, a.card_form, base), set_at: .Some(a.set_at.clone()),
+            }
+        }
+    }
+    let stripe: bool = provider == "stripe"
+    let has: bool = accounts.len() == 0u64 && (if stripe { base.stripe_key.len() > 0u64 } else { base.revolut_key.len() > 0u64 })
+    ProviderAccount {
+        provider: provider.clone(), source: if has { "installation" } else { "none" },
+        public_key: if !has { "" } else if stripe { base.stripe_publishable_key.clone() } else { base.revolut_public_key.clone() },
+        secret_key_last4: "", webhook_secret_last4: "",
+        mode: if has && base.mode is Mode.Live { ProviderMode.Live } else { ProviderMode.Test },
+        capture: "automatic", methods: [], card_form: if has { form_of(provider, "", base) } else { .None }, set_at: .None,
+    }
+}
+
+priv fn accounts_of(store: str) -> Vec<Account> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    try { current_accounts(store)? } catch { e => fail kit.db_error(e) }
+}
+
+/// Real money changes hands: only the owner, or a key made to say so.
+priv fn need_payments() needs { kit.Ctx } fails { http.Answered } {
+    let who = kit.Ctx.caller()
+    if who.staff_role != "owner" && !who.scopes.contains("payments") {
+        fail kit.refuse("forbidden", "Live payments need the owner, or a key with the payments scope.")
+    }
+}
+
+priv fn prefix_fits(key: str, live: bool, kinds: [str; 2]) -> bool {
+    let word: str = if live { "live" } else { "test" }
+    key.starts_with("${kinds[0u64]}_${word}_") || key.starts_with("${kinds[1u64]}_${word}_")
+}
+
+priv fn input_faults(provider: str, live: bool, public_key: str, secret_key: str, hook: str, capture: str, methods: Vec<str>, base: Settings) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if secret_key.len() == 0u64 { faults.push(kit.field_error("secret_key", "required", "Give the secret key.")) }
+    for (name, value) in [("public_key", public_key.clone()), ("secret_key", secret_key.clone()), ("webhook_secret", hook.clone())] {
+        if value.len() > 300u64 || value.contains(" ") || value.contains("\n") || value.contains(",") {
+            faults.push(kit.field_error(name, "invalid", "A key as the provider shows it."))
+        }
+    }
+    if provider == "stripe" {
+        if secret_key.len() > 0u64 && !prefix_fits(secret_key, live, ["sk", "rk"]) { faults.push(kit.field_error("secret_key", "invalid", "Not a Stripe secret key of this mode.")) }
+        if public_key.len() > 0u64 && !prefix_fits(public_key, live, ["pk", "pk"]) { faults.push(kit.field_error("public_key", "invalid", "Not a Stripe publishable key of this mode.")) }
+    }
+    if live && !(base.mode is Mode.Live) { faults.push(kit.field_error("mode", "not_allowed", "This server takes no live payments.")) }
+    if capture != "automatic" { faults.push(kit.field_error("capture", "unknown", "Only automatic.")) }
+    for m in methods {
+        if m != "apple_pay" && m != "google_pay" && m != "link" && m != "revolut_pay" && m != "card" && m != "page" {
+            faults.push(kit.field_error("methods", "unknown", "The methods are apple_pay, google_pay, link, revolut_pay, card and page."))
+        }
+    }
+    faults
+}
+
+priv fn keep_account(store: str, provider: str, input: ProviderInput, base: Settings) -> ProviderAccount needs { sql.Db, kit.Ctx } fails { http.Answered, sql.Error } {
+    let _ = sql"select count(pg_advisory_xact_lock(hashtextextended(${store} || '|payment_account', 0)))".scalar<i64>()?
+    let old: Option<Account> = current_accounts(store)?.find({ a => a.provider == provider })
+    let live: bool = match input.mode {
+        .Some(mode) => mode is ProviderMode.Live,
+        .None => match old { .Some(a) => a.live, .None => false },
+    }
+    let public_key: str = input.public_key ?? (match old { .Some(a) => a.public_key.clone(), .None => "" })
+    let secret_key: str = match input.secret_key {
+        .Some(k) => k.clone(),
+        .None => match old { .Some(a) => kit.unseal(base.seal, a.secret_key)?, .None => "" },
+    }
+    let hook: str = match input.webhook_secret {
+        .Some(k) => k.clone(),
+        .None => match old { .Some(a) => kit.unseal(base.seal, a.webhook_secret)?, .None => "" },
+    }
+    let methods: Vec<str> = match input.methods {
+        .Some(m) => m.clone(),
+        .None => match old { .Some(a) => methods_of(a.methods), .None => [] },
+    }
+    // Going live, and changing what a live account is, moves real money. So does any change on a
+    // live server: test keys in the place of live ones would confirm orders nobody paid for.
+    let was_live: bool = match old { .Some(a) => a.live, .None => false }
+    if live || was_live || base.mode is Mode.Live { need_payments()? }
+    let capture: str = input.capture ?? "automatic"
+    let card_form: str = input.card_form ?? (match old { .Some(a) => a.card_form.clone(), .None => "" })
+    let faults = input_faults(provider, live, public_key, secret_key, hook, capture, methods, base)
+    if card_form.len() > 0u64 && (provider != "revolut" || (card_form != "widget" && card_form != "field")) {
+        faults.push(kit.field_error("card_form", "invalid", "Revolut only: widget or field."))
+    }
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    let joined: str = ""
+    for m in methods {
+        if joined.len() > 0u64 { joined.push(",") }
+        joined.push(m)
+    }
+    let sealed: str = kit.seal(base.seal, secret_key)?
+    let sealed_hook: str = kit.seal(base.seal, hook)?
+    let tail: str = last4(secret_key)
+    let hook_tail: str = last4(hook)
+    let _ = sql"update payment_account set replaced_at = now() where store_id = $store and provider = $provider and replaced_at is null".exec()?
+    let id = sql"insert into payment_account (store_id, provider, public_key, secret_key, secret_last4, webhook_secret, webhook_last4, live, methods, card_form)
+        values ($store, $provider, $public_key, $sealed, $tail, $sealed_hook, $hook_tail, $live, $joined, $card_form) returning id".scalar<str>()?
+    kit.emit("payment_provider.set", "payment_provider", id, kit.empty_object())?
+    shown(provider, base, current_accounts(store)?)
+}
+
+priv fn domain_state(settings: Settings, host: str) -> str needs { Desk } {
+    if online_provider(settings) != "stripe" { return "unknown" }
+    match Desk.domain_active(settings, host) {
+        .Some(true) => "active",
+        .Some(false) => "inactive",
+        .None => "unknown",
+    }
+}
+
+priv fn a_host(host: str) -> bool {
+    if host.len() < 3u64 || host.len() > 253u64 || !host.contains(".") { return false }
+    for c in std.bytes.of_str(host).view_of() {
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-') { return false }
+    }
+    true
+}
+
+@derive(sql.Row)
+priv struct DomainRow {
+    host: str,
+    created_at: str,
+}
+
+pub layer AccountsApi.Live: AccountsApi needs { sql.Db, sql.pg.Pg, kit.Ctx, Desk, std.sys.Stdio } {
+    fn payment_providers_list() -> ProviderAccounts fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let accounts = accounts_of(store)?
+        let base = Desk.base()
+        ProviderAccounts { data: [shown("stripe", base, accounts), shown("revolut", base, accounts)] }
+    }
+
+    fn payment_providers_put(provider: str, input: ProviderInput) -> ProviderAccount fails { http.Answered } {
+        let store = kit.need_scope("manage")?
+        known(provider)?
+        try {
+            keep_account(store, provider, input, Desk.base())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn payment_providers_remove(provider: str) fails { http.Answered } {
+        let store = kit.need_scope("manage")?
+        known(provider)?
+        for a in accounts_of(store)? {
+            if a.provider == provider && (a.live || Desk.base().mode is Mode.Live) { need_payments()? }
+        }
+        try {
+            let gone = sql"update payment_account set replaced_at = now() where store_id = $store and provider = $provider and replaced_at is null returning id".scalar_opt<str>()?
+            if gone is .Some(id) { kit.emit("payment_provider.removed", "payment_provider", id, kit.empty_object())? }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn payment_providers_check(provider: str) -> ProviderCheck fails { http.Answered } {
+        let _ = kit.need_scope("manage")?
+        known(provider)?
+        let stripe: bool = provider == "stripe"
+        let path: str = if stripe { "/v1/payment_intents?limit=1" } else { "/api/orders?limit=1" }
+        let call = WireCall { method: "GET", path, body: "", key: "", timeout_ms: DEADLINE_MS, stripe }
+        if !Desk.enter() { fail kit.refuse("busy", "Too many calls to providers are waiting. Try again.") }
+        defer Desk.leave()
+        match Desk.send(call) {
+            .Some(reply) => if reply.status >= 200u16 && reply.status < 300u16 {
+                ProviderCheck { ok: true, detail: "The provider accepts the secret key." }
+            } else {
+                ProviderCheck { ok: false, detail: "The provider answered ${reply.status}." }
+            },
+            .None => ProviderCheck { ok: false, detail: "No key is set, or the provider did not answer." },
+        }
+    }
+
+    fn wallet_domains_list() -> WalletDomains fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let rows = try {
+            sql"select host, to_jsonb(created_at) #>> '{}' as created_at from wallet_domain where store_id = $store order by host limit 50".query_as<DomainRow>()?
+        } catch { e => fail kit.db_error(e) }
+        let settings = Desk.settings()
+        let out: Vec<WalletDomain> = []
+        for r in rows { out.push(WalletDomain { host: r.host.clone(), state: domain_state(settings, r.host), created_at: r.created_at.clone() }) }
+        WalletDomains { data: out }
+    }
+
+    fn wallet_domains_create(input: WalletDomainInput) -> WalletDomain fails { http.Answered } {
+        let store = kit.need_scope("manage")?
+        let host: str = input.host.clone()
+        if !a_host(host) { fail kit.invalid([kit.field_error("host", "invalid", "A host name alone, such as shop.example.com.")]) }
+        let settings = Desk.settings()
+        match Desk.register_domain(settings, host) {
+            .Ok(_) => {},
+            .Err(why) => fail kit.invalid([kit.field_error("host", "refused", why)]),
+        }
+        let at: str = try {
+            let _ = sql"insert into wallet_domain (store_id, host) values ($store, $host) on conflict do nothing".exec()?
+            sql"select to_jsonb(created_at) #>> '{}' from wallet_domain where store_id = $store and host = $host".scalar<str>()?
+        } catch { e => fail kit.db_error(e) }
+        WalletDomain { host: host.clone(), state: domain_state(settings, host), created_at: at }
+    }
+}

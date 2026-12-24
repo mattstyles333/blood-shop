@@ -16,6 +16,8 @@ pub struct HeadRow {
     pub storefront: str,
     pub customer_id: Option<str>,
     pub company_id: Option<str>,
+    /// The branch it is for, as this buyer may use it (`company_location_of`).
+    pub company_location_id: Option<str>,
     pub email: Option<str>,
     pub phone: Option<str>,
     pub first_name: Option<str>,
@@ -47,6 +49,7 @@ pub fn head_of(store: str, id: str, now: str, zone: str, lock: bool) -> Option<H
     }
     sql"select c.status, c.version::bigint as version, c.market_id, m.code as market, m.name as market_name, to_json(m.countries)::text as countries,
             m.tax_inclusive, c.currency, c.locale, c.storefront_id, f.code as storefront, c.customer_id, c.company_id,
+            company_location_of(c.store_id, c.company_id, c.customer_id, c.company_location_id) as company_location_id,
             c.email::text as email, c.phone, c.first_name, c.last_name, c.shipping_address::text as shipping_address,
             c.billing_address::text as billing_address, c.po_number, c.note, c.marketing_consent, c.use_credit, c.gift_cards::text as gift_cards, c.shipping_rate_code, c.delivery_day,
             to_char(c.expires_at at time zone ${zone}, 'YYYY-MM-DD\"T\"HH24:MI:SS')
@@ -69,7 +72,7 @@ pub fn head_of(store: str, id: str, now: str, zone: str, lock: bool) -> Option<H
 pub fn head_without_cart(store: str, market_id: str, storefront_id: str, currency: str, locale: str, now: str, zone: str) -> Option<HeadRow> needs { sql.Db } fails { sql.Error } {
     sql"select 'open' as status, 0::bigint as version, m.id as market_id, m.code as market, m.name as market_name, to_json(m.countries)::text as countries,
             m.tax_inclusive, ${currency}::text as currency, ${locale}::text as locale, f.id as storefront_id, f.code as storefront,
-            null::text as customer_id, null::text as company_id, null::text as email, null::text as phone, null::text as first_name,
+            null::text as customer_id, null::text as company_id, null::text as company_location_id, null::text as email, null::text as phone, null::text as first_name,
             null::text as last_name, null::text as shipping_address, null::text as billing_address, null::text as po_number,
             null::text as note, false as marketing_consent, false as use_credit, '[]' as gift_cards, null::text as shipping_rate_code, null::text as delivery_day, '' as expires_at,
             m.currency as base_currency,
@@ -513,4 +516,33 @@ pub fn set_buyer(store: str, id: str, customer: str, company: Option<str>) -> bo
 
 pub fn set_email(store: str, id: str, email: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"update cart set email = $email where store_id = $store and id = $id".exec()?
+}
+
+@derive(sql.Row)
+priv struct LocationTerms {
+    terms_days: Option<i64>,
+}
+
+/// The days to pay that a branch has of its own; none where it takes the company's.
+pub fn location_terms(store: str, location: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    let found = sql"select terms_days::bigint as terms_days from company_location where store_id = $store and id = $location".query_opt<LocationTerms>()?
+    match found {
+        .Some(row) => row.terms_days,
+        .None => .None,
+    }
+}
+
+/// Sets the branch a cart is for, and its addresses: goods to the branch, the invoice to the
+/// branch's own address or else the company's. `chosen` empty takes the buyer's own branch, where
+/// they have one. False when this buyer may not buy for it.
+pub fn apply_location(store: str, cart_id: str, chosen: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"update cart c set company_location_id = l.id, shipping_address = l.shipping_address,
+            billing_address = coalesce(l.invoice_address, (select jsonb_strip_nulls(jsonb_build_object('first_name', a.first_name,
+                    'last_name', a.last_name, 'company', a.company, 'line1', a.line1, 'line2', a.line2, 'city', a.city,
+                    'region', a.region, 'postcode', a.postcode, 'country', a.country, 'phone', a.phone))
+                from address a where a.store_id = c.store_id and a.company_id = c.company_id and a.is_default_billing limit 1))
+        from company_location l
+        where c.store_id = $store and c.id = $cart_id and l.store_id = c.store_id
+            and l.id = company_location_of(c.store_id, c.company_id, c.customer_id, nullif($chosen, ''))
+            and ($chosen = '' or l.id = $chosen)".exec()? == 1i64
 }
