@@ -528,10 +528,11 @@ priv fn pressed(mut out: Step, m: web.Message) {
             price(mut out, m)
         },
         "again" => load(mut out, m, true),
+        "fix" => to_fault(mut out),
         "signin" => {
             emit(mut out, "shop:signin", "{}")
             let at = out.state.attr("signin")
-            if !at.is_empty() { out.work.push(.Go(at.clone())) }
+            if !at.is_empty() { out.work.push(.Go(if at.starts_with("/") || at.starts_with("http") || at.starts_with("#") { at.clone() } else { "/$at" })) }
         },
         _ => {},
     }
@@ -607,9 +608,13 @@ priv fn submitted(mut out: Step, m: web.Message) {
 }
 
 priv fn tell(mut s: State, words: str, bad: bool) {
+    let _ = s.ui.values.remove("fix")
     s.ui.status = words.clone()
     s.ui.bad = bad
 }
+
+/// The message counts what is wrong: a press to the first.
+priv fn counted(mut s: State) { s.ui.values.insert("fix", "1") }
 
 /// Takes the shopper to what needs them: the first wrong control, else the message.
 priv fn to_fault(mut out: Step) {
@@ -652,6 +657,7 @@ priv fn checked(mut out: Step, m: web.Message) {
             say(out.state, .Unavailable, [])
         }
         tell(mut out.state, words, true)
+        if !apart.is_empty() { counted(mut out.state) }
         to_fault(mut out)
         return
     }
@@ -770,6 +776,7 @@ priv fn answer_order(mut out: Step, m: web.Message) {
     let given = answers(out.state, false)
     if given == "{}" {
         tell(mut out.state, say(out.state, .FixOne, []), true)
+        counted(mut out.state)
         return
     }
     out.state.ui.doing = "write"
