@@ -23,6 +23,7 @@ export function CheckoutProvider(props: CheckoutProviderProps) {
       ...(props.locale && { locale: props.locale }),
       ...(props.returnUrl && { returnUrl: props.returnUrl }),
       testOutcome: () => latest.current.testOutcome?.(),
+      onEvent: (event) => latest.current.onEvent?.(event),
     }),
   );
   useEffect(() => store.start(), [store]);
@@ -34,7 +35,7 @@ export function CheckoutProvider(props: CheckoutProviderProps) {
 let empty: Snapshot | undefined;
 const nothing = (store: Checkout) => () => (empty ??= store.getSnapshot());
 
-function useStore() {
+function useShopStore() {
   const context = useContext(Context);
   if (!context) throw new Error("Put this inside <CheckoutProvider>.");
   const { store } = context;
@@ -42,16 +43,22 @@ function useStore() {
   return { ...context, snapshot };
 }
 
+export function useStore(): import("../core/types.ts").Store | null {
+  return useShopStore().snapshot.shop;
+}
+
 export function useCart(): UseCart {
-  const { store, snapshot } = useStore();
+  const { store, snapshot } = useShopStore();
   const { cart, lines, count, totals, amountsCurrent, useCredit, saving, offline, notices } = snapshot;
-  const { add, setQuantity, remove, applyCode, removeCode, removeGiftCard, setUseCredit, use, dismiss } = store;
-  return { cart, lines, count, totals, amountsCurrent, useCredit, saving, offline, notices, add, setQuantity, remove, applyCode, removeCode, removeGiftCard, setUseCredit, use, dismiss, refresh: () => void store.refresh() };
+  const { add, setQuantity, remove, updateLine, lineAnswers, uploadFile, applyCode, removeCode, removeGiftCard, setUseCredit, use, dismiss } = store;
+  return { cart, lines, count, totals, amountsCurrent, useCredit, saving, offline, notices, add, setQuantity, remove, updateLine, lineAnswers, uploadFile, applyCode, removeCode, removeGiftCard, setUseCredit, use, dismiss, refresh: () => void store.refresh() };
 }
 
 export function useCheckout(): UseCheckout {
-  const { store, snapshot, search } = useStore();
-  const { set, chooseShipping, chooseDeliveryDay, requestCode, enterCode, signedIn, signOut, requestApproval } = store;
+  const { store, snapshot, search } = useShopStore();
+  const { set, chooseShipping, chooseDeliveryDay, requestCode, enterCode, signedIn, signOut, requestApproval, withdrawApproval, declineApproval, requestQuote } = store;
+  const basket = snapshot.cart?.lines.length ? snapshot.cart.id : null;
+  useEffect(() => store.begun(), [store, basket]);
   return {
     status: snapshot.status,
     values: snapshot.values,
@@ -67,11 +74,14 @@ export function useCheckout(): UseCheckout {
     signedIn,
     signOut,
     requestApproval,
+    withdrawApproval,
+    declineApproval,
+    requestQuote,
   };
 }
 
 export function useOrder(order?: { id: string; token?: string }): UseOrder {
-  const { store, snapshot } = useStore();
+  const { store, snapshot } = useShopStore();
   const id = order?.id;
   const token = order?.token;
   useEffect(() => void store.showOrder(id, token), [store, id, token]);
@@ -81,20 +91,32 @@ export function useOrder(order?: { id: string; token?: string }): UseOrder {
     error: snapshot.orderError,
     refresh: () => void store.showOrder(id ?? snapshot.order?.id, token),
     answer: store.answer,
+    requestReturn: store.requestReturn,
+    lineAnswers: store.orderLineAnswers,
+    uploadFile: store.uploadOrderFile,
+    openDocument: store.openDocument,
     cancel: store.cancel,
     reorder: store.reorder,
     close: store.closeOrder,
   };
 }
 
-export function usePayment(): UsePayment {
-  const { store, snapshot } = useStore();
+export function usePayment(order?: { id: string; token?: string }): UsePayment {
+  const { store, snapshot } = useShopStore();
+  const id = order?.id;
+  const token = order?.token;
+  const busy = snapshot.payment.busy;
+  useEffect(() => {
+    if (!id) return;
+    store.payFor({ id, ...(token && { token }) });
+  }, [store, id, token, busy]);
+  useEffect(() => () => void (id && store.payFor()), [store, id]);
   const fieldsRef = useCallback((element: HTMLElement | null) => store.mountFields(element), [store]);
   return { ...snapshot.payment, choose: store.choose, fieldsRef, pay: store.pay, change: () => void store.changeOrder() };
 }
 
 export function useExpress(product?: ExpressProduct): UseExpress {
-  const { store, snapshot } = useStore();
+  const { store, snapshot } = useShopStore();
   const [state, setState] = useState<ExpressState>({ state: "loading", busy: false, message: null });
   const [element, ref] = useState<HTMLElement | null>(null);
   const basket = snapshot.cart;
