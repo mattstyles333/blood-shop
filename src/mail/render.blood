@@ -237,7 +237,14 @@ priv fn sum_parts(mut parts: Vec<Part>, locale: str, currency: str, sums: Sums) 
 priv fn order_parts(mut parts: Vec<Part>, shop: Shop, locale: str, order: OrderFacts, most: u64) {
     goods(mut parts, shop, locale, order.currency, order.items, true, basis(locale, order.sums), most, "more_lines")
     sum_parts(mut parts, locale, order.currency, order.sums)
+    if order.day is .Some((d, collected)) {
+        let key: str = if collected { "order.collect_on" } else { "order.delivery_on" }
+        parts.push(Part.Para(say(locale, key, [("date", day(locale, d.clone()))])))
+    }
     if order.credit_used is .Some(c) && c > 0 { sum(mut parts, locale, "credit_used", .Some(0 - c), order.currency, false) }
+    for (last4, amount) in order.gift_used {
+        parts.push(Part.Sum(say(locale, "gift_used", [("last4", last4.clone())]), engine.money_display(0 - amount, order.currency, locale), false))
+    }
     if order.paid is .Some(p) && p > 0 { sum(mut parts, locale, "paid", .Some(p), order.currency, false) }
     if order.due is .Some(d) && d > 0 { sum(mut parts, locale, "due", .Some(d), order.currency, true) }
     if order.sums.partial {
@@ -256,6 +263,11 @@ priv fn order_parts(mut parts: Vec<Part>, shop: Shop, locale: str, order: OrderF
         for i in 0u64..std.num.min(order.ship_to.len(), 8u64) {
             parts.push(Part.Quiet(clean(order.ship_to[i], 200u64)))
         }
+    }
+    if !order.collect.is_empty() {
+        parts.push(Part.Heading(say(locale, "collect_from", [])))
+        for line in order.collect { parts.push(Part.Quiet(clean(line.clone(), 600u64))) }
+        parts.push(Part.Para(say(locale, "collect_wait", [])))
     }
     button(mut parts, say(locale, "order_button", []), address(shop, order.page))
 }
@@ -282,6 +294,7 @@ priv fn refund_key(to: RefundTo) -> str {
         RefundTo.Card => "to.card",
         RefundTo.ByHand => "to.by_hand",
         RefundTo.StoreCredit => "to.store_credit",
+        RefundTo.GiftCard => "to.gift_card",
         RefundTo.Invoice => "to.invoice",
     }
 }
@@ -301,7 +314,7 @@ priv fn refund_content(shop: Shop, locale: str, r: RefundFacts, most: u64) -> (s
         if to == RefundTo.Invoice && !only_invoice { refunded -= amount }
     }
     let name: str = clean(shop.name, 100u64)
-    let values: Vec<(str, str)> = [("shop", name), ("number", clean(r.number, 40u64)), ("amount", engine.money_display(refunded, r.currency, locale))]
+    let values: Vec<(str, str)> = [("shop", name), ("number", clean(r.number, 40u64)), ("amount", engine.money_display(refunded, r.currency, locale)), ("last4", clean(r.gift_card, 8u64))]
     let kind: str = if r.parts.len() == 0u64 { "changed" } else if only_invoice { "invoice" } else { "refunded" }
     let intro: str = if r.parts.len() == 0u64 { "changed.intro" }
         else if only_invoice { "invoice.intro" }
@@ -309,6 +322,7 @@ priv fn refund_content(shop: Shop, locale: str, r: RefundFacts, most: u64) -> (s
         else {
             match r.parts[0u64].0 {
                 RefundTo.StoreCredit => "refunded.as_credit",
+                RefundTo.GiftCard => "refunded.to_gift_card",
                 RefundTo.ByHand => "refunded.by_hand",
                 _ => "refunded.intro",
             }
@@ -322,7 +336,11 @@ priv fn refund_content(shop: Shop, locale: str, r: RefundFacts, most: u64) -> (s
         parts.push(Part.Gap)
         sum(mut parts, locale, "delivery", r.delivery, r.currency, false)
         for (to, amount) in r.parts {
-            sum(mut parts, locale, refund_key(to), .Some(amount), r.currency, r.parts.len() == 1u64)
+            if to == RefundTo.GiftCard {
+                parts.push(Part.Sum(say(locale, refund_key(to), [("last4", clean(r.gift_card, 8u64))]), engine.money_display(amount, r.currency, locale), r.parts.len() == 1u64))
+            } else {
+                sum(mut parts, locale, refund_key(to), .Some(amount), r.currency, r.parts.len() == 1u64)
+            }
         }
         if r.parts.len() > 1u64 { sum(mut parts, locale, "to.sum", .Some(total), r.currency, true) }
     }
@@ -397,6 +415,19 @@ priv fn content(shop: Shop, locale: str, facts: Facts, most: u64) -> (str, Vec<P
             parts.push(Part.Para(say(locale, "credit_issued.balance", [("amount", engine.money_display(balance, currency, locale))])))
             button(mut parts, say(locale, "account_button", []), address(shop, "/account"))
             (say(locale, "credit_issued.subject", at_shop), parts, say(locale, "credit_issued.why", at_shop))
+        },
+        Facts.GiftCard { code, currency, amount, expires_at, to_name, from, message } => {
+            let sum = engine.money_display(amount, currency, locale)
+            parts.push(Part.Title(say(locale, "gift_card.title", [])))
+            if to_name is .Some(to) { parts.push(Part.Para(say(locale, "gift_card.hello", [("name", clean(to, 100u64))]))) }
+            let intro: str = if from.len() > 0u64 { "gift_card.from" } else { "gift_card.intro" }
+            parts.push(Part.Para(say(locale, intro, [("amount", sum.clone()), ("shop", name.clone()), ("from", clean(from, 100u64))])))
+            if message is .Some(text) { parts.push(Part.Para(clean(text, 500u64))) }
+            parts.push(Part.Para(say(locale, "gift_card.code", [("code", code.clone())])))
+            if expires_at is .Some(at) { parts.push(Part.Para(say(locale, "gift_card.expires", [("date", day(locale, at))]))) }
+            parts.push(Part.Para(say(locale, "gift_card.how", [])))
+            button(mut parts, say(locale, "gift_card.button", []), address(shop, "/"))
+            (say(locale, "gift_card.subject", at_shop), parts, say(locale, "gift_card.why", at_shop))
         },
         Facts.OrderPlaced { order } => {
             let values: Vec<(str, str)> = [("shop", name.clone()), ("number", clean(order.number, 40u64))]
@@ -506,6 +537,7 @@ priv fn news_content(shop: Shop, locale: str, told: NewsFacts, most: u64) -> (st
         News.ReturnReceived => "return_received",
         News.Cancelled => "order_cancelled",
         News.Delivered => "delivered",
+        News.ReadyToCollect => "ready_to_collect",
     }
     let amount: str = match told.amount {
         .Some(pair) => {
@@ -520,6 +552,8 @@ priv fn news_content(shop: Shop, locale: str, told: NewsFacts, most: u64) -> (st
     parts.push(Part.Para(say(locale, "$key.intro", values)))
     // Before the goods, so that a long list does not push it out of sight.
     if told.message is .Some(m) { parts.push(Part.Para(clean(m, 600u64))) }
+    for line in told.place { parts.push(Part.Para(clean(line, 600u64))) }
+    if told.news == .ReadyToCollect { parts.push(Part.Para(say(locale, "ready_to_collect.bring", values))) }
     // No shop has an address for returns here: without its words, say whom to ask.
     if told.news == .ReturnApproved && told.message is .None { parts.push(Part.Para(say(locale, "return_approved.where", values))) }
     goods(mut parts, shop, locale, "", told.items, false, "", most, "more_lines")

@@ -73,6 +73,9 @@ priv fn day_number(text: str) -> Option<i64> {
     .Some(number)
 }
 
+/// Whether `text` is a real date, `YYYY-MM-DD`.
+pub fn is_date(text: str) -> bool { day_number(text).is_some() }
+
 priv fn time_ok(text: str) -> bool {
     let bytes: [u8] = text
     if bytes.len != 5u64 || bytes[2u64] != ':' { return false }
@@ -182,6 +185,44 @@ pub fn arrives(dispatch: Dispatch, today: str, time: str, lead: Option<LeadRange
     let .Some(first) = arrival_day(dispatch, now, late, ready.min.to_i64(), least) else { return .None }
     let .Some(last) = arrival_day(dispatch, now, late, ready.max.to_i64(), most) else { return .None }
     .Some(Arrival { from: date_text(first), to: date_text(last) })
+}
+
+/// A day a shopper may choose, and the last day the parcel may leave to keep it.
+pub struct ChoosableDay {
+    pub day: str,
+    pub dispatch_by: str,
+}
+
+/// The next `count` days a parcel can be promised for, soonest first: delivery days the longest
+/// lead and the rate's longest transit can reach. None when nothing can be promised.
+pub fn delivery_days(dispatch: Dispatch, today: str, time: str, lead: LeadRange, transit: i64, count: i64) -> Vec<ChoosableDay> {
+    let out: Vec<ChoosableDay> = []
+    if !dispatch_faults(dispatch).is_empty() || !time_ok(time) || transit < 0 || transit > 1000 || lead.max > 3650u32 { return out }
+    let .Some(now) = day_number(today) else { return out }
+    let .Some(first_sent) = sending_day(dispatch, now, time >= dispatch.cutoff, lead.max.to_i64()) else { return out }
+    let .Some(first) = arrival_day(dispatch, now, time >= dispatch.cutoff, lead.max.to_i64(), transit) else { return out }
+    let day = first
+    let passed: i64 = 0
+    let by = first_sent
+    while out.len().to_i64() < count && passed < ARRIVAL_SEARCH {
+        if open_on(day, dispatch.delivery_days.view_of(), dispatch.closed.view_of()) {
+            // The last dispatch day whose parcel still gets there by `day`.
+            let next = by + 1
+            while next <= day {
+                if open_on(next, dispatch.days.view_of(), dispatch.closed.view_of()) {
+                    let .Some(there) = arrival_day(dispatch, next, false, 0, transit) else { break }
+                    if there > day { break }
+                    by = next
+                }
+                next += 1
+            }
+            out.push(ChoosableDay { day: date_text(day), dispatch_by: date_text(by) })
+            passed = 0
+        }
+        day += 1
+        passed += 1
+    }
+    out
 }
 
 /// The day an order should leave: `lead` working days of the shop after `start` (`YYYY-MM-DD`),

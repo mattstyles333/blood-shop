@@ -33,8 +33,13 @@ pub struct RuleRateText {
     pub code: str,
     pub name: str,
     pub description: str,
+    /// Days in transit, and for a rate to collect the days until it is ready.
     pub min_days: Option<i64>,
     pub max_days: Option<i64>,
+    /// Where it is collected; none on a rate that is sent.
+    pub place: Option<cart.types.Place>,
+    /// How many days the shopper may choose from; none where no day is chosen.
+    pub choose_days: Option<i64> = .None,
 }
 
 /// What [[cart_facts]] puts into `engine.CartFacts`, and what a cart view reads about rates.
@@ -257,6 +262,8 @@ priv struct RateRow {
     max_weight_g: Option<i64>,
     min_days: Option<i64>,
     max_days: Option<i64>,
+    place: Option<str>,
+    choose_days: Option<i64>,
 }
 
 priv struct Zones {
@@ -277,7 +284,8 @@ priv fn load_zones(ask: RuleAsk) -> Zones needs { sql.Db } fails { sql.Error } {
         from shipping_zone where store_id = ${ask.store} order by position, name".query_as<ZoneRow>()?
     let rate_rows = sql"select r.zone_id, r.code, r.name, r.description, r.currency, r.amount, r.free_from,
             r.min_weight_g::bigint as min_weight_g, r.max_weight_g::bigint as max_weight_g,
-            r.min_days::bigint as min_days, r.max_days::bigint as max_days
+            coalesce(r.min_days, r.ready_min_days)::bigint as min_days, coalesce(r.max_days, r.ready_max_days)::bigint as max_days,
+            r.place::text as place, r.choose_days::bigint as choose_days
         from shipping_rate r
         where r.store_id = ${ask.store} and (r.currency = ${ask.currency} or (r.currency = ${ask.base_currency}
             and not exists (select 1 from shipping_rate o where o.store_id = r.store_id and o.zone_id = r.zone_id
@@ -309,7 +317,15 @@ priv fn load_zones(ask: RuleAsk) -> Zones needs { sql.Db } fails { sql.Error } {
                     .Same => { fail sql.Error.Decode },
                 }
             }
-            rates.push(engine.DeliveryRate { code: r.code.clone(), currency: ask.currency.clone(), amount, free_from, min_weight_g: r.min_weight_g, max_weight_g: r.max_weight_g })
+            let place: Option<cart.types.Place> = match r.place {
+                .Some(doc) => try { .Some(std.json.decode<cart.types.Place>(doc)?) } catch { _ => fail sql.Error.Decode },
+                .None => .None,
+            }
+            let collect: Option<engine.Destination> = match place {
+                .Some(at) => .Some(engine.Destination { country: at.address.country.clone(), r#region: at.address.r#region.clone(), postcode: at.address.postcode.clone() }),
+                .None => .None,
+            }
+            rates.push(engine.DeliveryRate { code: r.code.clone(), currency: ask.currency.clone(), amount, free_from, min_weight_g: r.min_weight_g, max_weight_g: r.max_weight_g, collect })
             let id = "${r.zone_id}/${r.code}"
             out.rates.push(RuleRateText {
                 zone: z.name.clone(),
@@ -318,6 +334,8 @@ priv fn load_zones(ask: RuleAsk) -> Zones needs { sql.Db } fails { sql.Error } {
                 description: texts.pick(id, "description", r.description),
                 min_days: r.min_days,
                 max_days: r.max_days,
+                place,
+                choose_days: r.choose_days,
             })
         }
         if z.duties_unpaid { out.duties_unpaid.push(z.name.clone()) }

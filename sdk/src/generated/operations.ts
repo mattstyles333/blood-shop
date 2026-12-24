@@ -1,7 +1,7 @@
 // Written by tools/generate.sh from the server's OpenAPI document. Do not edit.
 
 import type { CallOptions, Operation } from "../index.ts";
-import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntryList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerPut, CustomerRecord, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, Issued, LineAnswers, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PastOrder, PastOrderPut, PayInput, Payment, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, Settings, SettingsInput, ShipInput, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StockAlert, StockAlertInput, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
+import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntryList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerPut, CustomerRecord, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, Issued, LineAnswers, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PastOrder, PastOrderPut, PayInput, Payment, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, Settings, SettingsInput, ShipInput, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StockAlert, StockAlertInput, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -916,7 +916,20 @@ export interface Shop {
      */
     ship(id: string, body: ShipInput, options?: CallOptions): Promise<Order>;
     /**
-     * Says a parcel has arrived, and tells the buyer. Saying it again changes nothing.
+     * For an order to be collected: says the parcel waits at its place, and mails the buyer
+     * where, when and with what to come. `orders.ship` makes the parcel first and sends no mail
+     * for such an order; `orders.deliver` then means collected. Saying it again changes nothing.
+     *
+     * `POST /v1/admin/orders/{id}/shipments/{shipment}/ready`. Needs the secret key.
+     * @param id the order.
+     * @param shipment the parcel, `shipments[].id`.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    ready(id: string, shipment: string, options?: CallOptions): Promise<Order>;
+    /**
+     * Says a parcel has arrived, and tells the buyer. Saying it again changes nothing. For a
+     * collected order it says collected, with no mail.
      *
      * `POST /v1/admin/orders/{id}/shipments/{shipment}/deliver`. Needs the secret key.
      * @param id the order.
@@ -958,7 +971,7 @@ export interface Shop {
      */
     waive_need(id: string, need: string, body: NeedWaiveInput, options?: CallOptions): Promise<Order>;
     /**
-     * Orders, newest first.
+     * Orders, newest first; with `sort=dispatch_by`, those with a day to leave, soonest first.
      *
      * `GET /v1/admin/orders`. Needs the secret key.
      * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
@@ -980,6 +993,10 @@ export interface Shop {
       limit?: number;
       /** `page.next_cursor` of the page before. */
       cursor?: string;
+      /** only orders to leave on or before this day, `YYYY-MM-DD`. */
+      dispatch_by_to?: string;
+      /** `created` (default) or `dispatch_by`. */
+      sort?: string;
     }, options?: CallOptions): Promise<StaffOrderRowList>;
     /**
      * One order with its money.
@@ -1494,6 +1511,70 @@ export interface Shop {
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
     codes_disable(key: string, code: string, options?: CallOptions): Promise<void>;
+  };
+  gift: {
+    /**
+     * What is left on the gift card a code opens. For anyone holding the code, so it is sent in
+     * the body, never in the address. Wrong codes are counted like wrong discount codes.
+     *
+     * `POST /v1/gift_cards/balance`. Any key of the store. Also reads the customer token.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `rate_limited` (429 Too many requests). Wait, then retry.
+     */
+    cards_balance(body: GiftCardCode, options?: CallOptions): Promise<GiftCardBalance>;
+    /**
+     * The shop's gift cards, newest first.
+     *
+     * `GET /v1/admin/gift_cards`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    cards_list(query?: {
+      /** the end of the code. */
+      last4?: string;
+      /** the ID or number of the order that sold them. */
+      order?: string;
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<GiftCardList>;
+    /**
+     * Makes a gift card by hand. The reply holds its code: it is stored nowhere and cannot be
+     * asked for again. With `to_email` the code is mailed too. Needs an `Idempotency-Key`.
+     *
+     * `POST /v1/admin/gift_cards`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `idempotency_mismatch` (409 Idempotency key reused). Use a new Idempotency-Key for a different request.
+     */
+    cards_create(body: GiftCardInput, options?: CallOptions): Promise<GiftCardMade>;
+    /**
+     * One gift card and what happened to its money.
+     *
+     * `GET /v1/admin/gift_cards/{id}`. Needs the secret key.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    cards_get(id: string, options?: CallOptions): Promise<GiftCardDetail>;
+    /**
+     * Blocks or unblocks a card, or changes when it expires. A blocked card pays for nothing and
+     * takes refunds as before.
+     *
+     * `PATCH /v1/admin/gift_cards/{id}`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    cards_update(id: string, body: GiftCardPatch, options?: CallOptions): Promise<GiftCard>;
+    /**
+     * Mails the card again with a new code. The code before stops working at once; the money
+     * stays. Needs an `Idempotency-Key`.
+     *
+     * `POST /v1/admin/gift_cards/{id}/resend`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `idempotency_mismatch` (409 Idempotency key reused). Use a new Idempotency-Key for a different request.
+     */
+    cards_resend(id: string, body: GiftCardResend, options?: CallOptions): Promise<GiftCard>;
   };
   customers: {
     /**
@@ -2916,6 +2997,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     line_answers: {"method":"GET","path":"/v1/orders/{id}/lines/{line_id}/answers","tokens":["order","customer"],"needs":[["order"],["customer"]]},
     reorder: {"method":"POST","path":"/v1/orders/{id}/reorder","tokens":["order","customer"],"needs":[["order"],["customer"]],"idempotent":true},
     ship: {"method":"POST","path":"/v1/admin/orders/{id}/ship","body":"json","idempotent":true},
+    ready: {"method":"POST","path":"/v1/admin/orders/{id}/shipments/{shipment}/ready","idempotent":true},
     deliver: {"method":"POST","path":"/v1/admin/orders/{id}/shipments/{shipment}/deliver","idempotent":true},
     intake: {"method":"POST","path":"/v1/admin/orders/{id}/intake","body":"json","idempotent":true},
     answer_need: {"method":"POST","path":"/v1/admin/orders/{id}/needs/{need}/answer","body":"json","idempotent":true},
@@ -2986,6 +3068,14 @@ export const operations: Record<string, Record<string, Operation>> = {
     codes_list: {"method":"GET","path":"/v1/admin/discounts/{key}/codes","query":true},
     codes_create: {"method":"POST","path":"/v1/admin/discounts/{key}/codes","body":"json","idempotent":true},
     codes_disable: {"method":"DELETE","path":"/v1/admin/discounts/{key}/codes/{code}","response":"none"},
+  },
+  gift: {
+    cards_balance: {"method":"POST","path":"/v1/gift_cards/balance","body":"json","tokens":["customer"],"idempotent":true},
+    cards_list: {"method":"GET","path":"/v1/admin/gift_cards","query":true},
+    cards_create: {"method":"POST","path":"/v1/admin/gift_cards","body":"json","idempotent":true},
+    cards_get: {"method":"GET","path":"/v1/admin/gift_cards/{id}"},
+    cards_update: {"method":"PATCH","path":"/v1/admin/gift_cards/{id}","body":"json"},
+    cards_resend: {"method":"POST","path":"/v1/admin/gift_cards/{id}/resend","body":"json","idempotent":true},
   },
   customers: {
     credit: {"method":"GET","path":"/v1/admin/customers/{id}/credit","query":true},

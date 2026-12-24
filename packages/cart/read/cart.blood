@@ -1,174 +1,205 @@
 /// `cart.types.Cart` and what it holds.
 namespace cart.read
 
-pub fn money(v: std.json.Value) -> cart.types.Money fails { Bad } {
-    cart.types.Money { amount: whole(v, "amount")?, currency: text(v, "currency")?, display: text(v, "display")? }
+fn money_in(v: std.json.Value, mut bad: Miss) -> cart.types.Money {
+    cart.types.Money { amount: int(v, "amount", mut bad), currency: txt(v, "currency", mut bad), display: txt(v, "display", mut bad) }
 }
 
-pub fn opt_money(v: std.json.Value, key: str) -> Option<cart.types.Money> fails { Bad } {
+fn opt_money_in(v: std.json.Value, key: str, mut bad: Miss) -> Option<cart.types.Money> {
     let .Some(x) = opt(v, key) else { return .None }
-    .Some(money(x)?)
+    .Some(money_in(x, mut bad))
 }
 
-pub fn address(v: std.json.Value, key: str) -> Option<cart.types.Address> fails { Bad } {
+fn address_in(v: std.json.Value, key: str, mut bad: Miss) -> Option<cart.types.Address> {
     let .Some(a) = opt(v, key) else { return .None }
-    .Some(address_of(a)?)
+    .Some(address_of_in(a, mut bad))
 }
 
-pub fn address_of_or_none(v: std.json.Value) -> Option<cart.types.Address> fails { Bad } {
+fn address_of_or_none_in(v: std.json.Value, mut bad: Miss) -> Option<cart.types.Address> {
     if v.is_null() { return .None }
-    .Some(address_of(v)?)
+    .Some(address_of_in(v, mut bad))
 }
 
-pub fn address_of(a: std.json.Value) -> cart.types.Address fails { Bad } {
+fn address_of_in(a: std.json.Value, mut bad: Miss) -> cart.types.Address {
     cart.types.Address {
-        first_name: text(a, "first_name")?, last_name: text(a, "last_name")?,
-        company: opt_text(a, "company")?, line1: text(a, "line1")?, line2: opt_text(a, "line2")?,
-        city: text(a, "city")?, r#region: opt_text(a, "region")?, postcode: opt_text(a, "postcode")?,
-        country: text(a, "country")?, phone: opt_text(a, "phone")?,
+        first_name: txt(a, "first_name", mut bad), last_name: txt(a, "last_name", mut bad),
+        company: otxt(a, "company", mut bad), line1: txt(a, "line1", mut bad), line2: otxt(a, "line2", mut bad),
+        city: txt(a, "city", mut bad), r#region: otxt(a, "region", mut bad), postcode: otxt(a, "postcode", mut bad),
+        country: txt(a, "country", mut bad), phone: otxt(a, "phone", mut bad),
     }
 }
 
-fn small(v: std.json.Value, key: str) -> u32 fails { Bad } {
-    let n: i64 = whole(v, key)?
-    if n < 0 || n > 4294967295 { fail Bad { at: key.clone() } }
+fn small_in(v: std.json.Value, key: str, mut bad: Miss) -> u32 {
+    let n: i64 = int(v, key, mut bad)
+    if n < 0 || n > 4294967295 { miss(key.clone(), mut bad) }
     n.to_u32()
 }
 
-fn lead_days(v: std.json.Value) -> Option<engine.LeadRange> fails { Bad } {
+fn lead_days_in(v: std.json.Value, mut bad: Miss) -> Option<engine.LeadRange> {
     let .Some(d) = opt(v, "lead_days") else { return .None }
-    .Some(engine.LeadRange { min: small(d, "min")?, max: small(d, "max")? })
+    .Some(engine.LeadRange { min: small_in(d, "min", mut bad), max: small_in(d, "max", mut bad) })
 }
 
-fn next(v: std.json.Value) -> engine.Next fails { Bad } {
+fn next_in(v: std.json.Value, mut bad: Miss) -> engine.Next {
     engine.Next {
-        code: text(v, "code")?, message: text(v, "message")?, field: opt_text(v, "field")?,
-        line_id: opt_text(v, "line_id")?, operation: text(v, "operation")?, markets: texts(v, "markets")?,
+        code: txt(v, "code", mut bad), message: txt(v, "message", mut bad), field: otxt(v, "field", mut bad),
+        line_id: otxt(v, "line_id", mut bad), operation: txt(v, "operation", mut bad), markets: txts(v, "markets", mut bad),
     }
 }
 
-fn nexts(v: std.json.Value, key: str) -> Vec<engine.Next> fails { Bad } {
+fn nexts_in(v: std.json.Value, key: str, mut bad: Miss) -> Vec<engine.Next> {
     let out: Vec<engine.Next> = []
-    for i in 0u64..count(v, key)? { out.push(next(item(v, key, i)?)?) }
+    for i in 0u64..rows(v, key, mut bad) { out.push(next_in(row(v, key, i, mut bad), mut bad)) }
     out
 }
 
-fn media(v: std.json.Value) -> Option<cart.types.Media> fails { Bad } {
+fn media_in(v: std.json.Value, mut bad: Miss) -> Option<cart.types.Media> {
     let .Some(m) = opt(v, "image") else { return .None }
-    let kind: cart.types.MediaKind = match text(m, "kind")? {
+    let kind: cart.types.MediaKind = match txt(m, "kind", mut bad) {
         "image" => .Image,
         "video" => .Video,
         "model" => .Model,
-        _ => fail Bad { at: "kind" },
+        _ => {
+            miss("kind", mut bad)
+            .Image
+        },
     }
     .Some(cart.types.Media {
-        url: text(m, "url")?, alt: text(m, "alt")?, width: opt_whole(m, "width")?,
-        height: opt_whole(m, "height")?, kind: kind, role: opt_text(m, "role")?, srcset: opt_text(m, "srcset")?,
+        url: txt(m, "url", mut bad), alt: txt(m, "alt", mut bad), width: oint(m, "width", mut bad),
+        height: oint(m, "height", mut bad), kind: kind, role: otxt(m, "role", mut bad), srcset: otxt(m, "srcset", mut bad),
     })
 }
 
-fn availability(v: std.json.Value) -> Option<cart.types.Availability> fails { Bad } {
+fn availability_in(v: std.json.Value, mut bad: Miss) -> Option<cart.types.Availability> {
     let .Some(a) = opt(v, "availability") else { return .None }
-    let status: cart.types.AvailabilityStatus = match text(a, "status")? {
+    let status: cart.types.AvailabilityStatus = match txt(a, "status", mut bad) {
         "in_stock" => .InStock,
         "low_stock" => .LowStock,
         "made_to_order" => .MadeToOrder,
         "backorder" => .Backorder,
         "out_of_stock" => .OutOfStock,
         "unavailable" => .Unavailable,
-        _ => fail Bad { at: "status" },
+        _ => {
+            miss("status", mut bad)
+            .InStock
+        },
     }
-    .Some(cart.types.Availability { status: status, quantity: opt_whole(a, "quantity")?, lead_days: lead_days(a)? })
+    .Some(cart.types.Availability { status: status, quantity: oint(a, "quantity", mut bad), lead_days: lead_days_in(a, mut bad) })
 }
 
-fn price_line(v: std.json.Value) -> cart.types.PriceLine fails { Bad } {
-    let charge: engine.Charge = match text(v, "charge")? {
+fn price_line_in(v: std.json.Value, mut bad: Miss) -> cart.types.PriceLine {
+    let charge: engine.Charge = match txt(v, "charge", mut bad) {
         "line" => .Line,
         "unit" => .Unit,
         "side" => .Side,
-        _ => fail Bad { at: "charge" },
+        _ => {
+            miss("charge", mut bad)
+            .Line
+        },
     }
     cart.types.PriceLine {
-        id: text(v, "id")?, label: text(v, "label")?, charge: charge,
-        amount: opt_money(v, "amount")?, included: flag(v, "included")?,
+        id: txt(v, "id", mut bad), label: txt(v, "label", mut bad), charge: charge,
+        amount: opt_money_in(v, "amount", mut bad), included: bit(v, "included", mut bad),
     }
 }
 
-fn configuration(v: std.json.Value) -> Option<cart.types.Configuration> fails { Bad } {
+fn configuration_in(v: std.json.Value, mut bad: Miss) -> Option<cart.types.Configuration> {
     let .Some(c) = opt(v, "configuration") else { return .None }
-    let status: engine.ConfigurationStatus = match text(c, "status")? {
+    let status: engine.ConfigurationStatus = match txt(c, "status", mut bad) {
         "priced" => .Priced,
         "on_request" => .OnRequest,
         "needs_confirmation" => .NeedsConfirmation,
         "unavailable" => .Unavailable,
         "sign_in" => .SignIn,
-        _ => fail Bad { at: "status" },
+        _ => {
+            miss("status", mut bad)
+            .Priced
+        },
     }
     let summary: Vec<engine.SummaryRow> = []
-    for i in 0u64..count(c, "summary")? {
-        let r = item(c, "summary", i)?
+    for i in 0u64..rows(c, "summary", mut bad) {
+        let r = row(c, "summary", i, mut bad)
         summary.push(engine.SummaryRow {
-            step: text(r, "step")?, label: text(r, "label")?, value: opt_text(r, "value")?,
-            private: flag(r, "private")?, deferred: flag(r, "deferred")?,
+            step: txt(r, "step", mut bad), label: txt(r, "label", mut bad), value: otxt(r, "value", mut bad),
+            private: bit(r, "private", mut bad), deferred: bit(r, "deferred", mut bad),
         })
     }
     let price_lines: Vec<cart.types.PriceLine> = []
-    for i in 0u64..count(c, "price_lines")? { price_lines.push(price_line(item(c, "price_lines", i)?)?) }
+    for i in 0u64..rows(c, "price_lines", mut bad) { price_lines.push(price_line_in(row(c, "price_lines", i, mut bad), mut bad)) }
     .Some(cart.types.Configuration {
-        complete: flag(c, "complete")?, valid: flag(c, "valid")?, status: status,
-        visible_steps: texts(c, "visible_steps")?, hidden_fields: texts(c, "hidden_fields")?, problems: nexts(c, "problems")?,
-        summary: summary, price_lines: price_lines, unit: opt_money(c, "unit")?,
-        line_charge: opt_money(c, "line_charge")?, line_total: opt_money(c, "line_total")?,
-        lead_days: lead_days(c)?,
-        tax_words: match opt(c, "tax_words") { .Some(_) => .Some(tax_words(c)?), .None => .None },
+        complete: bit(c, "complete", mut bad), valid: bit(c, "valid", mut bad), status: status,
+        visible_steps: txts(c, "visible_steps", mut bad), hidden_fields: txts(c, "hidden_fields", mut bad), problems: nexts_in(c, "problems", mut bad),
+        summary: summary, price_lines: price_lines, unit: opt_money_in(c, "unit", mut bad),
+        line_charge: opt_money_in(c, "line_charge", mut bad), line_total: opt_money_in(c, "line_total", mut bad),
+        lead_days: lead_days_in(c, mut bad),
+        tax_words: match opt(c, "tax_words") { .Some(_) => .Some(tax_words_in(c, mut bad)), .None => .None },
     })
 }
 
-fn line(v: std.json.Value) -> cart.types.Line fails { Bad } {
+fn line_in(v: std.json.Value, mut bad: Miss) -> cart.types.Line {
     let product: Option<cart.types.ProductRef> = .None
     if opt(v, "product") is .Some(p) {
-        product = .Some(cart.types.ProductRef { handle: text(p, "handle")?, title: text(p, "title")? })
+        product = .Some(cart.types.ProductRef { handle: txt(p, "handle", mut bad), title: txt(p, "title", mut bad) })
     }
     let options: Vec<cart.types.LineOption> = []
-    for i in 0u64..count(v, "options")? {
-        let o = item(v, "options", i)?
-        options.push(cart.types.LineOption { label: text(o, "label")?, value: text(o, "value")? })
+    for i in 0u64..rows(v, "options", mut bad) {
+        let o = row(v, "options", i, mut bad)
+        options.push(cart.types.LineOption { label: txt(o, "label", mut bad), value: txt(o, "value", mut bad) })
     }
     let was: Option<cart.types.Was> = .None
     if opt(v, "was") is .Some(w) {
-        was = .Some(cart.types.Was { unit: opt_money(w, "unit")?, subtotal: opt_money(w, "subtotal")? })
+        was = .Some(cart.types.Was { unit: opt_money_in(w, "unit", mut bad), subtotal: opt_money_in(w, "subtotal", mut bad) })
     }
     cart.types.Line {
-        id: text(v, "id")?, sku: opt_text(v, "sku")?, variant: opt_text(v, "variant")?,
-        product: move product, title: text(v, "title")?, variant_title: opt_text(v, "variant_title")?,
-        options: options, image: media(v)?, quantity: whole(v, "quantity")?,
-        unit: opt_money(v, "unit")?, total: opt_money(v, "total")?, tax: opt_money(v, "tax")?, subtotal: opt_money(v, "subtotal")?,
-        discount: opt_money(v, "discount")?, compare_at: opt_money(v, "compare_at")?, was: move was,
-        configuration: configuration(v)?, availability: availability(v)?,
-        reference: opt_text(v, "reference")?, lead_days: lead_days(v)?, max_quantity: opt_whole(v, "max_quantity")?,
-        url: opt_text(v, "url")?, problems: nexts(v, "problems")?,
-        shipped: opt_whole(v, "shipped")?, returned: opt_whole(v, "returned")?,
+        id: txt(v, "id", mut bad), sku: otxt(v, "sku", mut bad), variant: otxt(v, "variant", mut bad),
+        product: move product, title: txt(v, "title", mut bad), variant_title: otxt(v, "variant_title", mut bad),
+        options: options, image: media_in(v, mut bad), quantity: int(v, "quantity", mut bad),
+        unit: opt_money_in(v, "unit", mut bad), total: opt_money_in(v, "total", mut bad), tax: opt_money_in(v, "tax", mut bad), subtotal: opt_money_in(v, "subtotal", mut bad),
+        discount: opt_money_in(v, "discount", mut bad), compare_at: opt_money_in(v, "compare_at", mut bad), was: move was,
+        configuration: configuration_in(v, mut bad), availability: availability_in(v, mut bad),
+        reference: otxt(v, "reference", mut bad), lead_days: lead_days_in(v, mut bad), max_quantity: oint(v, "max_quantity", mut bad),
+        url: otxt(v, "url", mut bad), problems: nexts_in(v, "problems", mut bad),
+        shipped: oint(v, "shipped", mut bad), returned: oint(v, "returned", mut bad),
+        gift: line_gift_in(v, mut bad),
     }
 }
 
-pub fn totals(v: std.json.Value) -> cart.types.Totals fails { Bad } {
-    let t = need(v, "totals")?
+fn line_gift_in(v: std.json.Value, mut bad: Miss) -> Option<cart.types.LineGift> {
+    let .Some(g) = opt(v, "gift") else { return .None }
+    .Some(cart.types.LineGift {
+        amount: opt_money_in(g, "amount", mut bad), to_email: otxt(g, "to_email", mut bad), to_name: otxt(g, "to_name", mut bad),
+        message: otxt(g, "message", mut bad), send_on: otxt(g, "send_on", mut bad),
+    })
+}
+
+fn totals_in(v: std.json.Value, mut bad: Miss) -> cart.types.Totals {
+    let t = need_(v, "totals", mut bad)
     cart.types.Totals {
-        subtotal: opt_money(t, "subtotal")?, discount: opt_money(t, "discount")?,
-        shipping: opt_money(t, "shipping")?, tax: opt_money(t, "tax")?,
-        total: opt_money(t, "total")?, due: opt_money(t, "due")?,
+        subtotal: opt_money_in(t, "subtotal", mut bad), discount: opt_money_in(t, "discount", mut bad),
+        shipping: opt_money_in(t, "shipping", mut bad), tax: opt_money_in(t, "tax", mut bad),
+        total: opt_money_in(t, "total", mut bad), due: opt_money_in(t, "due", mut bad),
     }
 }
 
-fn discount(v: std.json.Value) -> cart.types.Discount fails { Bad } {
-    let source: cart.types.DiscountSource = match text(v, "source")? {
+fn gift_card_in(v: std.json.Value, mut bad: Miss) -> cart.types.CartGiftCard {
+    cart.types.CartGiftCard {
+        id: txt(v, "id", mut bad), last4: txt(v, "last4", mut bad), available: opt_money_in(v, "available", mut bad),
+        applied: opt_money_in(v, "applied", mut bad), reason: otxt(v, "reason", mut bad),
+    }
+}
+
+fn discount_in(v: std.json.Value, mut bad: Miss) -> cart.types.Discount {
+    let source: cart.types.DiscountSource = match txt(v, "source", mut bad) {
         "typed" => .Typed,
         "link" => .Link,
         "automatic" => .Automatic,
-        _ => fail Bad { at: "source" },
+        _ => {
+            miss("source", mut bad)
+            .Typed
+        },
     }
     let reason: Option<cart.types.DiscountReason> = .None
-    if opt_text(v, "reason")? is .Some(word) {
+    if otxt(v, "reason", mut bad) is .Some(word) {
         let known: cart.types.DiscountReason = match word {
             "not_found" => .NotFound,
             "not_active" => .NotActive,
@@ -180,105 +211,244 @@ fn discount(v: std.json.Value) -> cart.types.Discount fails { Bad } {
             "would_cost_more" => .WouldCostMore,
             "no_saving" => .NoSaving,
             "email_needed" => .EmailNeeded,
-            _ => fail Bad { at: "reason" },
+            _ => {
+                miss("reason", mut bad)
+                .NotFound
+            },
         }
         reason = .Some(known)
     }
     let kept: Option<cart.types.Kept> = .None
     if opt(v, "kept") is .Some(k) {
-        kept = .Some(cart.types.Kept { code: opt_text(k, "code")?, title: text(k, "title")?, more: opt_money(k, "more")? })
+        kept = .Some(cart.types.Kept { code: otxt(k, "code", mut bad), title: txt(k, "title", mut bad), more: opt_money_in(k, "more", mut bad) })
     }
     cart.types.Discount {
-        code: opt_text(v, "code")?, title: text(v, "title")?, source: source,
-        applied: flag(v, "applied")?, amount: opt_money(v, "amount")?,
-        line_ids: texts(v, "line_ids")?, reason: move reason, message: opt_text(v, "message")?,
-        min_subtotal: opt_money(v, "min_subtotal")?, missing: opt_money(v, "missing")?, kept: move kept,
+        code: otxt(v, "code", mut bad), title: txt(v, "title", mut bad), source: source,
+        applied: bit(v, "applied", mut bad), amount: opt_money_in(v, "amount", mut bad),
+        line_ids: txts(v, "line_ids", mut bad), reason: move reason, message: otxt(v, "message", mut bad),
+        min_subtotal: opt_money_in(v, "min_subtotal", mut bad), missing: opt_money_in(v, "missing", mut bad), kept: move kept,
     }
 }
 
-fn arrives(v: std.json.Value) -> Option<cart.types.Arrives> fails { Bad } {
+fn arrives_in(v: std.json.Value, mut bad: Miss) -> Option<cart.types.Arrives> {
     let .Some(a) = opt(v, "arrives") else { return .None }
-    .Some(cart.types.Arrives { from: text(a, "from")?, to: text(a, "to")? })
+    .Some(cart.types.Arrives { from: txt(a, "from", mut bad), to: txt(a, "to", mut bad) })
 }
 
-fn shipping_option(v: std.json.Value) -> cart.types.ShippingOption fails { Bad } {
-    let status: cart.types.ShippingStatus = match text(v, "status")? {
+fn shipping_option_in(v: std.json.Value, mut bad: Miss) -> cart.types.ShippingOption {
+    let status: cart.types.ShippingStatus = match txt(v, "status", mut bad) {
         "priced" => .Priced,
         "on_request" => .OnRequest,
-        _ => fail Bad { at: "status" },
+        _ => {
+            miss("status", mut bad)
+            .Priced
+        },
+    }
+    let kind: cart.types.ShippingKind = if otxt(v, "kind", mut bad) == .Some("collect") { .Collect } else { .Ship }
+    let place: Option<cart.types.Place> = match opt(v, "place") {
+        .Some(p) => .Some(place_in(p, mut bad)),
+        .None => .None,
+    }
+    let ready: Option<cart.types.Arrives> = match opt(v, "ready") {
+        .Some(r) => .Some(cart.types.Arrives { from: txt(r, "from", mut bad), to: txt(r, "to", mut bad) }),
+        .None => .None,
     }
     cart.types.ShippingOption {
-        code: text(v, "code")?, name: text(v, "name")?, description: opt_text(v, "description")?,
-        status: status, amount: opt_money(v, "amount")?, min_days: opt_whole(v, "min_days")?,
-        max_days: opt_whole(v, "max_days")?, arrives: arrives(v)?, selected: flag(v, "selected")?,
+        kind: kind, place: move place, ready: move ready, days: txts(v, "days", mut bad), no_days: otxt(v, "no_days", mut bad),
+        code: txt(v, "code", mut bad), name: txt(v, "name", mut bad), description: otxt(v, "description", mut bad),
+        status: status, amount: opt_money_in(v, "amount", mut bad), min_days: oint(v, "min_days", mut bad),
+        max_days: oint(v, "max_days", mut bad), arrives: arrives_in(v, mut bad), selected: bit(v, "selected", mut bad),
     }
 }
 
-pub fn placed_of(p: std.json.Value) -> cart.types.CartPlaced fails { Bad } {
-    cart.types.CartPlaced { order_id: text(p, "order_id")?, number: opt_text(p, "number")?, order_token: text(p, "order_token")? }
+fn place_in(v: std.json.Value, mut bad: Miss) -> cart.types.Place {
+    let a = need_(v, "address", mut bad)
+    cart.types.Place {
+        name: txt(v, "name", mut bad),
+        address: cart.types.PlaceAddress {
+            line1: txt(a, "line1", mut bad), line2: otxt(a, "line2", mut bad), city: txt(a, "city", mut bad),
+            r#region: otxt(a, "region", mut bad), postcode: otxt(a, "postcode", mut bad), country: txt(a, "country", mut bad),
+        },
+        hours: otxt(v, "hours", mut bad), instructions: otxt(v, "instructions", mut bad),
+    }
 }
 
-fn status(v: std.json.Value) -> cart.types.CartStatus fails { Bad } {
-    match text(v, "status")? {
+fn placed_of_in(p: std.json.Value, mut bad: Miss) -> cart.types.CartPlaced {
+    cart.types.CartPlaced { order_id: txt(p, "order_id", mut bad), number: otxt(p, "number", mut bad), order_token: txt(p, "order_token", mut bad) }
+}
+
+fn status_in(v: std.json.Value, mut bad: Miss) -> cart.types.CartStatus {
+    match txt(v, "status", mut bad) {
         "open" => .Open,
         "quoted" => .Quoted,
         "completed" => .Completed,
         "expired" => .Expired,
-        _ => fail Bad { at: "status" },
+        _ => {
+            miss("status", mut bad)
+            .Open
+        },
     }
 }
 
 /// `Cart`, as `carts.get` answers it.
-pub fn cart(v: std.json.Value) -> cart.types.Cart fails { Bad } {
+fn cart_in(v: std.json.Value, mut bad: Miss) -> cart.types.Cart {
     let customer: Option<cart.types.CustomerRef> = .None
-    if opt(v, "customer") is .Some(c) { customer = .Some(cart.types.CustomerRef { id: text(c, "id")? }) }
+    if opt(v, "customer") is .Some(c) { customer = .Some(cart.types.CustomerRef { id: txt(c, "id", mut bad) }) }
     let lines: Vec<cart.types.Line> = []
-    for i in 0u64..count(v, "lines")? { lines.push(line(item(v, "lines", i)?)?) }
+    for i in 0u64..rows(v, "lines", mut bad) { lines.push(line_in(row(v, "lines", i, mut bad), mut bad)) }
     let taxes: Vec<cart.types.Tax> = []
-    for i in 0u64..count(v, "taxes")? {
-        let t = item(v, "taxes", i)?
-        taxes.push(cart.types.Tax { name: text(t, "name")?, rate_ppm: whole(t, "rate_ppm")?, amount: opt_money(t, "amount")? })
+    for i in 0u64..rows(v, "taxes", mut bad) {
+        let t = row(v, "taxes", i, mut bad)
+        taxes.push(cart.types.Tax { name: txt(t, "name", mut bad), rate_ppm: int(t, "rate_ppm", mut bad), amount: opt_money_in(t, "amount", mut bad) })
     }
     let credit: Option<cart.types.CartCredit> = .None
     if opt(v, "credit") is .Some(c) {
-        credit = .Some(cart.types.CartCredit { available: opt_money(c, "available")?, applied: opt_money(c, "applied")?, reason: opt_text(c, "reason")? })
+        credit = .Some(cart.types.CartCredit { available: opt_money_in(c, "available", mut bad), applied: opt_money_in(c, "applied", mut bad), reason: otxt(c, "reason", mut bad) })
     }
     let discounts: Vec<cart.types.Discount> = []
-    for i in 0u64..count(v, "discounts")? { discounts.push(discount(item(v, "discounts", i)?)?) }
+    for i in 0u64..rows(v, "discounts", mut bad) { discounts.push(discount_in(row(v, "discounts", i, mut bad), mut bad)) }
+    let gift_cards: Vec<cart.types.CartGiftCard> = []
+    for i in 0u64..rows(v, "gift_cards", mut bad) { gift_cards.push(gift_card_in(row(v, "gift_cards", i, mut bad), mut bad)) }
     let shipping_options: Vec<cart.types.ShippingOption> = []
-    for i in 0u64..count(v, "shipping_options")? { shipping_options.push(shipping_option(item(v, "shipping_options", i)?)?) }
+    for i in 0u64..rows(v, "shipping_options", mut bad) { shipping_options.push(shipping_option_in(row(v, "shipping_options", i, mut bad), mut bad)) }
     let delivery_from: Option<cart.types.DeliveryFrom> = .None
     if opt(v, "delivery_from") is .Some(d) {
-        delivery_from = .Some(cart.types.DeliveryFrom { amount: opt_money(d, "amount")?, country: text(d, "country")?, min_days: opt_whole(d, "min_days")?, max_days: opt_whole(d, "max_days")? })
+        delivery_from = .Some(cart.types.DeliveryFrom { amount: opt_money_in(d, "amount", mut bad), country: txt(d, "country", mut bad), min_days: oint(d, "min_days", mut bad), max_days: oint(d, "max_days", mut bad) })
     }
     let open_order: Option<cart.types.OpenOrder> = .None
     if opt(v, "open_order") is .Some(o) {
-        open_order = .Some(cart.types.OpenOrder { id: text(o, "id")?, due: opt_money(o, "due")?, payment_due_at: opt_text(o, "payment_due_at")?, express: flag(o, "express")?, order_token: opt_text(o, "order_token")? })
+        open_order = .Some(cart.types.OpenOrder { id: txt(o, "id", mut bad), due: opt_money_in(o, "due", mut bad), payment_due_at: otxt(o, "payment_due_at", mut bad), express: bit(o, "express", mut bad), order_token: otxt(o, "order_token", mut bad) })
     }
     let placed: Option<cart.types.CartPlaced> = .None
-    if opt(v, "placed") is .Some(p) { placed = .Some(placed_of(p)?) }
+    if opt(v, "placed") is .Some(p) { placed = .Some(placed_of_in(p, mut bad)) }
     let priced: Option<cart.types.Pricing> = .None
-    if opt(v, "pricing") is .Some(p) { priced = .Some(pricing(p)?) }
-    let words: cart.types.TaxWords = tax_words(v)?
-    let withheld: Vec<cart.types.WithheldMethod> = withheld_methods(v)?
+    if opt(v, "pricing") is .Some(p) { priced = .Some(pricing_in(p, mut bad)) }
+    let words: cart.types.TaxWords = tax_words_in(v, mut bad)
+    let withheld: Vec<cart.types.WithheldMethod> = withheld_methods_in(v, mut bad)
     cart.types.Cart {
         tax_words: move words, withheld_methods: move withheld,
-        id: text(v, "id")?, status: status(v)?, version: whole(v, "version")?, market: text(v, "market")?,
-        currency: text(v, "currency")?, locale: text(v, "locale")?, storefront: text(v, "storefront")?,
-        customer: move customer, email: opt_text(v, "email")?,
-        phone: opt_text(v, "phone")?, first_name: opt_text(v, "first_name")?,
-        last_name: opt_text(v, "last_name")?, shipping_address: address(v, "shipping_address")?,
-        billing_address: address(v, "billing_address")?, po_number: opt_text(v, "po_number")?,
-        note: opt_text(v, "note")?, marketing_consent: flag(v, "marketing_consent")?, lines: lines,
-        totals: totals(v)?, tax_included: flag(v, "tax_included")?,
-        prices_hidden: flag(v, "prices_hidden")?, taxes: taxes,
-        tax_estimated: flag(v, "tax_estimated")?, tax_exempt: flag(v, "tax_exempt")?,
-        total_is_partial: flag(v, "total_is_partial")?,
-        needs_confirmation: flag(v, "needs_confirmation")?, duties_unpaid: flag(v, "duties_unpaid")?,
-        use_credit: flag(v, "use_credit")?, credit: move credit, discounts: discounts,
+        id: txt(v, "id", mut bad), status: status_in(v, mut bad), version: int(v, "version", mut bad), market: txt(v, "market", mut bad),
+        currency: txt(v, "currency", mut bad), locale: txt(v, "locale", mut bad), storefront: txt(v, "storefront", mut bad),
+        customer: move customer, email: otxt(v, "email", mut bad),
+        phone: otxt(v, "phone", mut bad), first_name: otxt(v, "first_name", mut bad),
+        last_name: otxt(v, "last_name", mut bad), shipping_address: address_in(v, "shipping_address", mut bad),
+        billing_address: address_in(v, "billing_address", mut bad), po_number: otxt(v, "po_number", mut bad),
+        note: otxt(v, "note", mut bad), marketing_consent: bit(v, "marketing_consent", mut bad), lines: lines,
+        totals: totals_in(v, mut bad), tax_included: bit(v, "tax_included", mut bad),
+        prices_hidden: bit(v, "prices_hidden", mut bad), taxes: taxes,
+        tax_estimated: bit(v, "tax_estimated", mut bad), tax_exempt: bit(v, "tax_exempt", mut bad),
+        total_is_partial: bit(v, "total_is_partial", mut bad),
+        needs_confirmation: bit(v, "needs_confirmation", mut bad), duties_unpaid: bit(v, "duties_unpaid", mut bad),
+        use_credit: bit(v, "use_credit", mut bad), credit: move credit, discounts: discounts, gift_cards: gift_cards,
         shipping_options: shipping_options, delivery_from: move delivery_from,
-        open_order: move open_order, placed: move placed, payment_methods: methods(v)?,
-        payment_setup: setups(v)?, blockers: nexts(v, "blockers")?, ready: flag(v, "ready")?,
-        expires_at: text(v, "expires_at")?, pricing: move priced,
+        open_order: move open_order, placed: move placed, payment_methods: methods_in(v, mut bad),
+        payment_setup: setups_in(v, mut bad), blockers: nexts_in(v, "blockers", mut bad), ready: bit(v, "ready", mut bad),
+        expires_at: txt(v, "expires_at", mut bad), pricing: move priced,
+        delivery_day: otxt(v, "delivery_day", mut bad), dispatch_by: otxt(v, "dispatch_by", mut bad),
     }
+}
+
+pub fn money(v: std.json.Value) -> cart.types.Money fails { Bad } {
+    let bad: Miss = Miss {}
+    let got = money_in(v, mut bad)
+    seen(bad)?
+    got
+}
+
+pub fn opt_money(v: std.json.Value, key: str) -> Option<cart.types.Money> fails { Bad } {
+    let bad: Miss = Miss {}
+    let got = opt_money_in(v, key, mut bad)
+    seen(bad)?
+    got
+}
+
+pub fn address(v: std.json.Value, key: str) -> Option<cart.types.Address> fails { Bad } {
+    let bad: Miss = Miss {}
+    let got = address_in(v, key, mut bad)
+    seen(bad)?
+    got
+}
+
+pub fn address_of_or_none(v: std.json.Value) -> Option<cart.types.Address> fails { Bad } {
+    let bad: Miss = Miss {}
+    let got = address_of_or_none_in(v, mut bad)
+    seen(bad)?
+    got
+}
+
+pub fn address_of(a: std.json.Value) -> cart.types.Address fails { Bad } {
+    let bad: Miss = Miss {}
+    let got = address_of_in(a, mut bad)
+    seen(bad)?
+    got
+}
+
+pub fn totals(v: std.json.Value) -> cart.types.Totals fails { Bad } {
+    let bad: Miss = Miss {}
+    let got = totals_in(v, mut bad)
+    seen(bad)?
+    got
+}
+
+pub fn placed_of(p: std.json.Value) -> cart.types.CartPlaced fails { Bad } {
+    let bad: Miss = Miss {}
+    let got = placed_of_in(p, mut bad)
+    seen(bad)?
+    got
+}
+
+pub fn cart(v: std.json.Value) -> cart.types.Cart fails { Bad } {
+    let bad: Miss = Miss {}
+    let got = cart_in(v, mut bad)
+    seen(bad)?
+    got
+}
+
+pub fn pricing(v: std.json.Value) -> cart.types.Pricing fails { Bad } {
+    let bad: Miss = Miss {}
+    let got = pricing_in(v, mut bad)
+    seen(bad)?
+    got
+}
+
+pub fn tax_words(v: std.json.Value) -> cart.types.TaxWords fails { Bad } {
+    let bad: Miss = Miss {}
+    let got = tax_words_in(v, mut bad)
+    seen(bad)?
+    got
+}
+
+pub fn withheld_methods(v: std.json.Value) -> Vec<cart.types.WithheldMethod> fails { Bad } {
+    let bad: Miss = Miss {}
+    let got = withheld_methods_in(v, mut bad)
+    seen(bad)?
+    got
+}
+
+pub fn order_reply(v: std.json.Value) -> cart.types.OrderReply fails { Bad } {
+    let bad: Miss = Miss {}
+    let got = order_reply_in(v, mut bad)
+    seen(bad)?
+    got
+}
+
+pub fn reopened(v: std.json.Value) -> (cart.types.ReopenStatus, Option<cart.types.Cart>) fails { Bad } {
+    let bad: Miss = Miss {}
+    let got = reopened_in(v, mut bad)
+    seen(bad)?
+    got
+}
+
+pub fn price_change(p: std.json.Value) -> cart.types.PriceChange fails { Bad } {
+    let bad: Miss = Miss {}
+    let got = price_change_in(p, mut bad)
+    seen(bad)?
+    got
+}
+
+pub fn problem(v: std.json.Value) -> cart.types.Problem fails { Bad } {
+    let bad: Miss = Miss {}
+    let got = problem_in(v, mut bad)
+    seen(bad)?
+    got
 }

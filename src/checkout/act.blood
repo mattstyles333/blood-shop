@@ -12,6 +12,15 @@ fn patch(d: Desk, members: Vec<(str, str)>) -> kit.Reply needs { kit.Operations 
     call(d, "carts.update", on_cart(d), object(members), .None)
 }
 
+/// The chosen way of delivery, with the day picked for it where days are offered.
+fn choose(d: Desk, form: Vec<(str, str)>) -> kit.Reply needs { kit.Operations } {
+    let code: str = value(form, "shipping_option")
+    let members: Vec<(str, str)> = [("shipping_option", text(code.clone()))]
+    // No field means no day is offered: a day held from before is dropped.
+    members.push(("delivery_day", text(value(form, "day_$code"))))
+    patch(d, members)
+}
+
 /// Sends the sign-in code and shows where to type it.
 fn send_code(d: Desk, email: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
     let reply = call(d, "auth.request_code", [], object([("email", text(email))]), .None)
@@ -63,6 +72,15 @@ fn codes_with(c: cart.types.Cart, add: str, drop: str) -> str {
     out
 }
 
+/// The ids of the gift cards that stay.
+fn cards_without(c: cart.types.Cart, drop: str) -> str {
+    let kept: Vec<str> = []
+    for card in c.gift_cards {
+        if card.id != drop { kept.push(text(card.id.clone())) }
+    }
+    listed(kept)
+}
+
 /// The delivery address as typed, or the saved one picked.
 fn address(d: Desk, form: Vec<(str, str)>) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
     let picked: str = value(form, "address_id")
@@ -112,13 +130,17 @@ fn update(d: Desk, page: str, form: Vec<(str, str)>) -> Reply needs { sql.Db, ki
         if value(form, "do") == "code" { return send_code(d, email)? }
         let consent: str = if value(form, "marketing_consent") == "true" { "true" } else { "false" }
         let reply = patch(d, [("email", text(email)), ("marketing_consent", consent)])
-        if ok(reply) { return here(d, "address") }
+        if ok(reply) {
+            let send: bool = match read<cart.types.Cart>(reply) { .Some(c) => !cart.view.gift_only(c), .None => true }
+            return here(d, if send { "address" } else { "pay" })
+        }
         return checkout(d, "contact", form, refusal(reply), reply.status)?
     }
     if value(form, "do") == "move" {
         let .Some(c) = cart_now(d) else { return gone() }
         return moved(d, value(form, "market"), c)?
     }
+    if sent(form, "collect") { return fulfil(d, form)? }
     if sent(form, "shipping_address.country") || sent(form, "address_id") {
         if value(form, "do") == "country" {
             return checkout(d, "address", form, cart.view.Refusal {}, 200u16)?
@@ -126,12 +148,15 @@ fn update(d: Desk, page: str, form: Vec<(str, str)>) -> Reply needs { sql.Db, ki
         return address(d, form)?
     }
     let reply: kit.Reply = if sent(form, "shipping_option") {
-        patch(d, [("shipping_option", text(value(form, "shipping_option")))])
+        choose(d, form)
     } else if sent(form, "use_credit") {
         patch(d, [("use_credit", if value(form, "use_credit") == "true" { "true" } else { "false" })])
     } else if sent(form, "discount_codes") || sent(form, "remove_code") {
         let .Some(c) = cart_now(d) else { return gone() }
         patch(d, [("discount_codes", codes_with(c, value(form, "discount_codes").trim().clone(), value(form, "remove_code")))])
+    } else if sent(form, "remove_gift") {
+        let .Some(c) = cart_now(d) else { return gone() }
+        patch(d, [("gift_cards", cards_without(c, value(form, "remove_gift")))])
     } else {
         return back
     }
