@@ -62,15 +62,24 @@ pub fn cards_of(store: str, ids: str) -> Vec<Card> needs { sql.Db } fails { sql.
         order by expires_at nulls last, id".query_as<Card>()?
 }
 
-/// Takes `amount` for a new order from the gift cards its cart holds, each locked first, in ID
-/// order. A card that is blocked, expired or of another currency gives nothing. `vouchers` is
-/// the value of the gift cards the order itself buys. Returns what was taken.
-pub fn spend_gifts(store: str, order: str, currency: str, smallest: i64) -> i64 needs { sql.Db } fails { sql.Error, http.Answered } {
-    let ids = sql"select c.gift_cards::text from cart c join orders o on o.store_id = c.store_id and o.cart_id = c.id
-        where o.store_id = $store and o.id = $order".scalar<str>()?
-    if ids == "[]" { return 0 }
-    let _ = sql"select id from credit_account where store_id = $store and id in (select jsonb_array_elements_text(${ids}::jsonb))
-        order by id for no key update".exec()?
+priv fn ids_held(store: str, order: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select c.gift_cards::text from cart c join orders o on o.store_id = c.store_id and o.cart_id = c.id
+        where o.store_id = $store and o.id = $order".scalar_opt<str>()? ?? "[]"
+}
+
+/// What one gift card is to pay.
+pub struct GiftPart {
+    pub account: str,
+    pub last4: str,
+    pub amount: i64,
+}
+
+/// What the gift cards an order's cart holds would pay of what it owes now. A card that is
+/// blocked, expired or of another currency gives nothing. `vouchers` is the value of the gift
+/// cards the order itself buys. Nothing is written: a page and a mail say the sums with it.
+pub fn gifts_waiting(store: str, order: str, currency: str, smallest: i64) -> Vec<GiftPart> needs { sql.Db } fails { sql.Error } {
+    let ids = ids_held(store, order)?
+    if ids == "[]" { return [] }
     let cards: Vec<Card> = []
     let balances: Vec<i64> = []
     let held: i64 = 0
@@ -82,15 +91,26 @@ pub fn spend_gifts(store: str, order: str, currency: str, smallest: i64) -> i64 
     }
     let vouchers = sql"select coalesce(sum(total), 0)::bigint from order_line
         where store_id = $store and order_id = $order and kind = 'gift_card'".scalar<i64>()?
-    let limit = gift_limit(owed(store, order, currency)?, vouchers, held, smallest)
-    let parts = gift_parts(balances, limit)
+    let parts = gift_parts(balances, gift_limit(owed(store, order, currency)?, vouchers, held, smallest))
+    let out: Vec<GiftPart> = []
+    for i in 0u64..cards.len() {
+        if parts[i] > 0 { out.push(GiftPart { account: cards[i].id.clone(), last4: cards[i].last4.clone(), amount: parts[i] }) }
+    }
+    out
+}
+
+/// Takes `gifts_waiting` from the cards, each locked first, in ID order. Returns what was taken.
+pub fn spend_gifts(store: str, order: str, currency: str, smallest: i64) -> i64 needs { sql.Db } fails { sql.Error, http.Answered } {
+    let ids = ids_held(store, order)?
+    if ids == "[]" { return 0 }
+    let _ = sql"select id from credit_account where store_id = $store and id in (select jsonb_array_elements_text(${ids}::jsonb))
+        order by id for no key update".exec()?
     let tx = sql"select pg_current_xact_id()::text".scalar<str>()?
     let taken: i64 = 0
-    for i in 0u64..cards.len() {
-        if parts[i] <= 0 { continue }
-        let held_card = LockedAccount { store: store.clone(), account: cards[i].id.clone(), customer: "gift_card", currency: currency.clone(), order: order.clone(), tx: tx.clone() }
-        let _ = take(held_card, order, parts[i])?
-        taken += parts[i]
+    for part in gifts_waiting(store, order, currency, smallest)? {
+        let held_card = LockedAccount { store: store.clone(), account: part.account.clone(), customer: "gift_card", currency: currency.clone(), order: order.clone(), tx: tx.clone() }
+        let _ = take(held_card, order, part.amount)?
+        taken += part.amount
     }
     taken
 }
