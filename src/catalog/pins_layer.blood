@@ -71,6 +71,11 @@ priv fn keep(store: str, term: str, pinned: Vec<str>, hidden: Vec<str>) -> Searc
     made
 }
 
+/// The reply where only a same word was asked for: the term has no row.
+priv fn word_only(term: str, under: str) -> SearchPin {
+    SearchPin { term: term.clone(), matched_as: under.clone(), pinned: [], hidden: [], created_at: "", updated_at: "" }
+}
+
 pub layer SearchPins.Live: SearchPins needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     fn search_pins_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<SearchPin> fails { http.Answered } {
         let store = kit.need_scope("read")?
@@ -126,9 +131,16 @@ pub layer SearchPins.Live: SearchPins needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sy
         if input.pinned.len() == 0u64 && input.same_as is .None {
             fail kit.invalid([kit.field_error("pinned", "required", "Give `pinned`, `same_as` or both.")])
         }
+        if input.same_as is .Some(_) { let _ = kit.need_scope("manage")? }
+        let repeat = kit.replay()
         try {
+            if repeat is .Some(under) {
+                return match find_pin(shop, [under.clone()])? {
+                    .Some(row) => row,
+                    .None => word_only(term, under),
+                }
+            }
             if input.same_as is .Some(word) {
-                let _ = kit.need_scope("manage")?
                 if word.trim().len() == 0u64 || word.len() > 60u64 || term.len() > 60u64 {
                     fail kit.invalid([kit.field_error("same_as", "invalid", "The term and the word each hold 1 to 60 bytes.")])
                 }
@@ -148,7 +160,8 @@ pub layer SearchPins.Live: SearchPins needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sy
             if held is .None && input.pinned.len() == 0u64 {
                 // Only a word was asked for: there is no row to write.
                 if terms.len() == 0u64 { fail kit.invalid([kit.field_error("term", "invalid", "Give at least one word.")]) }
-                return SearchPin { term: term.clone(), matched_as: terms[0u64].clone(), pinned: [], hidden: [], created_at: "", updated_at: "" }
+                kit.Ctx.made(terms[0u64])
+                return word_only(term, terms[0u64])
             }
             let pinned: Vec<str> = []
             let hidden: Vec<str> = []
