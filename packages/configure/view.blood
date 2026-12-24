@@ -155,6 +155,12 @@ priv fn choices(s: State, step: std.json.Value) -> cart.html.Html {
             applies.push(option.clone())
         }
     }
+    // What can be chosen comes first, so that "More choices" never folds all of it.
+    let first: Vec<std.json.Value> = []
+    let last: Vec<std.json.Value> = []
+    for option in applies { if ruled(s, id, option) { last.push(option.clone()) } else { first.push(option.clone()) } }
+    for option in last { first.push(option.clone()) }
+    applies = first
     let preselected = false
     let any = false
     for option in applies {
@@ -181,7 +187,7 @@ priv fn choices(s: State, step: std.json.Value) -> cart.html.Html {
         let value = web.part(option, "id")
         let out = ruled(s, id, option)
         let on = chosen(picked, option) && !out
-        if i >= keep && !on {
+        if i >= keep && !chosen(picked, option) {
             folded += 1u64
             continue
         }
@@ -657,6 +663,17 @@ priv fn press(what: str, class: str, words: str) -> cart.html.Html {
     cart.html.el("button", [cart.html.attr("type", "button"), cart.html.attr("class", class), cart.html.attr("data-do", what), cart.html.attr("part", what)], [cart.html.text(words)])
 }
 
+/// `From £34.00` for the quantity typed, empty where the product has no such price.
+priv fn starting(s: State) -> str {
+    let price = get(s.info, "price")
+    if web.part(price, "status") != "from" { return "" }
+    let unit = get(price, "unit")
+    if unit.is_null() { return "" }
+    let n = quantity(s)
+    let written: str = if n == 1i64 { web.part(unit, "display") } else { written_like(web.part(unit, "display"), web.part(unit, "currency"), lang(s), web.whole(unit, "amount") * n) }
+    say(s, .From, [("price", priced(s, written))])
+}
+
 priv fn sum(s: State) -> cart.html.Html {
     let order = !s.attr("order").is_empty()
     let line = !s.attr("line").is_empty()
@@ -686,7 +703,9 @@ priv fn sum(s: State) -> cart.html.Html {
         }
         out.push(boxed("ul", "lines", lines))
         let total = if open { "" } else { priced(s, web.of(reply, "line_total", "display")) }
-        let shown = if !have { said(s, .Checking) } else if total.is_empty() { "–" } else { total }
+        // Until the choices make a price, the least the product can cost.
+        let least = if total.is_empty() && !signed_out(s) && (open || !have || web.part(reply, "status") == "priced") { starting(s) } else { "" }
+        let shown = if !least.is_empty() { least } else if !have { said(s, .Checking) } else if total.is_empty() { "–" } else { total }
         out.push(boxed("p", if s.ui.stale { "total stale" } else { "total" }, [
             tagged("span", said(s, .Total)), classed("span", "price", shown),
         ]))
