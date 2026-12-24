@@ -6830,6 +6830,10 @@ export interface CompanyRef {
 export interface ChosenShipping {
   code: string;
   name: string;
+  /**
+   * `min_days`, `max_days` and `arrives` are left out of an order that is cancelled, delivered
+   * or returned.
+   */
   min_days: number | null;
   max_days: number | null;
   arrives: Arrives | null;
@@ -7085,7 +7089,7 @@ export interface Order {
   shipping_option: ChosenShipping | null;
   /**
    * When what is made or worked on to order is ready; null once it is sent, and for what leaves
-   * at once.
+   * at once, and left out of a cancelled, delivered or returned order.
    */
   delivery_estimate: DeliveryEstimate | null;
   lines: Line[];
@@ -7122,7 +7126,10 @@ export interface Order {
   payment: Payment | null;
   payment_methods: PaymentMethod[];
   payment_setup: PaymentSetup[];
-  /** The date it should leave the shop; absent while something is awaited. */
+  /**
+   * The date it should leave the shop; absent while something is awaited, and on a cancelled,
+   * delivered or returned order.
+   */
   expected_dispatch: string | null;
   /** What the shopper was shown at `pay`, as it was, then the shop's notes for `order`. */
   notes: ShopNote[];
@@ -7130,7 +7137,7 @@ export interface Order {
   gift_cards: OrderGiftCard[];
   /**
    * The day the shopper chose for delivery or collection, `YYYY-MM-DD`; say it in place of a
-   * span of dates.
+   * span of dates. Left out of a cancelled, delivered or returned order.
    */
   delivery_day: string | null;
 }
