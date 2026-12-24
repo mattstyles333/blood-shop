@@ -1356,6 +1356,22 @@ GROUP BY a.store_id, a.id, a.balance
 HAVING a.balance <> coalesce(sum(CASE WHEN e.kind IN ('issue', 'return') THEN e.amount ELSE -e.amount END), 0);
 ```
 
+## Gift cards
+
+A gift card is a `credit_account` of kind `gift_card`: no customer, its own balance and entries, so
+every rule of store credit holds for it. A spend of one is an ordinary `store_credit` payment.
+
+- **The code** is derived from `TOKEN_SECRET`, the account and its `generation`; only its hash is
+  stored. "Send again" raises the generation, so the code before stops working.
+- **In a basket** `gift_cards` holds at most three accounts. They pay before store credit, soonest
+  expiry first, never for gift card lines. A fully covered basket is ordered with
+  `payment_method: "none"`, as any order with nothing due.
+- **Spent** at checkout, at an order on account and when staff confirm an order.
+- **Sold** cards are made when their order is paid, one per unit. Refunding the order, or taking the
+  line off with `orders.change`, empties them; a used one refunds only what is left.
+- **Refunds** of an order go to the gift cards it was paid with first (`engine.split_refund`).
+- A late payment does not revive an order a gift card paid: it is held for staff.
+
 ## What the database does not hold
 
 A request that writes a `refund` takes its lease in the same transaction, after the insert, so the
