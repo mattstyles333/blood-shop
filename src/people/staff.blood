@@ -47,6 +47,8 @@ priv fn set_consent(store: str, id: str, c: ConsentGiven) needs { sql.Db } fails
     let stopped = sql"select exists (select 1 from mail_stop x join customer u on u.store_id = x.store_id and x.email_hash = digest(lower(u.email::text), 'sha256')
         where u.store_id = $store and u.id = $id and x.created_at > ${c.at}::timestamptz)".scalar<bool>()?
     if c.given && stopped { fail kit.refuse("conflict", "They unsubscribed after that time.") }
+    let later_no = sql"select exists (select 1 from customer where store_id = $store and id = $id and not marketing_consent and consented_at > ${c.at}::timestamptz)".scalar<bool>()?
+    if c.given && later_no { fail kit.refuse("conflict", "They said no after that time.") }
     let _ = sql"update customer set marketing_consent = ${c.given}, consented_at = ${c.at}::timestamptz, consent_source = ${c.source}, updated_at = now()
         where store_id = $store and id = $id".exec()?
 }

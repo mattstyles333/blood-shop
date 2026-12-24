@@ -66,11 +66,17 @@ priv fn move_all(store: str, from: str, into: str) needs { sql.Db } fails { sql.
     join_guest_records(store, email, into)?
     // Sessions first: one that acts for a company hangs on the membership.
     let _ = sql"delete from customer_session where store_id = $store and customer_id = $from".exec()?
-    let _ = sql"insert into company_member (store_id, company_id, customer_id, role)
-            select store_id, company_id, $into, role from company_member where store_id = $store and customer_id = $from
+    // Outside an admin role, the tighter order limit stands.
+    let _ = sql"insert into company_member (store_id, company_id, customer_id, role, order_limit)
+            select store_id, company_id, $into, role, order_limit from company_member where store_id = $store and customer_id = $from
         on conflict on constraint company_member_pkey do update set role = case
             when 'admin' in (company_member.role, excluded.role) then 'admin'
-            when 'buyer' in (company_member.role, excluded.role) then 'buyer' else 'viewer' end".exec()?
+            when 'buyer' in (company_member.role, excluded.role) then 'buyer' else 'viewer' end,
+            order_limit = case
+            when company_member.role = 'admin' and excluded.role <> 'admin' then company_member.order_limit
+            when excluded.role = 'admin' and company_member.role <> 'admin' then excluded.order_limit
+            else least(company_member.order_limit, excluded.order_limit) end".exec()?
+    let _ = sql"update company_invite set invited_by = $into where store_id = $store and invited_by = $from".exec()?
     let _ = sql"delete from company_member where store_id = $store and customer_id = $from".exec()?
     let _ = sql"update cart_approval set requested_by = $into where store_id = $store and requested_by = $from".exec()?
     let _ = sql"update cart_approval set decided_by = $into where store_id = $store and decided_by = $from".exec()?
@@ -78,6 +84,13 @@ priv fn move_all(store: str, from: str, into: str) needs { sql.Db } fails { sql.
     let _ = sql"update cart set customer_id = $into, updated_at = now() where store_id = $store and customer_id = $from".exec()?
     let _ = sql"update orders set customer_id = $into, updated_at = now() where store_id = $store and customer_id = $from".exec()?
     move_credit(store, from, into)?
+    // Mail follows, and a code used once stays used: what carried the old address takes the new one.
+    if email.len() > 0u64 && new_email.len() > 0u64 {
+        let _ = sql"update quote set email = $new_email, updated_at = now() where store_id = $store and customer_id = $into and email = $email::citext".exec()?
+        let _ = sql"update cart set email = $new_email, version = version + 1, updated_at = now()
+            where store_id = $store and customer_id = $into and status = 'open' and email = $email::citext".exec()?
+        let _ = sql"update orders set email = $new_email, updated_at = now() where store_id = $store and customer_id = $into and email = $email::citext".exec()?
+    }
     // The defaults of the one who stays stand.
     let _ = sql"update address set customer_id = $into,
             is_default_shipping = is_default_shipping and not exists (select 1 from address where store_id = $store and customer_id = $into and is_default_shipping),
@@ -92,9 +105,11 @@ priv fn move_all(store: str, from: str, into: str) needs { sql.Db } fails { sql.
     // Their mail history goes with them, for an export and an erasure.
     let _ = sql"update message set subject_id = $into where store_id = $store and subject_type = 'customer' and subject_id = $from".exec()?
     let _ = sql"delete from sign_in_code where store_id = $store and (customer_id = $from or email = nullif($email, '')::citext)".exec()?
-    // Blanks are filled; consent is never widened.
+    // Blanks are filled; consent is never widened, and a later no of the one who goes stands.
     let _ = sql"update customer t set first_name = coalesce(nullif(t.first_name, ''), f.first_name), last_name = coalesce(nullif(t.last_name, ''), f.last_name),
-            phone = coalesce(nullif(t.phone, ''), f.phone), locale = coalesce(t.locale, f.locale), profile = f.profile || t.profile, updated_at = now()
+            phone = coalesce(nullif(t.phone, ''), f.phone), locale = coalesce(t.locale, f.locale), profile = f.profile || t.profile,
+            marketing_consent = t.marketing_consent and not (not f.marketing_consent and f.consented_at is not null and f.consented_at > coalesce(t.consented_at, '-infinity')),
+            updated_at = now()
         from customer f where t.store_id = $store and t.id = $into and f.store_id = $store and f.id = $from".exec()?
     let _ = sql"update customer set merged_into = $into where store_id = $store and merged_into = $from".exec()?
     let _ = sql"update customer set email = null, first_name = null, last_name = null, phone = null, locale = null, profile = '{}',
