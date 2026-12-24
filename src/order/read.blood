@@ -331,9 +331,14 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
     out.delivery_day = chosen.day.clone()
     out.expected_dispatch = if chosen.day is .Some(_) { chosen.dispatch_by.clone() } else { expected_dispatch(store, out.id, zone, out.lines)? }
     if head.company_id is .Some(_) {
-        if cart.approval_people(store, out.id)? is .Some((asked, placed)) {
-            out.requested_by = .Some(asked.clone())
-            out.placed_by = .Some(placed.clone())
+        if cart.approval_people(store, out.id)? is .Some(both) {
+            out.requested_by = both.asked.clone()
+            out.requested_by_email = .Some(both.asked_email.clone())
+            out.placed_by = both.placed.clone()
+            out.placed_by_email = .Some(both.placed_email.clone())
+        } else if orderer(store, out.id)? is .Some(who) {
+            out.placed_by = who.name.clone()
+            out.placed_by_email = .Some(who.email.clone())
         }
     }
     // An order that waits for money says how it may be paid (`orders.pay`).
@@ -382,8 +387,15 @@ pub fn order_reply(id: str) -> cart.types.OrderReply needs { payment.Desk, sql.D
     cart.types.OrderReply { order: move order, order_token: kit.holder_token(kit.Holder.Order, id)?, payment }
 }
 
-/// A page of the signed-in shopper's own orders, newest first.
-pub fn my_order_list(sought: Sought, limit: Option<u64>, cursor: Option<str>) -> kit.List<cart.types.Order> needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+/// Whose orders `company=true` lists: the company the caller acts for, when they are its admin.
+pub fn company_listed(member: Option<kit.Membership>) -> Result<str, str> {
+    let .Some(m) = member else { return .Err("You are acting for no company: leave out `company` for your own orders.") }
+    if !(m.role is kit.Role.Admin) { return .Err("Only an admin of the company sees everyone's orders: leave out `company` for your own.") }
+    .Ok(m.company_id.clone())
+}
+
+/// A page of the signed-in shopper's own orders, or of their whole company's, newest first.
+pub fn my_order_list(sought: Sought, whole: bool, limit: Option<u64>, cursor: Option<str>) -> kit.List<cart.types.Order> needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
     let customer = kit.need_customer()?
     let size = kit.page_limit(limit)
@@ -402,8 +414,15 @@ pub fn my_order_list(sought: Sought, limit: Option<u64>, cursor: Option<str>) ->
         .Some(member) => member.company_id.clone(),
         .None => "",
     }
+    // Empty lists the caller's own.
+    let everyone: str = if !whole { "" } else {
+        match company_listed(kit.Ctx.caller().company.clone()) {
+            .Ok(id) => id.clone(),
+            .Err(why) => fail kit.refuse("forbidden", why),
+        }
+    }
     try {
-        let rows = own_orders(store, customer, company, sought, zone, after, size + 1u64)?
+        let rows = own_orders(store, customer, company, everyone, sought, zone, after, size + 1u64)?
         let page = kit.page(move rows, size, |r: ListRow| r.key.clone())
         let data: Vec<cart.types.Order> = []
         for row in page.data {
