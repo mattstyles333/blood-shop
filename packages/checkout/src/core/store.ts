@@ -200,6 +200,8 @@ export function createStore(options: Options) {
     state.cart = cart;
     state.stale = false;
     placedBefore = kept.get("placed");
+    // The next basket is not the placed one.
+    if (cart.status === "open" && cart.lines.length) state.notices = state.notices.filter((each) => each.code !== "order_placed");
     hold(cart);
     if (cart.email) delete state.values.email;
     if (cart.status === "completed" && !cart.open_order) {
@@ -716,7 +718,8 @@ export function createStore(options: Options) {
       pay.reopenFirst();
       await drain();
       if (state.cart?.open_order && !(await pay.change())) {
-        note("cart", "check_orders");
+        // Paid meanwhile: its order is shown, and there is nothing to check.
+        if (state.cart?.open_order) note("cart", "check_orders");
         return null;
       }
       const id = lineOf(row);

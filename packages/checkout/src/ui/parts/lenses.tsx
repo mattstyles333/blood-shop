@@ -77,6 +77,12 @@ export function Lenses({ line, title, at, open, onClose, onSaved }: LensesProps)
     element?.addEventListener("shop:added", heard);
     return () => element?.removeEventListener("shop:added", heard);
   }, []);
+  // Opened again: the line may have changed since, its quantity too. What was typed stays.
+  const before = useRef(open);
+  useEffect(() => {
+    if (open && !before.current) document.dispatchEvent(new Event("shop:refresh"));
+    before.current = open;
+  }, [open]);
   // The form draws itself once it has read the line; what is answered already is passed over.
   useEffect(() => {
     if (state !== "ready" || !at) return;

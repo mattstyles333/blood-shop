@@ -222,7 +222,9 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
   const faults = Object.fromEntries(status.missing.filter((each) => each.lineId).map((each) => [each.lineId!, each.message]));
   // A line that stops the checkout, or whose price is not the one the shopper was shown.
   const stuck = cart.lines.filter((row) => row.line && (faults[row.line.id] || row.line.problems.some((each) => each.code === "price_changed")));
-  const elsewhere = status.missing.find((each) => each.markets.length);
+  const halted = (note === "missing" || note === "again") && !press && !payment.busy;
+  // Said as soon as the address is saved, not only at Pay; the press then says it itself.
+  const elsewhere = status.missing.find((each) => each.markets.length || (each.code === "not_deliverable" && !(halted && each === status.missing[0])));
   // A press that paid nothing because the sum moved says both sums, and stands until the next one.
   const moved = !!pressed && !!amount && pressed !== amount && !payment.busy && !press && (note === "total" || cart.notices.some((each) => each.code === "total_changed" || each.code === "ask_again") || !!payment.message);
   const notices = cart.notices.filter((each) => each.place !== "code" && !(moved && (each.code === "total_changed" || each.code === "ask_again")));
@@ -268,7 +270,7 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
                   <p>{say("e.total", { was: pressed, now: amount })}</p>
                 </Notice>
               )}
-            {(note === "missing" || note === "again") && !press && !payment.busy && (
+            {halted && (
               <div ref={alert} tabIndex={-1}>
                 <Notice tone="bad" role="alert" title={note === "again" ? say("ck.again") : status.missing[0]?.message || say("say.check")} />
               </div>
