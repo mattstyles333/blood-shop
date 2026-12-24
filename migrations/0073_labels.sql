@@ -38,6 +38,11 @@ CREATE TABLE external_id (
     CONSTRAINT external_id_unique_key UNIQUE (store_id, record_kind, system, external_id)
 );
 
+-- Whether a record has a tag: for anything that picks records by one, such as a group.
+CREATE FUNCTION has_tag(store text, of_kind text, record text, wanted text) RETURNS boolean LANGUAGE sql STABLE AS $$
+    SELECT EXISTS (SELECT 1 FROM tag WHERE store_id = store AND record_kind = of_kind AND record_id = record AND tag = wanted)
+$$;
+
 -- A record that is removed takes its labels with it.
 CREATE FUNCTION remove_labels() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
