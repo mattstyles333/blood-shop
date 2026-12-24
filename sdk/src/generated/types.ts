@@ -411,6 +411,9 @@ export interface NoteSettingInput {
   tone?: NoteTone;
 }
 
+/** Which pages the server's own checkout address serves. */
+export type CheckoutUi = "classic" | "react";
+
 /** What the storefront reads first: its own name, look and offer. */
 export interface Store {
   /**
@@ -479,6 +482,11 @@ export interface Store {
    * @example ["GB","IE"]
    */
   address_search: string[];
+  /**
+   * Which pages the server's own checkout serves.
+   * @example "classic"
+   */
+  checkout_ui: CheckoutUi;
 }
 
 export type StorefrontStatus = "active" | "disabled";
@@ -1447,6 +1455,11 @@ export interface Settings {
   /** The mails that are off until the shop turns them on. */
   mail: MailSettings;
   /**
+   * Which pages the server's own checkout serves.
+   * @example "classic"
+   */
+  checkout_ui: CheckoutUi;
+  /**
    * Colours of `brand` the pages shade until they read.
    * @example [{"path":"brand.accent","code":"contrast","message":"accent #ffee00 on paper #ffffff has a contrast of 1.2:1 and needs 4.5:1: the pages use #7a7100."}]
    */
@@ -1503,6 +1516,11 @@ export interface SettingsInput {
   invoices?: InvoiceSettingsInput | null;
   /** Left out, what was set stays. */
   mail?: MailSettingsInput | null;
+  /**
+   * Which pages the server's own checkout serves; left out, it stays as it is.
+   * @example "react"
+   */
+  checkout_ui?: CheckoutUi | null;
 }
 
 export type ProductKind = "goods" | "made_to_order" | "service" | "gift_card";
@@ -1688,6 +1706,22 @@ export interface Facet {
   values: FacetValue[];
 }
 
+/** Why one result of a search stands where it does. */
+export interface SearchExplained {
+  /** @example "prod_01" */
+  product_id: string;
+  /**
+   * Its place among the pinned products, from 1; else `null`. The place counts only when the
+   * results are sorted by relevance.
+   */
+  pinned: number | null;
+  /**
+   * The words of the search it holds, in its own text or a label.
+   * @example "goggles"
+   */
+  matched: string[];
+}
+
 export interface ProductList {
   data: ProductCard[];
   page: PageInfo;
@@ -1698,6 +1732,8 @@ export interface ProductList {
    * @example "swimming goggles"
    */
   searched_for: string | null;
+  /** `null` unless a member of staff asked with `explain=true`. */
+  explain: SearchExplained[] | null;
 }
 
 /** The two dates between which goods arrive, or are ready to collect. */
@@ -6136,6 +6172,26 @@ export interface Rating {
 /** A review waits as `pending` until staff publish or hide it. */
 export type ReviewStatus = "pending" | "published" | "hidden";
 
+/** The shop's reply to a review. */
+export interface ReviewReply {
+  /**
+   * What the shop says.
+   * @example "Thank you, enjoy them."
+   */
+  text: string;
+  /**
+   * The name it is signed with.
+   * @example "Alex at the shop"
+   */
+  by: string;
+  /**
+   * When it was last written.
+   * Format: date-time.
+   * @example "2026-01-06T09:00:00Z"
+   */
+  at: DateTime;
+}
+
 /** A customer's review. It carries no email and no surname. */
 export interface Review {
   /**
@@ -6176,6 +6232,13 @@ export interface Review {
    * @example "2026-01-05T09:00:00Z"
    */
   created_at: DateTime;
+  /**
+   * Where an imported review comes from.
+   * @example "trustpilot"
+   */
+  source: string | null;
+  /** The shop's reply. */
+  reply: ReviewReply | null;
 }
 
 /** The list envelope with the product's score. */
@@ -6479,11 +6542,113 @@ export interface AdminReview {
    * @example "2026-01-05T09:00:00Z"
    */
   created_at: DateTime;
+  /**
+   * Where an imported review comes from.
+   * @example "trustpilot"
+   */
+  source: string | null;
+  /**
+   * Its ID where it comes from.
+   * @example "100004512"
+   */
+  source_id: string | null;
+  /** The shop's reply. */
+  reply: ReviewReply | null;
 }
 
 export interface AdminReviewList {
   data: AdminReview[];
   page: PageInfo;
+}
+
+/** A reply as staff write it. */
+export interface ReviewReplyInput {
+  /**
+   * 1 to 2000 characters.
+   * @example "Thank you, enjoy them."
+   */
+  text: string;
+  /**
+   * The name it is signed with, 1 to 60 characters; the shopper sees it.
+   * @example "Alex at the shop"
+   */
+  by: string;
+}
+
+/** A review from another system, without the two words that name it. */
+export interface ReviewRecord {
+  /**
+   * The product's handle.
+   * @example "aviator"
+   */
+  product: string;
+  /**
+   * The name shown with it, 1 to 60 characters.
+   * @example "Sam"
+   */
+  author: string;
+  /**
+   * 1 to 5.
+   * @example 5
+   */
+  rating: number;
+  /**
+   * A heading.
+   * @example "Very happy"
+   */
+  title?: string | null;
+  /**
+   * The text.
+   * @example "Arrived quickly and fits well."
+   */
+  body?: string;
+  /**
+   * Whether the other system saw a purchase.
+   * @example true
+   */
+  verified?: boolean;
+  /**
+   * When it was written there.
+   * Format: date-time.
+   * @example "2025-03-01T10:00:00Z"
+   */
+  written_at: DateTime;
+}
+
+/** One review of an import. */
+export interface ImportedReview {
+  /**
+   * Where it comes from, shown with it: 1 to 60 characters, no `/`.
+   * @example "trustpilot"
+   */
+  source: string;
+  /**
+   * Its ID there, 1 to 200 characters.
+   * @example "100004512"
+   */
+  source_id: string;
+  /** The review. */
+  review: ReviewRecord;
+}
+
+/** Up to 500 reviews from another system. */
+export interface ReviewImport {
+  /** The reviews. */
+  reviews: ImportedReview[];
+}
+
+/** What an import of reviews came to. */
+export interface ReviewImported {
+  /**
+   * Reviews made.
+   * @example 2
+   */
+  written: number;
+  /**
+   * Reviews the store already held.
+   * @example 0
+   */
+  unchanged: number;
 }
 
 /** One thing the browser can say. */
@@ -10731,6 +10896,113 @@ export interface ReturnReasonReport {
   rows: ReasonRow[];
 }
 
+export interface ExportInput {
+  /**
+   * The list, as its path names it: `orders` for `GET /v1/admin/orders`.
+   * @example "orders"
+   */
+  resource: string;
+  /** The list's own query parameters, such as `{"status":"confirmed"}`. */
+  filter?: JsonValue;
+  /**
+   * `csv` (default) or `jsonl`.
+   * @example "csv"
+   */
+  format?: string | null;
+  /** Adds the private answers of each order (prescriptions and the like). Needs `private`. */
+  private?: boolean;
+}
+
+export interface Export {
+  /** @example "exp_01" */
+  id: string;
+  /** @example "orders" */
+  resource: string;
+  /** @example "csv" */
+  format: string;
+  private: boolean;
+  /**
+   * `waiting`, `done` or `failed`.
+   * @example "done"
+   */
+  status: string;
+  /** Why it failed. */
+  reason: string | null;
+  rows: number;
+  /**
+   * Where to fetch the file, without a key, until `expires_at`. A private export shows it only
+   * to a key with `private`.
+   */
+  url: string | null;
+  /** @example "2026-12-23T09:00:00Z" */
+  created_at: string;
+  expires_at: string | null;
+}
+
+export interface BulkInput {
+  /**
+   * The records, as their path names them: `products`.
+   * @example "products"
+   */
+  resource: string;
+  /** The records by ID or natural key; or give `filter`. */
+  ids?: string[] | null;
+  /** The list's own query parameters; `{}` is every record. */
+  filter?: JsonValue;
+  /** The top-level fields to set, as the record's own `PATCH` or `PUT` takes them. */
+  set: JsonValue;
+}
+
+export interface BulkRecord {
+  /** @example "tee" */
+  ref: string;
+  /** The record as it read at the preview. */
+  before: JsonValue;
+  /** Why the preview found the change would be refused. */
+  would_refuse: JsonValue;
+  /**
+   * `done`, `unchanged`, `refused`, or `changed`: somebody changed the record after the
+   * preview, so it was left alone.
+   */
+  status: string | null;
+  problem: JsonValue;
+}
+
+export interface BulkChange {
+  /** @example "blk_01" */
+  id: string;
+  /** @example "products" */
+  resource: string;
+  /**
+   * `preparing` the preview, `ready` to run, `running`, `done`, `cancelled` or `failed`.
+   * @example "ready"
+   */
+  status: string;
+  reason: string | null;
+  set: JsonValue;
+  /** The change this one undoes. */
+  undo_of: string | null;
+  total: number;
+  /** Rows the preview has looked at. */
+  checked: number;
+  would_be_refused: number;
+  done: number;
+  unchanged: number;
+  refused: number;
+  /** Rows left alone because they changed after the preview. */
+  changed: number;
+  /** The first ten records. */
+  examples: BulkRecord[];
+  /** @example "2026-12-23T09:00:00Z" */
+  created_at: string;
+  finished_at: string | null;
+}
+
+export interface BulkRecordList {
+  data: BulkRecord[];
+  page: PageInfo;
+}
+
 /** One row of `baskets.list`. */
 export interface Basket {
   /** @example "cart_01" */
@@ -12063,6 +12335,125 @@ export interface IncomingStock {
 export interface IncomingStockList {
   data: IncomingStock[];
   page: PageInfo;
+}
+
+/** The products pinned and hidden for one term. */
+export interface SearchPin {
+  /**
+   * The words as staff wrote them.
+   * @example "Swim goggles"
+   */
+  term: string;
+  /**
+   * The words as searches are compared with them.
+   * @example "swim goggl"
+   */
+  matched_as: string;
+  /**
+   * Product IDs, first one first.
+   * @example "prod_01"
+   */
+  pinned: string[];
+  /**
+   * Product IDs left out of this term's results.
+   * @example "prod_02"
+   */
+  hidden: string[];
+  /**
+   * When the row was first written.
+   * @example "2026-05-14T09:00:00+00:00"
+   */
+  created_at: string;
+  /**
+   * When it was last written.
+   * @example "2026-05-14T09:00:00+00:00"
+   */
+  updated_at: string;
+}
+
+export interface SearchPinList {
+  data: SearchPin[];
+  page: PageInfo;
+}
+
+export interface SearchPinInput {
+  /**
+   * Product IDs, first one first; at most 50.
+   * @example "prod_01"
+   */
+  pinned?: string[];
+  /**
+   * Product IDs to leave out; at most 200.
+   * @example "prod_02"
+   */
+  hidden?: string[];
+}
+
+export interface SearchPinAdd {
+  /**
+   * Product IDs to pin after those already pinned.
+   * @example "prod_01"
+   */
+  pinned?: string[];
+  /**
+   * A word the shop's products use for the same thing, at most 60 bytes.
+   * @example "goggles"
+   */
+  same_as?: string | null;
+}
+
+/** How far a shop's time has been moved on. */
+export interface TestClock {
+  /** Whether `advance` would be accepted. */
+  available: boolean;
+  /**
+   * Why not; empty when available.
+   * @example "This installation takes live payments."
+   */
+  reason: string;
+  /** All calls together, in hours. */
+  moved_hours: number;
+}
+
+/** How far to move: the two add up, to 1 hour at least and 400 days at most. */
+export interface TestClockAdvance {
+  /** @example 7 */
+  days?: number | null;
+  hours?: number | null;
+}
+
+/** One thing that happened: an event, a mail queued or an order that ended. */
+export interface TestClockItem {
+  /**
+   * The event's type, the mail's kind, or `order.cancelled`.
+   * @example "quote.expired"
+   */
+  kind: string;
+  /**
+   * What it is about.
+   * @example "quo_01hv3k"
+   */
+  id: string;
+}
+
+export interface TestClockList {
+  /** All there were. */
+  count: number;
+  /** The first 50. */
+  data: TestClockItem[];
+}
+
+/** What a call of `advance` did. */
+export interface TestClockRun {
+  moved_hours: number;
+  /** Rows made older. */
+  rows: number;
+  /** Events written since the call began. */
+  events: TestClockList;
+  /** Mails queued since the call began; they are sent as usual. */
+  mails: TestClockList;
+  /** Orders cancelled since the call began, which gives their reserved stock back. */
+  holds_ended: TestClockList;
 }
 
 /** Every `code` a refusal of this server can carry. */
