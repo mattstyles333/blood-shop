@@ -127,7 +127,7 @@ function Bought({ order, use }: { order: Order; use: UseOrder }) {
               </h2>
               {!rows.length && <p>{chosen(line)}</p>}
               <dl>
-                {(entered[line.id] ?? rows.map((row) => [row.label, row.value ?? ""] as [string, string])).map(([label, value], at) => (
+                {(entered[line.id] ?? rows.map((row) => [row.label, row.value ?? ""] as [string, string])).filter(([, value]) => value).map(([label, value], at) => (
                   <div key={at}>
                     <dt>{label}</dt>
                     <dd>{value}</dd>

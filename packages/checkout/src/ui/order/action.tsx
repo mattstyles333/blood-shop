@@ -113,14 +113,16 @@ function Answer({ need, order, use }: { need: Need; order: Order; use: UseOrder 
 type Step = NonNullable<Need["input"]>;
 type Input = Step["fields"][number];
 
-function Typed({ step, busy, quiet, send }: { step: Step; busy: boolean; quiet: boolean; send: (value: Record<string, string>) => void }) {
+function Typed({ step, busy, quiet, send }: { step: Step; busy: boolean; quiet: boolean; send: (value: Record<string, string | number>) => void }) {
   const say = useWords();
   const { Field, Select } = useParts();
   const [more, setMore] = useState(false);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const typed = [...new FormData(event.currentTarget)].map(([key, value]) => [key, String(value).trim()] as const);
-    send(Object.fromEntries(typed.filter(([, value]) => value)));
+    // A number field goes as a number; what is not one goes as typed, for the server to refuse.
+    const numbers = new Set(step.fields.filter((each) => each.kind === "number").map((each) => each.id));
+    send(Object.fromEntries(typed.filter(([, value]) => value).map(([key, value]) => [key, numbers.has(key) && Number.isFinite(Number(value)) ? Number(value) : value])));
   };
   const late = (each: Input) => each.folded || !!each.asked_by;
   const shown = step.fields.filter((each) => more || !late(each));
