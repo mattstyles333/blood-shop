@@ -72,7 +72,9 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
     // The form is there to read before its app is: the server draws the same first view.
     async first(element) {
       const product = element.getAttribute("product");
-      if (!product || element.getAttribute("line") || element.getAttribute("order")) return "";
+      // Drawn for nobody, so not for a signed-in customer, whose prices it would hide.
+      const signed = [localStorage, sessionStorage].some((area) => area.getItem(`bs.${options.key.slice(-12)}.customer`));
+      if (signed || !product || element.getAttribute("line") || element.getAttribute("order")) return "";
       const asked = query({ market: options.market, variant: element.getAttribute("variant"), locale });
       const reply = await get(`/v1/products/${encodeURIComponent(product)}/configurator${asked}`, "text/html");
       return reply.ok && reply.headers.get("content-type")?.startsWith("text/html") ? reply.text() : "";

@@ -205,7 +205,9 @@ export function start(config) {
   function adopt(from) {
     const view = from.querySelector(".app");
     if (!view) return;
-    sheet ||= from.querySelector("style")?.textContent ?? "";
+    // The drawn look stands over the placeholder `css`, never over the app's own.
+    const drawn = from.querySelector("style")?.textContent;
+    if (drawn && (!sheet || sheet === config.css)) sheet = drawn;
     box = view;
   }
   function mount(to) {
