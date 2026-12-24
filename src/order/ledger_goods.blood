@@ -82,9 +82,21 @@ priv fn intakes_done(store: str, order: str) -> bool needs { sql.Db } fails { sq
 }
 
 /// Units neither shipped nor taken off.
+/// Units still to send. A gift card goes by mail when it is paid for and is never one.
 priv fn units_left(store: str, order: str) -> i64 needs { sql.Db } fails { sql.Error } {
     sql"select coalesce(sum(quantity - shipped_quantity - cancelled_quantity), 0)::bigint
+        from order_line where store_id = $store and order_id = $order and kind is distinct from 'gift_card'".scalar<i64>()?
+}
+
+/// Units neither sent nor taken off, gift cards too.
+priv fn units_open(store: str, order: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(sum(quantity - shipped_quantity - cancelled_quantity), 0)::bigint
         from order_line where store_id = $store and order_id = $order".scalar<i64>()?
+}
+
+priv fn gift_units(store: str, order: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(sum(quantity - cancelled_quantity), 0)::bigint
+        from order_line where store_id = $store and order_id = $order and kind = 'gift_card'".scalar<i64>()?
 }
 
 priv fn shipped_units(store: str, order: str) -> i64 needs { sql.Db } fails { sql.Error } {
@@ -107,7 +119,7 @@ priv fn take_units_off(store: str, order: str, line: str, units: i64) -> i64 nee
         from order_line where store_id = $store and order_id = $order and id = $line".query_opt<OpenUnits>()?
     let .Some(l) = found else { fail kit.not_found() }
     if units <= 0 || units > l.open { fail kit.refuse("invalid_input", "Not that many units are left to take off.") }
-    if units == units_left(store, order)? && shipped_units(store, order)? == 0 {
+    if units == units_open(store, order)? && shipped_units(store, order)? == 0 {
         fail kit.refuse("invalid_state", "Nothing has shipped: cancel the order.")
     }
     let _ = sql"update order_line set cancelled_quantity = cancelled_quantity + ${units}::int
