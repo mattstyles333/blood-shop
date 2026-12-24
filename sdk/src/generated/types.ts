@@ -5757,6 +5757,17 @@ export interface CartDrawer {
   fonts: CartDrawerFont[];
 }
 
+/** The words of the React checkout. */
+export interface CheckoutWords {
+  /**
+   * The language of every text here.
+   * @example "en-GB"
+   */
+  locale: string;
+  /** Each sentence by its key, such as `pay.go`. */
+  texts: CartDrawerText[];
+}
+
 export type ProviderMode = "test" | "live";
 
 /** A provider as the store uses it. */
