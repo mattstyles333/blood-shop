@@ -38,11 +38,15 @@ export interface Money {
 
 /** The sums of a cart, order or quote (contract sections 7 and 15). */
 export interface Totals {
+  /** The goods before discount. Null when no line has a price yet, never 0. */
   subtotal: Money | null;
   discount: Money | null;
   shipping: Money | null;
   tax: Money | null;
-  /** What the goods cost. */
+  /**
+   * What the goods cost. Null when no line has a price yet; with only some priced, the sum of
+   * what is known (`total_is_partial`). A line given for nothing is a price.
+   */
   total: Money | null;
   /** What is left to pay; on an order, what is owed now. */
   due: Money | null;
@@ -123,6 +127,28 @@ export interface FontInput {
 /** How headings are cased (contract section 19, Brand). */
 export type HeadCase = "none" | "uppercase";
 
+/** The colours of a dark page: the names of `Brand`, every value filled in. */
+export interface BrandColours {
+  /** A CSS colour, as each colour here. */
+  accent: string;
+  on_accent: string;
+  ink: string;
+  muted: string;
+  paper: string;
+  wash: string;
+  picture_bg: string;
+  line: string;
+  edge: string;
+  head_bg: string;
+  head_ink: string;
+  /** Error text, readable on this paper. */
+  bad_text: string;
+  /** Good news, such as a discount. */
+  ok_text: string;
+  /** Text of a warning. */
+  warn_text: string;
+}
+
 /** How the pages look; the field names are the CSS variables (contract section 19, Brand). */
 export interface Brand {
   logo: Logo | null;
@@ -134,7 +160,7 @@ export interface Brand {
   paper: string;
   wash: string;
   /** Behind product pictures; empty for the wash. */
-  picture_bg: string;
+  picture_bg?: string;
   line: string;
   edge: string;
   head_bg: string;
@@ -144,6 +170,14 @@ export interface Brand {
   font_head: Font;
   weight_head: number;
   case_head: HeadCase;
+  /** Error text where the paper is not white; empty for the pages' own. */
+  bad_text?: string;
+  /** Good news, as `bad_text`. */
+  ok_text?: string;
+  /** A warning, as `bad_text`. */
+  warn_text?: string;
+  /** For a visitor who asks for dark pages; left out when the shop gave no dark colours. */
+  dark?: BrandColours;
 }
 
 /** How to reach the store (contract section 19, Store). */
@@ -445,9 +479,128 @@ export type StorefrontStatus = "active" | "disabled";
 
 export type SignUp = "open" | "invite_only";
 
+/** The colours of dark pages, for a visitor who asks for them. What is left out is worked out. */
+export interface BrandDarkSettings {
+  /**
+   * Links and buttons; left out, the light accent, lightened until it reads.
+   * @example "#5cc4cc"
+   */
+  accent: string | null;
+  /**
+   * Text on the accent colour.
+   * @example "#0b1418"
+   */
+  on_accent: string | null;
+  /**
+   * Text.
+   * @example "#eef0f3"
+   */
+  ink: string | null;
+  /**
+   * Quieter text.
+   * @example "#a9b0bb"
+   */
+  muted: string | null;
+  /**
+   * The page.
+   * @example "#15181c"
+   */
+  paper: string | null;
+  /**
+   * Panels on the page.
+   * @example "#1f2328"
+   */
+  wash: string | null;
+  /**
+   * Behind product pictures.
+   * @example "#ffffff"
+   */
+  picture_bg: string | null;
+  /**
+   * Dividing lines.
+   * @example "#383d45"
+   */
+  line: string | null;
+  /**
+   * Edges of fields.
+   * @example "#8b93a0"
+   */
+  edge: string | null;
+  /**
+   * The header.
+   * @example "#15181c"
+   */
+  head_bg: string | null;
+  /**
+   * Text of the header.
+   * @example "#eef0f3"
+   */
+  head_ink: string | null;
+}
+
+/** The colours of dark pages, for a visitor who asks for them. What is left out is worked out. */
+export interface BrandDarkSettingsInput {
+  /**
+   * Links and buttons; left out, the light accent, lightened until it reads.
+   * @example "#5cc4cc"
+   */
+  accent?: string | null;
+  /**
+   * Text on the accent colour.
+   * @example "#0b1418"
+   */
+  on_accent?: string | null;
+  /**
+   * Text.
+   * @example "#eef0f3"
+   */
+  ink?: string | null;
+  /**
+   * Quieter text.
+   * @example "#a9b0bb"
+   */
+  muted?: string | null;
+  /**
+   * The page.
+   * @example "#15181c"
+   */
+  paper?: string | null;
+  /**
+   * Panels on the page.
+   * @example "#1f2328"
+   */
+  wash?: string | null;
+  /**
+   * Behind product pictures.
+   * @example "#ffffff"
+   */
+  picture_bg?: string | null;
+  /**
+   * Dividing lines.
+   * @example "#383d45"
+   */
+  line?: string | null;
+  /**
+   * Edges of fields.
+   * @example "#8b93a0"
+   */
+  edge?: string | null;
+  /**
+   * The header.
+   * @example "#15181c"
+   */
+  head_bg?: string | null;
+  /**
+   * Text of the header.
+   * @example "#eef0f3"
+   */
+  head_ink?: string | null;
+}
+
 /**
  * The look of the pages. The names are the CSS variables; what is left out takes the page's
- * default. Colours are `#rgb` or `#rrggbb`.
+ * default. Colours are `#rgb` or `#rrggbb`. A colour too weak to read is not refused: the pages use
+ * the nearest shade that reads, and the reply's `warnings` say which.
  */
 export interface BrandSettings {
   /** @example {"url":"https://shop.example.com/logo.svg","alt":"Example Shop","width":160,"height":40} */
@@ -522,11 +675,17 @@ export interface BrandSettings {
    */
   weight_head: number | null;
   case_head: HeadCase | null;
+  /**
+   * Dark colours. The hosted pages, drawer and lens form then follow the visitor's
+   * `prefers-color-scheme`; mails stay light.
+   */
+  dark: BrandDarkSettings | null;
 }
 
 /**
  * The look of the pages. The names are the CSS variables; what is left out takes the page's
- * default. Colours are `#rgb` or `#rrggbb`.
+ * default. Colours are `#rgb` or `#rrggbb`. A colour too weak to read is not refused: the pages use
+ * the nearest shade that reads, and the reply's `warnings` say which.
  */
 export interface BrandSettingsInput {
   /** @example {"url":"https://shop.example.com/logo.svg","alt":"Example Shop","width":160,"height":40} */
@@ -601,6 +760,11 @@ export interface BrandSettingsInput {
    */
   weight_head?: number | null;
   case_head?: HeadCase | null;
+  /**
+   * Dark colours. The hosted pages, drawer and lens form then follow the visitor's
+   * `prefers-color-scheme`; mails stay light.
+   */
+  dark?: BrandDarkSettingsInput | null;
 }
 
 /** Whose order page a shopper is sent to after paying. */
@@ -1276,6 +1440,11 @@ export interface Settings {
   invoices: InvoiceSettings;
   /** The mails that are off until the shop turns them on. */
   mail: MailSettings;
+  /**
+   * Colours of `brand` the pages shade until they read.
+   * @example [{"path":"brand.accent","code":"contrast","message":"accent #ffee00 on paper #ffffff has a contrast of 1.2:1 and needs 4.5:1: the pages use #7a7100."}]
+   */
+  warnings: ProblemField[];
 }
 
 /** The body of `PUT /v1/admin/settings`. */
@@ -4251,6 +4420,69 @@ export interface WebhookWithSecret {
   secret: string;
 }
 
+/** One event queued for one endpoint. */
+export interface WebhookDelivery {
+  /**
+   * The event's `id`, as in the body the receiver gets.
+   * @example 41
+   */
+  event_id: number;
+  /**
+   * The event's type.
+   * @example "order.paid"
+   */
+  kind: string;
+  /**
+   * What the event is about.
+   * @example "order"
+   */
+  subject_type: string;
+  /**
+   * The ID of what it is about.
+   * @example "ord_2f9c1a"
+   */
+  subject_id: string;
+  /**
+   * `pending`, `delivered` or `failed`.
+   * @example "delivered"
+   */
+  status: string;
+  /**
+   * Sends made so far.
+   * @example 1
+   */
+  tries: number;
+  /**
+   * The status the receiver last answered with; `null` when nothing answered or nothing was
+   * sent.
+   * @example 200
+   */
+  response_code: number | null;
+  /**
+   * When the event was recorded.
+   * Format: date-time.
+   * @example "2026-01-31T09:30:00Z"
+   */
+  created_at: DateTime;
+  /**
+   * When the delivery last changed.
+   * Format: date-time.
+   * @example "2026-01-31T09:30:01Z"
+   */
+  updated_at: DateTime;
+  /**
+   * When it is sent next; `null` unless `pending`.
+   * Format: date-time.
+   * @example "2026-01-31T09:35:00Z"
+   */
+  next_at: string | null;
+}
+
+export interface WebhookDeliveryList {
+  data: WebhookDelivery[];
+  page: PageInfo;
+}
+
 /** Which step says how many sides the job has; without it a job has two. */
 export interface ResolvedSides {
   /** The choice step. */
@@ -4692,7 +4924,11 @@ export interface Configuration {
 
 /** Products that take a prescription. */
 export interface Alternatives {
-  /** As `products.list` shows them; `handle` links to each. */
+  /**
+   * As `products.list` shows them, except `price`: it is what one unit costs with the answers
+   * sent, and its `unit` is null (with `status` `from`) while that cannot be known, as for
+   * answers not yet complete. `handle` links to each.
+   */
   data: ProductCard[];
 }
 
@@ -6338,6 +6574,13 @@ export interface LineGift {
   send_on: string | null;
 }
 
+/** One part of a custom line's price, of one unit. */
+export interface LinePart {
+  label: string;
+  /** Null when prices are hidden. */
+  amount: Money | null;
+}
+
 /**
  * A line of a cart, order or quote (contract sections 7 and 19).
  * One shape for all three, so one part draws them.
@@ -6405,6 +6648,12 @@ export interface Line {
   swaps: Swap[];
   /** Of a gift card line. */
   gift: LineGift | null;
+  /** How a custom line's `unit` is made up, as the shop said. */
+  parts: LinePart[];
+  /** The shop's identifier of a custom line, on an order read by staff or a secret key only. */
+  item: string | null;
+  /** The shop's own facts of a custom line, on an order read by staff or a secret key only. */
+  data: JsonValue;
 }
 
 /** Why a way of paying is not offered (contract section 25). */
@@ -7221,7 +7470,8 @@ export interface Order {
   shipping_option: ChosenShipping | null;
   /**
    * When what is made or worked on to order is ready; null once it is sent, and for what leaves
-   * at once, and left out of a cancelled, delivered or returned order.
+   * at once, and left out of a cancelled, delivered or returned order. `after` names what
+   * the shop still waits for, a photo it has not typed in included; no date is given then.
    */
   delivery_estimate: DeliveryEstimate | null;
   lines: Line[];
@@ -7299,8 +7549,11 @@ export interface CheckoutInput {
   version: number;
   /** Left out: the first online method offered. */
   payment_method?: PaymentCode | null;
-  /** The total the button showed, in minor units. */
-  expected_total: number;
+  /**
+   * The total the button showed, in minor units. Needed, except while `totals.total` is null
+   * (no line has a price yet), when it is not compared.
+   */
+  expected_total?: number | null;
   /** Pay with store credit first. */
   use_credit?: boolean | null;
   /** What the button showed as left to pay; needed with `use_credit`. */
@@ -7387,6 +7640,142 @@ export interface CheckoutLinkInput {
 export interface CheckoutLink {
   /** @example "https://shop.example.com/checkout?cart=cart_06c3w8kqjz0000000000000000" */
   url: string;
+}
+
+/** A label and what was chosen or entered, such as "Lenses" and "Thin and light". */
+export interface CustomOption {
+  /** @example "Lenses" */
+  label: string;
+  /** @example "Thin and light" */
+  value: string;
+}
+
+/** Days until it can be sent. */
+export interface CustomLead {
+  /** @example 5 */
+  min: number;
+  /** @example 7 */
+  max: number;
+}
+
+/** One part of a custom line's price, for display only. */
+export interface CustomPart {
+  /** @example "Frame" */
+  label: string;
+  /**
+   * Minor units, of one unit of the line.
+   * @example 2500
+   */
+  unit_amount: number;
+}
+
+/**
+ * A line the shop's own server priced. Sending an `item` again replaces its title, price, texts
+ * and limits; `quantity: 0` removes it.
+ */
+export interface AdminCartLine {
+  /**
+   * The shop's own identifier, unique in the cart.
+   * @example "build-8412"
+   */
+  item: string;
+  /**
+   * Needed unless `quantity` is 0.
+   * @example "Harbour frame, made up to order"
+   */
+  title?: string;
+  /**
+   * Of one unit, in the cart's currency, with tax where the market shows prices with it.
+   * @example 8900
+   */
+  unit_amount?: number;
+  compare_at?: number | null;
+  /**
+   * 0 to 9999.
+   * @example 1
+   */
+  quantity?: number;
+  /** What the shopper may raise the quantity to; `quantity` when left out. */
+  max_quantity?: number | null;
+  /** @example "standard" */
+  tax_class?: string;
+  /** Whether it sends a parcel. */
+  ships?: boolean;
+  weight_g?: number;
+  /** An `https://` address or a path of the shop's own pages. */
+  image?: string | null;
+  /** The line's page on the shop's site. */
+  url?: string | null;
+  /** What was chosen. Public: on the cart, the order, the pages and the mails. */
+  options?: CustomOption[];
+  /**
+   * Entered values only the holder of the cart or order and staff may read
+   * (`carts.line_answers`, `orders.line_answers`); erased with the customer.
+   */
+  private_options?: CustomOption[];
+  /** IDs of files already uploaded to this cart (`files.upload`). */
+  files?: string[];
+  /** What discounts see of it, as `custom:<group>`. */
+  groups?: string[];
+  /**
+   * After this time the line blocks checkout until the shop sends it again.
+   * Format: date-time.
+   * @example "2026-12-31T00:00:00Z"
+   */
+  valid_until?: string | null;
+  /** The shop's own facts, shown to staff and secret keys only. */
+  data?: JsonValue;
+  /**
+   * `goods` (default), `made_to_order` or `service`.
+   * @example "made_to_order"
+   */
+  kind?: string | null;
+  lead_days?: CustomLead | null;
+  /** How `unit_amount` is made up; the parts add up to it. */
+  parts?: CustomPart[];
+}
+
+/** The body of `carts.admin_create`. */
+export interface AdminCartCreate {
+  /**
+   * Take over this cart, such as the one the shopper's browser already has, instead of making
+   * one. A `Cart-Token` sent with it must be that cart's.
+   */
+  cart_id?: string | null;
+  /** Storefront code; `main` when left out. */
+  storefront?: string | null;
+  market?: string | null;
+  /** The currency the amounts are in; on a cart taken over it must be the cart's. */
+  currency?: string | null;
+  locale?: string | null;
+  /** @example "sam@example.com" */
+  email?: string | null;
+  /** A customer's ID. */
+  customer?: string | null;
+  /** A company the customer buys for. */
+  company?: string | null;
+  lines?: AdminCartLine[];
+  discount_codes?: string[] | null;
+}
+
+export interface AdminCartMade {
+  cart: Cart;
+  /**
+   * The cart's `Cart-Token`: give it to the shopper's browser.
+   * @example "ct_8yQ2…"
+   */
+  token: string;
+  /** Where the shopper checks out; null when the storefront has no address set. */
+  checkout_url: string | null;
+}
+
+/** The body of `carts.admin_lines`. */
+export interface AdminCartLines {
+  lines: AdminCartLine[];
+  /** The currency the amounts are in: refused when it is not the cart's. */
+  currency?: string | null;
+  /** The version the cart was read at. */
+  version?: number | null;
 }
 
 export interface QuoteRequest {
@@ -7772,7 +8161,8 @@ export interface StaffOrderRow {
   hold: string | null;
   /** @example "GBP" */
   currency: string;
-  total: number;
+  /** Minor units. Null when no line of the order has a price yet, never 0. */
+  total: number | null;
   /** @example "2026-01-05T10:00:00+00:00" */
   created_at: string;
   /**
@@ -8104,6 +8494,52 @@ export interface Preview {
   text: string;
   /** @example "<!doctype html>..." */
   html: string;
+}
+
+/** The shop's words for one mail in one language. */
+export interface MailWording {
+  /** @example "order_paid" */
+  kind: string;
+  /**
+   * Empty when the mail has no wording.
+   * @example "de"
+   */
+  locale: string;
+  /** @example "Order {number} is paid" */
+  subject: string;
+  /** @example "Thank you for choosing {shop}." */
+  opening: string;
+  /** @example "Questions? Reply to this mail." */
+  closing: string;
+  /**
+   * What may be written in braces in this mail.
+   * @example ["shop","number"]
+   */
+  fields: string[];
+}
+
+export interface MailWordingList {
+  data: MailWording[];
+  page: PageInfo;
+}
+
+/** Empty parts are left as the release has them. */
+export interface Wording {
+  /**
+   * Replaces the subject.
+   * @example "Order {number} is paid"
+   */
+  subject?: string;
+  /**
+   * A paragraph under the title.
+   * @example "Thank you for choosing {shop}."
+   */
+  opening?: string;
+  /**
+   * A paragraph at the end, before the shop's notes.
+   * @example "Questions? Reply to this mail."
+   */
+  closing?: string;
 }
 
 /** Asks for stock mail. */

@@ -10,8 +10,11 @@ pub service Api {
     /// - `after`: only events whose `seq` is greater: the last one you have handled.
     /// - `limit`: page size, 1 to 100, default 20.
     /// - `cursor`: `page.next_cursor` of the page before; it wins over `after`.
+    /// List: events.
+    /// Refuses: bad_request, invalid_input.
     @http.get(path: "/events")
-    fn events_list(after: Option<u64>, limit: Option<u64>, cursor: Option<str>) -> kit.List<Event> fails { http.Answered }
+    @http.request(req)
+    fn events_list(after: Option<u64>, limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<Event> fails { http.Answered }
 
     /// The webhook endpoints, by ID.
     /// - `limit`: page size, 1 to 100, default 20.
@@ -35,6 +38,75 @@ pub service Api {
     /// - `id`: the endpoint's ID.
     @http.delete(path: "/webhooks/{id}")
     fn webhooks_delete(id: str) fails { http.Answered }
+
+    /// What was queued for an endpoint, newest first, with how each send went. Finished
+    /// deliveries are kept for 30 days.
+    /// - `id`: the endpoint's ID.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    /// List: deliveries.
+    /// Refuses: not_found, invalid_input.
+    @http.get(path: "/webhooks/{id}/deliveries")
+    @http.request(req)
+    fn webhooks_deliveries(id: str, limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<WebhookDelivery> fails { http.Answered }
+
+    /// One delivery.
+    /// - `id`: the endpoint's ID.
+    /// - `event_id`: the event's `id`.
+    /// Refuses: not_found.
+    @http.get(path: "/webhooks/{id}/deliveries/{event_id}")
+    fn webhooks_delivery(id: str, event_id: u64) -> WebhookDelivery fails { http.Answered }
+
+    /// Queues a delivery again, whether it was delivered, failed or is waiting for a retry. Its
+    /// tries start at 0. An event more than three days old is tried once.
+    /// - `id`: the endpoint's ID.
+    /// - `event_id`: the event's `id`.
+    /// Refuses: not_found, invalid_state.
+    @http.post(path: "/webhooks/{id}/deliveries/{event_id}/redeliver")
+    fn webhooks_redeliver(id: str, event_id: u64) -> WebhookDelivery fails { http.Answered }
+
+    /// Records a `webhook.test` event and queues it for this endpoint alone, whatever types it
+    /// takes. Read the delivery to see what the receiver answered.
+    /// - `id`: the endpoint's ID.
+    /// Refuses: not_found, invalid_state.
+    @http.post(path: "/webhooks/{id}/test")
+    fn webhooks_test(id: str) -> WebhookDelivery fails { http.Answered }
+}
+
+/// One event queued for one endpoint.
+@derive(std.Json, kit.Shape, sql.Row)
+pub struct WebhookDelivery {
+    /// The event's `id`, as in the body the receiver gets.
+    @kit.Shape(example: "41")
+    pub event_id: i64,
+    /// The event's type.
+    @kit.Shape(example: "order.paid")
+    pub kind: str,
+    /// What the event is about.
+    @kit.Shape(example: "order")
+    pub subject_type: str,
+    /// The ID of what it is about.
+    @kit.Shape(example: "ord_2f9c1a")
+    pub subject_id: str,
+    /// `pending`, `delivered` or `failed`.
+    @kit.Shape(example: "delivered")
+    pub status: str,
+    /// Sends made so far.
+    @kit.Shape(example: "1")
+    pub tries: i64,
+    /// The status the receiver last answered with; `null` when nothing answered or nothing was
+    /// sent.
+    @kit.Shape(example: "200")
+    pub response_code: Option<i64>,
+    /// When the event was recorded.
+    @kit.Shape(example: "2026-01-31T09:30:00Z", format: "date-time")
+    pub created_at: str,
+    /// When the delivery last changed.
+    @kit.Shape(example: "2026-01-31T09:30:01Z", format: "date-time")
+    pub updated_at: str,
+    /// When it is sent next; `null` unless `pending`.
+    @kit.Shape(example: "2026-01-31T09:35:00Z", format: "date-time")
+    pub next_at: Option<str>,
 }
 
 /// Something that happened. `data` holds IDs and statuses only.

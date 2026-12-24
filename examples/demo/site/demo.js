@@ -25,11 +25,89 @@ export async function read(path) {
   }
 }
 
+/** A call that writes or names a person; the server's own words when it says no. */
+export async function call(path, { body, headers = {} } = {}) {
+  const reply = await fetch(path, {
+    method: body ? "POST" : "GET",
+    headers: { Authorization: `Bearer ${key}`, ...(body && { "Content-Type": "application/json" }), ...headers },
+    body: body && JSON.stringify(body),
+  });
+  const answer = await reply.json().catch(() => ({}));
+  if (!reply.ok) throw Object.assign(new Error(answer.detail ?? `The server answered ${reply.status}.`), { status: reply.status });
+  return answer;
+}
+
 /** `/cart.js` or `/configure.js`: the tag alone works. */
 export function part(src, failed) {
-  const script = make("script", "", { type: "module", src, "data-key": key });
-  script.onerror = failed;
-  document.head.append(script);
+  return new Promise((done) => {
+    const script = make("script", "", { type: "module", src, "data-key": key });
+    script.onload = done;
+    script.onerror = failed;
+    document.head.append(script);
+  });
+}
+
+/** What every page does first: the basket, and links that keep the key. False without a key. */
+export function start() {
+  const note = document.getElementById("note");
+  if (!key) {
+    note.textContent = "Open this page with ?key=pk_… (deploy/demo.sh prints the address).";
+    return false;
+  }
+  if (here.has("key"))
+    for (const a of document.querySelectorAll("a[data-keep]")) {
+      const address = new URL(a.href);
+      address.searchParams.set("key", key);
+      a.href = address.href;
+    }
+  return part("/cart.js", () => (note.textContent = "The basket could not be loaded."));
+}
+
+let asked = 0;
+
+/** Fills `#products` with what the query finds. */
+export async function list(query) {
+  const mine = ++asked;
+  const note = document.getElementById("note");
+  const again = document.getElementById("again");
+  again.onclick = () => location.reload();
+  try {
+    const products = (await read(`/v1/products?${new URLSearchParams(query)}`)).data;
+    // The button adds a variant, which only the product itself names.
+    const details = await Promise.all(products.map((p) => (p.requires_configuration ? p : read(`/v1/products/${p.handle}`))));
+    // A newer search has been asked for meanwhile.
+    if (mine !== asked) return;
+    const items = products.map((product, at) => {
+      const item = make("li");
+      const address = link("product.html", { p: product.handle });
+      const image = make("img", "", { src: product.image.url, alt: "", width: 200, height: 200 });
+      const title = make("h3");
+      title.append(make("a", product.title, { href: address }));
+      item.append(image, title, make("p", price(product)));
+      const single = !product.requires_configuration && details[at].variants.length === 1 && details[at].kind !== "gift_card";
+      if (single) {
+        const add = make("button", "Add to basket", { type: "button", "aria-label": `Add to basket: ${product.title}` });
+        add.dataset.shopAdd = details[at].variants[0].sku;
+        item.append(add);
+      } else item.append(make("a", "Choose options", { href: address, class: "button", "aria-label": `Choose options: ${product.title}` }));
+      return item;
+    });
+    const found = document.getElementById("products");
+    found.replaceChildren(...items);
+    found.classList.remove("waiting");
+    again.hidden = true;
+    // A basket that failed to load has already said so.
+    if (!note.textContent.startsWith("The basket")) note.textContent = products.length ? "" : "Nothing matches.";
+    if (!query.q && !query.collection && !document.querySelector('script[type="application/ld+json"]'))
+      describe(document.querySelector('meta[name="description"]').content, location.pathname, {
+        "@context": "https://schema.org",
+        "@type": "ItemList",
+        itemListElement: products.map((p, at) => ({ "@type": "ListItem", position: at + 1, item: schema(p) })),
+      });
+  } catch (error) {
+    note.textContent = `The products could not be loaded. ${error.message}`;
+    again.hidden = false;
+  }
 }
 
 /** A page of the demo, keeping the key when the address carried it. */

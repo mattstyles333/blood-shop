@@ -102,7 +102,7 @@ pub layer Api.Live: Api needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.M
         try {
             let look = store_brand(store)?
             let rows = storefronts_after(store, after, size + 1u64)?
-            for i in 0u64..rows.len() { rows[i].warnings = font_warnings(rows[i], look) }
+            for i in 0u64..rows.len() { rows[i].warnings = front_warnings(rows[i], look) }
             kit.page(move rows, size, |f: Storefront| f.code.clone())
         } catch {
             e => fail kit.db_error(e),
@@ -114,7 +114,7 @@ pub layer Api.Live: Api needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.M
         let found = try { find_storefront(store, code)? } catch { e => fail kit.db_error(e) }
         let .Some(f) = found else { fail kit.refuse("not_found", "No storefront has this code.") }
         let look = try { store_brand(store)? } catch { e => fail kit.db_error(e) }
-        f.warnings = font_warnings(f, look)
+        f.warnings = front_warnings(f, look)
         f
     }
 
@@ -138,7 +138,7 @@ pub layer Api.Live: Api needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.M
             }
             kit.emit("storefront.updated", "storefront", code, kit.empty_object())?
             let .Some(f) = find_storefront(store, code)? else { fail kit.refuse("internal", "The storefront was not saved.") }
-            f.warnings = font_warnings(f, store_brand(store)?)
+            f.warnings = front_warnings(f, store_brand(store)?)
             f
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
@@ -205,6 +205,7 @@ pub layer Api.Live: Api needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.M
         let store = kit.need_scope("read")?
         let found = try { find_settings(store)? } catch { e => fail kit.db_error(e) }
         let .Some(s) = found else { fail kit.refuse("not_found", "This store does not exist.") }
+        s.warnings = contrast_warnings(s.brand, "")
         s
     }
 
@@ -222,10 +223,6 @@ pub layer Api.Live: Api needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.M
                 }
                 if !said { faults.push(fault.clone()) }
             }
-            // The store's colours lie under every storefront's own, so each pair is checked too.
-            if faults.len() == 0u64 {
-                for fault in override_faults(input.brand.clone() ?? BrandSettings {}, storefronts_after(store, "", 1000u64)?) { faults.push(fault.clone()) }
-            }
             if input.timezone is .Some(zone) {
                 if !known_timezone(zone)? { faults.push(kit.field_error("timezone", "unknown", "Use an IANA name such as Europe/London.")) }
             }
@@ -234,6 +231,7 @@ pub layer Api.Live: Api needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.M
             save_settings(store, input)?
             kit.emit("settings.updated", "store", store, kit.empty_object())?
             let .Some(s) = find_settings(store)? else { fail kit.refuse("not_found", "This store does not exist.") }
+            s.warnings = contrast_warnings(s.brand, "")
             s
         } catch {
             http.Answered { answer } => fail http.Answered { answer },

@@ -11,8 +11,8 @@ pub struct Checkout {
     pub version: Option<i64> = .None,
     /// Left out: the first online method offered. It never places an order by itself.
     pub payment_method: Option<cart.types.PaymentCode> = .None,
-    /// The total the shopper's button showed, in minor units.
-    pub expected_total: i64,
+    /// The total the shopper's button showed, in minor units. None only where nothing is priced.
+    pub expected_total: Option<i64>,
     /// `carts.checkout`: none takes the cart's. `quotes.accept` passes `.Some`.
     pub use_credit: Option<bool> = .None,
     /// What the button showed as left to pay; needed with `use_credit`.
@@ -49,7 +49,7 @@ pub fn place(ask: Checkout) -> cart.types.OrderReply needs { sql.Db, sql.pg.Pg, 
         resume(store, order, ask.payment_method, outcome, ask.return_url.clone())?
         return order_reply(order)?
     }
-    let due_sent: i64 = ask.expected_due ?? ask.expected_total
+    let due_sent: i64 = ask.expected_due ?? ask.expected_total ?? 0
     let on_account = ask.payment_method == .Some(cart.types.PaymentCode.Invoice)
     let order: str = if on_account || due_sent == 0 {
         let step = kit.tx { tx => first_step(tx, store, ask, outcome) }?
@@ -240,7 +240,14 @@ priv fn first(store: str, ask: Checkout, outcome: Option<payment.TestOutcome>) -
             due -= engine.split_tender(due, held, engine.smallest_charge(head.currency))?.applied
         }
     }
-    let sums = Sums { total, due, expected_total: ask.expected_total, expected_due: ask.expected_due, use_credit, gift_cards: view.gift_cards.len() > 0u64 }
+    // With nothing priced the cart says no total, so there is none to compare.
+    let expected_total: i64 = if view.totals.total is .None { total } else {
+        match ask.expected_total {
+            .Some(sent) => sent,
+            .None => fail kit.invalid([kit.field_error("expected_total", "required", "Send the total your button showed.")]),
+        }
+    }
+    let sums = Sums { total, due, expected_total, expected_due: ask.expected_due, use_credit, gift_cards: view.gift_cards.len() > 0u64 }
     match check_sums(sums) {
         .Agreed => {},
         .DueNeeded => fail kit.invalid([kit.field_error("expected_due", "required", "Send what your button showed as left to pay.")]),
@@ -358,6 +365,8 @@ priv struct PlacedRow {
     cancelled: bool,
     total: i64,
     due: i64,
+    /// No line of the order has a price.
+    unpriced: bool,
 }
 
 /// A press on a cart that already became an order.
@@ -365,13 +374,15 @@ priv fn repeated(store: str, ask: Checkout, outcome: Option<payment.TestOutcome>
     let cart_id: str = ask.cart_id.clone()
     let found = sql"select o.id, o.cart_version::bigint as cart_version, o.express, o.status = 'cancelled' as cancelled, o.total,
             (o.total - coalesce((select sum(p.amount) from payment p where p.store_id = o.store_id and p.order_id = o.id
-                and p.provider = 'store_credit'), 0))::bigint as due
+                and p.provider = 'store_credit'), 0))::bigint as due,
+            (exists (select 1 from order_line l where l.store_id = o.store_id and l.order_id = o.id)
+                and not exists (select 1 from order_line l where l.store_id = o.store_id and l.order_id = o.id and l.unit_amount is not null)) as unpriced
         from orders o where o.store_id = $store and o.cart_id = $cart_id order by o.created_at desc, o.id desc limit 1".query_opt<PlacedRow>()?
     let .Some(o) = found else { fail kit.refuse("invalid_state", "This cart cannot be ordered.") }
     // A sheet never pays an order that is there already: it has its own address (section 7, step 1).
     if ask.express is .Some(_) { fail kit.refuse("cart_completed", "This cart is already an order.") }
     let placed = Placed { cart_version: o.cart_version, express: o.express, cancelled: o.cancelled, total: o.total, due: o.due }
-    match again(placed, Pressed { version: ask.version, expected_total: ask.expected_total, expected_due: ask.expected_due }) {
+    match again(placed, Pressed { version: ask.version, expected_total: if o.unpriced { .None } else { ask.expected_total }, expected_due: ask.expected_due }) {
         .Completed => fail kit.refuse("cart_completed", "This cart is already an order."),
         .PriceChanged => fail kit.refuse("price_changed", "This cart was ordered at another total."),
         .Same => {},

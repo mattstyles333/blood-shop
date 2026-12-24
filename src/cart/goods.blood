@@ -47,6 +47,8 @@ pub struct Good {
     pub url: Option<str>,
     pub collection_ids: Vec<str>,
     pub custom_groups: Vec<str>,
+    /// How the shop says the price of one unit is made up; a custom line only.
+    pub parts: Vec<CustomPart> = [],
     pub tax_class: str,
     pub weight_g: i64,
     /// The shopper sends an item in first, so no delivery time can be said.
@@ -212,6 +214,9 @@ priv struct CustomFields {
     url: Option<str> = .None,
     options: Vec<cart.types.LineOption> = [],
     groups: Vec<str> = [],
+    kind: str = "goods",
+    lead_days: Option<CustomLead> = .None,
+    parts: Vec<CustomPart> = [],
 }
 
 priv fn custom_good(row: LineRow, sees: bool) -> Good fails { sql.Error } {
@@ -219,6 +224,10 @@ priv fn custom_good(row: LineRow, sees: bool) -> Good fails { sql.Error } {
     let fields: CustomFields = try { std.json.decode<CustomFields>(text)? } catch { _ => fail sql.Error.Decode }
     let image: Option<cart.types.Media> = match fields.image {
         .Some(url) => .Some(cart.types.Media { url: url.clone(), alt: fields.title.clone(), kind: cart.types.MediaKind.Image }),
+        .None => .None,
+    }
+    let lead: Option<engine.LeadRange> = match fields.lead_days {
+        .Some(l) => lead_of(.Some(l.min), .Some(l.max)),
         .None => .None,
     }
     Good {
@@ -236,8 +245,9 @@ priv fn custom_good(row: LineRow, sees: bool) -> Good fails { sql.Error } {
         custom_groups: fields.groups.clone(),
         tax_class: fields.tax_class.clone(),
         weight_g: fields.weight_g,
+        parts: if sees { fields.parts.clone() } else { [] },
         sent_in: false,
-        service: false,
+        service: fields.kind == "service",
         ships: fields.ships,
         unit: if sees { row.custom_unit } else { .None },
         line_charge: if sees { .Some(0) } else { .None },
@@ -245,11 +255,18 @@ priv fn custom_good(row: LineRow, sees: bool) -> Good fails { sql.Error } {
         on_request: false,
         unpriced: false,
         configuration: .None,
-        availability: .None,
+        availability: custom_availability(fields.kind, lead),
         free: .None,
-        lead_days: .None,
+        lead_days: lead,
         ladder: [],
     }
+}
+
+/// Said only where there is something to say: a custom line has no shelf.
+priv fn custom_availability(kind: str, lead: Option<engine.LeadRange>) -> Option<cart.types.Availability> {
+    if kind != "made_to_order" && lead is .None { return .None }
+    let status = if kind == "made_to_order" { cart.types.AvailabilityStatus.MadeToOrder } else { cart.types.AvailabilityStatus.InStock }
+    .Some(cart.types.Availability { status, lead_days: lead })
 }
 
 priv fn amount_of(money: Option<cart.types.Money>) -> Option<i64> {
@@ -708,7 +725,7 @@ pub fn pick(move company: Option<str>, move currency: str, storefront: str, cart
 
 /// A cart line's entered answers with their rows ready to draw.
 pub fn entered_rows(store: str, line_id: str, move found: files.LineAnswers) -> files.LineAnswers needs { sql.Db, kit.Ctx } fails { sql.Error } {
-    configurator.with_rows(store, line_id, false, move found)?
+    custom_rows(configurator.with_rows(store, line_id, false, move found)?)
 }
 
 /// Where the cart shops and with what prices.
