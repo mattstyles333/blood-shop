@@ -2752,6 +2752,8 @@ export interface PriceListDetail {
   audience: Audience;
   /** @example [] */
   companies: string[];
+  /** @example [] */
+  groups: string[];
   /**
    * Format: date-time.
    * @example "2027-01-01T00:00:00Z"
@@ -2812,6 +2814,11 @@ export interface PriceListInput {
    * @example []
    */
   companies?: string[];
+  /**
+   * Customer group IDs, for `companies`: every company and customer in them uses the list.
+   * @example []
+   */
+  groups?: string[];
   /**
    * First moment the list applies, RFC 3339.
    * Format: date-time.
@@ -3529,6 +3536,91 @@ export interface AddressBookEntry {
   address: AddressInput;
   is_default_shipping?: boolean;
   is_default_billing?: boolean;
+}
+
+/** A customer group as stored. */
+export interface CustomerGroup {
+  /**
+   * What price lists and ranges name it by.
+   * @example "cgrp_4f1a"
+   */
+  id: string;
+  /** @example "opticians" */
+  code: string;
+  /** @example "Opticians" */
+  name: string;
+  /** @example [] */
+  companies: string[];
+  /** @example [] */
+  customers: string[];
+}
+
+export interface CustomerGroupList {
+  data: CustomerGroup[];
+  page: PageInfo;
+}
+
+/** The body of `PUT /v1/admin/customer_groups/{code}`: the whole group; what is left out is empty. */
+export interface CustomerGroupInput {
+  /** @example "Opticians" */
+  name: string;
+  /**
+   * Company IDs. They count while the company is approved.
+   * @example []
+   */
+  companies?: string[];
+  /**
+   * Customer IDs, for people acting for themselves.
+   * @example []
+   */
+  customers?: string[];
+}
+
+/** An own range as stored. */
+export interface OwnRange {
+  /** @example "trade-only" */
+  code: string;
+  /** @example "Trade only" */
+  name: string;
+  /** @example [] */
+  products: string[];
+  /** @example [] */
+  collections: string[];
+  /** @example [] */
+  companies: string[];
+  /** @example [] */
+  groups: string[];
+}
+
+export interface OwnRangeList {
+  data: OwnRange[];
+  page: PageInfo;
+}
+
+/** The body of `PUT /v1/admin/own_ranges/{code}`: the whole range; what is left out is empty. */
+export interface OwnRangeInput {
+  /** @example "Trade only" */
+  name: string;
+  /**
+   * Product IDs.
+   * @example []
+   */
+  products?: string[];
+  /**
+   * Collection IDs: the collection and every product in it.
+   * @example []
+   */
+  collections?: string[];
+  /**
+   * Company IDs that may see and buy the range while approved.
+   * @example []
+   */
+  companies?: string[];
+  /**
+   * Customer group IDs that may see and buy the range.
+   * @example []
+   */
+  groups?: string[];
 }
 
 /** A branch. */
@@ -12399,6 +12491,82 @@ export interface OwnerInput {
   email: string;
   /** @example "Sam Lee" */
   name?: string | null;
+}
+
+/** One planned change. */
+export interface PlannedChange {
+  /** @example "plan_01" */
+  id: string;
+  /**
+   * When it is made, RFC 3339.
+   * @example "2027-01-01T00:00:00Z"
+   */
+  at: string;
+  /**
+   * `products.put`, `products.delete`, `collections.put`, `collections.delete`,
+   * `price.lists_put` or `price.lists_delete`.
+   * @example "products.put"
+   */
+  operation: string;
+  /** The operation's path parameters: `handle`, or `code` for a price list. */
+  params: JsonValue;
+  /** The body as written; none for a delete. */
+  body: JsonValue;
+  /**
+   * Staff's own words.
+   * @example "New year prices"
+   */
+  note: string;
+  /**
+   * `planned`, `done`, `refused` or `cancelled`.
+   * @example "planned"
+   */
+  status: string;
+  /** The problem the operation answered at its time, when `refused`. */
+  refusal: JsonValue;
+  /**
+   * The ID of the API key or member of staff it runs as.
+   * @example "key_01"
+   */
+  planned_by: string;
+  /** @example "2026-12-24T09:00:00Z" */
+  created_at: string;
+  /** @example "2026-12-24T09:00:00Z" */
+  updated_at: string;
+  /** When it was made, refused or cancelled. */
+  finished_at: string | null;
+}
+
+export interface PlannedChangeList {
+  data: PlannedChange[];
+  page: PageInfo;
+}
+
+/** The body that plans a change or rewrites a plan. */
+export interface PlannedChangeInput {
+  /**
+   * RFC 3339, in the future.
+   * @example "2027-01-01T00:00:00Z"
+   */
+  at: string;
+  /**
+   * `products.put`, `products.delete`, `collections.put`, `collections.delete`,
+   * `price.lists_put` or `price.lists_delete`. A variant changes with its product.
+   * @example "products.put"
+   */
+  operation: string;
+  /** The operation's path parameters: `{"handle":"sun-frame"}`, or `{"code":"sale"}` for a price list. */
+  params: JsonValue;
+  /**
+   * The body the operation takes, kept as written; left out for a delete. A `put` writes the
+   * whole record, so what others change on it before `at` is overwritten.
+   */
+  body?: JsonValue;
+  /**
+   * Staff's own words, at most 500 characters.
+   * @example "New year prices"
+   */
+  note?: string;
 }
 
 /** A person to write to at a supplier. */

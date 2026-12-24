@@ -1,0 +1,74 @@
+/// What may be planned, and whether a plan is written so that it can run.
+namespace planned
+
+/// An operation that may wait for its time, and the path parameter that names its record.
+priv struct Plannable {
+    operation: str,
+    param: str,
+}
+
+priv fn plannable(operation: str) -> Option<Plannable> {
+    match operation {
+        "products.put" | "products.delete" | "collections.put" | "collections.delete" => .Some(Plannable { operation: operation.clone(), param: "handle" }),
+        "price.lists_put" | "price.lists_delete" => .Some(Plannable { operation: operation.clone(), param: "code" }),
+        _ => .None,
+    }
+}
+
+/// The record a plan names: `params` holds the operation's one parameter and nothing else.
+priv fn named(params: str, param: str) -> Option<str> {
+    let given = bulk.members(params)
+    if given.len() != 1u64 || given[0u64].0 != param || !given[0u64].1.starts_with("\"") { return .None }
+    let value: str = bulk.text_of(given[0u64].1)
+    if value.trim().len() == 0u64 || value.len() > 200u64 { return .None }
+    .Some(value)
+}
+
+/// Every fault of a plan but its time, which is compared with the database's clock.
+pub fn plan_faults(input: PlannedChangeInput) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if input.note.len() > 500u64 { faults.push(kit.field_error("note", "too_long", "At most 500 characters.")) }
+    let .Some(plan) = plannable(input.operation) else {
+        faults.push(kit.field_error("operation", "invalid", "Use products.put, products.delete, collections.put, collections.delete, price.lists_put or price.lists_delete."))
+        return faults
+    }
+    if named(input.params.text, plan.param) is .None {
+        faults.push(kit.field_error("params", "invalid", "Give an object with `${plan.param}` alone, the record's own."))
+    }
+    let deletes = plan.operation.ends_with("delete")
+    match input.body {
+        .Some(body) => {
+            if deletes { faults.push(kit.field_error("body", "invalid", "A delete takes none.")) }
+            else if !body.text.trim().starts_with("{") { faults.push(kit.field_error("body", "invalid", "Give the object the operation takes.")) }
+        },
+        .None => {
+            if !deletes { faults.push(kit.field_error("body", "required", "Give the object the operation takes.")) }
+        },
+    }
+    faults
+}
+
+/// The call a stored plan makes.
+pub fn call_of(operation: str, params: str, body: str) -> kit.Call {
+    let args: Vec<kit.Arg> = []
+    for (name, value) in bulk.members(params) { args.push(kit.Arg { name: name.clone(), value: bulk.text_of(value) }) }
+    kit.Call { operation: operation.clone(), params: args, body: std.bytes.of_str(body) }
+}
+
+/// The call that rehearses the plan in the body of a request to plan it; none when the plan has
+/// faults of its own, which its handler refuses.
+pub fn rehearsal_of(request: str) -> Option<kit.Call> {
+    let read: Option<PlannedChangeInput> = try { .Some(std.json.decode<PlannedChangeInput>(request)?) } catch { _ => .None }
+    let .Some(input) = read else { return .None }
+    if plan_faults(input).len() > 0u64 { return .None }
+    let body: str = match input.body {
+        .Some(b) => b.text.clone(),
+        .None => "",
+    }
+    let call = call_of(input.operation, input.params.text, body)
+    call.query.push(kit.Arg { name: "dry_run", value: "true" })
+    .Some(call)
+}
+
+/// The operations whose request holds a plan.
+pub fn plans(operation: str) -> bool { operation == "planned.changes_create" || operation == "planned.changes_put" }
