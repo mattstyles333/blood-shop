@@ -425,8 +425,13 @@ sets its own, by API or in the console:
 - Live needs `PAYMENTS_MODE=live`. Going live, and any change on a server in that mode, needs the
   owner or a secret key with the scope `payments`. On such a server a store that sets test keys
   takes test money: its orders are confirmed and nothing is paid.
+- `PAYMENTS_MODE=off` stops new payments of every store, with its own keys or not. In `sandbox`
+  a store's live keys take nothing new. Payments under way are still read and refunded.
 - Secrets are stored encrypted under `TOKEN_SECRET`. If that changes, a store with its own keys
-  offers no online payment until it sets them again.
+  offers no online payment until it sets them again, and payments it began with the old ones can
+  no longer be read or refunded here: settle those at the provider.
+- A release from before these settings uses the installation's keys for every payment. Rolling
+  back to one leaves payments begun on a store's own keys to be settled at the provider.
 
 ## Revolut
 

@@ -37,52 +37,68 @@ priv fn without_keys(base: Settings) -> Settings {
     }
 }
 
-/// `base` with these accounts in the place of the installation's keys. A live account is used
-/// only where the installation takes live payments; elsewhere it is left out, so nothing is taken.
+/// Puts one account's keys into `out`. Keys sealed under another TOKEN_SECRET are left out and
+/// nothing new is offered: every other request of the store still works.
+priv fn put_keys(mut out: Settings, a: Account) needs { sql.Db } fails { sql.Error } {
+    let opened: Result<(str, str), sql.Error> = try { (kit.unseal(out.seal, a.secret_key)?, kit.unseal(out.seal, a.webhook_secret)?) }
+    let .Ok((secret, hook)) = opened else {
+        out.methods = "none"
+        return
+    }
+    if a.provider == "stripe" {
+        out.stripe_key = secret
+        out.stripe_webhook_secret = hook
+        out.stripe_publishable_key = a.public_key.clone()
+    } else {
+        out.revolut_key = secret
+        out.revolut_webhook_secret = hook
+        out.revolut_public_key = a.public_key.clone()
+    }
+}
+
+/// Whether new payments of a store take real money: never where the installation takes none.
+priv fn takes_live(base: Settings, accounts: Vec<Account>) -> bool {
+    !(base.mode is Mode.Sandbox) && accounts.any({ a => a.live })
+}
+
+/// What a NEW payment is taken with: the store's accounts in the place of the installation's
+/// keys. `off` stays `off`, and a live account is left out where the installation is in
+/// `sandbox`, so nothing is taken.
 pub fn with_accounts(base: Settings, accounts: Vec<Account>) -> Settings needs { sql.Db } fails { sql.Error } {
     if accounts.len() == 0u64 { return base.clone() }
     let out = without_keys(base)
-    let live = false
-    for a in accounts {
-        if a.live && !(base.mode is Mode.Live) { continue }
-        // One store takes either real money or none.
-        if a.live { live = true }
-    }
-    out.mode = if live { Mode.Live } else { Mode.Sandbox }
-    // Only live accounts on an installation that takes no live money: nothing is offered,
-    // least of all the test page, which would let orders through unpaid.
-    if accounts.all({ a => a.live }) && !(base.mode is Mode.Live) { out.methods = "none" }
+    let live: bool = takes_live(base, accounts)
+    out.mode = if base.mode is Mode.Off { Mode.Off } else if live { Mode.Live } else { Mode.Sandbox }
+    // Only live accounts in `sandbox`: nothing is offered, least of all the test page, which
+    // would let orders through unpaid.
+    if base.mode is Mode.Sandbox && accounts.all({ a => a.live }) { out.methods = "none" }
     for a in accounts {
         if a.live != live { continue }
-        // Sealed under another TOKEN_SECRET: the store offers nothing until its keys are set
-        // again, and every other request of it still works.
-        let opened: Result<(str, str), sql.Error> = try { (kit.unseal(base.seal, a.secret_key)?, kit.unseal(base.seal, a.webhook_secret)?) }
-        let .Ok((secret, hook)) = opened else {
-            out.methods = "none"
-            continue
-        }
-        if a.provider == "stripe" {
-            out.stripe_key = secret
-            out.stripe_webhook_secret = hook
-            out.stripe_publishable_key = a.public_key.clone()
-        } else {
-            out.revolut_key = secret
-            out.revolut_webhook_secret = hook
-            out.revolut_public_key = a.public_key.clone()
-        }
         out.account_id = a.id.clone()
         out.methods = a.methods.clone()
+        put_keys(mut out, a)?
     }
+    out
+}
+
+/// What is already under way is read, closed, refunded and heard with its own account in every
+/// mode. A live account on an installation that no longer takes live money makes nothing new.
+pub fn pinned_settings(base: Settings, a: Account) -> Settings needs { sql.Db } fails { sql.Error } {
+    let out = without_keys(base)
+    out.mode = if base.mode is Mode.Off || (a.live && !(base.mode is Mode.Live)) { Mode.Off } else if a.live { Mode.Live } else { Mode.Sandbox }
+    out.account_id = a.id.clone()
+    put_keys(mut out, a)?
     out
 }
 
 /// What a store is charged with now.
 pub fn store_settings(base: Settings, store: str) -> Settings needs { sql.Db } fails { sql.Error } {
     let accounts = current_accounts(store)?
-    // With both providers, Revolut is offered and its account is the one new payments record.
     let out = with_accounts(base, accounts)?
+    // With both providers, Revolut is offered and its account is the one new payments record.
+    let live: bool = takes_live(base, accounts)
     for a in accounts {
-        if a.provider == online_provider(out) && (a.live == (out.mode is Mode.Live)) {
+        if a.provider == online_provider(out) && a.live == live {
             out.account_id = a.id.clone()
             out.methods = a.methods.clone()
         }
@@ -94,17 +110,24 @@ pub fn store_settings(base: Settings, store: str) -> Settings needs { sql.Db } f
 priv struct Pinned {
     sends: i64,
     account_id: str,
+    provider: str,
 }
 
 /// What a payment is taken with: once something was sent, the keys it began with.
 pub fn payment_settings(base: Settings, store: str, payment_id: str) -> Settings needs { sql.Db } fails { sql.Error } {
-    let row = sql"select (sends + (provider_ref is not null)::int)::bigint as sends, coalesce(account_id, '') as account_id
+    let row = sql"select (sends + (provider_ref is not null)::int)::bigint as sends, coalesce(account_id, '') as account_id, provider
         from payment where store_id = $store and id = $payment_id".query_opt<Pinned>()?
     let .Some(pinned) = row else { return store_settings(base, store)? }
-    if pinned.sends == 0i64 { return store_settings(base, store)? }
+    if pinned.sends == 0i64 {
+        // The account of the row's provider: another one may have been added since it was made.
+        return match current_accounts(store)?.find({ a => a.provider == pinned.provider }) {
+            .Some(a) => with_accounts(base, [a.clone()])?,
+            .None => store_settings(base, store)?,
+        }
+    }
     if pinned.account_id.len() == 0u64 { return base.clone() }
     match account_of(pinned.account_id)? {
-        .Some(a) => with_accounts(base, [a])?,
+        .Some(a) => pinned_settings(base, a)?,
         .None => base.clone(),
     }
 }
