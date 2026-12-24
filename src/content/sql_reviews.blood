@@ -19,6 +19,18 @@ priv struct ReviewRow {
     verified: bool,
     status: str,
     created_at: str,
+    source: Option<str>,
+    source_id: Option<str>,
+    reply_text: Option<str>,
+    reply_by: Option<str>,
+    reply_at: Option<str>,
+}
+
+priv fn reply_of(r: ReviewRow) -> Option<ReviewReply> {
+    match r.reply_text.clone() {
+        .Some(text) => .Some(ReviewReply { text, by: r.reply_by.clone() ?? "", at: r.reply_at.clone() ?? "" }),
+        .None => .None,
+    }
 }
 
 priv fn review_of(r: ReviewRow) -> Review {
@@ -31,6 +43,8 @@ priv fn review_of(r: ReviewRow) -> Review {
         verified: r.verified,
         status: review_status_of(r.status),
         created_at: r.created_at.clone(),
+        source: r.source.clone(),
+        reply: reply_of(r),
     }
 }
 
@@ -46,6 +60,9 @@ priv fn admin_review_of(r: ReviewRow) -> AdminReview {
         verified: r.verified,
         status: review_status_of(r.status),
         created_at: r.created_at.clone(),
+        source: r.source.clone(),
+        source_id: r.source_id.clone(),
+        reply: reply_of(r),
     }
 }
 
@@ -66,7 +83,9 @@ priv fn review_rows(store: str, id: str, product_id: str, status: str, after: st
     let newest = product_id.len() > 0u64
     sql"select r.id, p.handle as product, r.customer_id, r.author, r.rating, r.title, r.body, r.status,
             case when $zone = '' then to_json(r.created_at) #>> '{}' else shop_time(r.created_at, $zone) end as created_at,
-            (exists (select 1 from order_line l join orders o on o.store_id = l.store_id and o.id = l.order_id
+            r.source, r.source_id, r.reply_text, r.reply_by,
+            case when $zone = '' then to_json(r.reply_at) #>> '{}' else shop_time(r.reply_at, $zone) end as reply_at,
+            (r.imported_verified or exists (select 1 from order_line l join orders o on o.store_id = l.store_id and o.id = l.order_id
                 where l.store_id = r.store_id and l.id = r.order_line_id and o.status in ('confirmed', 'completed') and o.payment_status <> 'refunded')
              or exists (select 1 from orders o join order_line l on l.store_id = o.store_id and l.order_id = o.id
                 join variant v on v.store_id = l.store_id and v.id = l.variant_id
@@ -157,4 +176,29 @@ pub fn insert_review(store: str, customer: str, product_id: str, author: str, in
 pub fn set_review_status(store: str, id: str, status: str) -> bool needs { sql.Db } fails { sql.Error } {
     let changed = sql"update review set status = $status where store_id = $store and id = $id".exec()?
     changed > 0
+}
+
+/// Sets or, with none, takes back the reply; false when the store has no such review.
+pub fn set_review_reply(store: str, id: str, text: Option<str>, by: Option<str>) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"update review set reply_text = ${text}::text, reply_by = ${by}::text,
+            reply_at = case when ${text}::text is null then null else now() end, updated_at = now()
+        where store_id = $store and id = $id".exec()?
+    changed > 0
+}
+
+pub fn product_of(store: str, handle: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select id from product where store_id = $store and handle = $handle".scalar_opt<str>()?
+}
+
+/// Writes an imported review, published; `.None` when the store holds it already.
+pub fn insert_imported(store: str, product_id: str, source: str, source_id: str, review: ReviewRecord) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"insert into review (store_id, product_id, author, rating, title, body, status, created_at, source, source_id, imported_verified)
+        values ($store, $product_id, ${review.author.trim().clone()}, ${review.rating}, ${review.title}::text, ${review.body}, 'published',
+            ${review.written_at}::timestamptz, $source, $source_id, ${review.verified})
+        on conflict (store_id, source, source_id) where source is not null do nothing
+        returning id".scalar_opt<str>()?
+}
+
+pub fn imported_id(store: str, source: str, source_id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select id from review where store_id = $store and source = $source and source_id = $source_id".scalar_opt<str>()?
 }
