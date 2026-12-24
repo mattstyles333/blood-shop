@@ -217,6 +217,10 @@ export function start(config) {
   let age = 0;
   const unheard = new Set();
   const again = new Map();
+  // What the page tells while it is drawn, such as the focus leaving a field that is taken out:
+  // told in the same order once the work of that draw is done.
+  let drawing, depth = 0;
+  const waiting = [];
 
   // The element is looked for again each time: a framework may draw the page's tag late, or twice.
   const make = () => D.body.appendChild((own = D.createElement(config.tag)));
@@ -280,6 +284,25 @@ export function start(config) {
 
   /** Tells the app one thing and carries out what it says, at once when the app is there. */
   function send(type, more, done) {
+    if (drawing) return void waiting.push([type, more, done]);
+    depth++;
+    try {
+      tell(type, more, done);
+    } finally {
+      depth--;
+      settle();
+    }
+  }
+
+  function settle() {
+    while (!depth && waiting.length) {
+      const [type, more, done] = waiting.shift();
+      // A field the app no longer draws is nothing to it.
+      if (type !== "leave" || !more.name || box.querySelector(`[name="${CSS.escape(more.name)}"]`)) send(type, more, done);
+    }
+  }
+
+  function tell(type, more, done) {
     if (!run) {
       if (dead) {
         done?.();
@@ -335,10 +358,17 @@ export function start(config) {
     late = down && html;
     if (down) return;
     const focused = root.activeElement;
-    morph(box, parse(html), focused);
-    for (const at of open) show(at, true);
-    // The focused thing went: stay in the app.
-    if (focused && !focused.isConnected) box.querySelector("[data-home]")?.focus({ preventScroll: true });
+    drawing = true;
+    try {
+      morph(box, parse(html), focused);
+      for (const at of open) show(at, true);
+      // The focused thing went: stay in the app.
+      if (focused && !focused.isConnected) box.querySelector("[data-home]")?.focus({ preventScroll: true });
+    } catch (error) {
+      reportError(error);
+    }
+    drawing = false;
+    settle();
   }
 
   function carry([kind, a, b, c, d, e, f]) {
@@ -625,9 +655,9 @@ export function start(config) {
       } catch {
         // It was not reloaded by us.
       }
-      const waiting = queue.splice(0);
+      const early = queue.splice(0);
       begin(reloaded);
-      for (const [type, more, done] of waiting) send(type, more, done);
+      for (const [type, more, done] of early) send(type, more, done);
     })();
     return loading;
   }
