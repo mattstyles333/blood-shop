@@ -1,0 +1,175 @@
+/// Named order lists (contract section 12): a buyer's own, or shared in a company. A list holds
+/// what and how many, never a price: what it costs is found when it goes into a basket.
+namespace cart
+
+/// Order lists.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Order lists")
+pub service OrderLists {
+    /// The signed-in person's own lists, and those shared in the company acted for.
+    /// Refuses: sign_in_required.
+    @http.get(path: "/me/order_lists")
+    fn me_order_lists() -> Vec<SavedListSummary> fails { http.Answered }
+
+    /// One list with its lines.
+    /// - `id`: the list.
+    /// Refuses: not_found, sign_in_required.
+    @http.get(path: "/me/order_lists/{id}")
+    fn me_order_lists_get(id: str) -> SavedList fails { http.Answered }
+
+    /// Makes a list. `shared` puts it in the company acted for, for a buyer or admin of it.
+    /// Refuses: sign_in_required, forbidden, invalid_input, conflict.
+    @http.post(path: "/me/order_lists")
+    fn me_order_lists_create(input: SavedListInput) -> SavedList fails { http.Answered }
+
+    /// Replaces a list's name and lines. Only the person who made a list may change `shared`.
+    /// - `id`: the list.
+    /// Refuses: not_found, sign_in_required, forbidden, invalid_input, conflict.
+    @http.put(path: "/me/order_lists/{id}")
+    fn me_order_lists_put(id: str, input: SavedListInput) -> SavedList fails { http.Answered }
+
+    /// Removes a list.
+    /// - `id`: the list.
+    /// Refuses: not_found, sign_in_required, forbidden.
+    @http.delete(path: "/me/order_lists/{id}")
+    fn me_order_lists_delete(id: str) fails { http.Answered }
+
+    /// Puts a list into a basket: the one named, with its `Cart-Token`, or a new one. A line that
+    /// cannot be bought is named in `unavailable` and the others go in.
+    /// - `id`: the list.
+    /// Refuses: not_found, sign_in_required, forbidden, invalid_input, conflict, cart_completed.
+    @http.post(path: "/me/order_lists/{id}/cart")
+    fn me_order_lists_cart(id: str, input: SavedListCartInput) -> SavedListCart fails { http.Answered }
+
+    /// Makes a list from an order of the signed-in person or of the company acted for.
+    /// - `id`: the order.
+    /// Refuses: not_found, sign_in_required, forbidden, invalid_input, conflict.
+    @http.post(path: "/me/orders/{id}/order_list")
+    fn me_order_lists_from_order(id: str, input: SavedListFromOrderInput) -> SavedListFromOrder fails { http.Answered }
+
+    /// The lists shared in a company.
+    /// - `id`: the company.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    /// List: order_lists.
+    /// Refuses: not_found, invalid_input.
+    @http.get(path: "/admin/companies/{id}/order_lists")
+    @http.request(req)
+    fn companies_order_lists_list(id: str, limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<SavedListSummary> fails { http.Answered }
+
+    /// One list shared in a company.
+    /// - `id`: the company.
+    /// - `list_id`: the list.
+    /// Refuses: not_found.
+    @http.get(path: "/admin/companies/{id}/order_lists/{list_id}")
+    fn companies_order_lists_get(id: str, list_id: str) -> SavedList fails { http.Answered }
+}
+
+/// A list's name and lines, as sent.
+@derive(std.Json, kit.Shape)
+pub struct SavedListInput {
+    @kit.Shape(example: "Weekly restock")
+    pub name: str,
+    /// Everyone in the company acted for sees it; its buyers and admins change it.
+    pub shared: bool = false,
+    pub lines: Vec<SavedListLineInput> = [],
+}
+
+@derive(std.Json, kit.Shape)
+pub struct SavedListLineInput {
+    /// The SKU; or give `variant_id`.
+    @kit.Shape(example: "TEE-M")
+    pub sku: Option<str> = .None,
+    pub variant_id: Option<str> = .None,
+    /// 1 to 9999.
+    @kit.Shape(example: "1")
+    pub quantity: i64 = 1,
+    /// The buyer's own note on the line.
+    pub reference: Option<str> = .None,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct SavedListSummary {
+    @kit.Shape(example: "olst_06c3w8kqjz0000000000000000")
+    pub id: str,
+    @kit.Shape(example: "Weekly restock")
+    pub name: str,
+    pub shared: bool,
+    pub lines_count: i64,
+    @kit.Shape(example: "2026-12-24T10:00:00+00:00")
+    pub created_at: str,
+    @kit.Shape(example: "2026-12-24T10:00:00+00:00")
+    pub updated_at: str,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct SavedList {
+    @kit.Shape(example: "olst_06c3w8kqjz0000000000000000")
+    pub id: str,
+    @kit.Shape(example: "Weekly restock")
+    pub name: str,
+    pub shared: bool,
+    pub lines: Vec<SavedListLine>,
+    @kit.Shape(example: "2026-12-24T10:00:00+00:00")
+    pub created_at: str,
+    @kit.Shape(example: "2026-12-24T10:00:00+00:00")
+    pub updated_at: str,
+}
+
+/// A line of a list. The names are empty when its product is no longer on sale.
+@derive(std.Json, kit.Shape)
+pub struct SavedListLine {
+    @kit.Shape(example: "var_06c3w8kqjz0000000000000000")
+    pub variant_id: str,
+    pub sku: Option<str>,
+    pub title: Option<str>,
+    pub quantity: i64,
+    pub reference: Option<str>,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct SavedListCartInput {
+    /// The basket to add to, with its `Cart-Token`; left out, a new one is made.
+    @kit.Shape(example: "cart_06c3w8kqjz0000000000000000")
+    pub cart_id: Option<str> = .None,
+    /// For a new basket: the market's code.
+    pub market: Option<str> = .None,
+    /// For a new basket.
+    pub locale: Option<str> = .None,
+}
+
+/// A line that did not go in.
+@derive(std.Json, kit.Shape)
+pub struct SavedListSkipped {
+    @kit.Shape(example: "var_06c3w8kqjz0000000000000000")
+    pub variant_id: Option<str>,
+    pub title: Option<str>,
+    pub quantity: i64,
+    @kit.Shape(example: "out_of_stock")
+    pub code: str,
+    @kit.Shape(example: "Not enough in stock.")
+    pub message: str,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct SavedListCart {
+    pub cart: cart.types.Cart,
+    /// The `Cart-Token`.
+    @kit.Shape(example: "ct_0123")
+    pub token: str,
+    pub unavailable: Vec<SavedListSkipped> = [],
+}
+
+@derive(std.Json, kit.Shape)
+pub struct SavedListFromOrderInput {
+    @kit.Shape(example: "Weekly restock")
+    pub name: str,
+    pub shared: bool = false,
+}
+
+/// The new list, and the lines of the order it cannot hold.
+@derive(std.Json, kit.Shape)
+pub struct SavedListFromOrder {
+    pub list: SavedList,
+    pub unavailable: Vec<SavedListSkipped> = [],
+}

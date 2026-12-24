@@ -1241,6 +1241,21 @@ everyone's, the higher list first, then a variant's before its product's; a prod
 lines together (`src/price/quantity.blood`). A broken rule is a basket blocker with the nearest
 allowed numbers; adding a line is not refused. Product reads do not show the rules yet.
 
+### Order lists
+
+A signed-in person keeps named lists (`/v1/me/order_lists`): variant, quantity and their own
+reference, never a price. A list is their own, or `shared` in the company acted for: its viewers
+read it, its buyers and admins change it, and only the person who made it shares it or takes it
+back. At most 200 lines a list, 100 of a person's own and 100 shared in a company.
+
+`…/{id}/cart` puts a list into the basket named (with its `Cart-Token`) or into a new one, through
+the same code as ordering again (`src/cart/refill.blood`): what cannot be bought (not on sale, out
+of stock, an answer such as a prescription is needed) is named in `unavailable` and the rest goes
+in. `/v1/me/orders/{id}/order_list` makes a list from an order; custom lines cannot be in one.
+Staff read a company's shared lists (`/v1/admin/companies/{id}/order_lists`). Erasing a person
+removes their own lists; a shared one stays with the company, without them. A company that is not
+approved (suspended or rejected) reaches none of its lists.
+
 ## Idempotency keys
 
 The server takes `Idempotency-Key` on every POST made with a key, except sign-in, `configure`, MCP
