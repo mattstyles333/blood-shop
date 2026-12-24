@@ -69,11 +69,22 @@ function Basket({ checkoutUrl = "/checkout", onCheckout, changeHref, close }: Om
   const saved = full?.discounts.filter((each) => each.code) ?? [];
   const automatic = full?.discounts.filter((each) => each.source === "automatic") ?? [];
 
+  // The button pressed goes with what it removed: focus stays in the panel.
+  const stay = () => root.current?.closest("dialog")?.querySelector<HTMLElement>(".bsc-close")?.focus();
   const remove = (id: string) => {
     cart.remove(id);
-    // The button pressed goes with its line: focus stays in the panel.
-    root.current?.closest("dialog")?.querySelector<HTMLElement>(".bsc-close")?.focus();
+    stay();
   };
+
+  // Unsent changes live only in this page: leave once the server has them, and not if it refused one.
+  const [going, setGoing] = useState<number | null>(null);
+  useEffect(() => {
+    if (going === null || cart.saving || !cart.amountsCurrent) return;
+    setGoing(null);
+    if (notices.length > going) return;
+    if (onCheckout) onCheckout();
+    else location.assign(checkoutUrl);
+  }, [going, cart.saving, cart.amountsCurrent]);
 
   return (
     <div className="bsc-drawer" ref={root}>
@@ -149,7 +160,7 @@ function Basket({ checkoutUrl = "/checkout", onCheckout, changeHref, close }: Om
             {saved.map((each) => (
               <p key={each.code} className="bsc-code-on">
                 <span>{each.applied ? each.code : `${each.code}: ${each.message ?? ""}`}</span>
-                <button type="button" className="bsc-link" onClick={() => cart.removeCode(each.code!)}>
+                <button type="button" className="bsc-link" onClick={() => (cart.removeCode(each.code!), stay())}>
                   {say("remove")}
                   <span className="bsc-sr"> {each.code}</span>
                 </button>
@@ -160,7 +171,7 @@ function Basket({ checkoutUrl = "/checkout", onCheckout, changeHref, close }: Om
                 <span>
                   {say("gift.card", { n: each.last4 })} {each.applied?.display}
                 </span>
-                <button type="button" className="bsc-link" onClick={() => cart.removeGiftCard(each.id)}>
+                <button type="button" className="bsc-link" onClick={() => (cart.removeGiftCard(each.id), stay())}>
                   {say("remove")}
                   <span className="bsc-sr"> {say("gift.card", { n: each.last4 })}</span>
                 </button>
@@ -185,7 +196,7 @@ function Basket({ checkoutUrl = "/checkout", onCheckout, changeHref, close }: Om
               )}
               {full && <p className="bsc-when">{deliveryLine(full, say)}</p>}
             </div>
-            <button type="button" className="bsc-button" data-old={cart.amountsCurrent ? undefined : ""} onClick={() => (onCheckout ? onCheckout() : location.assign(checkoutUrl))}>
+            <button type="button" className="bsc-button" data-old={cart.amountsCurrent ? undefined : ""} aria-busy={going !== null} onClick={() => setGoing(notices.length)}>
               {amount ? say("ck.check.out", { x: amount }) : say("checkout")}
             </button>
             <Wallets />
@@ -202,16 +213,19 @@ function Row({ row, one, fault, href, onRemove }: { row: BasketLine; one: boolea
   const cart = useCart();
   const line = row.line;
   const image = line?.image;
-  const summary = line?.configuration?.summary.length ? chosen(line) : line?.variant_title ? "" : chosen(line);
+  const name = line?.title ?? row.title;
+  // A product with one variant often names it as itself.
+  const variant = line?.variant_title === name ? null : line?.variant_title;
+  const summary = line?.configuration?.summary.length || !variant ? chosen(line) : "";
   return (
     <li>
       <Picture src={image?.url ?? row.image} srcset={image?.srcset} sizes={one ? "(min-width:600px) 440px, 100vw" : "72px"} alt={image?.alt ?? ""} eager />
       <div className="bsc-row-name">
-        <p className="bsc-row-title">{line?.title ?? row.title}</p>
+        <p className="bsc-row-title">{name}</p>
         <Money value={line ? (line.total?.display ?? say("onreq")) : null} current={cart.amountsCurrent && !row.pending} />
       </div>
       <div className="bsc-row-more">
-        {line?.variant_title && <p>{line.variant_title}</p>}
+        {variant && <p>{variant}</p>}
         {summary && <p className="bsc-soft">{summary}</p>}
         {line?.reference && <p className="bsc-soft">{line.reference}</p>}
         {line?.was?.unit && line.unit && <p className="bsc-warn">{say("price.moved", { was: line.was.unit.display, now: line.unit.display })}</p>}
@@ -223,11 +237,11 @@ function Row({ row, one, fault, href, onRemove }: { row: BasketLine; one: boolea
         {href && (
           <a className="bsc-link" href={href}>
             {say("ck.change.lenses")}
-            <span className="bsc-sr">: {row.title}</span>
+            <span className="bsc-sr">: {name}</span>
           </a>
         )}
         <div className="bsc-row-do">
-          <div className="bsc-qty" role="group" aria-label={`${say("qty.n", { n: row.quantity })}, ${row.title}`}>
+          <div className="bsc-qty" role="group" aria-label={`${say("qty.n", { n: row.quantity })}, ${name}`}>
             <button type="button" aria-label={say("qty.less")} aria-disabled={row.quantity <= 1} onClick={() => row.quantity > 1 && cart.setQuantity(row.id, row.quantity - 1)}>
               −
             </button>
@@ -238,7 +252,7 @@ function Row({ row, one, fault, href, onRemove }: { row: BasketLine; one: boolea
           </div>
           <button type="button" className="bsc-link" onClick={onRemove}>
             {say("remove")}
-            <span className="bsc-sr"> {row.title}</span>
+            <span className="bsc-sr"> {name}</span>
           </button>
         </div>
       </div>
@@ -253,9 +267,17 @@ function CodeField() {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // After a code is taken the field goes: focus to the button that brings it back.
+  const add = useRef<HTMLButtonElement>(null);
+  const taken = useRef(false);
+  useEffect(() => {
+    if (open || !taken.current) return;
+    taken.current = false;
+    add.current?.focus();
+  }, [open]);
   if (!open)
     return (
-      <button type="button" className="bsc-quiet bsc-code-add" onClick={() => setOpen(true)}>
+      <button ref={add} type="button" className="bsc-quiet bsc-code-add" onClick={() => setOpen(true)}>
         {say("ck.code.add")}
       </button>
     );
@@ -266,6 +288,7 @@ function CodeField() {
     setBusy(true);
     const result = await applyCode(code);
     setBusy(false);
+    taken.current = result.ok;
     setOpen(!result.ok);
     setError(result.ok ? "" : (result.fields.code ?? result.message));
   };
