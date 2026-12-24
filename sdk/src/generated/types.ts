@@ -7159,7 +7159,7 @@ export interface Shipment {
   ready_at?: string;
   lines: Quantity[];
   /** What was heard of it, oldest first. */
-  events: TrackingEvent[];
+  events?: TrackingEvent[];
 }
 
 /** Where a return is (contract section 4). */
