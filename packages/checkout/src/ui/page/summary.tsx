@@ -11,16 +11,18 @@ export function deliveryLine(cart: Cart, say: Said): string {
   const option = cart.shipping_options.find((each) => each.selected);
   const estimate = cart.delivery_estimate;
   const arrives = estimate?.arrives ?? option?.arrives;
-  const free = option?.amount?.amount === 0;
+  const cost = option?.amount ?? cart.delivery_from?.amount;
+  const free = cost?.amount === 0;
+  // Before one is chosen it is the lowest: "Delivery from £3.95".
+  const x = cost && (option ? cost.display : say("delivery.from", { x: cost.display }));
   if (arrives) {
     const d = days(say, arrives.from, arrives.to);
     if (free) return say("ck.with.free", { d });
-    return option?.amount ? say("ck.with.cost", { d, x: option.amount.display }) : say("ck.with", { d });
+    return x ? say("ck.with.cost", { d, x }) : say("ck.with", { d });
   }
-  if (estimate?.text) return estimate.text;
-  const from = option?.amount ?? cart.delivery_from?.amount;
-  if (!from) return "";
-  return from.amount === 0 ? say("ck.delivery.free") : say(option ? "ck.delivery.cost" : "delivery.from", { x: from.display });
+  const costs = x ? (free ? say("ck.delivery.free") : say("ck.delivery.cost", { x })) : "";
+  // Made to order with no date yet: how long it takes, and what sending it costs.
+  return [estimate?.text?.replace(/\.$/, ""), costs].filter(Boolean).join(". ");
 }
 
 function Logo() {
