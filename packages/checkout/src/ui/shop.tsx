@@ -49,7 +49,7 @@ function Shell({ url, publishableKey, locale, words, components, initial, childr
       clearTimeout(timer);
     };
   }, [url, publishableKey, locale, initial?.words]);
-  const say = useMemo(() => saying({ ...read?.words, ...words }, read?.locale ?? locale ?? "en-GB"), [read, words, locale]);
+  const say = useMemo(() => saying({ ...read?.words, ...words }, read?.locale ?? locale ?? "en-GB", !!read), [read, words, locale]);
   const parts = useMemo(() => ({ ...PARTS, ...components }), [components]);
   const brand = store?.brand ?? initial?.brand;
   const fonts = brand ? faces(brand) : "";

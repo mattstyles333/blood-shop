@@ -26,9 +26,14 @@ untried.
 One tag: `<script type="module" src="https://<shop server>/checkout-ui.js" data-key="pk_…">`, then
 `<bloodshop-checkout>` where the page goes (`continue-url`, `locale`). The elements are drawn in the
 page's own DOM, so its fonts apply; the styles are in the cascade layer `bsc`. All elements of a page
-share one basket. `<bloodshop-order>` and `<bloodshop-basket>` are not there yet.
+share one basket. `checkout-ui.js` keeps its name and may be kept 5 minutes; it loads
+`/checkout-ui/<hash>.js`, and a hash from before a deploy answers with the current file.
+`<bloodshop-order>` and `<bloodshop-basket>` are not there yet.
 
 The store setting `checkout_ui: "react"` makes the server's own checkout address serve the same page.
+
+Inside this repository the package imports `sdk/` by a relative path, so the npm way
+(`examples/checkout-astro`) works from a checkout of the repository, not yet from a published package.
 
 `tools/checkout.sh` type-checks, builds and says the compressed sizes. `dev/serve.sh` serves a page
 without styles that goes the whole way against a shop.

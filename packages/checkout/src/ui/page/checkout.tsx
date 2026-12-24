@@ -130,8 +130,8 @@ export function CheckoutPage({ continueUrl = "/" }: { continueUrl?: string }) {
     if (first && !shippingOptions.some((each) => each.selected) && !cart.saving) chooseShipping(first.code);
   }, [shippingOptions, cart.saving, chooseShipping]);
 
+  if (status.step === "loading" || !say.ready) return <Skeleton />;
   if (status.step === "done") return <Placed />;
-  if (status.step === "loading") return <Skeleton />;
   if (status.step === "empty" || status.step === "unavailable") {
     const closed = status.step === "unavailable";
     return (
