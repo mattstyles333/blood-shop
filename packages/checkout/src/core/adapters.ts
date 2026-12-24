@@ -155,6 +155,9 @@ function stripeRates(quote: ExpressQuote) {
   return rates.some((each) => each.amount === null) ? null : rates;
 }
 
+/** The page says which colour a provider's wallet button is to be, to stand out on its ground. */
+export const walletButton = { colour: (): "black" | "white" => "black" };
+
 /** The wallet buttons for a quote; null: draw none. */
 export function expressMessage(setup: PaymentSetup, locale: string, box: string, quote: ExpressQuote): object | null {
   const methods = quote.payment_methods.filter((each) => each.express && each.provider === setup.provider);
@@ -178,6 +181,7 @@ export function expressMessage(setup: PaymentSetup, locale: string, box: string,
     elements: { mode: "payment", amount, currency: quote.currency.toLowerCase(), paymentMethodTypes: ["card", "link"] },
     element: {
       buttonHeight: 48,
+      buttonTheme: { applePay: walletButton.colour(), googlePay: walletButton.colour() },
       paymentMethods: { applePay: shown("apple_pay"), googlePay: shown("google_pay"), link: shown("link"), amazonPay: "never", paypal: "never", klarna: "never" },
     },
     sheet,

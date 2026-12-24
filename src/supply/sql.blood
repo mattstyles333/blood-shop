@@ -1,0 +1,119 @@
+/// Every query of suppliers. Each one filters by the store.
+namespace supply
+
+@derive(sql.Row)
+pub struct SupplierRow {
+    pub id: str,
+    pub name: str,
+    pub code: str,
+    pub contacts: str,
+    pub address: str,
+    pub currency: str,
+    pub payment_terms: str,
+    pub lead_min: Option<i64>,
+    pub lead_max: Option<i64>,
+    pub min_order_amount: Option<i64>,
+    pub notes: str,
+    pub status: str,
+    pub sort_key: str,
+}
+
+pub fn supplier_rows(store: str, mut parts: Vec<sql.Query>, key: sql.Query, order: sql.Query, limit: u64) -> Vec<SupplierRow> needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    parts.push(sql"s.store_id = $store")
+    let wanted = sql.and_all(parts)
+    sql"select s.id, s.name, s.code, s.contacts::text as contacts, coalesce(s.address::text, '') as address, s.currency,
+            s.payment_terms, s.lead_min::bigint as lead_min, s.lead_max::bigint as lead_max, s.min_order_amount, s.notes, s.status,
+            ${key} as sort_key
+        from supplier s where ${wanted} order by ${order} limit $take".query_as<SupplierRow>()?
+}
+
+pub fn supplier_row(store: str, id: str) -> Option<SupplierRow> needs { sql.Db } fails { sql.Error } {
+    sql"select s.id, s.name, s.code, s.contacts::text as contacts, coalesce(s.address::text, '') as address, s.currency,
+            s.payment_terms, s.lead_min::bigint as lead_min, s.lead_max::bigint as lead_max, s.min_order_amount, s.notes, s.status,
+            '' as sort_key
+        from supplier s where s.store_id = $store and s.id = $id".query_opt<SupplierRow>()?
+}
+
+/// Whether another supplier of the store has this code.
+pub fn code_taken(store: str, code: str, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select exists (select 1 from supplier where store_id = $store and code = $code and id <> $id)".scalar<bool>()?
+}
+
+/// Writes a supplier: a new one when `id` is empty. None when there is no such row.
+pub fn write_supplier(store: str, id: str, input: SupplierInput) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let contacts = std.json.encode(input.contacts)
+    let address: str = match input.address {
+        .Some(a) => std.json.encode(a),
+        .None => "",
+    }
+    let lead_min: Option<i64> = .None
+    let lead_max: Option<i64> = .None
+    if input.lead_days is .Some(l) {
+        lead_min = .Some(l.min)
+        lead_max = .Some(l.max)
+    }
+    if id == "" {
+        return sql"insert into supplier (store_id, code, name, contacts, address, currency, payment_terms, lead_min, lead_max,
+                min_order_amount, notes, status)
+            values ($store, ${input.code}, ${input.name}, ${contacts}::jsonb, nullif($address, '')::jsonb, ${input.currency},
+                ${input.payment_terms}, ${lead_min}::int, ${lead_max}::int, ${input.min_order_amount}::bigint, ${input.notes}, ${input.status})
+            returning id".scalar_opt<str>()?
+    }
+    sql"update supplier set code = ${input.code}, name = ${input.name}, contacts = ${contacts}::jsonb,
+            address = nullif($address, '')::jsonb, currency = ${input.currency}, payment_terms = ${input.payment_terms},
+            lead_min = ${lead_min}::int, lead_max = ${lead_max}::int, min_order_amount = ${input.min_order_amount}::bigint,
+            notes = ${input.notes}, status = ${input.status}, updated_at = now()
+        where store_id = $store and id = $id returning id".scalar_opt<str>()?
+}
+
+/// Archives a supplier with purchase orders, deletes any other. None when there is no such row.
+pub fn remove_supplier(store: str, id: str) -> Option<bool> needs { sql.Db } fails { sql.Error } {
+    let found = sql"select id from supplier where store_id = $store and id = $id for update".scalar_opt<str>()?
+    if found is .None { return .None }
+    let used = sql"select exists (select 1 from purchase_order where store_id = $store and supplier_id = $id)".scalar<bool>()?
+    if used {
+        let _ = sql"update supplier set status = 'archived', updated_at = now() where store_id = $store and id = $id".exec()?
+    } else {
+        let _ = sql"delete from supplier where store_id = $store and id = $id".exec()?
+    }
+    .Some(used)
+}
+
+@derive(sql.Row)
+pub struct ItemRow {
+    pub sku: str,
+    pub supplier_sku: str,
+    pub unit_cost_e4: i64,
+    pub pack_size: i64,
+    pub min_quantity: i64,
+    pub preferred: bool,
+}
+
+/// What a supplier sells after the SKU `after`; `only` names one SKU, or is empty.
+pub fn item_rows(store: str, supplier: str, after: str, only: str, limit: u64) -> Vec<ItemRow> needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    sql"select v.sku::text as sku, i.supplier_sku, i.unit_cost_e4, i.pack_size::bigint as pack_size,
+            i.min_quantity::bigint as min_quantity, i.preferred
+        from supplier_item i join variant v on v.store_id = i.store_id and v.id = i.variant_id
+        where i.store_id = $store and i.supplier_id = $supplier and v.sku::text > $after
+            and ($only = '' or v.sku = $only::citext)
+        order by v.sku::text limit $take".query_as<ItemRow>()?
+}
+
+pub fn write_item(store: str, supplier: str, variant: str, input: SupplierItemInput, unit_cost_e4: i64) needs { sql.Db } fails { sql.Error } {
+    if input.preferred {
+        let _ = sql"update supplier_item set preferred = false where store_id = $store and variant_id = $variant and preferred".exec()?
+    }
+    let _ = sql"insert into supplier_item (store_id, supplier_id, variant_id, supplier_sku, unit_cost_e4, pack_size, min_quantity, preferred)
+        values ($store, $supplier, $variant, ${input.supplier_sku}, $unit_cost_e4, ${input.pack_size}::int, ${input.min_quantity}::int, ${input.preferred})
+        on conflict (store_id, supplier_id, variant_id) do update set supplier_sku = excluded.supplier_sku,
+            unit_cost_e4 = excluded.unit_cost_e4, pack_size = excluded.pack_size, min_quantity = excluded.min_quantity,
+            preferred = excluded.preferred".exec()?
+}
+
+pub fn delete_item(store: str, supplier: str, sku: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"delete from supplier_item i using variant v where i.store_id = $store and i.supplier_id = $supplier
+        and v.store_id = i.store_id and v.id = i.variant_id and v.sku = ${sku}::citext".exec()?
+    changed > 0i64
+}

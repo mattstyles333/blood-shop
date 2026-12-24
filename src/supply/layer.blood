@@ -1,0 +1,152 @@
+/// Runs the supplier operations, and adds the domain to the server.
+namespace supply
+
+priv fn answer(mut at: http.At<Suppliers.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { Suppliers.Live } { Suppliers.handle(mut at) }
+}
+
+priv fn answer_purchases(mut at: http.At<Purchases.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { Purchases.Live } { Purchases.handle(mut at) }
+}
+
+/// Adds the domain to the server. `src/app/wiring.blood` calls it.
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<Suppliers.Routes>(mut w, { () -> http.ApiContract => Suppliers.contract() }, { () -> Vec<kit.OpDoc> => Suppliers.docs() }, []) { mut at => answer(mut at) }
+    kit.serve<Purchases.Routes>(mut w, { () -> http.ApiContract => Purchases.contract() }, { () -> Vec<kit.OpDoc> => Purchases.docs() }, []) { mut at => answer_purchases(mut at) }
+}
+
+priv fn supplier_of(row: SupplierRow) -> Supplier fails { http.Answered } {
+    let contacts: Vec<SupplierContact> = try { std.json.decode<Vec<SupplierContact>>(row.contacts)? } catch { _ => fail kit.refuse("internal", "The supplier cannot be read.") }
+    let address: Option<SupplierAddress> = .None
+    if row.address != "" {
+        address = try { .Some(std.json.decode<SupplierAddress>(row.address)?) } catch { _ => fail kit.refuse("internal", "The supplier cannot be read.") }
+    }
+    let lead: Option<SupplierLeadDays> = .None
+    if row.lead_min is .Some(min) {
+        lead = .Some(SupplierLeadDays { min, max: row.lead_max ?? min })
+    }
+    Supplier {
+        id: row.id.clone(), name: row.name.clone(), code: row.code.clone(), contacts, address, currency: row.currency.clone(),
+        payment_terms: row.payment_terms.clone(), lead_days: lead, min_order_amount: row.min_order_amount,
+        notes: row.notes.clone(), status: row.status.clone(),
+    }
+}
+
+/// One supplier of the store, or 404.
+pub fn one_supplier(store: str, id: str) -> Supplier needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let found = try { supplier_row(store, id)? } catch { e => fail kit.db_error(e) }
+    let .Some(row) = found else { fail kit.not_found() }
+    supplier_of(row)?
+}
+
+priv fn item_of(r: ItemRow) -> SupplierItem {
+    SupplierItem {
+        sku: r.sku.clone(), supplier_sku: r.supplier_sku.clone(), unit_cost_decimal: cost_text(r.unit_cost_e4),
+        pack_size: r.pack_size, min_quantity: r.min_quantity, preferred: r.preferred,
+    }
+}
+
+priv fn save_supplier(id: str, input: SupplierInput) -> Supplier needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_scope("write")?
+    if kit.replay() is .Some(done) { return one_supplier(store, done)? }
+    let faults = supplier_faults(input)
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    let made: str = try {
+        if code_taken(store, input.code, id)? { fail kit.refuse("conflict", "Another supplier has this code.") }
+        let .Some(made) = write_supplier(store, id, input)? else { fail kit.not_found() }
+        kit.emit(if id == "" { "supplier.created" } else { "supplier.updated" }, "supplier", made, kit.empty_object())?
+        made
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+    kit.Ctx.made(made)
+    one_supplier(store, made)?
+}
+
+pub layer Suppliers.Live: Suppliers needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn suppliers_list(req: http.Request, limit: Option<u64>, cursor: Option<str>) -> kit.List<Supplier> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let given = kit.need_list("suppliers", req, cursor)?
+        try {
+            let parts = kit.list_conditions(given)
+            if kit.given_value(given, "q") is .Some(q) {
+                parts.push(sql"(position(lower($q) in lower(s.name)) > 0 or position(lower($q) in lower(s.code)) > 0)")
+            }
+            let rows = supplier_rows(store, mut parts, kit.list_key(given), kit.list_order(given), size + 1u64)?
+            let page = kit.page(move rows, size, |r: SupplierRow| kit.list_cursor(given, r.sort_key, r.id))
+            let data: Vec<Supplier> = []
+            for r in page.data { data.push(supplier_of(r)?) }
+            kit.List { data, page: kit.PageInfo { next_cursor: page.page.next_cursor.clone(), has_more: page.page.has_more } }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn suppliers_create(input: SupplierInput) -> Supplier fails { http.Answered } { save_supplier("", input)? }
+
+    fn suppliers_get(id: str) -> Supplier fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        one_supplier(store, id)?
+    }
+
+    fn suppliers_put(id: str, input: SupplierInput) -> Supplier fails { http.Answered } { save_supplier(id, input)? }
+
+    fn suppliers_delete(id: str) -> SupplierRemoved fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            let .Some(archived) = remove_supplier(store, id)? else { fail kit.not_found() }
+            kit.emit(if archived { "supplier.archived" } else { "supplier.deleted" }, "supplier", id, kit.empty_object())?
+            SupplierRemoved { archived }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn suppliers_items_list(id: str, limit: Option<u64>, cursor: Option<str>) -> kit.List<SupplierItem> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        let _ = one_supplier(store, id)?
+        try {
+            let rows: Vec<SupplierItem> = []
+            for r in item_rows(store, id, after, "", size + 1u64)? { rows.push(item_of(r)) }
+            kit.page(move rows, size, |i: SupplierItem| i.sku.clone())
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn suppliers_items_put(id: str, sku: str, input: SupplierItemInput) -> SupplierItem fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let faults = item_faults(input)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        let cost: i64 = cost_of(input.unit_cost_decimal) ?? 0
+        let _ = one_supplier(store, id)?
+        try {
+            let .Some(variant) = stock.find_variant(store, sku)? else { fail kit.refuse("not_found", "No variant has this SKU.") }
+            write_item(store, id, variant, input, cost)?
+            kit.emit("supplier.updated", "supplier", id, kit.empty_object())?
+            let rows = item_rows(store, id, "", sku, 1u64)?
+            if rows.len() == 0u64 { fail kit.refuse("internal", "The item was not saved.") }
+            item_of(rows[0u64])
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn suppliers_items_delete(id: str, sku: str) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            if !delete_item(store, id, sku)? { fail kit.not_found() }
+            kit.emit("supplier.updated", "supplier", id, kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+}

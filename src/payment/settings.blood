@@ -23,6 +23,9 @@ pub struct Settings {
     /// `REVOLUT_API_BASE`: where requests go instead of Revolut's own address, such as the stack's
     /// outgoing proxy. Empty for Revolut itself.
     pub revolut_url: str = "",
+    /// `IDEAL_POSTCODES_API_BASE`: where address searches go instead of Ideal Postcodes' own
+    /// address, such as the stack's outgoing proxy.
+    pub address_url: str = "",
     /// `REVOLUT_PUBLIC_KEY`, given to the browser. Empty offers Revolut's own page only.
     pub revolut_public_key: str = "",
     /// `REVOLUT_CARD_FORM=field`: Revolut's card field under our own Pay button, with Revolut Pay
@@ -79,6 +82,7 @@ pub fn load_settings() -> Settings needs { std.sys.Env } fails { BadSettings } {
         revolut_public_key: std.sys.Env.var("REVOLUT_PUBLIC_KEY") ?? "",
         mode,
         revolut_url,
+        address_url: std.sys.Env.var("IDEAL_POSTCODES_API_BASE") ?? "",
         revolut_webhook_secret: std.sys.Env.var("REVOLUT_WEBHOOK_SECRET") ?? "",
         proof,
         public_url: std.sys.Env.var("PUBLIC_URL") ?? "",
@@ -118,6 +122,10 @@ pub service Desk {
     fn register_domain(with: Settings, host: str) -> Result<(), str>
     /// What Stripe says of a registered host.
     fn domain_active(with: Settings, host: str) -> Option<bool>
+    /// Takes a place to wait for an address search, which leaves half the places to payments.
+    fn enter_lookup() -> bool
+    /// One `GET` to the address provider, given up after 2 s. `path` starts with `/`.
+    fn look_up(path: str, bearer: str) -> Option<WireReply>
 }
 
 pub layer Counter(settings_now: Settings, move waiting: std.sync.Shared<std.sync.Mutex<u64>>, limit: u64): Desk needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
@@ -132,6 +140,14 @@ pub layer Counter(settings_now: Settings, move waiting: std.sync.Shared<std.sync
     fn enter() -> bool {
         std.sync.Shared.with_mutex(waiting, |mut held: u64| -> bool {
             if held >= limit { return false }
+            held += 1u64
+            true
+        })
+    }
+    fn look_up(path: str, bearer: str) -> Option<WireReply> { send_lookup(settings_now.address_url.clone(), path, bearer) }
+    fn enter_lookup() -> bool {
+        std.sync.Shared.with_mutex(waiting, |mut held: u64| -> bool {
+            if held >= (limit + 1u64) / 2u64 { return false }
             held += 1u64
             true
         })

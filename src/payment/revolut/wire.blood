@@ -56,3 +56,24 @@ pub fn send_wire(settings: Settings, call: WireCall) -> Option<WireReply> needs 
         }
     }
 }
+
+/// `.None`: no answer within 2 s. `set` is the operator's address for the provider, empty for its
+/// own. Never logs the path, which holds what a shopper typed.
+pub fn send_lookup(set: str, path: str, bearer: str) -> Option<WireReply> needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let base: str = if set.len() > 0u64 { set.clone() } else { "https://api.ideal-postcodes.co.uk" }
+    // An address the operator set, a proxy of theirs, may be private and in the clear.
+    let own: bool = set.len() > 0u64
+    provide { http.ClientFetch(http.ClientFetchConfig { allow_http: own, allow_private_ips: own }) } {
+        try {
+            let request = http.ClientRequest.get("$base$path")
+                .with_header("Accept", "application/json")?
+                .with_timeout(http.ClientTimeout { connect_ms: 2000u64, headers_ms: 2000u64, total_ms: 2000u64, idle_ms: 2000u64 })
+                .with_max_response_bytes(262144u64)
+            if bearer.len() > 0u64 { request = request.with_header("Authorization", "Bearer $bearer")? }
+            let reply = http.Client.execute(request)?
+            .Some(WireReply { status: reply.status, body: std.bytes.to_str(reply.body) ?? "" })
+        } catch {
+            _ => .None,
+        }
+    }
+}

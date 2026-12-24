@@ -85,6 +85,11 @@ priv fn request_for(call: kit.Call, route: u64, plan: Plan) -> Option<http.Reque
         && add_header(mut head, "Quote-Token", call.quote_token)
         && add_header(mut head, "Customer-Token", call.customer_token)
     if !fine { return .None }
+    for one in call.headers {
+        // The lines written above are not for a caller to repeat.
+        if one.name.eq_ignore_ascii_case("authorization") || one.name.eq_ignore_ascii_case("host") || one.name.eq_ignore_ascii_case("content-length") || one.name.eq_ignore_ascii_case("content-type") { continue }
+        if !add_header(mut head, one.name, one.value) { return .None }
+    }
     head.push("\r\n")
     let head_bytes: [u8] = head
     let end: u64 = head_bytes.len
@@ -113,6 +118,31 @@ priv fn reply_text(move res: http.Response) -> str {
         http.Body.Bytes(data) => std.bytes.to_str(data.view_of()) ?? "",
         _ => "",
     }
+}
+
+priv fn etag_of(lines: str) -> str {
+    for line in lines.split("\n") {
+        let bytes: [u8] = line
+        if bytes.len > 6u64 && (std.bytes.to_str(bytes[0u64..6u64]) ?? "").eq_ignore_ascii_case("etag: ") {
+            return (std.bytes.to_str(bytes[6u64..bytes.len]) ?? "").trim().clone()
+        }
+    }
+    ""
+}
+
+/// The whole reply: bytes that are not text are kept as `data`.
+priv fn reply_of(move res: http.Response, retry: bool) -> kit.Reply {
+    let http.Response { status, content_type, headers, body } = move res
+    let out = kit.Reply { status, body: "", retry, content_type, etag: etag_of(headers) }
+    match move body {
+        http.Body.Text(text) => { out.body = move text },
+        http.Body.Bytes(data) => match (try std.bytes.to_str(data.view_of())).ok() {
+            .Some(text) => { out.body = text.clone() },
+            .None => { out.data = move data },
+        },
+        _ => (),
+    }
+    out
 }
 
 priv fn refused_reply(code: str, why: str) -> kit.Reply {
@@ -206,10 +236,17 @@ pub layer Operations.Live(routes: Vec<kit.Route>, plans: Vec<Plan>, acting: Acti
                 },
             }
             let .Some(who) = who else { return refused_reply("invalid_key", "The key is missing, unknown or revoked.") }
-            let done = serve_as(plans[at], mut req, who, key, txn, secret, false, counts, std.sys.Clock.now(), sending, .Some(client.clone()))?
+            // A download asks for room by its request, which the front announces for HTTP.
+            let request: u64 = std.sys.Clock.now()
+            if is_download(call.operation) {
+                let now: u64 = request / 1000000u64
+                let new = kit.Sending { request, slot: std.u32.MAX, staff: call.operation == "files.get", client: client.clone(), until_ms: now + kit.DOWNLOAD_MS }
+                std.sync.Shared.with_mutex(sending, |mut list: Vec<kit.Sending>| { kit.expect_download(mut list, move new, now) })
+            }
+            defer std.sync.Shared.with_mutex(sending, |mut list: Vec<kit.Sending>| { kit.finish(mut list, request) })
+            let done = serve_as(plans[at], mut req, who, key, txn, secret, false, counts, request, sending, .Some(client.clone()))?
             let Done { res, retry, .. } = move done
-            let status = res.status
-            kit.Reply { status, body: reply_text(move res), retry }
+            reply_of(move res, retry)
         } catch {
             e => {
                 let Done { res, .. } = broken(e)

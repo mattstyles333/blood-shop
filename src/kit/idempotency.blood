@@ -78,7 +78,7 @@ pub fn claim(store: str, operation: str, holder: str, key: str, target: str, mov
         let lease = sql"insert into idempotency (store_id, operation, holder_hash, key, request_hash, leased_until)
             values (${store}, ${operation}, decode(${holder_hex}, 'hex'), ${key}, decode(${request}, 'hex'), now() + interval '60 seconds')
             on conflict (store_id, operation, holder_hash, key) do update set request_hash = excluded.request_hash,
-                state = 'in_flight', status = null, resource_id = null, leased_until = excluded.leased_until, created_at = now()
+                state = 'in_flight', status = null, resource_id = null, reply = null, leased_until = excluded.leased_until, created_at = now()
             where idempotency.created_at < now() - interval '24 hours'
                 or (idempotency.state = 'in_flight' and idempotency.leased_until < now())
             returning leased_until::text".scalar_opt<str>()?
@@ -104,6 +104,31 @@ pub fn complete(held: Claim, resource_id: str, status: u16) -> bool needs { sql.
         where store_id = ${held.store_id} and operation = ${held.operation} and holder_hash = decode(${held.holder}, 'hex')
             and key = ${held.key} and state = 'in_flight' and leased_until = ${held.lease}::timestamptz".exec()?
     n > 0
+}
+
+/// `complete`, keeping the sealed reply itself: for a write whose handler rebuilds none.
+pub fn complete_with(held: Claim, status: u16, sealed: str) -> bool needs { sql.Db } fails { sql.Error } {
+    if !complete(held, "", status)? { return false }
+    let _ = sql"update idempotency set reply = ${sealed} where store_id = ${held.store_id} and operation = ${held.operation}
+        and holder_hash = decode(${held.holder}, 'hex') and key = ${held.key}".exec()?
+    true
+}
+
+@derive(sql.Row)
+priv struct Kept {
+    status: i32,
+    reply: str,
+}
+
+/// The reply kept for a key already used.
+pub fn kept_reply(store: str, operation: str, holder: str, key: str) -> Option<(u16, str)> needs { sql.Db } fails { sql.Error } {
+    let holder_hex = kit.hash(holder)?
+    let found = sql"select status, reply from idempotency where store_id = ${store} and operation = ${operation}
+        and holder_hash = decode(${holder_hex}, 'hex') and key = ${key} and state = 'done' and reply is not null".query_opt<Kept>()?
+    match found {
+        .Some(row) => .Some((row.status.to_u16(), row.reply.clone())),
+        .None => .None,
+    }
 }
 
 /// Lets go of a claim that recorded nothing: a refusal is never stored.

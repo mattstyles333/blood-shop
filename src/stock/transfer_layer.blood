@@ -1,0 +1,258 @@
+/// Runs the transfer operations. Locks: the transfer, then stock in (variant, location) order.
+namespace stock
+
+priv fn answer_transfers(mut at: http.At<TransferApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { TransferApi.Live } { TransferApi.handle(mut at) }
+}
+
+/// Adds the operations to the server. [[mount]] calls it.
+pub fn mount_transfers(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<TransferApi.Routes>(mut w, { () -> http.ApiContract => TransferApi.contract() }, { () -> Vec<kit.OpDoc> => TransferApi.docs() }, []) { mut at => answer_transfers(mut at) }
+}
+
+priv fn shown(row: TransferRow, move lines: Vec<TransferLine>) -> Transfer {
+    Transfer {
+        id: row.id.clone(), from: row.from_code.clone(), to: row.to_code.clone(), status: row.status.clone(),
+        reference: row.reference.clone(), notes: row.notes.clone(), lines, created_at: row.created_at.clone(),
+        updated_at: row.updated_at.clone(), sent_at: row.sent_at.clone(), arrived_at: row.arrived_at.clone(),
+    }
+}
+
+priv fn one_transfer(store: str, id: str) -> Transfer needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    try {
+        let .Some(row) = transfer_row(store, id)? else { fail kit.not_found() }
+        let lines = transfer_lines(store, row.id)?
+        shown(row, move lines)
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+/// The transfer, locked, in one of the `open` states.
+priv fn locked(store: str, id: str, open: [str], refusal: str) -> TransferRow needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    if !lock_transfer(store, id)? { fail kit.not_found() }
+    let .Some(row) = transfer_row(store, id)? else { fail kit.not_found() }
+    let allowed = false
+    for state in open { if state == row.status { allowed = true } }
+    if !allowed { fail kit.refuse("invalid_state", "$refusal It is `${row.status}`.") }
+    row
+}
+
+/// Writes the places and lines of a draft; `id` is none for a new one.
+priv fn write_draft(store: str, id: Option<str>, input: TransferInput) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    let from = find_place(store, input.from)?
+    let to = find_place(store, input.to)?
+    let faults: Vec<engine.ProblemField> = []
+    if from.is_none() { faults.push(kit.field_error("from", "unknown", "No location has this code.")) }
+    if to is .Some(place) {
+        if !place.active { faults.push(kit.field_error("to", "invalid", "This location is disabled.")) }
+    } else {
+        faults.push(kit.field_error("to", "unknown", "No location has this code."))
+    }
+    let variants: Vec<str> = []
+    for i in 0u64..input.lines.len() {
+        match find_variant(store, input.lines[i].sku)? {
+            .Some(variant) => variants.push(variant),
+            .None => faults.push(kit.field_error("lines.$i.sku", "unknown", "No variant has this SKU.")),
+        }
+    }
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    let .Some(source) = from else { fail kit.not_found() }
+    let .Some(target) = to else { fail kit.not_found() }
+    let made: str = match id {
+        .Some(known) => {
+            update_transfer(store, known, source.id, target.id, input)?
+            known.clone()
+        },
+        .None => insert_transfer(store, source.id, target.id, input)?,
+    }
+    for i in 0u64..variants.len() {
+        insert_line(store, made, variants[i], i.to_i64(), input.lines[i].quantity)?
+    }
+    made
+}
+
+/// Takes every line off the first location, or refuses all of it, naming what is free.
+priv fn send_goods(store: str, row: TransferRow) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    let lines = moved_lines(store, row.id)?
+    let shorts: str = ""
+    for line in lines {
+        let source = StockTarget { variant_id: line.variant_id.clone(), location_id: row.from_location_id.clone() }
+        let target = StockTarget { variant_id: line.variant_id.clone(), location_id: row.to_location_id.clone() }
+        // Both rows are made in location order, the order every writer locks them in.
+        if source.location_id.cmp(target.location_id) == Ordering.Less {
+            let _ = lock_level(store, source)?
+            let _ = lock_level(store, target)?
+        } else {
+            let _ = lock_level(store, target)?
+            let _ = lock_level(store, source)?
+        }
+        let free = free_at(store, source)?
+        if free < line.quantity {
+            let can: i64 = if free > 0 { free } else { 0 }
+            shorts = "$shorts ${line.sku}: $can free of the ${line.quantity} asked."
+        }
+    }
+    if shorts.len() > 0u64 {
+        fail kit.refuse("conflict", "Units held for orders cannot be moved from `${row.from_code}`.$shorts")
+    }
+    for line in lines {
+        let source = StockTarget { variant_id: line.variant_id.clone(), location_id: row.from_location_id.clone() }
+        transfer_movement(store, source, "transfer_out", line.quantity, "Sent to ${row.to_code}", .None, row.id)?
+        kit.emit("stock.changed", "variant", line.variant_id, kit.empty_object())?
+    }
+}
+
+priv fn book_arrival(store: str, row: TransferRow, input: TransferArrival) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    let lines = moved_lines(store, row.id)?
+    let faults: Vec<engine.ProblemField> = []
+    let named: Vec<str> = []
+    if input.lines.len() == 0u64 { faults.push(kit.field_error("lines", "required", "Say what came.")) }
+    for i in 0u64..input.lines.len() {
+        let said = input.lines[i].clone()
+        let fits = false
+        let known = false
+        for line in lines {
+            if line.sku != said.sku { continue }
+            known = true
+            fits = arrival_fits(said.arrived, said.damaged, said.missing, line.outstanding)
+        }
+        if !known { faults.push(kit.field_error("lines.$i.sku", "unknown", "This transfer has no line with this SKU.")) }
+        else if named.contains(said.sku) { faults.push(kit.field_error("lines.$i.sku", "invalid", "Name each SKU once.")) }
+        else if !fits { faults.push(kit.field_error("lines.$i.arrived", "invalid", "Arrived, damaged and missing are 0 or more, together at least 1 and at most what is on the way.")) }
+        named.push(said.sku.clone())
+    }
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    let left: i64 = 0
+    for line in lines {
+        left += line.outstanding
+        for said in input.lines {
+            if said.sku != line.sku { continue }
+            let target = StockTarget { variant_id: line.variant_id.clone(), location_id: row.to_location_id.clone() }
+            if said.arrived > 0 {
+                let _ = lock_level(store, target)?
+                transfer_movement(store, target, "transfer_in", said.arrived, "Arrived from ${row.from_code}", .None, row.id)?
+                kit.emit("stock.changed", "variant", line.variant_id, kit.empty_object())?
+            }
+            if said.damaged > 0 { transfer_movement(store, target, "write_off", said.damaged, "Damaged on the way", .Some("damaged"), row.id)? }
+            if said.missing > 0 { transfer_movement(store, target, "write_off", said.missing, "Missing on arrival", .Some("lost"), row.id)? }
+            book_line(store, row.id, line.variant_id, said.arrived, said.damaged, said.missing)?
+            left -= said.arrived + said.damaged + said.missing
+        }
+    }
+    let status = arrived_status(left)
+    set_status(store, row.id, status)?
+    let event: str = if status == "arrived" { "transfer.arrived" } else { "transfer.part_arrived" }
+    kit.emit(event, "transfer", row.id, kit.empty_object())?
+}
+
+pub layer TransferApi.Live: TransferApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn transfers_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<Transfer> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let given = kit.need_list("transfers", req, cursor)?
+        try {
+            let parts: Vec<sql.Query> = [sql"t.store_id = $store"]
+            if kit.given_value(given, "q") is .Some(q) { parts.push(sql"strpos(lower(t.reference), lower($q)) > 0") }
+            let found = kit.list_page(given, "transfer t join location f on f.store_id = t.store_id and f.id = t.from_location_id join location d on d.store_id = t.store_id and d.id = t.to_location_id", move parts, limit)?
+            let data: Vec<Transfer> = []
+            for row in transfers_by_id(store, found.ids, kit.list_order(given))? {
+                let lines = transfer_lines(store, row.id)?
+                data.push(shown(row, move lines))
+            }
+            kit.List { data, page: found.page.clone() }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn transfers_get(id: str) -> Transfer fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        one_transfer(store, id)?
+    }
+
+    fn transfers_create(input: TransferInput) -> Transfer fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        if kit.replay() is .Some(made) { return one_transfer(store, made)? }
+        let faults = transfer_faults(input)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        let made: str = try {
+            let made = write_draft(store, .None, input)?
+            kit.emit("transfer.created", "transfer", made, kit.empty_object())?
+            made
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+        kit.Ctx.made(made)
+        one_transfer(store, made)?
+    }
+
+    fn transfers_update(id: str, input: TransferInput) -> Transfer fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let faults = transfer_faults(input)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        try {
+            let row = locked(store, id, ["draft"], "Only a draft can be changed.")?
+            let _ = write_draft(store, .Some(row.id.clone()), input)?
+            kit.emit("transfer.updated", "transfer", row.id, kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+        one_transfer(store, id)?
+    }
+
+    fn transfers_send(id: str) -> Transfer fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        if kit.replay() is .Some(made) { return one_transfer(store, made)? }
+        try {
+            let row = locked(store, id, ["draft"], "Only a draft can be sent.")?
+            send_goods(store, row)?
+            set_status(store, row.id, "on_the_way")?
+            kit.emit("transfer.sent", "transfer", row.id, kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+        kit.Ctx.made(id)
+        one_transfer(store, id)?
+    }
+
+    fn transfers_arrive(id: str, input: TransferArrival) -> Transfer fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        if kit.replay() is .Some(made) { return one_transfer(store, made)? }
+        try {
+            let row = locked(store, id, ["on_the_way", "part_arrived"], "Only goods on the way can arrive.")?
+            book_arrival(store, row, input)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+        kit.Ctx.made(id)
+        one_transfer(store, id)?
+    }
+
+    fn transfers_cancel(id: str) -> Transfer fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        if kit.replay() is .Some(made) { return one_transfer(store, made)? }
+        try {
+            let row = locked(store, id, ["draft", "on_the_way"], "Only a draft, or goods of which nothing has arrived, can be cancelled.")?
+            if row.status == "on_the_way" {
+                for line in moved_lines(store, row.id)? {
+                    let source = StockTarget { variant_id: line.variant_id.clone(), location_id: row.from_location_id.clone() }
+                    let _ = lock_level(store, source)?
+                    transfer_movement(store, source, "transfer_in", line.quantity, "Transfer cancelled", .None, row.id)?
+                    kit.emit("stock.changed", "variant", line.variant_id, kit.empty_object())?
+                }
+            }
+            set_status(store, row.id, "cancelled")?
+            kit.emit("transfer.cancelled", "transfer", row.id, kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+        kit.Ctx.made(id)
+        one_transfer(store, id)?
+    }
+}
