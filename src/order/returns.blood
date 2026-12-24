@@ -122,6 +122,8 @@ pub struct ReturnSum {
     pub refunded: i64,
     /// Taken off the charge for it. More than `refunded` when a refund of it failed.
     pub noted: i64,
+    /// The delivery charge refunded with it, part of `share`.
+    pub delivery: i64,
 }
 
 pub fn return_sums(store: str, order: str) -> Vec<ReturnSum> needs { sql.Db } fails { sql.Error } {
@@ -149,7 +151,7 @@ pub fn return_sums(store: str, order: str) -> Vec<ReturnSum> needs { sql.Db } fa
             out[out.len() - 1u64].share += share
         } else {
             // Delivery refunded with a return is part of what it is worth from then on.
-            out.push(ReturnSum { id: row.id.clone(), received: row.received, share: share + row.delivery, refunded: row.refunded, noted: row.noted })
+            out.push(ReturnSum { id: row.id.clone(), received: row.received, share: share + row.delivery, refunded: row.refunded, noted: row.noted, delivery: row.delivery })
         }
     }
     out
@@ -211,11 +213,12 @@ pub fn delivery_back(store: str, order: str) -> Option<(str, i64)> needs { sql.D
 pub fn delivery_told(store: str, order: str) -> Option<(i64, bool)> needs { sql.Db } fails { sql.Error } {
     let .Some(d) = delivery_of(store, order)? else { return .None }
     if d.charged <= 0i64 || !all_came_back(store, order)? { return .None }
-    let in_full: bool = d.paid > 0i64
+    // Only the returns that carry delivery say whether it was paid; another still to pay does not.
+    let carried: Option<bool> = .None
     for sum in return_sums(store, order)? {
-        if sum.received && sum.refunded < sum.share { in_full = false }
+        if sum.delivery > 0i64 { carried = .Some((carried ?? true) && sum.refunded >= sum.share) }
     }
-    let .Some(included) = delivery_included(d.charged, d.total, d.refunded, in_full) else { return .None }
+    let .Some(included) = delivery_included(d.charged, d.total, d.refunded, carried) else { return .None }
     .Some((d.charged, included))
 }
 
