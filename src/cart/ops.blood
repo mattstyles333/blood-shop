@@ -124,7 +124,7 @@ priv fn pairs(answers: Vec<files.Answer>) -> Vec<(str, str)> {
 
 /// Adds lines to a cart, merging those that are the same thing. All or none: a fault or a refusal
 /// rolls the request back.
-pub fn add(id: str, head: HeadRow, inputs: Vec<CartLineInput>) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+pub fn add(id: str, head: HeadRow, inputs: Vec<CartLineInput>, tag: Option<BundleTag>) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
     let faults = line_faults(inputs)
     if faults.len() > 0u64 { fail kit.invalid(faults) }
@@ -163,7 +163,7 @@ pub fn add(id: str, head: HeadRow, inputs: Vec<CartLineInput>) needs { sql.Db, s
             let gift: Option<str> = gift_of(store, picked.variant_id.clone(), head.currency.clone(), inputs[i].gift, i)?
             let twin: str = ""
             let total: i64 = quantity
-            let held_twins: Vec<TwinRow> = if gift is .Some(_) { [] } else { twins(store, id, picked.variant_id, picked.public, reference)? }
+            let held_twins: Vec<TwinRow> = if gift is .Some(_) || tag is .Some(_) { [] } else { twins(store, id, picked.variant_id, picked.public, reference)? }
             for row in held_twins {
                 let own: Vec<(str, str)> = []
                 if kept.get_view_str(row.id) is .Some(list) { own = pairs(list.to_owned()) }
@@ -178,6 +178,7 @@ pub fn add(id: str, head: HeadRow, inputs: Vec<CartLineInput>) needs { sql.Db, s
             } else {
                 let line_id = insert_line(store, id, picked.variant_id, quantity, picked.public, picked.version_id.clone(), reference)?
                 if gift is .Some(sent) { set_gift(store, line_id, sent)? }
+                if tag is .Some(t) { tag_line(store, line_id, t, i)? }
                 if picked.private.len() > 0u64 {
                     files.write_cart_answers(store, line_id, picked.private.clone(), false)?
                     kept.insert(line_id, picked.private.clone())
@@ -772,7 +773,7 @@ pub fn create(input: CartCreate) -> str needs { payment.Desk, sql.Db, sql.pg.Pg,
     }
     if input.lines.len() > 0u64 {
         let head = head_now(id)?
-        add(id, head, input.lines)?
+        add(id, head, input.lines, .None)?
     }
     let _ = seen_of_new(id)?
     id
