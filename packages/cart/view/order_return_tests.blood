@@ -98,3 +98,38 @@ test "after a refund the sum is what the order still costs, whatever was sent ba
     assert page.contains("Paid, after refunds")
     assert !page.contains("data-amount=\"refunded\"")
 }
+
+priv fn posted(o: cart.types.Order) -> cart.types.Order {
+    let held = o.clone()
+    held.shipping_option = .Some(cart.types.ChosenShipping { code: "std", name: "Tracked post", min_days: .Some(3i64), max_days: .Some(5i64) })
+    held.delivery_day = .Some("2027-01-13")
+    held
+}
+
+test "a day is said only while something is on its way" {
+    let coming = posted(sent(1i64))
+    assert drawn(coming.clone(), Refusal {}).contains("13 January 2027")
+    let there = coming.clone()
+    there.fulfilment_status = .Delivered
+    let stopped = coming.clone()
+    stopped.status = .Cancelled
+    stopped.fulfilment_status = .Unfulfilled
+    let page: str = drawn(there, Refusal {})
+    assert page.contains("Tracked post")
+    assert !page.contains("13 January 2027")
+    assert !drawn(stopped, Refusal {}).contains("13 January 2027")
+}
+
+test "a line nobody can time is said with an address and no delivery option" {
+    let o = sent(0i64)
+    o.fulfilment_status = .Unfulfilled
+    o.shipping_option = .None
+    let lines: Vec<cart.types.Line> = []
+    for l in o.lines {
+        let held = l.clone()
+        held.untimed = true
+        lines.push(move held)
+    }
+    o.lines = move lines
+    assert drawn(o, Refusal {}).contains("we will tell you when it is ready")
+}
