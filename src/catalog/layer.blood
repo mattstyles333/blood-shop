@@ -28,7 +28,7 @@ priv fn shortened(text: str) -> str {
 
 /// Refuses a `filter[code]` that no attribute or option of the shop has. It names only what this
 /// storefront already shows: its facets and the options of the products it sells.
-priv fn refuse_unknown_filters(store: str, storefront: str, codes: Vec<str>) needs { sql.Db } fails { sql.Error, http.Answered } {
+priv fn refuse_unknown_filters(store: str, storefront: str, hidden: str, codes: Vec<str>) needs { sql.Db } fails { sql.Error, http.Answered } {
     let held: str = sql"select coalesce(string_agg(code, ',' order by code), '') from (
             select code from attribute where store_id = $store
             union select code from product_option where store_id = $store) c".scalar<str>()?
@@ -41,11 +41,11 @@ priv fn refuse_unknown_filters(store: str, storefront: str, codes: Vec<str>) nee
         if !all.contains(code) { unknown.push(code.clone()) }
     }
     if unknown.len() == 0u64 { return }
+    let visible = visible_condition(store, storefront, hidden)
     let public: str = sql"select coalesce(string_agg(code, ',' order by code), '') from (
             select code from attribute where store_id = $store and is_facet
             union select o.code from product_option o join product p on p.store_id = o.store_id and p.id = o.product_id
-            where o.store_id = $store and p.status = 'active' and (p.all_storefronts or exists (select 1 from product_storefront ps
-                where ps.store_id = $store and ps.product_id = p.id and ps.storefront_id = $storefront))) c".scalar<str>()?
+            where o.store_id = $store and $visible) c".scalar<str>()?
     let known: Vec<str> = []
     for code in public.split(",") {
         if code.len() > 0u64 { known.push(code.clone()) }
@@ -236,9 +236,10 @@ pub layer Catalog.Live: Catalog needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx
         let after = cursor_parts(cursor, cursor_scope(order, at.market_id, at.currency, locale))?
         let size = kit.page_limit(limit)
         try {
+            let hidden = hidden_here(store)?
             let held: Option<AdminCollection> = .None
             if collection is .Some(handle) {
-                let locale_free = shown_collections(store, front.id)?
+                let locale_free = shown_collections(store, front.id, hidden.collections.clone())?
                 for c in locale_free {
                     if c.handle == handle { held = .Some(c.clone()) }
                 }
@@ -262,9 +263,9 @@ pub layer Catalog.Live: Catalog needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx
                 updated_since: updated_since.clone(),
                 take: size.to_i64() + 1i64,
             }
-            let found = product_page(store, front.id, at, locale, ask, size)?
+            let found = product_page(store, front.id, hidden, at, locale, ask, size)?
             // Only an empty list asks whether a filter's name is one the shop has.
-            if codes.len() > 0u64 && found.data.len() == 0u64 { refuse_unknown_filters(store, front.id, codes)? }
+            if codes.len() > 0u64 && found.data.len() == 0u64 { refuse_unknown_filters(store, front.id, hidden.products.clone(), codes)? }
             // A shop's own search words that lead nowhere; the one write of this read besides the counts.
             if found.data.len() == 0u64 && cursor is .None && collection is .None && codes.len() == 0u64 && brand is .None
                 && price_min is .None && price_max is .None && in_stock is .None && updated_since is .None
@@ -284,12 +285,13 @@ pub layer Catalog.Live: Catalog needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx
         let at = at_market(market, currency)?
         let locale = kit.Ctx.locale()
         try {
-            let shown: Option<str> = match shown_product_id(store, front.id, handle)? {
+            let hidden = hidden_here(store)?
+            let shown: Option<str> = match shown_product_id(store, front.id, hidden.products.clone(), handle)? {
                 .Some(found) => .Some(found),
-                .None => successor_id(store, front.id, handle)?,
+                .None => successor_id(store, front.id, hidden.products.clone(), handle)?,
             }
             let .Some(id) = shown else { fail missing("product") }
-            let .Some(p) = product_of(store, front.id, at, locale, id)? else { fail missing("product") }
+            let .Some(p) = product_of(store, front.id, hidden, at, locale, id)? else { fail missing("product") }
             noted_product(store, front.id, locale, dated(front.id, at, move p)?)?
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
@@ -302,7 +304,7 @@ pub layer Catalog.Live: Catalog needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx
         let front = kit.need_storefront()?
         let locale = kit.Ctx.locale()
         try {
-            let all = collection_views(store, front.id, locale)?
+            let all = collection_views(store, front.id, hidden_here(store)?, locale)?
             let size = kit.page_limit(.Some(limit ?? 100u64))
             let after = kit.cursor_key(cursor)?
             let rows: Vec<Collection> = []
@@ -323,7 +325,7 @@ pub layer Catalog.Live: Catalog needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx
         let front = kit.need_storefront()?
         let locale = kit.Ctx.locale()
         try {
-            for c in collection_views(store, front.id, locale)? {
+            for c in collection_views(store, front.id, hidden_here(store)?, locale)? {
                 if c.handle == handle { return c.clone() }
             }
             fail missing("collection")

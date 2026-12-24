@@ -407,3 +407,23 @@ pub fn stored_redirects(store: str, front: Option<str>, from_path: str, after_pa
 pub fn delete_redirect(store: str, front: Option<str>, from_path: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
     sql"delete from redirect where store_id = $store and from_path = $from_path and storefront_id is not distinct from ${front}::text returning id".scalar_opt<str>()?
 }
+
+@derive(sql.Row)
+priv struct Handle {
+    h: str,
+}
+
+/// The handles of the products and collections kept from this reader, to leave out of menus.
+pub fn hidden_handles(store: str, kept: catalog.Hidden) -> (Vec<str>, Vec<str>) needs { sql.Db } fails { sql.Error } {
+    let products: Vec<str> = []
+    let collections: Vec<str> = []
+    let p: str = kept.products.clone()
+    let c: str = kept.collections.clone()
+    if p != "[]" {
+        for r in sql"select handle as h from product where store_id = $store and id in (select jsonb_array_elements_text(${p}::jsonb))".query_as<Handle>()? { products.push(r.h.clone()) }
+    }
+    if c != "[]" {
+        for r in sql"select handle as h from collection where store_id = $store and id in (select jsonb_array_elements_text(${c}::jsonb))".query_as<Handle>()? { collections.push(r.h.clone()) }
+    }
+    (products, collections)
+}

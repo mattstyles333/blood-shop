@@ -59,13 +59,13 @@ priv struct Named {
 
 /// The variant a link names, when this storefront sells it.
 priv fn named(d: Desk, key: str) -> Option<Named> needs { sql.Db } fails { sql.Error } {
+    // A link is opened without a session: the guest's view.
+    let visible = catalog.visible_condition(d.v.store_id.clone(), d.v.storefront_id.clone(), catalog.hidden_from(d.v.store_id.clone(), .None, .None)?.products)
     sql"select v.id, p.handle, p.title, p.kind, p.requires_configuration as needs_page,
             case when v.stock_policy = 'tracked' then greatest(coalesce((select sum(s.on_hand - s.reserved) from stock s
                 where s.store_id = v.store_id and s.variant_id = v.id), 0), 0)::bigint end as free
         from variant v join product p on p.store_id = v.store_id and p.id = v.product_id
-        where v.store_id = ${d.v.store_id} and (v.id = $key or v.sku = ${key}::citext) and v.status = 'active' and p.status = 'active'
-            and (p.all_storefronts or exists (select 1 from product_storefront ps
-                where ps.store_id = v.store_id and ps.product_id = p.id and ps.storefront_id = ${d.v.storefront_id}))
+        where v.store_id = ${d.v.store_id} and (v.id = $key or v.sku = ${key}::citext) and v.status = 'active' and $visible
         order by v.id = $key desc limit 1".query_opt<Named>()?
 }
 
