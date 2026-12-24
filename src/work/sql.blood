@@ -25,6 +25,10 @@ priv fn put_stages(store: str, list: Vec<StageInput>) needs { sql.Db } fails { s
 /// A job for every line of the order that needs work and has none: nothing without stages.
 /// Returns the new IDs, comma separated.
 priv fn insert_jobs(store: str, order: str) -> str needs { sql.Db } fails { sql.Error } {
+    // An order that waited for an item gets its day later: the jobs with none take it then.
+    let _ = sql"update work_job j set due_on = o.dispatch_by, updated_at = now() from orders o
+        where j.store_id = $store and j.order_id = $order and j.due_on is null and o.store_id = j.store_id and o.id = j.order_id
+            and o.dispatch_by is not null".exec()?
     sql"with first as (
             select id from work_stage where store_id = $store and not archived order by position, code limit 1
         ), made as (

@@ -114,7 +114,10 @@ pub layer WorkApi.Live: WorkApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
             let .Some(s) = status else { fail kit.not_found() }
             if s != "confirmed" { fail kit.refuse("conflict", "Only a confirmed order gets jobs.") }
             if stages(store)?.len() == 0u64 { fail kit.refuse("conflict", "Set the stages first: PUT /v1/admin/work_stages.") }
-            open_jobs(store, order)?
+            if kit.replay() is .None {
+                open_jobs(store, order)?
+                kit.Ctx.made(order)
+            }
             OrderJobs { jobs: jobs_where(store, "j.order_id", order)? }
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
@@ -132,8 +135,9 @@ pub layer WorkApi.Live: WorkApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
             let .Some(to) = target(store, code)? else {
                 fail kit.invalid([kit.field_error("stage", "unknown", "No stage has this code.")])
             }
-            // Said twice, it changes nothing.
-            if held.stage != code {
+            // Said twice, or repeated under its key, it changes nothing.
+            if kit.replay() is .None { kit.Ctx.made(id) }
+            if held.stage != code && kit.replay() is .None {
                 if held.intake is .Some(intake) {
                     let .Some(next) = intake_after(intake, to.ready, to.first) else {
                         fail kit.refuse("conflict", "The item has not arrived yet: mark it received first.")
