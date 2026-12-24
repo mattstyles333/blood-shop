@@ -34,6 +34,7 @@ sends) and one view struct.
 |---|---|
 | `basket_page`, `drawer` | the basket in every state; the drawer is a `popover` with its button |
 | `contact_page`, `code_page`, `signin_link_page` | email, the emailed code, the sign-in link |
+| `order_sign_in_page` | signing in from an order opened by its mail, to order it on account |
 | `address_page`, `delivery_page`, `pay_page` | the three checkout steps after the email |
 | `order_page` | every state of an order, its open `needs` and the shopper's own parcel |
 | `quote_page` | a quote |

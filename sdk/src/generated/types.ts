@@ -335,7 +335,7 @@ export interface PaymentMethod {
 export type NotePlace = "product" | "basket" | "checkout" | "pay" | "order" | "order_mail" | "shipped_mail" | "returns";
 
 /** When a note applies. */
-export type NoteWhen = "always" | "posts_in" | "configured" | "on_terms" | "needs_open";
+export type NoteWhen = "always" | "posts_in" | "configured" | "on_terms" | "needs_open" | "on_request";
 
 export type NoteTone = "plain" | "important";
 
@@ -6278,7 +6278,7 @@ export interface Line {
 }
 
 /** Why a way of paying is not offered (contract section 25). */
-export type WithheldReason = "credit_limit" | "order_limit" | "no_terms" | "not_approved" | "other_currency" | "on_request" | "below_smallest";
+export type WithheldReason = "credit_limit" | "order_limit" | "no_terms" | "not_approved" | "other_currency" | "on_request" | "below_smallest" | "sign_in";
 
 /** A way of paying the shop has and this shopper could expect, and why it is not offered. */
 export interface WithheldMethod {
@@ -6542,6 +6542,8 @@ export interface Suggestion {
   /** Price of one, or the lowest one when `from`; `null` when it may not be seen or is on request. */
   price: Money | null;
   from: boolean;
+  /** Set when one press can put it in the basket: nothing to choose, and it can be bought. */
+  sku: string | null;
 }
 
 /** The cart view (contract section 7, added to by sections 15, 17 and 19). */

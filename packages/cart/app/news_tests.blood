@@ -1,0 +1,63 @@
+/// The notices beside the basket button.
+namespace cart.app
+
+priv fn words() -> str {
+    listed([
+        ("close", "Close"), ("see_order", "See your order"), ("order_placed", "Your order is placed."),
+        ("placed_no", "Order {x} is placed."), ("code_available", "{x} is applied in your basket."),
+        ("code_not_found", "The code {x} is not known."),
+    ])
+}
+
+test "a placed order is kept once, and not again after it was closed" {
+    let kept: str = placed("", "ord_1", "1010", "/orders/ord_1") ?? ""
+    assert placed(kept, "ord_1", "", "/orders/ord_1") is .None
+    assert placed("xord_1", "ord_1", "1010", "/orders/ord_1") is .None
+    assert placed("xord_1", "ord_2", "", "/orders/ord_2") is .Some(_)
+    let said: str = news(kept, "", words())
+    assert said.contains("Order 1010 is placed.") && said.contains("href=\"/orders/ord_1\"") && said.contains("data-dismiss=\"order\"")
+    assert news("xord_1", "", words()) == ""
+}
+
+test "a code says what it gives, or why it does not hold" {
+    let good: str = news("", "{\"code\":\"SAVE10\",\"status\":\"available\",\"title\":\"10% off\"}", words())
+    assert good.contains("10% off is applied in your basket.") && good.contains("role=\"status\"")
+    let bad: str = news("", "{\"code\":\"<b>\",\"status\":\"not_found\",\"title\":null}", words())
+    assert bad.contains("The code &lt;b") && !bad.contains("<b>")
+    assert news("", "", words()) == ""
+}
+
+test "only the address the shopper came by names a code" {
+    assert said_code("https://shop.test/?discount=SAVE%2010") == .Some("SAVE 10")
+    assert said_code("https://shop.test/?utm_source=a") is .None
+}
+
+priv fn base_of(state: str) -> str {
+    let (handle, found): (u64, Option<App>) = web.held(state)
+    let a: App = match move found { .Some(x) => move x, .None => App { wallets: Wallets { places: [], queue: [], seen: [] } } }
+    let base: str = a.base.clone()
+    let _ = web.keep(handle, move a, 0i64)
+    base
+}
+
+test "a base taken off the tag is sent as none" {
+    let (state, _) = told(started("{}"), "{\"type\":\"attrs\",\"attrs\":{\"base\":\"/fr\"},\"now\":2,\"online\":true,\"seed\":\"00000000000000000000000000000000\",\"kept\":{}}")
+    assert base_of(state) == "=/fr"
+    let (after, _) = told(state, "{\"type\":\"attrs\",\"attrs\":{},\"now\":3,\"online\":true,\"seed\":\"00000000000000000000000000000000\",\"kept\":{}}")
+    assert base_of(after) == "="
+}
+
+test "a code in the address is asked about, and its answer is said and told" {
+    let (state, work) = told("", "{\"type\":\"start\",\"now\":1,\"online\":true,\"seed\":\"00000000000000000000000000000000\",\"kept\":{},\"url\":\"https://shop.test/?discount=SAVE10\",\"start\":{\"api\":\"https://api.test\",\"key\":\"pk_1\",\"market\":\"uk\"}}")
+    assert work.contains("https://api.test/v1/discounts/SAVE10?market=uk")
+    let (_, after) = told(state, "{\"type\":\"reply\",\"id\":\"disc\",\"status\":200,\"body\":\"{\\\"code\\\":\\\"SAVE10\\\",\\\"status\\\":\\\"available\\\"}\",\"now\":2,\"online\":true,\"seed\":\"11111111111111111111111111111111\",\"kept\":{}}")
+    assert after.contains("[\"emit\",\"discount\"")
+}
+
+test "the order placed is told to the page, and putting something in the basket ends it" {
+    let kept: str = "{\"last_order\":\"{\\\"id\\\":\\\"ord_1\\\",\\\"number\\\":\\\"1010\\\",\\\"url\\\":\\\"/orders/ord_1\\\"}\"}"
+    let (state, work) = told("", "{\"type\":\"start\",\"now\":1,\"online\":true,\"seed\":\"00000000000000000000000000000000\",\"kept\":$kept,\"url\":\"https://shop.test/\",\"start\":{\"api\":\"https://api.test\",\"key\":\"pk_1\"}}")
+    assert work.contains("[\"expose\",\"last_order\",{")
+    let (_, after) = call(state, "add", "[{\"sku\":\"A\"}]", kept)
+    assert after.contains("[\"keep\",\"last_order\",\"xord_1\"]")
+}

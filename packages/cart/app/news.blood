@@ -1,0 +1,51 @@
+/// What the drop-in says beside its button, whether the basket is open or not: an order that was
+/// placed and not yet seen, and what became of a discount code in the address the shopper came by.
+namespace cart.app
+
+/// The order kept as `last_order`; nothing for none and for one that was closed.
+pub fn last_order(kept: str) -> Option<std.json.Value> {
+    if !kept.starts_with("{") { return .None }
+    try { .Some(std.json.Value.parse(kept)?) } catch { std.json.Bad { .. } => .None }
+}
+
+/// The text to keep for the order now placed: nothing new when it is the one kept or closed.
+pub fn placed(kept: str, id: str, number: str, url: str) -> Option<str> {
+    if kept == "x$id" { return .None }
+    let before: str = match last_order(kept) { .Some(v) => web.part(v, "id"), .None => "" }
+    if before == id { return .None }
+    .Some("{\"id\":${std.json.encode(id)},\"number\":${std.json.encode(number)},\"url\":${std.json.encode(url)}}")
+}
+
+priv fn said(texts: str, code: str) -> str { found(texts, code) ?? "" }
+
+priv fn box(kind: str, what: str, close: str) -> cart.html.Html {
+    cart.html.el("div", [cart.html.attr("class", "news-box $kind"), cart.html.attr("part", "notice"), cart.html.attr("role", "status")], [
+        cart.html.el("p", [], [cart.html.text(what)]),
+        cart.html.el("button", [cart.html.attr("type", "button"), cart.html.attr("class", "text"), cart.html.attr("data-dismiss", kind)], [cart.html.text(close)]),
+    ])
+}
+
+/// The notices as HTML, "" for none. `texts` is the kept list of sentences by code; `landed` is the reply of
+/// `GET /v1/discounts/{code}`.
+pub fn news(kept: str, landed: str, texts: str) -> str {
+    let out: str = ""
+    let close: str = said(texts, "close")
+    if close.is_empty() { return out }
+    if last_order(kept) is .Some(v) {
+        let number: str = web.part(v, "number")
+        let what: str = if number.is_empty() { said(texts, "order_placed") } else { said(texts, "placed_no").replace("{x}", number) }
+        out.push(cart.html.el("div", [cart.html.attr("class", "news-box order"), cart.html.attr("part", "notice"), cart.html.attr("role", "status")], [
+            cart.html.el("p", [], [cart.html.text("$what "), cart.html.el("a", [cart.html.attr("href", web.part(v, "url")), cart.html.flag("data-on"), cart.html.flag("data-seen")], [cart.html.text(said(texts, "see_order"))])]),
+            cart.html.el("button", [cart.html.attr("type", "button"), cart.html.attr("class", "text"), cart.html.attr("data-dismiss", "order")], [cart.html.text(close)]),
+        ]).render())
+    }
+    let v: Option<std.json.Value> = try { .Some(std.json.Value.parse(landed)?) } catch { std.json.Bad { .. } => .None }
+    if v is .Some(got) {
+        let code: str = web.part(got, "code")
+        let status: str = web.part(got, "status")
+        let title: str = web.part(got, "title")
+        let what: str = said(texts, "code_$status").replace("{x}", if status == "available" && !title.is_empty() { title } else { code })
+        if !what.is_empty() { out.push(box("code", what, close).render()) }
+    }
+    if out.is_empty() { out } else { "<div class=\"news\" data-part=\"news\">$out</div>" }
+}
