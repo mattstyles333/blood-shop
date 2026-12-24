@@ -2340,6 +2340,83 @@ export interface CollectionInput {
   storefronts?: string[] | null;
 }
 
+/** One part of a bundle. */
+export interface BundlePart {
+  /**
+   * The variants this part can be; more than one is the shopper's choice.
+   * @example ["AV-100-BLK"]
+   */
+  skus: string[];
+  /**
+   * Units in one bundle.
+   * @example 1
+   */
+  quantity: number;
+}
+
+/** One part of a bundle. */
+export interface BundlePartInput {
+  /**
+   * The variants this part can be; more than one is the shopper's choice.
+   * @example ["AV-100-BLK"]
+   */
+  skus: string[];
+  /**
+   * Units in one bundle.
+   * @example 1
+   */
+  quantity?: number;
+}
+
+/** What one bundle costs in a currency. */
+export interface BundlePrice {
+  /** @example "GBP" */
+  currency: string;
+  /**
+   * Minor units, with tax where the market shows prices with it.
+   * @example 9900
+   */
+  amount: number;
+}
+
+/** A bundle. */
+export interface Bundle {
+  /** @example "frame-and-case" */
+  key: string;
+  /** @example "Frame with case" */
+  title: string;
+  parts: BundlePart[];
+  prices: BundlePrice[];
+  percent_off_bp: number | null;
+  /**
+   * `active` or `archived`.
+   * @example "active"
+   */
+  status: string;
+}
+
+export interface BundleList {
+  data: Bundle[];
+  page: PageInfo;
+}
+
+/** A bundle as the request says it. */
+export interface BundleInput {
+  /** @example "Frame with case" */
+  title: string;
+  parts: BundlePartInput[];
+  prices?: BundlePrice[];
+  /** Basis points off the sum of the parts: 1000 is 10 percent. */
+  percent_off_bp?: number | null;
+}
+
+/** A bundle and whether it can be had. */
+export interface ShownBundle {
+  bundle: Bundle;
+  /** False when some part has no variant that can be had. */
+  available: boolean;
+}
+
 /** Who may use a list. */
 export type Audience = "everyone" | "companies";
 
@@ -7736,6 +7813,38 @@ export interface ApprovalSummary {
 export interface ApprovalSummaryList {
   data: ApprovalSummary[];
   page: PageInfo;
+}
+
+/** What the shopper chose for one part. */
+export interface BundleChoice {
+  /**
+   * The part, counted from 0.
+   * @example 0
+   */
+  part: number;
+  /** One of the part's SKUs; not needed where it has one. */
+  sku?: string | null;
+  /** A configured part's answers, by step. */
+  answers?: JsonValue;
+}
+
+export interface CartBundleAdd {
+  /**
+   * The bundle's key.
+   * @example "frame-and-case"
+   */
+  bundle: string;
+  /** @example 1 */
+  quantity?: number;
+  choices?: BundleChoice[];
+  /** The version the cart was read at. */
+  version?: number | null;
+}
+
+export interface CartBundlePatch {
+  /** @example 2 */
+  quantity: number;
+  version?: number | null;
 }
 
 /** Where an order is (contract section 4). */

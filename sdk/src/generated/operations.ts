@@ -1,7 +1,7 @@
 // Written by tools/generate.sh from the server's OpenAPI document. Do not edit.
 
 import type { CallOptions, Operation } from "../index.ts";
-import type { AddressBookEntry, AdminCartCreate, AdminCartLines, AdminCartMade, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKey, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntry, AuditEntryList, BasketDetail, BasketList, BestSellerReport, Blueprint, CancelInput, Carrier, CarrierInput, CarrierList, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerMerge, CustomerMerged, CustomerNew, CustomerPut, CustomerRecord, DiscountReport, DiscountUseList, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, FileRecordList, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, HostedStore, HostedStoreInput, HostedStoreList, HostedStorePatch, Import, ImportList, ImportResultList, InstallationHealth, IntakeInput, InviteRequest, Issued, LeftReport, LineAnswers, Location, LocationInput, LocationList, LowStockReport, MailStopList, MailWording, MailWordingList, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageView, MessageViewList, MoneyEntryList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NewStore, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, OwnerInput, PageCardList, PageInput, PastOrder, PastOrderPut, PastOrderRecordList, PayInput, Payment, PaymentRecord, PaymentRecordList, PaymentSession, PaymentSessionInput, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceSeenList, PriceStatusNow, PrivateAccessList, Product, ProductInput, ProductList, ProfileChange, ProviderAccount, ProviderAccounts, ProviderCheck, ProviderInput, QuantityRule, QuantityRuleInput, QuantityRuleList, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, RefundRecord, RefundRecordList, RefundReport, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReasonReport, ReturnReceiveInput, ReturnSummary, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, SearchReport, Sending, SendingInput, SessionsEnded, Settings, SettingsInput, ShipInput, ShipmentEdit, ShipmentRecord, ShipmentRecordList, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StaffUnordered, StockAlert, StockAlertInput, StockAlertRecord, StockAlertRecordList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, TaxReport, TestInput, TestResult, TrackingInput, Translation, TranslationEntryList, TranslationInput, UnsoldReport, WalletDomain, WalletDomainInput, WalletDomains, WebhookDelivery, WebhookDeliveryList, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret, Wording } from "./types.ts";
+import type { AddressBookEntry, AdminCartCreate, AdminCartLines, AdminCartMade, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKey, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntry, AuditEntryList, BasketDetail, BasketList, BestSellerReport, Blueprint, Bundle, BundleInput, BundleList, CancelInput, Carrier, CarrierInput, CarrierList, Cart, CartAdd, CartBundleAdd, CartBundlePatch, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerMerge, CustomerMerged, CustomerNew, CustomerPut, CustomerRecord, DiscountReport, DiscountUseList, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, FileRecordList, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, HostedStore, HostedStoreInput, HostedStoreList, HostedStorePatch, Import, ImportList, ImportResultList, InstallationHealth, IntakeInput, InviteRequest, Issued, LeftReport, LineAnswers, Location, LocationInput, LocationList, LowStockReport, MailStopList, MailWording, MailWordingList, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageView, MessageViewList, MoneyEntryList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NewStore, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, OwnerInput, PageCardList, PageInput, PastOrder, PastOrderPut, PastOrderRecordList, PayInput, Payment, PaymentRecord, PaymentRecordList, PaymentSession, PaymentSessionInput, PersonalData, PrescriptionChange, PrescriptionEntry, PrescriptionRule, PrescriptionRuleSet, PrescriptionWithValues, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceSeenList, PriceStatusNow, PrivateAccessList, Product, ProductInput, ProductList, ProfileChange, ProviderAccount, ProviderAccounts, ProviderCheck, ProviderInput, QuantityRule, QuantityRuleInput, QuantityRuleList, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, RefundRecord, RefundRecordList, RefundReport, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReasonReport, ReturnReceiveInput, ReturnSummary, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, SavedPrescription, SavedPrescriptions, SearchReport, Sending, SendingInput, SessionsEnded, Settings, SettingsInput, ShipInput, ShipmentEdit, ShipmentRecord, ShipmentRecordList, ShownBundle, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StaffUnordered, StockAlert, StockAlertInput, StockAlertRecord, StockAlertRecordList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, TaxReport, TestInput, TestResult, TrackingInput, Translation, TranslationEntryList, TranslationInput, UnsoldReport, WalletDomain, WalletDomainInput, WalletDomains, WebhookDelivery, WebhookDeliveryList, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret, Wording } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -452,6 +452,54 @@ export interface Shop {
      */
     delete(code: string, options?: CallOptions): Promise<void>;
   };
+  bundles: {
+    /**
+     * The store's bundles, by key.
+     *
+     * `GET /v1/admin/bundles`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<BundleList>;
+    /**
+     * One bundle.
+     *
+     * `GET /v1/admin/bundles/{key}`. Needs the secret key.
+     * @param key your own name for it.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(key: string, options?: CallOptions): Promise<Bundle>;
+    /**
+     * Creates or replaces a bundle. Give `prices` (one bundle, per currency) or `percent_off_bp`
+     * (off the sum of its parts' prices), one of the two. A part with several `skus` is a choice
+     * the shopper makes. Idempotent.
+     *
+     * `PUT /v1/admin/bundles/{key}`. Needs the secret key.
+     * @param key your own name for it.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    put(key: string, body: BundleInput, options?: CallOptions): Promise<Bundle>;
+    /**
+     * Removes a bundle: it is archived, can no longer be bought and blocks a cart that holds it.
+     *
+     * `DELETE /v1/admin/bundles/{key}`. Needs the secret key.
+     * @param key your own name for it.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    delete(key: string, options?: CallOptions): Promise<void>;
+    /**
+     * A bundle as a shopper's page needs it. Add it to a cart with `carts.add_bundle`.
+     *
+     * `GET /v1/bundles/{key}`. Any key of the store. Also reads the customer token.
+     * @param key the bundle.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    shown(key: string, options?: CallOptions): Promise<ShownBundle>;
+  };
   price: {
     /**
      * The store's price lists, by code, without their rows.
@@ -596,87 +644,64 @@ export interface Shop {
      */
     rules_delete(key: string, options?: CallOptions): Promise<void>;
   };
-  files: {
-    /**
-     * Uploads a file for a cart or an order; it is ready when the call returns.
-     * The body is the file: JPEG, PNG, WebP, HEIC or PDF, up to 15 MB, typed by its content.
-     * One address may have two uploads under way: send more photos two at a time, and on
-     * `unavailable` wait and try again.
-     *
-     * `POST /v1/files`. Any key of the store. Also reads the cart or order or customer token.
-     * Refuses: `not_found` (404 Not found). Check the path and the ID.
-     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
-     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
-     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
-     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
-     * Refuses: `payload_too_large` (413 Payload too large). Send a smaller body.
-     * Refuses: `rate_limited` (429 Too many requests). Wait, then retry.
-     * Refuses: `unavailable` (503 Unavailable). Retry shortly.
-     */
-    create(body: Blob | ArrayBuffer | Uint8Array<ArrayBuffer>, query: {
-      cart_id?: string;
-      order_id?: string;
-      /** what the file is for, usually the configurator step's ID. */
-      purpose: string;
-      /** its name; path and odd characters are dropped. */
-      filename: string;
-    }, options?: CallOptions): Promise<FileInfo>;
-    /**
-     * Takes a wrong upload back: its content and name are emptied at once. On a cart while it is
-     * open; on an order only while its question is still open.
-     *
-     * `DELETE /v1/files/{id}`. Any key of the store. Also reads the cart or order or customer token.
-     * @param id the file's ID.
-     * Refuses: `not_found` (404 Not found). Check the path and the ID.
-     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
-     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
-     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
-     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
-     */
-    delete(id: string, query?: {
-      cart_id?: string;
-      order_id?: string;
-    }, options?: CallOptions): Promise<FileInfo>;
-    /**
-     * Downloads a file. Needs the `private` scope; the read is recorded first. Two at a time from
-     * one address, 16 MB together: only one file over 8 MB.
-     *
-     * `GET /v1/admin/files/{id}`. Needs the secret key.
-     * @param id the file's ID.
-     * Refuses: `not_found` (404 Not found). Check the path and the ID.
-     * Refuses: `unavailable` (503 Unavailable). Retry shortly.
-     */
-    get(id: string, options?: CallOptions): Promise<Response>;
-    /**
-     * The files shoppers uploaded, newest first, without their content: download one with
-     * `files.get`. Needs the `private` scope.
-     *
-     * `GET /v1/admin/files`. Needs the secret key.
-     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
-     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
-     */
-    list(query?: {
-      /** page size, 1 to 100, default 20. */
-      limit?: number;
-      /** `page.next_cursor` of the page before. */
-      cursor?: string;
-      /** An order's ID. */
-      order?: string;
-      /** A basket's ID. */
-      cart?: string;
-      /** What the file is for. */
-      purpose?: string;
-      /** Private files, or the others. */
-      private?: boolean;
-      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
-      created_since?: string;
-      /** Made at or before this moment. */
-      created_until?: string;
-      /** One of `created`, `oldest`; the first is the default. */
-      sort?: string;
-    }, options?: CallOptions): Promise<FileRecordList>;
-  };
   me: {
+    /**
+     * The signed-in customer's saved prescriptions, newest first, without their values, and the
+     * shop's rule in words. Put one on a basket line with `carts.update_line` or `carts.add_lines`
+     * and `prescription_id`.
+     *
+     * `GET /v1/me/prescriptions`. Any key of the store. Needs the customer token.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     */
+    prescriptions(options?: CallOptions): Promise<SavedPrescriptions>;
+    /**
+     * Saves one: typed `values`, or what was entered on a line of the person's own basket or order
+     * (`line_id` with `cart_id` or `order_id`), typed or the photo sent for it.
+     *
+     * `POST /v1/me/prescriptions`. Any key of the store. Needs the customer token.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    save_prescription(body: PrescriptionEntry, options?: CallOptions): Promise<SavedPrescription>;
+    /**
+     * One of them with its values.
+     *
+     * `GET /v1/me/prescriptions/{id}`. Any key of the store. Needs the customer token.
+     * @param id the prescription ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    prescription(id: string, options?: CallOptions): Promise<PrescriptionWithValues>;
+    /**
+     * Changes its name, test date or expiry date. Empty text clears a date.
+     *
+     * `PATCH /v1/me/prescriptions/{id}`. Any key of the store. Needs the customer token.
+     * @param id the prescription ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    change_prescription(id: string, body: PrescriptionChange, options?: CallOptions): Promise<SavedPrescription>;
+    /**
+     * Deletes it. Lines it was put on keep what they hold.
+     *
+     * `DELETE /v1/me/prescriptions/{id}`. Any key of the store. Needs the customer token.
+     * @param id the prescription ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    remove_prescription(id: string, options?: CallOptions): Promise<void>;
+    /**
+     * Downloads the file of one of them.
+     *
+     * `GET /v1/me/prescriptions/{id}/file`. Any key of the store. Needs the customer token.
+     * @param id the prescription ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    prescription_file(id: string, options?: CallOptions): Promise<Response>;
     /**
      * Downloads one of the signed-in customer's own files, from their cart, order or quote.
      * Two at a time for one customer and from one address, 16 MB together: only one file over 8 MB.
@@ -954,6 +979,342 @@ export interface Shop {
       /** `page.next_cursor` of the page before. */
       cursor?: string;
     }, options?: CallOptions): Promise<QuoteSummaryList>;
+  };
+  prescription: {
+    /**
+     * How old an eye test may be in this shop, for a lens form.
+     *
+     * `GET /v1/prescription_rule`. Any key of the store. Also reads the customer token.
+     */
+    rule(options?: CallOptions): Promise<PrescriptionRule>;
+    /**
+     * The shop's rule on the age of an eye test.
+     *
+     * `GET /v1/admin/prescription_rules`. Needs the secret key.
+     */
+    rules_get(options?: CallOptions): Promise<PrescriptionRule>;
+    /**
+     * Sets it. Without `max_age_months` there is no rule. With `refuse` an older, undated or
+     * expired saved prescription cannot be put on a line; without it the words are shown only.
+     *
+     * `PUT /v1/admin/prescription_rules`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    rules_set(body: PrescriptionRuleSet, options?: CallOptions): Promise<PrescriptionRule>;
+  };
+  customers: {
+    /**
+     * A customer's saved prescriptions, without values. Needs `private`; recorded.
+     *
+     * `GET /v1/admin/customers/{id}/prescriptions`. Needs the secret key.
+     * @param id the customer ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    prescriptions(id: string, options?: CallOptions): Promise<SavedPrescriptions>;
+    /**
+     * Saves typed values for a customer, as staff. Needs `private`; recorded.
+     *
+     * `POST /v1/admin/customers/{id}/prescriptions`. Needs the secret key.
+     * @param id the customer ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    save_prescription(id: string, body: PrescriptionEntry, options?: CallOptions): Promise<SavedPrescription>;
+    /**
+     * A customer's store credit: balances and history, newest first.
+     *
+     * `GET /v1/admin/customers/{id}/credit`. Needs the secret key.
+     * @param id the customer's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    credit(id: string, query?: {
+      /** entries per page, 1 to 100, default 20. */
+      limit?: number;
+      /** `entries.page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<StoreCreditHistory>;
+    /**
+     * Gives a customer store credit, or takes it away with a negative amount. Needs an
+     * `Idempotency-Key`: a repeat answers with the entry already made. Removing more than the
+     * balance, or any change for a deleted customer, is a `conflict`.
+     *
+     * `POST /v1/admin/customers/{id}/credit`. Needs the secret key.
+     * @param id the customer's ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `idempotency_mismatch` (409 Idempotency key reused). Use a new Idempotency-Key for a different request.
+     */
+    change_credit(id: string, body: StoreCreditInput, options?: CallOptions): Promise<StoreCreditChanged>;
+    /**
+     * The store's customers, newest first.
+     *
+     * `GET /v1/admin/customers`. Needs the secret key.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** Only the customer with this address. */
+      email?: string;
+      /** Customers whose address, last name or phone number starts with this. */
+      q?: string;
+      /** The same as `q`. */
+      search?: string;
+      /** Only these. One or several of `active`, `disabled`, `deleted`, comma separated. */
+      status?: string;
+      /** Members of the company of this ID. */
+      company?: string;
+      /** Whether they agreed to marketing. */
+      marketing_consent?: boolean;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** Changed at or after this moment. */
+      updated_since?: string;
+      /** One of `created`, `oldest`, `email`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<CustomerList>;
+    /**
+     * Makes a customer. No mail is sent.
+     *
+     * `POST /v1/admin/customers`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    create(body: CustomerNew, options?: CallOptions): Promise<CustomerRecord>;
+    /**
+     * One customer, with their addresses, companies and past orders.
+     *
+     * `GET /v1/admin/customers/{id}`. Needs the secret key.
+     * @param id the customer's ID or email address.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(id: string, options?: CallOptions): Promise<CustomerRecord>;
+    /**
+     * Makes the customer with this address, or adds to the one there is: for moving in from
+     * another system. No mail is sent, and nothing the customer has is removed.
+     *
+     * `PUT /v1/admin/customers/{id}`. Needs the secret key.
+     * @param id the customer's email address.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    put(id: string, body: CustomerPut, options?: CallOptions): Promise<CustomerRecord>;
+    /**
+     * Changes a customer: name, phone, language, address, marketing consent with where and when
+     * it was given, or switches them off or on. Off ends every session. What is left out stays.
+     *
+     * `PATCH /v1/admin/customers/{id}`. Needs the secret key.
+     * @param id the customer's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    update(id: string, body: CustomerChange, options?: CallOptions): Promise<Customer>;
+    /**
+     * The customer's saved addresses.
+     *
+     * `GET /v1/admin/customers/{id}/addresses`. Needs the secret key.
+     * @param id the customer's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    addresses(id: string, options?: CallOptions): Promise<SavedAddress[]>;
+    /**
+     * Saves an address for the customer.
+     *
+     * `POST /v1/admin/customers/{id}/addresses`. Needs the secret key.
+     * @param id the customer's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    add_address(id: string, body: AddressBookEntry, options?: CallOptions): Promise<SavedAddress>;
+    /**
+     * One saved address.
+     *
+     * `GET /v1/admin/customers/{id}/addresses/{address}`. Needs the secret key.
+     * @param id the customer's ID.
+     * @param address the address's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get_address(id: string, address: string, options?: CallOptions): Promise<SavedAddress>;
+    /**
+     * Replaces a saved address.
+     *
+     * `PUT /v1/admin/customers/{id}/addresses/{address}`. Needs the secret key.
+     * @param id the customer's ID.
+     * @param address the address's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    put_address(id: string, address: string, body: AddressBookEntry, options?: CallOptions): Promise<SavedAddress>;
+    /**
+     * Removes a saved address.
+     *
+     * `DELETE /v1/admin/customers/{id}/addresses/{address}`. Needs the secret key.
+     * @param id the customer's ID.
+     * @param address the address's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    remove_address(id: string, address: string, options?: CallOptions): Promise<void>;
+    /**
+     * Signs the customer out everywhere.
+     *
+     * `DELETE /v1/admin/customers/{id}/sessions`. Needs the secret key.
+     * @param id the customer's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    end_sessions(id: string, options?: CallOptions): Promise<SessionsEnded>;
+    /**
+     * Merges `from_id` into this customer: orders, quotes, carts, addresses, companies, reviews,
+     * store credit and past orders move, and the old ID answers with this record. A dry run
+     * unless `dry_run` is false.
+     *
+     * `POST /v1/admin/customers/{id}/merge`. Needs the secret key.
+     * @param id the ID of the customer who stays.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    merge(id: string, body: CustomerMerge, options?: CallOptions): Promise<CustomerMerged>;
+    /**
+     * Everything held about a customer, for a request made by letter. Needs the `private` scope
+     * and is written to the access log.
+     *
+     * `GET /v1/admin/customers/{id}/export`. Needs the secret key.
+     * @param id the customer's ID.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    export(id: string, options?: CallOptions): Promise<PersonalData>;
+    /**
+     * Erases a customer, keeping what tax law needs of their orders.
+     *
+     * `POST /v1/admin/customers/{id}/erase`. Needs the secret key.
+     * @param id the customer's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `open_orders` (409 Orders still open). Wait until every order is completed or cancelled.
+     * Refuses: `credit_left` (409 Credit left). Spend the credit, or send forfeit_credit.
+     * Refuses: `last_admin` (409 Last admin of a company). Make another member an admin first.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    erase(id: string, body: Erasure, options?: CallOptions): Promise<Erased>;
+  };
+  prescriptions: {
+    /**
+     * One saved prescription with its values. Needs `private`; the read is recorded first.
+     *
+     * `GET /v1/admin/prescriptions/{id}`. Needs the secret key.
+     * @param id the prescription ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(id: string, options?: CallOptions): Promise<PrescriptionWithValues>;
+    /**
+     * Deletes it. Needs `private`; recorded.
+     *
+     * `DELETE /v1/admin/prescriptions/{id}`. Needs the secret key.
+     * @param id the prescription ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    delete(id: string, options?: CallOptions): Promise<void>;
+    /**
+     * Downloads its file. Needs `private`; the read is recorded first.
+     *
+     * `GET /v1/admin/prescriptions/{id}/file`. Needs the secret key.
+     * @param id the prescription ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    file(id: string, options?: CallOptions): Promise<Response>;
+  };
+  files: {
+    /**
+     * Uploads a file for a cart or an order; it is ready when the call returns.
+     * The body is the file: JPEG, PNG, WebP, HEIC or PDF, up to 15 MB, typed by its content.
+     * One address may have two uploads under way: send more photos two at a time, and on
+     * `unavailable` wait and try again.
+     *
+     * `POST /v1/files`. Any key of the store. Also reads the cart or order or customer token.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `payload_too_large` (413 Payload too large). Send a smaller body.
+     * Refuses: `rate_limited` (429 Too many requests). Wait, then retry.
+     * Refuses: `unavailable` (503 Unavailable). Retry shortly.
+     */
+    create(body: Blob | ArrayBuffer | Uint8Array<ArrayBuffer>, query: {
+      cart_id?: string;
+      order_id?: string;
+      /** what the file is for, usually the configurator step's ID. */
+      purpose: string;
+      /** its name; path and odd characters are dropped. */
+      filename: string;
+    }, options?: CallOptions): Promise<FileInfo>;
+    /**
+     * Takes a wrong upload back: its content and name are emptied at once. On a cart while it is
+     * open; on an order only while its question is still open.
+     *
+     * `DELETE /v1/files/{id}`. Any key of the store. Also reads the cart or order or customer token.
+     * @param id the file's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    delete(id: string, query?: {
+      cart_id?: string;
+      order_id?: string;
+    }, options?: CallOptions): Promise<FileInfo>;
+    /**
+     * Downloads a file. Needs the `private` scope; the read is recorded first. Two at a time from
+     * one address, 16 MB together: only one file over 8 MB.
+     *
+     * `GET /v1/admin/files/{id}`. Needs the secret key.
+     * @param id the file's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `unavailable` (503 Unavailable). Retry shortly.
+     */
+    get(id: string, options?: CallOptions): Promise<Response>;
+    /**
+     * The files shoppers uploaded, newest first, without their content: download one with
+     * `files.get`. Needs the `private` scope.
+     *
+     * `GET /v1/admin/files`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** An order's ID. */
+      order?: string;
+      /** A basket's ID. */
+      cart?: string;
+      /** What the file is for. */
+      purpose?: string;
+      /** Private files, or the others. */
+      private?: boolean;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<FileRecordList>;
   };
   orders: {
     /**
@@ -1935,196 +2296,6 @@ export interface Shop {
      */
     cards_resend(id: string, body: GiftCardResend, options?: CallOptions): Promise<GiftCard>;
   };
-  customers: {
-    /**
-     * A customer's store credit: balances and history, newest first.
-     *
-     * `GET /v1/admin/customers/{id}/credit`. Needs the secret key.
-     * @param id the customer's ID.
-     * Refuses: `not_found` (404 Not found). Check the path and the ID.
-     */
-    credit(id: string, query?: {
-      /** entries per page, 1 to 100, default 20. */
-      limit?: number;
-      /** `entries.page.next_cursor` of the page before. */
-      cursor?: string;
-    }, options?: CallOptions): Promise<StoreCreditHistory>;
-    /**
-     * Gives a customer store credit, or takes it away with a negative amount. Needs an
-     * `Idempotency-Key`: a repeat answers with the entry already made. Removing more than the
-     * balance, or any change for a deleted customer, is a `conflict`.
-     *
-     * `POST /v1/admin/customers/{id}/credit`. Needs the secret key.
-     * @param id the customer's ID.
-     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
-     * Refuses: `not_found` (404 Not found). Check the path and the ID.
-     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
-     * Refuses: `idempotency_mismatch` (409 Idempotency key reused). Use a new Idempotency-Key for a different request.
-     */
-    change_credit(id: string, body: StoreCreditInput, options?: CallOptions): Promise<StoreCreditChanged>;
-    /**
-     * The store's customers, newest first.
-     *
-     * `GET /v1/admin/customers`. Needs the secret key.
-     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
-     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
-     */
-    list(query?: {
-      /** page size, 1 to 100, default 20. */
-      limit?: number;
-      /** `page.next_cursor` of the page before. */
-      cursor?: string;
-      /** Only the customer with this address. */
-      email?: string;
-      /** Customers whose address, last name or phone number starts with this. */
-      q?: string;
-      /** The same as `q`. */
-      search?: string;
-      /** Only these. One or several of `active`, `disabled`, `deleted`, comma separated. */
-      status?: string;
-      /** Members of the company of this ID. */
-      company?: string;
-      /** Whether they agreed to marketing. */
-      marketing_consent?: boolean;
-      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
-      created_since?: string;
-      /** Made at or before this moment. */
-      created_until?: string;
-      /** Changed at or after this moment. */
-      updated_since?: string;
-      /** One of `created`, `oldest`, `email`; the first is the default. */
-      sort?: string;
-    }, options?: CallOptions): Promise<CustomerList>;
-    /**
-     * Makes a customer. No mail is sent.
-     *
-     * `POST /v1/admin/customers`. Needs the secret key.
-     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
-     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
-     */
-    create(body: CustomerNew, options?: CallOptions): Promise<CustomerRecord>;
-    /**
-     * One customer, with their addresses, companies and past orders.
-     *
-     * `GET /v1/admin/customers/{id}`. Needs the secret key.
-     * @param id the customer's ID or email address.
-     * Refuses: `not_found` (404 Not found). Check the path and the ID.
-     */
-    get(id: string, options?: CallOptions): Promise<CustomerRecord>;
-    /**
-     * Makes the customer with this address, or adds to the one there is: for moving in from
-     * another system. No mail is sent, and nothing the customer has is removed.
-     *
-     * `PUT /v1/admin/customers/{id}`. Needs the secret key.
-     * @param id the customer's email address.
-     * Refuses: `not_found` (404 Not found). Check the path and the ID.
-     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
-     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
-     */
-    put(id: string, body: CustomerPut, options?: CallOptions): Promise<CustomerRecord>;
-    /**
-     * Changes a customer: name, phone, language, address, marketing consent with where and when
-     * it was given, or switches them off or on. Off ends every session. What is left out stays.
-     *
-     * `PATCH /v1/admin/customers/{id}`. Needs the secret key.
-     * @param id the customer's ID.
-     * Refuses: `not_found` (404 Not found). Check the path and the ID.
-     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
-     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
-     */
-    update(id: string, body: CustomerChange, options?: CallOptions): Promise<Customer>;
-    /**
-     * The customer's saved addresses.
-     *
-     * `GET /v1/admin/customers/{id}/addresses`. Needs the secret key.
-     * @param id the customer's ID.
-     * Refuses: `not_found` (404 Not found). Check the path and the ID.
-     */
-    addresses(id: string, options?: CallOptions): Promise<SavedAddress[]>;
-    /**
-     * Saves an address for the customer.
-     *
-     * `POST /v1/admin/customers/{id}/addresses`. Needs the secret key.
-     * @param id the customer's ID.
-     * Refuses: `not_found` (404 Not found). Check the path and the ID.
-     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
-     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
-     */
-    add_address(id: string, body: AddressBookEntry, options?: CallOptions): Promise<SavedAddress>;
-    /**
-     * One saved address.
-     *
-     * `GET /v1/admin/customers/{id}/addresses/{address}`. Needs the secret key.
-     * @param id the customer's ID.
-     * @param address the address's ID.
-     * Refuses: `not_found` (404 Not found). Check the path and the ID.
-     */
-    get_address(id: string, address: string, options?: CallOptions): Promise<SavedAddress>;
-    /**
-     * Replaces a saved address.
-     *
-     * `PUT /v1/admin/customers/{id}/addresses/{address}`. Needs the secret key.
-     * @param id the customer's ID.
-     * @param address the address's ID.
-     * Refuses: `not_found` (404 Not found). Check the path and the ID.
-     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
-     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
-     */
-    put_address(id: string, address: string, body: AddressBookEntry, options?: CallOptions): Promise<SavedAddress>;
-    /**
-     * Removes a saved address.
-     *
-     * `DELETE /v1/admin/customers/{id}/addresses/{address}`. Needs the secret key.
-     * @param id the customer's ID.
-     * @param address the address's ID.
-     * Refuses: `not_found` (404 Not found). Check the path and the ID.
-     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
-     */
-    remove_address(id: string, address: string, options?: CallOptions): Promise<void>;
-    /**
-     * Signs the customer out everywhere.
-     *
-     * `DELETE /v1/admin/customers/{id}/sessions`. Needs the secret key.
-     * @param id the customer's ID.
-     * Refuses: `not_found` (404 Not found). Check the path and the ID.
-     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
-     */
-    end_sessions(id: string, options?: CallOptions): Promise<SessionsEnded>;
-    /**
-     * Merges `from_id` into this customer: orders, quotes, carts, addresses, companies, reviews,
-     * store credit and past orders move, and the old ID answers with this record. A dry run
-     * unless `dry_run` is false.
-     *
-     * `POST /v1/admin/customers/{id}/merge`. Needs the secret key.
-     * @param id the ID of the customer who stays.
-     * Refuses: `not_found` (404 Not found). Check the path and the ID.
-     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
-     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
-     */
-    merge(id: string, body: CustomerMerge, options?: CallOptions): Promise<CustomerMerged>;
-    /**
-     * Everything held about a customer, for a request made by letter. Needs the `private` scope
-     * and is written to the access log.
-     *
-     * `GET /v1/admin/customers/{id}/export`. Needs the secret key.
-     * @param id the customer's ID.
-     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
-     * Refuses: `not_found` (404 Not found). Check the path and the ID.
-     */
-    export(id: string, options?: CallOptions): Promise<PersonalData>;
-    /**
-     * Erases a customer, keeping what tax law needs of their orders.
-     *
-     * `POST /v1/admin/customers/{id}/erase`. Needs the secret key.
-     * @param id the customer's ID.
-     * Refuses: `not_found` (404 Not found). Check the path and the ID.
-     * Refuses: `open_orders` (409 Orders still open). Wait until every order is completed or cancelled.
-     * Refuses: `credit_left` (409 Credit left). Spend the credit, or send forfeit_credit.
-     * Refuses: `last_admin` (409 Last admin of a company). Make another member an admin first.
-     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
-     */
-    erase(id: string, body: Erasure, options?: CallOptions): Promise<Erased>;
-  };
   events: {
     /**
      * What happened in the store, oldest first.
@@ -3042,6 +3213,58 @@ export interface Shop {
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
      */
     decline_approval(id: string, body: ApprovalDecline, query?: {
+      include?: string;
+    }, options?: CallOptions): Promise<Cart>;
+    /**
+     * Adds a bundle in one call. Each part becomes a line named by the bundle in its `reference`;
+     * their amounts add up to the bundle's price.
+     *
+     * `POST /v1/carts/{id}/bundles`. Any key of the store. Needs the cart token. Also reads the customer token.
+     * @param id the cart.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `version` (409 The cart changed since you read it.). Read it again and repeat the change.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `cart_completed` (409 Cart already ordered). Reopen the order to change it, or start a new cart.
+     */
+    add_bundle(id: string, body: CartBundleAdd, query?: {
+      /** as for `carts.add_lines`. */
+      include?: string;
+    }, options?: CallOptions): Promise<Cart>;
+    /**
+     * Changes how many of a bundle the cart holds.
+     *
+     * `PATCH /v1/carts/{id}/bundles/{line_id}`. Any key of the store. Needs the cart token. Also reads the customer token.
+     * @param id the cart.
+     * @param line_id any line of the bundle.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `version` (409 The cart changed since you read it.). Read it again and repeat the change.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `cart_completed` (409 Cart already ordered). Reopen the order to change it, or start a new cart.
+     */
+    update_bundle(id: string, line_id: string, body: CartBundlePatch, query?: {
+      include?: string;
+    }, options?: CallOptions): Promise<Cart>;
+    /**
+     * Takes a bundle out: all its lines.
+     *
+     * `DELETE /v1/carts/{id}/bundles/{line_id}`. Any key of the store. Needs the cart token. Also reads the customer token.
+     * @param id the cart.
+     * @param line_id any line of the bundle.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `version` (409 The cart changed since you read it.). Read it again and repeat the change.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `cart_completed` (409 Cart already ordered). Reopen the order to change it, or start a new cart.
+     */
+    remove_bundle(id: string, line_id: string, query?: {
+      version?: number;
       include?: string;
     }, options?: CallOptions): Promise<Cart>;
     /**
@@ -4291,6 +4514,13 @@ export const operations: Record<string, Record<string, Operation>> = {
     put: {"method":"PUT","path":"/v1/admin/attributes/{code}","body":"json"},
     delete: {"method":"DELETE","path":"/v1/admin/attributes/{code}","response":"none"},
   },
+  bundles: {
+    list: {"method":"GET","path":"/v1/admin/bundles","query":true},
+    get: {"method":"GET","path":"/v1/admin/bundles/{key}"},
+    put: {"method":"PUT","path":"/v1/admin/bundles/{key}","body":"json"},
+    delete: {"method":"DELETE","path":"/v1/admin/bundles/{key}","response":"none"},
+    shown: {"method":"GET","path":"/v1/bundles/{key}","tokens":["customer"]},
+  },
   price: {
     lists_list: {"method":"GET","path":"/v1/admin/price_lists","query":true},
     status_get: {"method":"GET","path":"/v1/admin/price_status"},
@@ -4307,13 +4537,13 @@ export const operations: Record<string, Record<string, Operation>> = {
     rules_put: {"method":"PUT","path":"/v1/admin/quantity_rules/{key}","body":"json"},
     rules_delete: {"method":"DELETE","path":"/v1/admin/quantity_rules/{key}","response":"none"},
   },
-  files: {
-    create: {"method":"POST","path":"/v1/files","body":"raw","query":true,"tokens":["cart","order","customer"],"needs":[["cart"],["order"]],"idempotent":true},
-    delete: {"method":"DELETE","path":"/v1/files/{id}","query":true,"tokens":["cart","order","customer"],"needs":[["cart"],["order"]]},
-    get: {"method":"GET","path":"/v1/admin/files/{id}","response":"raw"},
-    list: {"method":"GET","path":"/v1/admin/files","query":true},
-  },
   me: {
+    prescriptions: {"method":"GET","path":"/v1/me/prescriptions","tokens":["customer"],"needs":[["customer"]]},
+    save_prescription: {"method":"POST","path":"/v1/me/prescriptions","body":"json","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
+    prescription: {"method":"GET","path":"/v1/me/prescriptions/{id}","tokens":["customer"],"needs":[["customer"]]},
+    change_prescription: {"method":"PATCH","path":"/v1/me/prescriptions/{id}","body":"json","tokens":["customer"],"needs":[["customer"]]},
+    remove_prescription: {"method":"DELETE","path":"/v1/me/prescriptions/{id}","tokens":["customer"],"needs":[["customer"]],"response":"none"},
+    prescription_file: {"method":"GET","path":"/v1/me/prescriptions/{id}/file","tokens":["customer"],"needs":[["customer"]],"response":"raw"},
     file: {"method":"GET","path":"/v1/me/files/{id}","tokens":["customer"],"needs":[["customer"]],"response":"raw"},
     company: {"method":"GET","path":"/v1/me/company","query":true,"tokens":["customer"],"needs":[["customer"]]},
     select_company: {"method":"POST","path":"/v1/me/company/select","body":"json","tokens":["cart","customer"],"needs":[["customer"]],"idempotent":true},
@@ -4339,6 +4569,42 @@ export const operations: Record<string, Record<string, Operation>> = {
     approvals: {"method":"GET","path":"/v1/me/approvals","query":true,"tokens":["customer"],"needs":[["customer"]]},
     orders: {"method":"GET","path":"/v1/me/orders","query":true,"tokens":["customer"],"needs":[["customer"]]},
     quotes: {"method":"GET","path":"/v1/me/quotes","query":true,"tokens":["customer"],"needs":[["customer"]]},
+  },
+  prescription: {
+    rule: {"method":"GET","path":"/v1/prescription_rule","tokens":["customer"]},
+    rules_get: {"method":"GET","path":"/v1/admin/prescription_rules"},
+    rules_set: {"method":"PUT","path":"/v1/admin/prescription_rules","body":"json"},
+  },
+  customers: {
+    prescriptions: {"method":"GET","path":"/v1/admin/customers/{id}/prescriptions"},
+    save_prescription: {"method":"POST","path":"/v1/admin/customers/{id}/prescriptions","body":"json","idempotent":true},
+    credit: {"method":"GET","path":"/v1/admin/customers/{id}/credit","query":true},
+    change_credit: {"method":"POST","path":"/v1/admin/customers/{id}/credit","body":"json","idempotent":true},
+    list: {"method":"GET","path":"/v1/admin/customers","query":true},
+    create: {"method":"POST","path":"/v1/admin/customers","body":"json","idempotent":true},
+    get: {"method":"GET","path":"/v1/admin/customers/{id}"},
+    put: {"method":"PUT","path":"/v1/admin/customers/{id}","body":"json"},
+    update: {"method":"PATCH","path":"/v1/admin/customers/{id}","body":"json"},
+    addresses: {"method":"GET","path":"/v1/admin/customers/{id}/addresses"},
+    add_address: {"method":"POST","path":"/v1/admin/customers/{id}/addresses","body":"json","idempotent":true},
+    get_address: {"method":"GET","path":"/v1/admin/customers/{id}/addresses/{address}"},
+    put_address: {"method":"PUT","path":"/v1/admin/customers/{id}/addresses/{address}","body":"json"},
+    remove_address: {"method":"DELETE","path":"/v1/admin/customers/{id}/addresses/{address}","response":"none"},
+    end_sessions: {"method":"DELETE","path":"/v1/admin/customers/{id}/sessions"},
+    merge: {"method":"POST","path":"/v1/admin/customers/{id}/merge","body":"json","idempotent":true},
+    export: {"method":"GET","path":"/v1/admin/customers/{id}/export"},
+    erase: {"method":"POST","path":"/v1/admin/customers/{id}/erase","body":"json","idempotent":true},
+  },
+  prescriptions: {
+    get: {"method":"GET","path":"/v1/admin/prescriptions/{id}"},
+    delete: {"method":"DELETE","path":"/v1/admin/prescriptions/{id}","response":"none"},
+    file: {"method":"GET","path":"/v1/admin/prescriptions/{id}/file","response":"raw"},
+  },
+  files: {
+    create: {"method":"POST","path":"/v1/files","body":"raw","query":true,"tokens":["cart","order","customer"],"needs":[["cart"],["order"]],"idempotent":true},
+    delete: {"method":"DELETE","path":"/v1/files/{id}","query":true,"tokens":["cart","order","customer"],"needs":[["cart"],["order"]]},
+    get: {"method":"GET","path":"/v1/admin/files/{id}","response":"raw"},
+    list: {"method":"GET","path":"/v1/admin/files","query":true},
   },
   orders: {
     private_answers: {"method":"GET","path":"/v1/admin/orders/{id}/private_answers"},
@@ -4442,24 +4708,6 @@ export const operations: Record<string, Record<string, Operation>> = {
     cards_get: {"method":"GET","path":"/v1/admin/gift_cards/{id}"},
     cards_update: {"method":"PATCH","path":"/v1/admin/gift_cards/{id}","body":"json"},
     cards_resend: {"method":"POST","path":"/v1/admin/gift_cards/{id}/resend","body":"json","idempotent":true},
-  },
-  customers: {
-    credit: {"method":"GET","path":"/v1/admin/customers/{id}/credit","query":true},
-    change_credit: {"method":"POST","path":"/v1/admin/customers/{id}/credit","body":"json","idempotent":true},
-    list: {"method":"GET","path":"/v1/admin/customers","query":true},
-    create: {"method":"POST","path":"/v1/admin/customers","body":"json","idempotent":true},
-    get: {"method":"GET","path":"/v1/admin/customers/{id}"},
-    put: {"method":"PUT","path":"/v1/admin/customers/{id}","body":"json"},
-    update: {"method":"PATCH","path":"/v1/admin/customers/{id}","body":"json"},
-    addresses: {"method":"GET","path":"/v1/admin/customers/{id}/addresses"},
-    add_address: {"method":"POST","path":"/v1/admin/customers/{id}/addresses","body":"json","idempotent":true},
-    get_address: {"method":"GET","path":"/v1/admin/customers/{id}/addresses/{address}"},
-    put_address: {"method":"PUT","path":"/v1/admin/customers/{id}/addresses/{address}","body":"json"},
-    remove_address: {"method":"DELETE","path":"/v1/admin/customers/{id}/addresses/{address}","response":"none"},
-    end_sessions: {"method":"DELETE","path":"/v1/admin/customers/{id}/sessions"},
-    merge: {"method":"POST","path":"/v1/admin/customers/{id}/merge","body":"json","idempotent":true},
-    export: {"method":"GET","path":"/v1/admin/customers/{id}/export"},
-    erase: {"method":"POST","path":"/v1/admin/customers/{id}/erase","body":"json","idempotent":true},
   },
   events: {
     list: {"method":"GET","path":"/v1/admin/events","query":true},
@@ -4565,6 +4813,9 @@ export const operations: Record<string, Record<string, Operation>> = {
     request_approval: {"method":"POST","path":"/v1/carts/{id}/approval","body":"json","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
     withdraw_approval: {"method":"DELETE","path":"/v1/carts/{id}/approval","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
     decline_approval: {"method":"POST","path":"/v1/carts/{id}/approval/decline","body":"json","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
+    add_bundle: {"method":"POST","path":"/v1/carts/{id}/bundles","body":"json","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
+    update_bundle: {"method":"PATCH","path":"/v1/carts/{id}/bundles/{line_id}","body":"json","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
+    remove_bundle: {"method":"DELETE","path":"/v1/carts/{id}/bundles/{line_id}","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
     checkout: {"method":"POST","path":"/v1/carts/{id}/checkout","body":"json","tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
     reopen: {"method":"POST","path":"/v1/carts/{id}/reopen","body":"json","tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
     checkout_link: {"method":"POST","path":"/v1/carts/{id}/checkout_link","body":"json","tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
