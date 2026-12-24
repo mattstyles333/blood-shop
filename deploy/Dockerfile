@@ -1,4 +1,14 @@
 # Built from the repository root. x86-64 only.
+# The React checkout's two files (tools/checkout-element.sh). Node is in this stage only.
+FROM node:22-trixie-slim@sha256:45721e27b64d8e502e2f73c1662ecc4ec1e21da6c750402cbff7b508b4e42298 AS checkout
+WORKDIR /src
+COPY packages/checkout/package.json packages/checkout/package-lock.json packages/checkout/
+RUN npm ci --prefix packages/checkout --ignore-scripts --no-audit --no-fund
+COPY packages/checkout packages/checkout
+COPY sdk/src sdk/src
+COPY tools/checkout-element.sh tools/
+RUN tools/checkout-element.sh /out
+
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS build
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates clang curl git
 
@@ -30,7 +40,8 @@ RUN curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/trusted.gp
 COPY tools tools
 COPY admin admin
 COPY sdk/src sdk/src
-RUN ESBUILD=esbuild BLOOD=/opt/blood/blood BLOOD_CC=clang-23 BLOOD_WASM_LD=wasm-ld-23 tools/engine.sh
+COPY --from=checkout /out /checkout
+RUN CHECKOUT_UI_DIR=/checkout ESBUILD=esbuild BLOOD=/opt/blood/blood BLOOD_CC=clang-23 BLOOD_WASM_LD=wasm-ld-23 tools/engine.sh
 RUN /opt/blood/blood build shop.main -o /out/bloodshop
 
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979

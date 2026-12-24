@@ -10,6 +10,8 @@ pub struct Search {
     pub wider: Option<Wider>,
     /// `Some` when a word was replaced.
     pub searched_for: Option<str> = .None,
+    /// The terms results may be pinned or hidden under, of the words as typed.
+    pub terms: Vec<str> = [],
 }
 
 /// What a wider search matches besides the product's own text.
@@ -233,6 +235,7 @@ pub fn plan_search(store: str, storefront: str, q: str, locales: Vec<str>) -> Se
     let words: Vec<Word> = []
     for w in read.words { words.push(w.clone()) }
     if words.len() == 0u64 { return Search { q: q.clone(), wider: .None } }
+    let terms = pin_keys(words, read.lists)
     let shown = shown_collections(store, storefront)?
     let changed = false
     let made = plan(words, read.lists, true)
@@ -288,12 +291,50 @@ pub fn plan_search(store: str, storefront: str, q: str, locales: Vec<str>) -> Se
         asked = joined(words)
         searched_for = .Some(asked.clone())
     } else if changed {
-        return Search { q: q.clone(), wider: .None }
+        return Search { q: q.clone(), wider: .None, terms }
     }
     let count = last.units.len().to_i64()
     Search {
         q: asked,
         wider: if wider { .Some(Wider { units: std.json.encode(last.units), count, collections: end_held }) } else { .None },
         searched_for,
+        terms,
     }
+}
+
+/// The store's own word lists and the words of `q`, for the terms of pinned results.
+pub fn search_terms_of(store: str, q: str, locales: Vec<str>) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let read = read_words(store, q, std.json.encode(locales))?
+    pin_keys(read.words, read.lists)
+}
+
+/// The words of `q` that each of the products `ids` (a JSON list) was found by, for staff.
+pub fn matched_words(store: str, storefront: str, q: str, locales: Vec<str>, ids: str) -> Vec<(str, str)> needs { sql.Db } fails { sql.Error } {
+    let chain = std.json.encode(locales)
+    let read = read_words(store, q, chain)?
+    if read.words.len() == 0u64 { return [] }
+    let language = language_of(locales, read.own)
+    let made = plan(read.words, read.lists, true)
+    let units = std.json.encode(made.units)
+    let (_, held) = probe(store, storefront, units, chain, language, shown_collections(store, storefront)?)?
+    let rows = unit_rows(store, units, language, chain)
+    let hits = unit_hits(store, chain, language, held)
+    let wanted = ids.clone()
+    let found = sql"with $rows
+        select coalesce(json_agg(json_build_object('n', h.n, 'id', h.id) order by h.n), '[]')::text
+        from (select distinct n, id from ($hits) x where id in (select jsonb_array_elements_text(${wanted}::jsonb))) h".scalar<str>()?
+    let matched: Vec<Matched> = try { std.json.decode<Vec<Matched>>(found)? } catch { _ => fail sql.Error.Decode }
+    let out: Vec<(str, str)> = []
+    for m in matched {
+        for u in made.units {
+            if u.n == m.n { out.push((m.id.clone(), u.w.clone())) }
+        }
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct Matched {
+    n: i64,
+    id: str,
 }

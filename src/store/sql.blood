@@ -201,6 +201,15 @@ priv fn mail_of(text: str) -> MailSettings {
     try { std.json.decode<MailSettings>(text)? } catch { _ => MailSettings {} }
 }
 
+fn checkout_ui_of(text: str) -> CheckoutUi {
+    if text == "react" { CheckoutUi.React } else { CheckoutUi.Classic }
+}
+
+/// The pages the store's own checkout serves.
+pub fn checkout_ui(store: str) -> CheckoutUi needs { sql.Db } fails { sql.Error } {
+    checkout_ui_of(sql"select coalesce(settings->>'checkout_ui', '') from store where id = $store".scalar<str>()?)
+}
+
 @derive(sql.Row)
 priv struct SettingsRow {
     name: str,
@@ -216,6 +225,7 @@ priv struct SettingsRow {
     search: str,
     invoices: str,
     mail: str,
+    checkout_ui: str,
 }
 
 pub fn find_settings(store: str) -> Option<Settings> needs { sql.Db } fails { sql.Error } {
@@ -228,7 +238,8 @@ pub fn find_settings(store: str) -> Option<Settings> needs { sql.Db } fails { sq
             coalesce(settings->>'private_on_delete', 'keep') as private_on_delete,
             (settings->'dispatch')::text as dispatch, coalesce(settings->'search', '{}')::text as search,
             coalesce(settings->'invoices', '{}')::text as invoices,
-            coalesce(settings->'mail', '{}')::text as mail
+            coalesce(settings->'mail', '{}')::text as mail,
+            coalesce(settings->>'checkout_ui', '') as checkout_ui
         from store where id = $store".query_opt<SettingsRow>()?
     let .Some(r) = row else { return .None }
     .Some(Settings {
@@ -244,6 +255,7 @@ pub fn find_settings(store: str) -> Option<Settings> needs { sql.Db } fails { sq
         search: search_of(r.search),
         invoices: document.settings_of(r.invoices),
         mail: mail_of(r.mail),
+        checkout_ui: checkout_ui_of(r.checkout_ui),
         dispatch: match r.dispatch {
             .Some(text) => dispatch_of(text),
             .None => .None,
@@ -265,6 +277,7 @@ priv struct Stored {
     search: SearchSettings,
     invoices: Option<document.InvoiceSettings> = .None,
     mail: Option<MailSettings> = .None,
+    checkout_ui: Option<CheckoutUi> = .None,
 }
 
 pub fn save_settings(store: str, input: SettingsInput) needs { sql.Db } fails { sql.Error } {
@@ -280,6 +293,7 @@ pub fn save_settings(store: str, input: SettingsInput) needs { sql.Db } fails { 
         search: input.search.clone(),
         invoices: input.invoices.clone(),
         mail: input.mail.clone(),
+        checkout_ui: input.checkout_ui,
     }
     let settings = kit.json(std.json.encode(held))
     let zone: str = (input.timezone ?? "").clone()

@@ -1,0 +1,53 @@
+/// Every query of the pinned and hidden search results.
+namespace catalog
+
+priv fn pin_doc() -> sql.Query {
+    sql"json_build_object('term', s.typed, 'matched_as', s.term, 'pinned', s.pinned, 'hidden', s.hidden,
+        'created_at', s.created_at, 'updated_at', s.updated_at)::text"
+}
+
+/// The first of `terms` that has a row.
+pub fn find_pin(store: str, terms: Vec<str>) -> Option<SearchPin> needs { sql.Db } fails { sql.Error } {
+    let held = std.json.encode(terms)
+    let doc = pin_doc()
+    let found = sql"select $doc from jsonb_array_elements_text(${held}::jsonb) with ordinality k (term, at)
+        join search_pin s on s.store_id = $store and s.term = k.term order by k.at limit 1".scalar_opt<str>()?
+    let .Some(text) = found else { return .None }
+    .Some(try { std.json.decode<SearchPin>(text)? } catch { _ => fail sql.Error.Decode })
+}
+
+/// How many of the products `ids` the store has.
+pub fn count_products(store: str, ids: Vec<str>) -> i64 needs { sql.Db } fails { sql.Error } {
+    let held = std.json.encode(ids)
+    sql"select count(*) from product where store_id = $store
+        and id in (select jsonb_array_elements_text(${held}::jsonb))".scalar<i64>()?
+}
+
+pub fn save_pin(store: str, term: str, typed: str, pinned: Vec<str>, hidden: Vec<str>) needs { sql.Db } fails { sql.Error } {
+    let first = std.json.encode(pinned)
+    let gone = std.json.encode(hidden)
+    let _ = sql"insert into search_pin (store_id, term, typed, pinned, hidden)
+        values ($store, $term, $typed, ${first}::jsonb, ${gone}::jsonb)
+        on conflict (store_id, term) do update set typed = excluded.typed, pinned = excluded.pinned,
+            hidden = excluded.hidden, updated_at = now()".exec()?
+}
+
+pub fn delete_pin(store: str, term: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from search_pin where store_id = $store and term = $term".exec()?
+}
+
+/// How many lists of same words the store has, over all languages.
+pub fn same_word_lists(store: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select (coalesce(jsonb_array_length(settings->'search'->'same_words'), 0)
+            + coalesce((select sum(jsonb_array_length(coalesce(o->'same_words', '[]'))) from
+                jsonb_array_elements(coalesce(settings->'search'->'other_languages', '[]')) o), 0))::bigint
+        from store where id = $store".scalar<i64>()?
+}
+
+/// Adds a list of two same words to the store's own language.
+pub fn add_same_words(store: str, one: str, other: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update store set settings = jsonb_set(coalesce(settings, '{}'), '{search}',
+            coalesce(settings->'search', '{}') || jsonb_build_object('same_words',
+                coalesce(settings->'search'->'same_words', '[]') || jsonb_build_array(jsonb_build_array(${one}::text, ${other}::text))))
+        where id = $store".exec()?
+}
