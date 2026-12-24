@@ -5,7 +5,7 @@
  * Revolut's script tells us nothing we trust: whatever it reports, the order is read to learn
  * what was paid. Amounts are the server's minor units, passed on as they are.
  */
-import type { Authorised, CardField, Ending, ExpressHooks, Method, PayAdapter, PayPage, Payment, Setup } from "./adapter.ts";
+import type { Authorised, Ending, ExpressHooks, Method, PayAdapter, PayPage, Payment, Setup } from "./adapter.ts";
 
 /** `window.RevolutCheckout`, from Revolut's script: it publishes no types for that. */
 type Revolut = any;
@@ -238,45 +238,6 @@ function orderOf(payment: Payment): Promise<Revolut> {
   return script()(action.token, action.mode === "live" ? "prod" : "sandbox");
 }
 
-async function card(box: HTMLElement, payment: Payment, page: PayPage): Promise<CardField> {
-  const instance = await orderOf(payment);
-  const target = document.createElement("div");
-  // The reason of a refusal, in Revolut's words.
-  const reason = document.createElement("p");
-  reason.setAttribute("role", "alert");
-  box.append(target, reason);
-  let waiting: ((ending: Ending) => void) | undefined;
-  const end = (ending: Ending, why = "") => {
-    reason.textContent = why;
-    waiting?.(ending);
-    waiting = undefined;
-  };
-  const field = instance.createCardField({
-    target,
-    locale: language(page.locale),
-    ...person(page),
-    onSuccess: () => end("approved"),
-    onError: (error: any) => end("declined", error?.message),
-    onCancel: () => end("closed"),
-    // Fields that are not filled in: `submit` sends nothing and calls neither of the above.
-    onValidation: (errors: any[]) => {
-      if (errors.length) end("declined", errors.map((each) => each?.message ?? String(each)).join(" "));
-    },
-  });
-  return {
-    submit: () =>
-      new Promise((done) => {
-        reason.textContent = "";
-        waiting = done;
-        field.submit(person(page));
-      }),
-    remove: () => {
-      field.destroy();
-      box.replaceChildren();
-    },
-  };
-}
-
 async function confirm(payment: Payment, page: PayPage): Promise<Ending> {
   const instance = await orderOf(payment);
   return new Promise((done) => {
@@ -290,4 +251,47 @@ async function confirm(payment: Payment, page: PayPage): Promise<Ending> {
   });
 }
 
-export const adapter: PayAdapter = { load, express, button, card, confirm };
+export const adapter: PayAdapter = { load, express, button, confirm };
+
+/**
+ * One press to pay, with Revolut's embedded checkout: the only card form of theirs that needs no
+ * order before it is drawn. It has its own "Pay"; the press calls `createOrder`, which asks.
+ */
+let widget: { destroy(): void } | undefined;
+const asks: Record<number, { done(order: { publicId: string }): void; failed(): void }> = {};
+let asked = 0;
+export function inline(data: any, tell: (told: any) => void, box: HTMLElement): void {
+  const fail = () => tell({ is: "failed" });
+  if (data.do === "load") return void load(data).then(() => tell({ is: "ready" }), fail);
+  if (data.do === "answer") {
+    const ask = asks[data.ask];
+    delete asks[data.ask];
+    return data.token ? ask?.done({ publicId: data.token }) : ask?.failed();
+  }
+  if (data.do === "remove") return widget?.destroy();
+  if (data.do !== "card") return;
+  const ended = (status: string) => () => tell({ is: "ended", status });
+  const back = location.href;
+  script()
+    .embeddedCheckout({
+      publicToken: data.public_key,
+      mode: data.mode,
+      locale: data.locale,
+      target: box,
+      ...(data.email ? { email: data.email } : {}),
+      ...(data.billing ? { billingAddress: data.billing } : {}),
+      revolutPayOptions: { mobileRedirectUrls: { success: back, failure: back, cancel: back } },
+      createOrder: () =>
+        new Promise((done, failed) => {
+          asks[++asked] = { done, failed };
+          tell({ is: "authorise", ask: asked });
+        }),
+      onSuccess: ended("approved"),
+      onError: ended("declined"),
+      onCancel: () => tell({ is: "ended", closed: true }),
+    })
+    .then((made: { destroy(): void }) => {
+      widget = made;
+      tell({ is: "ready", own: true });
+    }, fail);
+}

@@ -24,6 +24,7 @@ pub fn offers(s: StaffOrder) -> Vec<str> {
     let has_unsent: bool = !unsent(s).is_empty()
     if s.order.status == "awaiting_confirmation" { out.push("confirm") }
     if s.order.status == "confirmed" && !held && has_unsent { out.push("ship") }
+    if (s.order.status == "confirmed" || s.order.status == "pending_payment") && !held && has_unsent { out.push("change") }
     if s.captured > 0i64 || s.refund_due > 0i64 || has_unsent { out.push("refund") }
     if s.refund_due > 0i64 && s.order.company.is_some() { out.push("credit") }
     if s.owed > 0i64 && s.order.status != "cancelled" { out.push("markpaid") }
@@ -37,6 +38,7 @@ fn labelled(id: str) -> (str, str, str) {
     match id {
         "confirm" => ("Price and confirm", "Confirm the order", "primary"),
         "ship" => ("Ship", "Ship a parcel", "primary"),
+        "change" => ("Change", "Change the order", ""),
         "refund" => ("Refund", "Refund or take units off", ""),
         "credit" => ("Keep as company credit", "Keep the refund as company credit", ""),
         "markpaid" => ("Mark paid", "Record money received elsewhere", ""),
@@ -179,6 +181,7 @@ fn action_dialog(a: App, s: StaffOrder, id: str) -> cart.html.Html {
     let body: cart.html.Html = match id {
         "confirm" => form_of(a, id, confirm_fields(s), "Confirm order", false, []),
         "ship" => form_of(a, id, ship_fields(s), "Mark as shipped", false, []),
+        "change" => cart.html.join([form_of(a, id, change_fields(s), "Show the difference", false, [tag("p", "Nothing changes until you have seen the difference.")]), previewed(a, s, id)]),
         "refund" => form_of(a, id, refund_fields(s), "Refund", true, []),
         "credit" => form_of(a, id, [], "Keep as credit", false, [tag("p", "${money(s.refund_due, c)} stays on the company's account.")]),
         "markpaid" => form_of(a, id, [Field { name: "amount", label: "Amount received", kind: "money", currency: c.clone(), value: major(s.owed, c) }], "Record payment", false, []),
@@ -230,6 +233,9 @@ pub fn order_dialog(a: App, s: StaffOrder) -> cart.html.Html {
             let verb: str = parts[1u64].clone()
             for i in 0u64..s.order.returns.len() {
                 if s.order.returns[i].id != parts[2u64] || !return_verbs(s.order.returns[i].status.clone()).contains(verb.clone()) { continue }
+                if verb == "approve" {
+                    return dialog("Approve the return", [form(a, a.dialog, approve_fields(s, s.order.returns[i]), "Approve", false, []), previewed(a, s, a.dialog)])
+                }
                 let fields: Vec<Field> = []
                 if verb == "receive" {
                     for j in 0u64..s.order.returns[i].lines.len() {
@@ -352,6 +358,24 @@ pub fn sends(mut a: App, s: StaffOrder, name: str, m: web.Message) -> Option<(st
 pub fn order_submit(mut a: App, mut turn: Turn, name: str, m: web.Message) -> bool {
     let .Some(s) = open_order(a) else { return false }
     let parts = name.split(":")
+    if parts[0u64] == "make" {
+        let form_: str = name["make:".len()..name.len()].clone()
+        make_previewed(mut a, mut turn, form_, if form_ == "change" { "Order changed." } else { "Exchange approved." })
+        return true
+    }
+    if name == "change" {
+        if change_body(mut a, s, m) is .Some(body) { ask_dry(mut a, mut turn, name, "${order_path(s.order.id)}/change", body) }
+        return true
+    }
+    if parts[0u64] == "return" && parts[1u64] == "approve" {
+        for i in 0u64..s.order.returns.len() {
+            if s.order.returns[i].id != parts[2u64] { continue }
+            let (body, exchange) = approve_body(s.order.returns[i], m)
+            let path: str = "/v1/admin/returns/${seg(parts[2u64])}/approve"
+            if exchange { ask_dry(mut a, mut turn, name, path, body) } else { write(mut a, mut turn, name, "POST", path, body, "Return updated.") }
+        }
+        return true
+    }
     if parts[0u64] == "return" {
         let verb: str = parts[1u64].clone()
         let body: Vec<str> = []

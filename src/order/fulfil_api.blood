@@ -108,11 +108,14 @@ pub service ReturnsApi {
     @http.get(path: "/returns")
     fn returns_list(status: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<ReturnSummary> fails { http.Answered }
 
-    /// Agrees to a requested return.
+    /// Agrees to a requested return. With `replace_with` it is an exchange: those products go on
+    /// the order at today's price and hold stock. What they cost beyond the return is owed now
+    /// (`needs`: `payment_due`); what the return is worth beyond them is owed back once the item is
+    /// received, or now with `refund_now`. `dry_run` answers the order as it would be.
     /// - `id`: the return.
-    /// Refuses: not_found, conflict.
+    /// Refuses: not_found, invalid_input, invalid_state, conflict.
     @http.post(path: "/returns/{id}/approve")
-    fn returns_approve(id: str, input: ReturnAnswerInput) -> cart.types.Order fails { http.Answered }
+    fn returns_approve(id: str, input: ReturnApproveInput) -> cart.types.Order fails { http.Answered }
 
     /// Refuses a requested return.
     /// - `id`: the return.
@@ -139,6 +142,34 @@ pub struct ReturnInput {
     pub lines: Vec<LineUnits>,
     @kit.Shape(example: "Does not fit.")
     pub reason: str,
+    /// To exchange: other variants of the products coming back. A wish; staff decide.
+    pub replace_with: Option<Vec<SwapWish>> = .None,
+}
+
+/// Another size or colour the shopper would like.
+@derive(std.Json, kit.Shape)
+pub struct SwapWish {
+    @kit.Shape(example: "var_01")
+    pub variant: str,
+    @kit.Shape(example: "1")
+    pub quantity: i64,
+}
+
+/// Agreeing to a return.
+@derive(std.Json, kit.Shape)
+pub struct ReturnApproveInput {
+    /// For staff only: the buyer never sees it.
+    @kit.Shape(example: "Agreed by phone.")
+    pub note: Option<str> = .None,
+    /// For the buyer: on their order page and in the mail. Plain text, at most 600 characters.
+    @kit.Shape(example: "Use the label in the parcel.")
+    pub message: Option<str> = .None,
+    /// An exchange: what goes out instead.
+    pub replace_with: Option<Vec<cart.CartLineInput>> = .None,
+    /// Credit all the return is worth now, without waiting for the item.
+    pub refund_now: bool = false,
+    /// Answer with what would happen and change nothing.
+    pub dry_run: bool = false,
 }
 
 /// A note for staff.

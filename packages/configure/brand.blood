@@ -1,0 +1,43 @@
+/// The shop's brand (`brand` of `GET /v1/store`) as CSS variables on `:host`, so the page's own
+/// rules on `shop-configurator` win over it, as with `shop-cart`.
+namespace configure
+
+pub fn brand_css(brand: std.json.Value) -> str {
+    let vars: Vec<(str, str)> = []
+    for name in ["accent", "on_accent", "ink", "muted", "paper", "wash", "line", "edge", "case_head"] {
+        let value = web.part(brand, name)
+        if !value.is_empty() && value != "none" { vars.push((swapped(name, "_", "-"), value.clone())) }
+    }
+    if !get(brand, "radius_px").is_null() && web.whole(brand, "radius_px") >= 0i64 { vars.push(("radius", "${web.whole(brand, "radius_px")}px")) }
+    for (name, key) in [("font", "font"), ("font-head", "font_head")] {
+        let family = web.of(brand, key, "family")
+        if !family.is_empty() { vars.push((name.clone(), family.clone())) }
+    }
+    if web.whole(brand, "weight_head") > 0i64 { vars.push(("weight-head", "${web.whole(brand, "weight_head")}")) }
+    if vars.is_empty() { return "" }
+    // A dark shop: its fields, errors and ticks are read on the paper, not on white.
+    let dark = is_dark(web.part(brand, "paper"))
+    if dark {
+        vars.push(("field", "var(--paper)"))
+        vars.push(("bad", "#ffb4ab"))
+        vars.push(("ok", "#8fdda9"))
+    }
+    let drawn: str = cart.html.css_variables(vars).render()
+    let rule: str = drawn["<style>:root{".len()..drawn.len() - "}</style>".len()].clone()
+    let extra: str = if dark { ".c{color-scheme:dark;background:var(--paper);padding:0 12px 12px}" } else { "" }
+    ":host{$rule}$extra"
+}
+
+/// `#rgb` or `#rrggbb` whose light is nearer black than white.
+priv fn is_dark(colour: str) -> bool {
+    if !colour.starts_with("#") || (colour.len() != 4u64 && colour.len() != 7u64) { return false }
+    let wide: u64 = if colour.len() == 7u64 { 2u64 } else { 1u64 }
+    let light: u64 = 0
+    for (i, weight) in [(0u64, 3u64), (1u64, 6u64), (2u64, 1u64)] {
+        let b = colour.byte(1u64 + i * wide)
+        let n: u64 = if b >= 48u8 && b <= 57u8 { (b - 48u8).to_u64() } else { ((b | 32u8) - 87u8).to_u64() }
+        light += n * weight
+    }
+    // Sixteen levels by ten parts: the middle is 75.
+    light < 75u64
+}

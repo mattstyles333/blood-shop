@@ -175,6 +175,7 @@ priv fn returned(lang: cart.words.Lang, o: cart.types.Order) -> cart.html.Html {
         }
         out.push(para(cart.words.word(lang, key)))
         out.push(cart.html.el("ul", [], back))
+        out.push(exchanged(lang, r.clone()))
         // The shop's own words, a paragraph for each line it wrote.
         if r.message is .Some(m) {
             let said: Vec<cart.html.Html> = []
@@ -184,6 +185,32 @@ priv fn returned(lang: cart.words.Lang, o: cart.types.Order) -> cart.html.Html {
     }
     if out.is_empty() { return cart.html.none() }
     cart.html.join([cart.html.el("h2", [], [cart.html.text(cart.words.word(lang, .ReturnsH))]), cart.html.join(out)])
+}
+
+/// An exchange of one return: what goes out instead, and what it costs or gives back.
+priv fn exchanged(lang: cart.words.Lang, r: cart.types.Return) -> cart.html.Html {
+    if r.replace_with.is_empty() || r.status == .Rejected { return cart.html.none() }
+    let items: Vec<cart.html.Html> = []
+    for i in r.replace_with { items.push(cart.html.el("li", [], [cart.html.text("${i.title} × ${i.quantity}")])) }
+    let out: Vec<cart.html.Html> = []
+    let head: cart.words.Key = if r.exchange is .Some(_) { .ExchangeH } else { .ExchangeWish }
+    out.push(cart.html.el("h3", [], [cart.html.text(cart.words.word(lang, head))]))
+    out.push(cart.html.el("ul", [], items))
+    if r.exchange is .Some(x) && r.status != .Closed {
+        if x.to_pay is .Some(m) { out.push(para(cart.words.filled(lang, .ExchangePay, [("x", m.display.clone())]))) }
+        if x.on_account is .Some(m) { out.push(para(cart.words.filled(lang, .ExchangeAccount, [("x", m.display.clone())]))) }
+        if x.to_refund is .Some(m) && r.status != .Received { out.push(para(cart.words.filled(lang, .ExchangeBack, [("x", m.display.clone())]))) }
+    }
+    cart.html.join(out)
+}
+
+/// What a line's units could be exchanged for, when the product has another variant.
+priv fn swap_choice(lang: cart.words.Lang, v: OrderView, line: cart.types.Line, move what: str) -> cart.html.Html {
+    if line.swaps.is_empty() { return cart.html.none() }
+    let name: str = "swap.${line.id}"
+    let options: Vec<(str, str)> = [("", cart.words.word(lang, .ExchangeNone))]
+    for s in line.swaps { options.push((s.variant.clone(), s.title.clone())) }
+    field(lang, Field { id: "swap-${line.id}", name: name, label: cart.words.filled(lang, .ExchangeFor, [("t", what)]), control: Control.Select { options }, value: v.refusal.said(name), required: false })
 }
 
 priv fn refunds(lang: cart.words.Lang, o: cart.types.Order) -> cart.html.Html {
@@ -257,7 +284,8 @@ priv fn return_form(lang: cart.words.Lang, site: Site, v: OrderView) -> cart.htm
         let options: Vec<(str, str)> = []
         for n in 0i64..(room + 1i64) { options.push(("$n", "$n")) }
         let what: str = match l.variant_title { .Some(t) => "${l.title} – $t", .None => l.title.clone() }
-        inside.push(field(lang, Field { id: "return-${l.id}", name: name, label: cart.words.filled(lang, .ReturnUnits, [("t", what)]), control: Control.Select { options }, value: typed, required: false }))
+        inside.push(field(lang, Field { id: "return-${l.id}", name: name, label: cart.words.filled(lang, .ReturnUnits, [("t", what.clone())]), control: Control.Select { options }, value: typed, required: false }))
+        inside.push(swap_choice(lang, v.clone(), l.clone(), what))
     }
     if inside.is_empty() { return cart.html.none() }
     inside.push(field(lang, Field { id: "return-reason", name: "reason", label: cart.words.word(lang, .ReturnWhy), value: v.refusal.said("reason"), max_length: 1000i64 }))
@@ -339,51 +367,21 @@ priv fn left_at(p: Option<cart.types.Payment>) -> Option<str> {
     a.url.clone()
 }
 
-/// Where the card fields of a payment that waits in the page are drawn, with what the provider's
-/// adapter needs for it. Nothing to draw: an empty box.
-priv fn card_box(o: cart.types.Order) -> cart.html.Html {
-    let attrs: Vec<cart.html.Attr> = [cart.html.flag("data-widget")]
-    if card_of(o) is .Some((payment, action, provider)) {
-        attrs.push(cart.html.attr("data-card", provider.clone()))
-        attrs.push(cart.html.attr("data-payment", payment))
-        for (name, value) in [("data-token", action.token.clone()), ("data-mode", action.mode.clone()), ("data-key", action.public_key.clone())] {
-            if value is .Some(v) { attrs.push(cart.html.attr(name, v)) }
-        }
-        let setups: Vec<cart.types.PaymentSetup> = o.payment_setup.clone()
-        for s in setups {
-            if s.provider == provider && s.script is .Some(url) { attrs.push(cart.html.attr("data-script", url)) }
-        }
-        if o.totals.due is .Some(m) {
-            attrs.push(cart.html.attr("data-amount", "${m.amount}"))
-            attrs.push(cart.html.attr("data-currency", m.currency))
-            attrs.push(cart.html.attr("data-due", m.display))
-        }
-        attrs.push(cart.html.attr("data-declined", cart.words.word(cart.words.Lang.of(o.locale), .PayEDeclined)))
-        attrs.push(cart.html.attr("data-waiting", "${cart.words.word(cart.words.Lang.of(o.locale), .PendMsg)} ${cart.words.word(cart.words.Lang.of(o.locale), .PendDont)}"))
-    }
-    cart.html.el("div", attrs, [])
-}
-
 /// What `pay.js` shows when the card is refused: an alert that is empty until then, so that a
 /// screen reader says what is put into it.
-priv fn refused_card(lang: cart.words.Lang) -> cart.html.Html {
+pub fn refused_card(lang: cart.words.Lang) -> cart.html.Html {
     cart.html.join([
         cart.html.el("div", [cart.html.attr("role", "alert"), cart.html.flag("data-refused")], []),
         cart.html.el("template", [], [notice(.Bad, .Some(cart.words.word(lang, .DeclinedH)), [para(cart.words.word(lang, .PayEDeclined))])]),
     ])
 }
 
-priv fn card_of(o: cart.types.Order) -> Option<(str, cart.types.PaymentAction, str)> {
-    let fields: bool = false
-    let methods: Vec<cart.types.PaymentMethod> = o.payment_methods.clone()
-    for m in methods {
-        if m.kind is cart.types.PaymentKind.Fields { fields = true }
+/// How long an unpaid order keeps its goods.
+priv fn held_until(lang: cart.words.Lang, at: str, today: Option<str>) -> str {
+    if today is .Some(day) && at.starts_with(day) {
+        if cart.words.time(at) is .Some(time) { return cart.words.filled(lang, .HeldToday, [("time", time)]) }
     }
-    let .Some(p) = o.payment.clone() else { return .None }
-    let .Some(action) = p.action.clone() else { return .None }
-    let .Some(provider) = action.provider.clone() else { return .None }
-    if !fields || !(action.kind is cart.types.ActionKind.Widget) { return .None }
-    .Some((p.id.clone(), action, provider))
+    cart.words.filled(lang, .SavedUntil, [("time", cart.words.date_time(lang, at, today.clone()))])
 }
 
 priv fn waiting_body(lang: cart.words.Lang, site: Site, v: OrderView) -> Vec<cart.html.Html> {
@@ -402,7 +400,7 @@ priv fn waiting_body(lang: cart.words.Lang, site: Site, v: OrderView) -> Vec<car
     if o.prices_hidden { return out }
     if failed is .Some(e) { out.push(notice(.Bad, .Some(cart.words.word(lang, .FailH)), [para(pay_error(lang, e))])) }
     if o.payment_due_at is .Some(at) {
-        out.push(para(cart.words.filled(lang, .SavedUntil, [("time", cart.words.date_time(lang, at, v.today.clone()))])))
+        out.push(para(held_until(lang, at, v.today.clone())))
     }
     if left_at(o.payment.clone()) is .Some(url) {
         out.push(link_button(url, cart.words.word(lang, .ContinuePay)))
@@ -415,11 +413,11 @@ priv fn waiting_body(lang: cart.words.Lang, site: Site, v: OrderView) -> Vec<car
     // Without JavaScript only the provider's own page can take the money.
     let sends: Option<(str, str)> = page_field(o.payment_methods.clone()).map({ move code => ("payment_method", code.clone()) })
     let inside: Vec<cart.html.Html> = [
-        cart.html.el("div", [cart.html.attr("class", "jsonly"), cart.html.attr("data-part", "payment")], [card_box(o)]),
+        cart.html.el("div", [cart.html.attr("class", "jsonly"), cart.html.attr("data-part", "payment")], [card_slot(lang, o.payment_methods.clone(), o.payment_setup.clone(), o.totals.due.clone(), o.locale, cart.wallet.Payer { email: o.email.clone(), billing: o.billing_address.clone() })]),
         recap(lang, order_sums(o)),
     ]
     if test_choice(lang, o.payment_methods.clone()) is .Some(choice) { inside.push(choice) }
-    if card_of(o.clone()) is .Some(_) { inside.push(refused_card(lang)) }
+    inside.push(refused_card(lang))
     inside.push(button(Button { label: cart.words.filled(lang, .PayGo, [("x", due)]), sends: sends }))
     out.push(form(post, "", inside))
     for said in withheld(o.withheld_methods.clone()) { out.push(said.clone()) }
