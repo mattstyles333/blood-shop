@@ -7211,6 +7211,33 @@ export interface Return {
   exchange?: Exchange;
 }
 
+/** Something said to have arrived damaged, wrong or faulty, or not at all. */
+export interface Claim {
+  id: string;
+  /** `open` or `answered`. */
+  status: string;
+  /** The reason's code. */
+  reason: string;
+  /** The shop's words for the reason. */
+  reason_words: string;
+  /** What the claimant wrote. */
+  words: string | null;
+  lines: Quantity[];
+  files: string[];
+  /** `replacement`, `refund`, `return` or `refused`. */
+  answer: string | null;
+  /** What the shop wrote for the buyer. */
+  message: string | null;
+  replacement_order_id: string | null;
+  return_id: string | null;
+}
+
+/** A reason a claim can give. */
+export interface ClaimChoice {
+  code: string;
+  words: string;
+}
+
 /** An invoice or credit note of an order (contract section 23b). */
 export interface OrderDocument {
   id: string;
@@ -7393,6 +7420,11 @@ export interface Order {
   refunds: Refund[];
   shipments: Shipment[];
   returns: Return[];
+  claims?: Claim[];
+  /** What a claim may give as its reason, while something sent can be claimed. */
+  claim_reasons?: ClaimChoice[];
+  /** Of a replacement at no charge: the order it replaces. */
+  replaces_order_id?: string;
   /** Invoices and credit notes, oldest first. */
   documents: OrderDocument[];
   intakes: Intake[];
@@ -7931,6 +7963,23 @@ export interface ReturnInput {
   replace_with?: SwapWish[] | null;
 }
 
+/** What to claim: which units, why, and what shows it. */
+export interface ClaimInput {
+  lines: LineUnits[];
+  /**
+   * A code of `claim_reasons`: `damaged`, `faulty`, `missing`, `wrong`, or the shop's own.
+   * @example "damaged"
+   */
+  reason: string;
+  /** @example "The left hinge arrived snapped." */
+  words?: string | null;
+  /**
+   * Photos: files uploaded for this order (`files.create`).
+   * @example ["file_01"]
+   */
+  files?: string[];
+}
+
 /** A line of the order that is not in the new cart. */
 export interface SkippedLine {
   /** @example "oln_01" */
@@ -8127,6 +8176,17 @@ export interface ReturnAnswerInput {
   message?: string | null;
 }
 
+/** The state a returned line came back in. */
+export interface LineCondition {
+  /** @example "oln_01" */
+  line_id: string;
+  /**
+   * `resellable`, `damaged` or `missing`.
+   * @example "resellable"
+   */
+  condition: string;
+}
+
 /** What came back. */
 export interface ReturnReceiveInput {
   /**
@@ -8134,6 +8194,11 @@ export interface ReturnReceiveInput {
    * @example ["oln_01"]
    */
   restock?: string[];
+  /**
+   * The state each line came back in. A `resellable` line goes into stock without being named
+   * in `restock`; a `damaged` or `missing` one does not.
+   */
+  conditions?: LineCondition[];
   /** @example "Box opened." */
   note?: string | null;
 }
@@ -8181,6 +8246,69 @@ export interface CarrierInput {
    * @example "https://track.example.com/{tracking_number}"
    */
   url_pattern?: string | null;
+}
+
+/** One row of the claim queue. */
+export interface ClaimSummary {
+  /** @example "clm_01" */
+  id: string;
+  /** @example "ord_01" */
+  order_id: string;
+  /** @example "1001" */
+  order_number: string | null;
+  /**
+   * `open` or `answered`.
+   * @example "open"
+   */
+  status: string;
+  /** @example "damaged" */
+  reason: string;
+  /** @example "replacement" */
+  answer: string | null;
+  /** @example "2026-01-05T09:00:00Z" */
+  created_at: string;
+}
+
+export interface ClaimSummaryList {
+  data: ClaimSummary[];
+  page: PageInfo;
+}
+
+/** The answer to a claim. */
+export interface ClaimAnswerInput {
+  /**
+   * `replacement` (a new order at no charge), `refund`, `return` (asked back and approved) or
+   * `refused`.
+   * @example "replacement"
+   */
+  answer: string;
+  /**
+   * For the buyer, on their order page. A refusal needs it.
+   * @example "A new pair leaves tomorrow."
+   */
+  message?: string | null;
+  /** With `refund`, minor units; left out, what the claimed units were charged. */
+  amount?: number | null;
+}
+
+/** A reason a claim can give. */
+export interface ClaimReason {
+  /** @example "damaged" */
+  code: string;
+  /** @example "Arrived broken" */
+  words: string;
+  /** True when it comes with the release and the shop has not reworded it. */
+  built_in: boolean;
+}
+
+export interface ClaimReasonList {
+  data: ClaimReason[];
+  page: PageInfo;
+}
+
+export interface ClaimReasonInput {
+  /** @example "Arrived broken" */
+  words: string;
 }
 
 /** One row of staff's order list. */
