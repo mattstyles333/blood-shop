@@ -34,7 +34,9 @@ function Sure() {
   const returns = store?.policies.find((each) => each.code === "returns");
   const terms = store?.policies.find((each) => each.code === "terms");
   const mail = store?.contact.email;
-  const when = cart ? deliveryLine(cart, say) : "";
+  // The delivery line again only where it says a day.
+  const dated = !!(cart?.delivery_estimate?.arrives || cart?.shipping_options.some((each) => each.selected && each.arrives));
+  const when = cart && dated ? deliveryLine(cart, say) : "";
   return (
     <div className="bsc-sure">
       {when && <p>{when}</p>}

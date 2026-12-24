@@ -141,6 +141,9 @@ export function CheckoutPage({ continueUrl = "/" }: { continueUrl?: string }) {
     );
   }
 
+  // A basket still on its way has nothing to pay for yet.
+  if (!cart.cart) return <Skeleton />;
+
   const faults = Object.fromEntries(status.missing.filter((each) => each.lineId).map((each) => [each.lineId!, each.message]));
   const stuck = cart.lines.filter((row) => row.line && faults[row.line.id]);
   const elsewhere = status.missing.find((each) => each.markets.length);
