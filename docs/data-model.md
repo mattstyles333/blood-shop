@@ -1367,6 +1367,10 @@ every rule of store credit holds for it. A spend of one is an ordinary `store_cr
   expiry first, never for gift card lines. A fully covered basket is ordered with
   `payment_method: "none"`, as any order with nothing due.
 - **Spent** at checkout, at an order on account and when staff confirm an order.
+- **Checkout** of a cart holding a gift card needs `expected_due`, so a card spent elsewhere in the
+  meantime is a `price_changed`, not a larger charge.
+- **Never shipped.** A gift card line is not a unit to send; a paid order with nothing else to send
+  is `completed` at once, its `fulfilment_status` left `unfulfilled`.
 - **Sold** cards are made when their order is paid, one per unit. Refunding the order, or taking the
   line off with `orders.change`, empties them; a used one refunds only what is left.
 - **Refunds** of an order go to the gift cards it was paid with first (`engine.split_refund`).
