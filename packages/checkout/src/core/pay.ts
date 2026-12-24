@@ -305,6 +305,8 @@ export function paying(store: StoreParts) {
       if (fresh.open_order) {
         const ok = await change();
         if (!ok) return end("ask_again");
+        // Another address or sum came back with the basket: that is said first.
+        if (state.changed) return end(null);
         fresh = state.cart!;
         why = same(fresh);
         if (why) return end(why);
@@ -317,7 +319,13 @@ export function paying(store: StoreParts) {
       if (off || owed) return end("ask_again");
       await checkout(fresh, due === 0 ? "none" : (chosen?.code ?? "card"), at);
     } catch (problem) {
-      end((problem as ShopProblem).code ?? "network_error", failed(problem).message);
+      const { code } = problem as ShopProblem;
+      // The basket is not as this page has it, as when another tab ordered it: it is read and shown.
+      if (code === "invalid_state") {
+        await store.read();
+        return end(state.changed ? null : "ask_again");
+      }
+      end(code ?? "network_error", failed(problem).message);
     }
   }
 
@@ -559,7 +567,10 @@ export function paying(store: StoreParts) {
       kept.set("paying", null);
       // The order that was on screen is ended with it.
       if (state.order?.id === order.id) state.order = null;
-      if (back.cart) store.adopt(back.cart);
+      if (back.cart) {
+        store.compare(back.cart);
+        store.adopt(back.cart);
+      }
       else await store.read();
       emit();
       return !state.cart?.open_order;

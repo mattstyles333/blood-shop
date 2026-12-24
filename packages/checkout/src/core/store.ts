@@ -200,12 +200,14 @@ export function createStore(options: Options) {
   /** The order kept as placed when the basket was last read: a newer one was placed by another tab. */
   let placedBefore: string | null | undefined = null;
 
-  /** The next read answers a change made on this page beside the queue. */
+  /** The next read answers a change made on this page beside the queue; stays until one arrives. */
   let mine = false;
+  /** The basket as the page last had it. While a wallet's order stands on it, the one before that. */
+  let lastSeen: Cart | null = null;
   /** Notes what in the cart as read is not as this page last had it: nothing is paid before it is seen. */
-  function compare(is: Cart, own: boolean) {
-    const was = state.cart;
-    if (own || !was || was.id !== is.id || is.version < was.version || was.status !== "open" || is.status !== "open" || was.open_order || is.open_order) return;
+  function compare(is: Cart, own = false) {
+    const was = state.cart && lastSeen;
+    if (own || !was || was.id !== is.id || is.version < was.version || is.open_order?.express) return;
     // What this page is about to save itself is said by the page, not by the server.
     const saving = new Set(state.queue.flatMap((write) => (write.kind === "patch" ? Object.keys(write.patch) : [])));
     const chosen = (cart: Cart) => cart.shipping_options.find((each) => each.selected)?.code;
@@ -228,6 +230,7 @@ export function createStore(options: Options) {
   function adopt(cart: Cart) {
     if (state.cart?.id === cart.id && cart.version < state.cart.version) return;
     state.cart = cart;
+    if (!cart.open_order?.express) lastSeen = cart;
     state.stale = false;
     placedBefore = kept.get("placed");
     // The next basket is not the placed one.
@@ -265,7 +268,7 @@ export function createStore(options: Options) {
   const channel = typeof window !== "undefined" && typeof BroadcastChannel === "function" ? new BroadcastChannel(prefix) : null;
   const tell = () => channel?.postMessage("changed");
 
-  async function read(): Promise<boolean> {
+  async function read(own = mine): Promise<boolean> {
     const id = kept.get("id");
     if (!id) {
       // Another tab placed it and let the basket go: its order is said here too.
@@ -273,14 +276,14 @@ export function createStore(options: Options) {
       if (state.cart?.lines.length && placed && placed !== placedBefore && !pay.waiting()) note("cart", "order_placed", placed);
       state.cart = null;
       state.stale = false;
+      mine = false;
       return true;
     }
     const at = time;
-    const own = mine;
-    mine = false;
     try {
       const cart = await shop.carts.get(id, { include: "pricing" });
       if (at === time && kept.get("id") === id) {
+        if (own) mine = false;
         compare(cart, own);
         adopt(cart);
       }
@@ -289,6 +292,7 @@ export function createStore(options: Options) {
     } catch (problem) {
       if (at !== time) return true;
       if (lost(problem)) {
+        mine ||= own;
         state.offline = true;
         emit();
         return false;
@@ -608,8 +612,7 @@ export function createStore(options: Options) {
   }
 
   async function refresh() {
-    mine = true;
-    await read();
+    await read(true);
     await drain();
     emit();
   }
@@ -1047,7 +1050,7 @@ export function createStore(options: Options) {
     };
   }
 
-  const pay = paying({ ...store_(), adopt, signOut: () => signOut(false), locale, prefix });
+  const pay = paying({ ...store_(), adopt, compare, signOut: () => signOut(false), locale, prefix });
   function store_() {
     return { shop, options, kept, state, emit, note, event, newCart, read, drain, tell, leaveCart, time: () => time };
   }
@@ -1126,6 +1129,8 @@ export function createStore(options: Options) {
 export type Checkout = ReturnType<typeof createStore>;
 export type StoreParts = Pick<Checkout, "shop" | "options" | "kept" | "state" | "emit" | "note" | "event" | "newCart" | "read" | "drain" | "tell" | "leaveCart" | "time"> & {
   adopt(cart: Cart): void;
+  /** Notes what in a cart about to be adopted is not as the page had it. */
+  compare(cart: Cart): void;
   signOut(): void;
   locale: string;
   prefix: string;
