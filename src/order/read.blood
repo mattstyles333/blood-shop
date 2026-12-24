@@ -174,9 +174,9 @@ priv fn leaves_on(store: str, order: str, zone: str, lead: i64) -> Option<str> n
 
 /// When an order still to be sent is ready: the longest lead of its lines, counted from what is
 /// still waited for.
-priv fn estimate_of(order: cart.types.Order, day_chosen: bool) -> Option<cart.types.DeliveryEstimate> {
+priv fn estimate_of(order: cart.types.Order, day_chosen: bool, unknown: bool) -> Option<cart.types.DeliveryEstimate> {
     let unsent: bool = order.fulfilment_status == .Unfulfilled || order.fulfilment_status == .InProgress
-    if !unsent || day_chosen || order.status == .Cancelled { return .None }
+    if !unsent || day_chosen || unknown || order.status == .Cancelled { return .None }
     if order.shipping_option is .Some(s) && s.kind is cart.types.ShippingKind.Collect { return .None }
     let longest: Option<engine.LeadRange> = .Some(engine.LeadRange.new(0u32, 0u32))
     let after: Option<str> = .None
@@ -345,7 +345,10 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
         from orders where store_id = $store and id = ${out.id}".query_one<ChosenDay>()?
     out.delivery_day = chosen.day.clone()
     out.expected_dispatch = if chosen.day is .Some(_) { chosen.dispatch_by.clone() } else { expected_dispatch(store, out.id, zone, out.lines)? }
-    out.delivery_estimate = estimate_of(out, chosen.day is .Some(_))
+    // A line made to order with no lead time: no time is said for the order, as in the basket.
+    let unknown = sql"select exists (select 1 from order_line where store_id = $store and order_id = ${out.id}
+        and shown->>'no_date' = 'true' and quantity > cancelled_quantity)".scalar<bool>()?
+    out.delivery_estimate = estimate_of(out, chosen.day is .Some(_), unknown)
     if head.company_id is .Some(_) {
         if cart.approval_people(store, out.id)? is .Some(both) {
             out.requested_by = both.asked.clone()
