@@ -1,6 +1,6 @@
 # Blood Shop
 
-Headless ecommerce server written in Blood 0.0.19. One binary (`bloodshop`), one Postgres 17.
+Headless ecommerce server written in Blood 0.0.22. One binary (`bloodshop`), one Postgres 17.
 Setup: `docs/setup.md`. "Contract section N" and labels such as d8 in comments and docs point at
 the design notes and build slices this was made from, which are not published.
 
@@ -66,4 +66,4 @@ more delivery options in a browser.
 
 The push hook runs `blood check .` and checks that `sdk/` matches the code (`tools/generate.sh` rewrites it; needs
 Node) and that `cart.words` matches its `text.tsv`; install it with `prek install -t pre-push` and never skip
-it. Blood 0.0.19 has no formatter.
+it. Blood 0.0.22 has no formatter.
