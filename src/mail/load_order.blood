@@ -504,6 +504,31 @@ pub fn delivered_facts(store: str, shipment: str, address: str, secret: str) -> 
     news(store, r.clone(), .Delivered, rows, address, secret)?
 }
 
+/// A parcel waiting at its place to be collected.
+pub fn ready_facts(store: str, shipment: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let found = sql"select o.id as order_id, coalesce(o.number::text, '') as number, o.po_number as po, s.status, 0::bigint as amount, o.currency, false as credit_note, false as refunding
+        from shipment s join orders o on o.store_id = s.store_id and o.id = s.order_id
+        where s.store_id = $store and s.id = $shipment and s.status = 'shipped' and s.ready_at is not null".query_opt<NewsRow>()?
+    let .Some(r) = found else { return Loaded.Stale }
+    let rows = sql"select l.title, l.variant_title, l.image_url as picture, p.quantity::bigint as quantity,
+            jsonb_build_object('summary', l.configuration -> 'summary', 'lead', l.shown -> 'lead_days', 'reference', l.reference,
+            'locale', o.locale)::text as about
+        from shipment_line p join order_line l on l.store_id = p.store_id and l.id = p.order_line_id
+            join orders o on o.store_id = l.store_id and o.id = l.order_id
+        where p.store_id = $store and p.shipment_id = $shipment order by l.position, l.id".query_as<ItemRow>()?
+    let place: str = sql"select concat_ws(chr(10), p->>'name', concat_ws(', ', p->'address'->>'line1', p->'address'->>'line2', p->'address'->>'city', p->'address'->>'postcode'),
+            p->>'hours', p->>'instructions')
+        from (select o.shipping_rate->'place' as p from orders o where o.store_id = $store and o.id = ${r.order_id}) x".scalar<str>()?
+    match news(store, r.clone(), .ReadyToCollect, rows, address, secret)? {
+        Loaded.Ready(Facts.Order { told }, to) => {
+            let held = told.clone()
+            held.place = place.split("\n")
+            Loaded.Ready(Facts.Order { told: held }, to)
+        },
+        other => other,
+    }
+}
+
 @derive(sql.Row)
 priv struct Exchanged {
     items: str,

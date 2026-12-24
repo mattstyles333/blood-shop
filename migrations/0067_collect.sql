@@ -7,3 +7,6 @@ ALTER TABLE shipping_rate
     ADD COLUMN ready_min_days integer CHECK (ready_min_days >= 0),
     ADD COLUMN ready_max_days integer CHECK (ready_max_days >= ready_min_days),
     ADD CONSTRAINT shipping_rate_place CHECK ((kind = 'collect') = (place IS NOT NULL));
+
+-- When a parcel to be collected was said to be waiting (orders.ready).
+ALTER TABLE shipment ADD COLUMN ready_at timestamptz;

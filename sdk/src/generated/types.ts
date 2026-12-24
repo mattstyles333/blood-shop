@@ -1520,7 +1520,7 @@ export interface ProductList {
   searched_for: string | null;
 }
 
-/** The two dates between which goods arrive. */
+/** The two dates between which goods arrive, or are ready to collect. */
 export interface Arrives {
   /**
    * A date.
@@ -3090,6 +3090,74 @@ export interface RuleCodeState {
   ends_at: string | null;
 }
 
+/** The postal address of a place to collect from. */
+export interface PlaceAddress {
+  /** @example "1 Example Street" */
+  line1: string;
+  line2: string | null;
+  /** @example "Hoylake" */
+  city: string;
+  region: string | null;
+  postcode: string | null;
+  /**
+   * ISO 3166 alpha-2. Tax on a collected order is worked out here.
+   * @example "GB"
+   */
+  country: string;
+}
+
+/** The postal address of a place to collect from. */
+export interface PlaceAddressInput {
+  /** @example "1 Example Street" */
+  line1: string;
+  line2?: string | null;
+  /** @example "Hoylake" */
+  city: string;
+  region?: string | null;
+  postcode?: string | null;
+  /**
+   * ISO 3166 alpha-2. Tax on a collected order is worked out here.
+   * @example "GB"
+   */
+  country: string;
+}
+
+/** Where the shopper collects. */
+export interface Place {
+  /** @example "Our shop" */
+  name: string;
+  address: PlaceAddress;
+  /** Opening hours, as the shop writes them. */
+  hours: string | null;
+  /** What to bring and where to go. */
+  instructions: string | null;
+}
+
+/** Where the shopper collects. */
+export interface PlaceInput {
+  /** @example "Our shop" */
+  name: string;
+  address: PlaceAddressInput;
+  /** Opening hours, as the shop writes them. */
+  hours?: string | null;
+  /** What to bring and where to go. */
+  instructions?: string | null;
+}
+
+/** Working days until an order can be collected. */
+export interface RuleReadyDays {
+  /**
+   * Fewest.
+   * @example 1
+   */
+  min: number;
+  /**
+   * Most.
+   * @example 2
+   */
+  max: number;
+}
+
 /** One way of delivering within a zone. */
 export interface RuleZoneRate {
   /**
@@ -3153,6 +3221,19 @@ export interface RuleZoneRate {
    * @example 0
    */
   position: number;
+  /**
+   * `ship`, or `collect` for one the shopper collects themself: offered to every basket of its
+   * currency whatever the address, in any zone, and needs `place`.
+   * @example "ship"
+   */
+  kind: string;
+  /** For `collect` only: where. Tax on a collected order is worked out at this address. */
+  place: Place | null;
+  /**
+   * For `collect` only: working days from the order until it can be collected, in place of
+   * `min_days` and `max_days`.
+   */
+  ready_days: RuleReadyDays | null;
 }
 
 /** One way of delivering within a zone. */
@@ -3218,6 +3299,19 @@ export interface RuleZoneRateInput {
    * @example 0
    */
   position?: number;
+  /**
+   * `ship`, or `collect` for one the shopper collects themself: offered to every basket of its
+   * currency whatever the address, in any zone, and needs `place`.
+   * @example "ship"
+   */
+  kind?: string;
+  /** For `collect` only: where. Tax on a collected order is worked out at this address. */
+  place?: PlaceInput | null;
+  /**
+   * For `collect` only: working days from the order until it can be collected, in place of
+   * `min_days` and `max_days`.
+   */
+  ready_days?: RuleReadyDays | null;
 }
 
 /** A group of destinations and the rates that serve it. */
@@ -5669,6 +5763,9 @@ export type QuoteStatus = "ok" | "refused";
 /** Whether a delivery option has a price (contract section 7). */
 export type ShippingStatus = "priced" | "on_request";
 
+/** Whether a way of delivery sends the goods or has the shopper collect them (contract section 29). */
+export type ShippingKind = "ship" | "collect";
+
 /** A way of delivery (contract sections 7 and 19). */
 export interface ShippingOption {
   code: string;
@@ -5682,6 +5779,14 @@ export interface ShippingOption {
   /** Only where the shop set dispatch days. */
   arrives: Arrives | null;
   selected: boolean;
+  kind: ShippingKind;
+  /** For `collect`: where. */
+  place: Place | null;
+  /**
+   * For `collect`: the two dates between which it can be collected. Only where the shop set
+   * dispatch days.
+   */
+  ready: Arrives | null;
 }
 
 /** What a provider's script needs in the browser (contract section 18, `payment_setup[]`). */
@@ -6023,6 +6128,11 @@ export interface DeliveryRate {
   min_weight_g: number | null;
   /** Heaviest parcel the rate takes, in grams, itself included. */
   max_weight_g: number | null;
+  /**
+   * Set on a rate the shopper collects themself: where, which is where its tax is worked out.
+   * Offered whatever the destination, and chosen only by asking for it.
+   */
+  collect: Destination | null;
 }
 
 /** Everything the engine needs besides the cart's `currency` and `prices_hidden`. */
@@ -6360,6 +6470,10 @@ export interface ChosenShipping {
   min_days: number | null;
   max_days: number | null;
   arrives: Arrives | null;
+  /** Whether it is sent or collected. */
+  kind: ShippingKind;
+  /** Where it is collected. */
+  place: Place | null;
 }
 
 /** Store credit on an order or quote, for its owner only (contract section 19). */
@@ -6398,6 +6512,8 @@ export interface Shipment {
   tracking_url: string | null;
   /** RFC 3339 with the shop's offset. */
   shipped_at: string;
+  /** When it was said to be ready to collect (`orders.ready`); only for a collected order. */
+  ready_at: string | null;
   lines: Quantity[];
 }
 
@@ -6624,11 +6740,12 @@ export interface ExpressAnswer {
   email: string;
   /** Never required from a wallet. */
   phone?: string | null;
-  shipping_address: AddressInput;
+  /** Not read while the cart has a way to collect chosen: the sheet asks for none. */
+  shipping_address?: AddressInput | null;
   /** Kept as it came. */
   billing_address?: AddressInput | null;
-  /** A `shipping_options[].code` of the quote the sheet showed. */
-  shipping_option: string;
+  /** A `shipping_options[].code` of the quote the sheet showed; left out where it showed none. */
+  shipping_option?: string;
 }
 
 /** What `carts.checkout` sends (contract sections 7 and 15). */

@@ -916,7 +916,20 @@ export interface Shop {
      */
     ship(id: string, body: ShipInput, options?: CallOptions): Promise<Order>;
     /**
-     * Says a parcel has arrived, and tells the buyer. Saying it again changes nothing.
+     * For an order to be collected: says the parcel waits at its place, and mails the buyer
+     * where, when and with what to come. `orders.ship` makes the parcel first and sends no mail
+     * for such an order; `orders.deliver` then means collected. Saying it again changes nothing.
+     *
+     * `POST /v1/admin/orders/{id}/shipments/{shipment}/ready`. Needs the secret key.
+     * @param id the order.
+     * @param shipment the parcel, `shipments[].id`.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    ready(id: string, shipment: string, options?: CallOptions): Promise<Order>;
+    /**
+     * Says a parcel has arrived, and tells the buyer. Saying it again changes nothing. For a
+     * collected order it says collected, with no mail.
      *
      * `POST /v1/admin/orders/{id}/shipments/{shipment}/deliver`. Needs the secret key.
      * @param id the order.
@@ -2916,6 +2929,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     line_answers: {"method":"GET","path":"/v1/orders/{id}/lines/{line_id}/answers","tokens":["order","customer"],"needs":[["order"],["customer"]]},
     reorder: {"method":"POST","path":"/v1/orders/{id}/reorder","tokens":["order","customer"],"needs":[["order"],["customer"]],"idempotent":true},
     ship: {"method":"POST","path":"/v1/admin/orders/{id}/ship","body":"json","idempotent":true},
+    ready: {"method":"POST","path":"/v1/admin/orders/{id}/shipments/{shipment}/ready","idempotent":true},
     deliver: {"method":"POST","path":"/v1/admin/orders/{id}/shipments/{shipment}/deliver","idempotent":true},
     intake: {"method":"POST","path":"/v1/admin/orders/{id}/intake","body":"json","idempotent":true},
     answer_need: {"method":"POST","path":"/v1/admin/orders/{id}/needs/{need}/answer","body":"json","idempotent":true},

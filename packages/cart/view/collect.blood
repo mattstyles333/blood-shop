@@ -1,0 +1,104 @@
+/// Collecting in person in the checkout: the choice at the head of the address step, and what
+/// takes the address form's place once the shopper collects.
+namespace cart.view
+
+/// The ways this cart can be collected; none, and nothing about collecting is shown.
+pub fn places(c: cart.types.Cart) -> Vec<cart.types.ShippingOption> {
+    let out: Vec<cart.types.ShippingOption> = []
+    for o in c.shipping_options {
+        if o.kind is .Collect { out.push(o.clone()) }
+    }
+    out
+}
+
+/// The way of collecting the cart has chosen.
+pub fn collecting(c: cart.types.Cart) -> Option<cart.types.ShippingOption> {
+    for o in c.shipping_options {
+        if o.selected && o.kind is .Collect { return .Some(o.clone()) }
+    }
+    .None
+}
+
+/// Where a place is, on one line.
+pub fn where_is(lang: cart.words.Lang, p: cart.types.Place) -> str {
+    let a: cart.types.PlaceAddress = p.address.clone()
+    let parts: Vec<str> = [p.name.clone(), a.line1.clone()]
+    if a.line2 is .Some(l) { parts.push(l.clone()) }
+    parts.push(a.city.clone())
+    if a.postcode is .Some(code) { parts.push(code.clone()) }
+    std.text.join(parts, ", ")
+}
+
+/// When it can be collected: "Ready Tue 29 December".
+pub fn ready_line(lang: cart.words.Lang, o: cart.types.ShippingOption, today: Option<str>) -> Option<str> {
+    let .Some(a) = o.ready.clone() else { return .None }
+    let from: str = cart.words.date(lang, a.from, today)
+    let to: str = cart.words.date(lang, a.to, today)
+    .Some(cart.words.filled(lang, .CollectReady, [("d", if from == to { from } else { "$from – $to" })]))
+}
+
+/// Where, when it is ready, and the place's hours and words.
+priv fn about(lang: cart.words.Lang, o: cart.types.ShippingOption, today: Option<str>) -> str {
+    let out: Vec<str> = []
+    if o.place is .Some(p) {
+        out.push(where_is(lang, p.clone()))
+        if p.hours is .Some(h) { out.push(h.clone()) }
+        if p.instructions is .Some(i) { out.push(i.clone()) }
+    }
+    if ready_line(lang, o, today) is .Some(r) { out.push(r) }
+    std.text.join(out, " · ")
+}
+
+priv fn switch_button(value: str, label: str, on: bool) -> cart.html.Html {
+    cart.html.el("button", [
+        cart.html.attr("class", if on { "go" } else { "quiet" }),
+        cart.html.attr("name", "collect"),
+        cart.html.attr("value", value),
+        cart.html.attr("aria-pressed", if on { "true" } else { "false" }),
+    ], [cart.html.text(label)])
+}
+
+/// What was typed into `name`, else what the cart holds.
+priv fn typed_or(typed: Vec<(str, str)>, name: str, kept: Option<str>) -> str {
+    for (n, v) in typed {
+        if n == name { return v.clone() }
+    }
+    match kept { .Some(k) => k.clone(), .None => "" }
+}
+
+/// "Send it to me" or "I collect it", each a button of its own, the one in force marked.
+pub fn fulfil_switch(lang: cart.words.Lang, site: Site, taking: bool) -> cart.html.Html {
+    cart.html.el("div", [cart.html.attr("role", "group"), cart.html.attr("aria-label", cart.words.word(lang, .FulfilH))], [
+        form(site.post(site.checkout_url, "carts.update"), "row", [
+            switch_button("send", cart.words.word(lang, .FulfilSend), !taking),
+            switch_button("choose", cart.words.word(lang, .FulfilCollect), taking),
+        ]),
+    ])
+}
+
+/// Where to collect, and who will: no address is asked.
+pub fn collect_form(lang: cart.words.Lang, site: Site, c: cart.types.Cart, form_of: cart.types.Country, typed: Vec<(str, str)>, refusal: Refusal) -> cart.html.Html {
+    let why: Unpriced = if c.prices_hidden { Unpriced.SignIn } else { Unpriced.OnRequest }
+    let list: Vec<Choice> = []
+    for o in places(c) {
+        let price: str = match o.amount {
+            .Some(m) => delivery_price(lang, m),
+            .None => unpriced(lang, why),
+        }
+        list.push(Choice { name: "shipping_option", value: o.code.clone(), title: o.name.clone(), sub: .Some(about(lang, o.clone(), .None)), price: .Some(price), checked: o.selected })
+    }
+    let inside: Vec<cart.html.Html> = []
+    for f in form_of.fields {
+        if f.name == "first_name" || f.name == "last_name" {
+            inside.push(field(lang, Field { id: f.name.clone(), name: f.name.clone(), label: f.label.clone(), control: .Input { kind: "text", inputmode: .None }, value: typed_or(typed.clone(), f.name.clone(), if f.name == "first_name" { c.first_name.clone() } else { c.last_name.clone() }), autocomplete: f.autocomplete.clone(), required: true, width: "half", error: refusal.of(f.name) }))
+        }
+    }
+    inside.push(field(lang, Field { id: "phone", name: "phone", label: cart.words.word(lang, .Phone), control: .Input { kind: "tel", inputmode: .Some("tel") }, value: typed_or(typed.clone(), "phone", c.phone.clone()), autocomplete: "tel", required: false, error: refusal.of("phone") }))
+    let post = site.post(site.checkout_url, "carts.update")
+    post.hidden.push(("collect", "take"))
+    form(post, "", [
+        choices("shipping_option", cart.words.word(lang, .CollectFrom), refusal.of("shipping_option"), list),
+        cart.html.el("div", [cart.html.attr("class", "grid")], inside),
+        button(Button { label: cart.words.word(lang, if c.needs_confirmation { .ContinueOn } else { .ContinuePay }) }),
+    ])
+}

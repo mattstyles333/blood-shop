@@ -153,6 +153,8 @@ pub struct AddressView {
     pub refusal: Refusal = Refusal {},
     /// The country is served in another market: ask, or say what would be lost.
     pub moving: Option<MoveAsk> = .None,
+    /// The form as posted: for collecting.
+    pub typed: Vec<(str, str)> = [],
 }
 
 priv fn held(a: Option<cart.types.Address>, field: str) -> str {
@@ -213,6 +215,10 @@ priv fn email_done(lang: cart.words.Lang, c: cart.types.Cart) -> Done {
 }
 
 priv fn ship_done(lang: cart.words.Lang, c: cart.types.Cart) -> Done {
+    if collecting(c) is .Some(o) {
+        let place: str = match o.place { .Some(p) => where_is(lang, p), .None => o.name.clone() }
+        return Done { label: cart.words.word(lang, .CollectFrom), value: place, step: "address" }
+    }
     let value: str = match c.shipping_address { .Some(a) => one_line(lang, a.clone()), .None => "" }
     Done { label: cart.words.word(lang, .ShipTo), value: value, step: "address" }
 }
@@ -245,11 +251,17 @@ pub fn address_page(lang: cart.words.Lang, site: Site, v: AddressView) -> str {
     ]))
     inside.push(address_fields(lang, form_of, v.address.clone(), phone, v.refusal.clone()))
     inside.push(button(Button { label: cart.words.word(lang, .ContinueDelivery) }))
+    let taking: bool = collecting(v.cart) is .Some(_)
     let body: Vec<cart.html.Html> = [
         refused(lang, v.refusal.clone()),
         done_list(lang, site, [email_done(lang, v.cart)], false),
         match v.moving { .Some(m) => move_box(lang, site, m), .None => cart.html.none() },
-        form(site.post(site.checkout_url, "carts.update"), "", inside),
+        if places(v.cart).is_empty() { cart.html.none() } else { fulfil_switch(lang, site, taking) },
+        if taking {
+            collect_form(lang, site, v.cart, form_of.clone(), v.typed.clone(), v.refusal.clone())
+        } else {
+            form(site.post(site.checkout_url, "carts.update"), "", inside)
+        },
     ]
     checkout_page(lang, site, v.cart, cart.words.word(lang, .AddressH), 2u64, body, v.refusal.any())
 }
@@ -308,7 +320,9 @@ pub fn delivery_page(lang: cart.words.Lang, site: Site, v: DeliveryView) -> str 
     }
     if c.duties_unpaid { body.push(notice(.Neutral, .None, [para(cart.words.word(lang, .Duties))])) }
     let list: Vec<Choice> = []
-    for o in c.shipping_options { list.push(option_choice(lang, o.clone(), why, v.today.clone())) }
+    for o in c.shipping_options {
+        if o.kind is .Ship { list.push(option_choice(lang, o.clone(), why, v.today.clone())) }
+    }
     body.push(form(site.post(site.checkout_url, "carts.update"), "said", [
         choices("shipping_option", cart.words.word(lang, .DeliveryH), v.refusal.of("shipping_option"), list),
         recap(lang, cart_sums(c)),
