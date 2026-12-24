@@ -12493,6 +12493,82 @@ export interface OwnerInput {
   name?: string | null;
 }
 
+/** One planned change. */
+export interface PlannedChange {
+  /** @example "plan_01" */
+  id: string;
+  /**
+   * When it is made, RFC 3339.
+   * @example "2027-01-01T00:00:00Z"
+   */
+  at: string;
+  /**
+   * `products.put`, `products.delete`, `collections.put`, `collections.delete`,
+   * `price.lists_put` or `price.lists_delete`.
+   * @example "products.put"
+   */
+  operation: string;
+  /** The operation's path parameters: `handle`, or `code` for a price list. */
+  params: JsonValue;
+  /** The body as written; none for a delete. */
+  body: JsonValue;
+  /**
+   * Staff's own words.
+   * @example "New year prices"
+   */
+  note: string;
+  /**
+   * `planned`, `done`, `refused` or `cancelled`.
+   * @example "planned"
+   */
+  status: string;
+  /** The problem the operation answered at its time, when `refused`. */
+  refusal: JsonValue;
+  /**
+   * The ID of the API key or member of staff it runs as.
+   * @example "key_01"
+   */
+  planned_by: string;
+  /** @example "2026-12-24T09:00:00Z" */
+  created_at: string;
+  /** @example "2026-12-24T09:00:00Z" */
+  updated_at: string;
+  /** When it was made, refused or cancelled. */
+  finished_at: string | null;
+}
+
+export interface PlannedChangeList {
+  data: PlannedChange[];
+  page: PageInfo;
+}
+
+/** The body that plans a change or rewrites a plan. */
+export interface PlannedChangeInput {
+  /**
+   * RFC 3339, in the future.
+   * @example "2027-01-01T00:00:00Z"
+   */
+  at: string;
+  /**
+   * `products.put`, `products.delete`, `collections.put`, `collections.delete`,
+   * `price.lists_put` or `price.lists_delete`. A variant changes with its product.
+   * @example "products.put"
+   */
+  operation: string;
+  /** The operation's path parameters: `{"handle":"sun-frame"}`, or `{"code":"sale"}` for a price list. */
+  params: JsonValue;
+  /**
+   * The body the operation takes, kept as written; left out for a delete. A `put` writes the
+   * whole record, so what others change on it before `at` is overwritten.
+   */
+  body?: JsonValue;
+  /**
+   * Staff's own words, at most 500 characters.
+   * @example "New year prices"
+   */
+  note?: string;
+}
+
 /** A person to write to at a supplier. */
 export interface SupplierContact {
   /** @example "Sam Field" */
