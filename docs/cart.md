@@ -43,6 +43,10 @@ in its states, in three languages.
 
 ## The hosted checkout
 
+A policy or logo address that begins with `/` is a page of the storefront. `GET /v1/store` answers it
+as the shop entered it; the hosted pages put the storefront's address (and a policy's `page_base`)
+before it.
+
 A storefront with no checkout of its own sends the shopper to the `url` of `carts.checkout_link`:
 `/checkout/<storefront>` on the server (`PUBLIC_URL`), which draws these pages and works without
 script. `settings.checkout.own` true keeps the storefront's `/checkout` page instead.

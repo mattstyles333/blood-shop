@@ -775,6 +775,7 @@ export interface Shop {
     /**
      * The signed-in shopper's own orders, and those they placed for the company they act for,
      * newest first.
+     * for finished ones; `status` is not used.
      *
      * `GET /v1/me/orders`. Any key of the store. Needs the customer token.
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
@@ -790,7 +791,7 @@ export interface Shop {
       from?: string;
       /** on or before this day. */
       to?: string;
-      /** true for the orders from the shop's earlier system instead; `status` is not used. */
+      /** true for the orders imported from the shop's earlier system instead of these, not */
       past?: boolean;
       /** 1 to 100, 20 by default. */
       limit?: number;

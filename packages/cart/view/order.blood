@@ -56,6 +56,67 @@ priv fn order_aside(lang: cart.words.Lang, list: Vec<cart.types.Line>, s: Sums, 
     ])
 }
 
+/// The lines as they stand now: a step asked after ordering says what became of it, in place of
+/// what was true when the order was placed.
+pub fn lines_now(lang: cart.words.Lang, list: Vec<cart.types.Line>, needs: Vec<cart.types.Need>) -> Vec<cart.types.Line> {
+    let out: Vec<cart.types.Line> = []
+    for l in list {
+        let line: cart.types.Line = l.clone()
+        if line.configuration is .Some(held) {
+            let c: cart.types.Configuration = held.clone()
+            for n in needs {
+                if (n.line_id ?? "") != line.id { continue }
+                let field: str = n.field ?? ""
+                let label: str = ""
+                let summary: Vec<engine.SummaryRow> = []
+                let other: str = match n.or_input { .Some(s) => s.id.clone(), .None => "" }
+                for row in c.summary {
+                    // The other way to answer is the same need: its step has no row of its own.
+                    if !other.is_empty() && row.step == other && row.deferred { continue }
+                    let next: engine.SummaryRow = row.clone()
+                    if row.step == field {
+                        label = std.text.ascii_lower_str(row.label.clone())
+                        next.value = match n.status {
+                            .Open => .Some(cart.words.word(lang, .RowNeeded)),
+                            .WithUs => .Some(cart.words.word(lang, .RowPhoto)),
+                            .Answered => match n.answered_at {
+                                .Some(at) => .Some(cart.words.filled(lang, .RowReceived, [("d", cart.words.date(lang, at.clone(), .None))])),
+                                .None => .None,
+                            },
+                        }
+                        next.deferred = false
+                        // Only what was entered can be shown again.
+                        if n.answered_at is .None { next.private = false }
+                    }
+                    summary.push(move next)
+                }
+                // A choice that said "later" spoke of this step: the step's own row says it now.
+                let kept: Vec<engine.SummaryRow> = []
+                for row in summary {
+                    if !label.is_empty() && row.value is .Some(said) && std.text.ascii_lower_str(said.clone()).ends_with(" later")
+                        && label.contains(std.text.ascii_lower_str(row.label.clone())) { continue }
+                    kept.push(row.clone())
+                }
+                c.summary = move kept
+            }
+            line.configuration = .Some(move c)
+        }
+        out.push(move line)
+    }
+    out
+}
+
+/// The line a need is for, by product and variant; empty when the order has one line.
+priv fn about(lines: Vec<cart.types.Line>, line: Option<str>) -> str {
+    if lines.len() < 2u64 { return "" }
+    for l in lines {
+        if l.id != (line ?? "") { continue }
+        let named: str = l.variant_title ?? ""
+        return if named.is_empty() || named == l.title { l.title.clone() } else { "${l.title} – $named" }
+    }
+    ""
+}
+
 priv fn reorder(lang: cart.words.Lang, site: Site, v: OrderView) -> cart.html.Html {
     form(site.post(v.order_url, "orders.reorder"), "", [button(Button { label: cart.words.word(lang, .ReorderItems), look: .Quiet })])
 }
@@ -512,6 +573,7 @@ priv fn input_of(o: cart.types.Order, name: str) -> str {
     for n in wanted {
         index += 1u64
         if n.status != .Open { continue }
+        if n.or_input is .Some(other) && other.id == name { return "need-$index-f" }
         match n.input {
             .None => { if name == "phone" { return "need-$index-phone" } },
             .Some(step) => {
@@ -601,7 +663,7 @@ pub fn order_page(lang: cart.words.Lang, site: Site, v: OrderView) -> str {
         for n in list1 {
             index += 1u64
             let lens: Option<(str, str)> = match v.parts { .Some((_, token)) => .Some((o.id.clone(), token.clone())), .None => .None }
-            body.push(need(lang, site.post(v.order_url, "orders.answer"), n.clone(), index, v.refusal.clone(), lens))
+            body.push(need(lang, site.post(v.order_url, "orders.answer"), n.clone(), about(o.lines.clone(), n.line_id), index, v.refusal.clone(), lens))
         }
         body.push(order_notes(o.clone()))
         if o.intakes.is_empty() && o.payment_status != .Refunded { body.push(track(lang, o)) }
@@ -630,7 +692,7 @@ pub fn order_page(lang: cart.words.Lang, site: Site, v: OrderView) -> str {
             if wanted.status == .Open && wanted.input is .Some(_) { framed.parts = .Some((key.clone(), o.locale.clone())) }
         }
     }
-    page(lang, framed, PageView { title: title, body: body, aside: .Some(order_aside(lang, o.lines.clone(), order_sums(o), why)), top: .Some(peek(lang, s, n, "summary")), err: !v.refusal.fields.is_empty() })
+    page(lang, framed, PageView { title: title, body: body, aside: .Some(order_aside(lang, lines_now(lang, o.lines.clone(), o.needs.clone()), order_sums(o), why)), top: .Some(peek(lang, s, n, "summary")), err: !v.refusal.fields.is_empty() })
 }
 
 /// The shop's notes for the order page, after what the buyer has to do.

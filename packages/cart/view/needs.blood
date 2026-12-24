@@ -105,6 +105,18 @@ priv fn option_list(step: engine.configure.ResolvedStep, name: str, multiple: bo
     list
 }
 
+/// The input of a file step, under the need's `id`.
+priv fn file_field(lang: cart.words.Lang, id: str, step: engine.configure.ResolvedStep) -> cart.html.Html {
+    let types: str = if step.accept.is_empty() { "image/jpeg,image/png,image/webp,image/heic,application/pdf" } else { std.text.join(step.accept.clone(), ",") }
+    let file: Vec<cart.html.Attr> = [cart.html.attr("id", "$id-f"), cart.html.attr("name", "answers.${step.id}"), cart.html.attr("type", "file"), cart.html.attr("accept", types), cart.html.attr("aria-describedby", "$id-f-h"), cart.html.flag("required")]
+    if step.max_bytes is .Some(most) { file.push(cart.html.attr("data-max-bytes", "$most")) }
+    cart.html.el("div", [cart.html.attr("class", "f")], [
+        cart.html.el("label", [cart.html.attr("for", "$id-f")], [cart.html.text(cart.words.word(lang, .PhotoLabel))]),
+        cart.html.el("p", [cart.html.attr("class", "hint"), cart.html.attr("id", "$id-f-h")], [cart.html.text(cart.words.word(lang, .PhotoTypes))]),
+        cart.html.el("input", file, []),
+    ])
+}
+
 /// The step asks one thing under its own name, which the heading already says.
 priv fn named_once(input: Option<engine.configure.ResolvedStep>) -> bool {
     let .Some(step) = input else { return false }
@@ -125,15 +137,21 @@ priv fn named_once(input: Option<engine.configure.ResolvedStep>) -> bool {
 
 /// One thing wanted: its message, and a form that sends the answer. `with us` and `answered` say
 /// so and ask nothing.
-pub fn need(lang: cart.words.Lang, post: Post, n: cart.types.Need, index: u64, refusal: Refusal, lens: Option<(str, str)>) -> cart.html.Html {
+pub fn need(lang: cart.words.Lang, post: Post, n: cart.types.Need, about: str, index: u64, refusal: Refusal, lens: Option<(str, str)>) -> cart.html.Html {
     let id: str = "need-$index"
-    let title: str = match n.input { .Some(s) => s.label.clone(), .None => cart.words.word(lang, .PhoneNeedH) }
+    // Only the phone number has no step of its own: a step no longer asked keeps its own name.
+    let phone: bool = (n.field ?? "") == "phone"
+    let title: str = match n.input { .Some(s) => s.label.clone(), .None => if phone { cart.words.word(lang, .PhoneNeedH) } else { n.message.clone() } }
     let head = cart.html.el("h3", [cart.html.attr("id", "$id-h")], [cart.html.text(title)])
     let out: Vec<cart.html.Html> = [head]
+    // Which of several lines this is for.
+    if !about.is_empty() { out.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(about)])) }
     if n.status == .WithUs {
         out.push(notice(.Good, .Some(cart.words.word(lang, .WithusH)), [para(cart.words.word(lang, .WithusMsg))]))
     } else if n.status == .Answered {
         out.push(notice(.Good, .None, [para(cart.words.word(lang, .SavedMsg))]))
+    } else if n.input is .None && !phone {
+        if n.message != title { out.push(para(n.message)) }
     } else {
         if n.message != title { out.push(para(n.message)) }
         let send = Post { action: post.action.clone(), operation: post.operation.clone() }
@@ -159,14 +177,7 @@ pub fn need(lang: cart.words.Lang, post: Post, n: cart.types.Need, index: u64, r
                     .File => {
                         send.files = true
                         label = .PhotoSend
-                        let types: str = if step.accept.is_empty() { "image/jpeg,image/png,image/webp,image/heic,application/pdf" } else { std.text.join(step.accept.clone(), ",") }
-                        let file: Vec<cart.html.Attr> = [cart.html.attr("id", "$id-f"), cart.html.attr("name", name), cart.html.attr("type", "file"), cart.html.attr("accept", types), cart.html.attr("aria-describedby", "$id-f-h"), cart.html.flag("required")]
-                        if step.max_bytes is .Some(most) { file.push(cart.html.attr("data-max-bytes", "$most")) }
-                        inside.push(cart.html.el("div", [cart.html.attr("class", "f")], [
-                            cart.html.el("label", [cart.html.attr("for", "$id-f")], [cart.html.text(cart.words.word(lang, .PhotoLabel))]),
-                            cart.html.el("p", [cart.html.attr("class", "hint"), cart.html.attr("id", "$id-f-h")], [cart.html.text(cart.words.word(lang, .PhotoTypes))]),
-                            cart.html.el("input", file, []),
-                        ]))
+                        inside.push(file_field(lang, id, step))
                     },
                 }
             },
@@ -186,6 +197,17 @@ pub fn need(lang: cart.words.Lang, post: Post, n: cart.types.Need, index: u64, r
                 out.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.el("a", [cart.html.attr("href", post.action)], [cart.html.text(cart.words.word(lang, .NeedCheck))])]))
             },
             .None => out.push(plain),
+        }
+        // Outside the lens builder's form, which draws the typed way only.
+        if n.or_input is .Some(other) {
+            let upload = Post { action: post.action.clone(), operation: post.operation.clone(), files: true }
+            for h in post.hidden { upload.hidden.push(h.clone()) }
+            if n.line_id is .Some(l) { upload.hidden.push(("line", l.clone())) }
+            out.push(cart.html.el("p", [], [cart.html.text(cart.words.word(lang, .OrPhoto))]))
+            out.push(form(upload, "", [
+                file_field(lang, id, other),
+                button(Button { label: cart.words.word(lang, .PhotoSend), look: .Quiet, object: title.clone() }),
+            ]))
         }
     }
     let class: str = if n.status == .Open && named_once(n.input.clone()) { "need one" } else { "need" }

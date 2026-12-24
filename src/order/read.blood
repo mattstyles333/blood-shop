@@ -65,7 +65,7 @@ priv fn parts_of(store: str, head: HeadRow) -> Parts needs { sql.Db } fails { sq
     }
 }
 
-/// The steps the open needs of an order ask for, each as its line was sold. No market is given: a
+/// The steps the needs of an order ask for, each as its line was sold. No market is given: a
 /// step that may be left for later is never a priced one.
 priv fn sold_steps(store: str, head: HeadRow, sees: bool) -> Vec<SoldStep> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error } {
     let out: Vec<SoldStep> = []
@@ -99,30 +99,6 @@ priv fn sold_steps(store: str, head: HeadRow, sees: bool) -> Vec<SoldStep> needs
         }
     }
     out
-}
-
-/// Without its file a form that may be read from one asks for either: the file is offered as a
-/// need of its own, which is not stored (contract section 6).
-priv fn offered_file(need: cart.types.Need, steps: Vec<SoldStep>, rows: Vec<NeedRow>) -> Option<cart.types.Need> {
-    if need.status != cart.types.NeedStatus.Open { return .None }
-    let .Some(form) = need.input else { return .None }
-    let .Some(name) = form.read_from else { return .None }
-    let line: str = need.line_id ?? ""
-    // A form that lacks only its PD takes no file; a file step left for later has a need already.
-    if rows.any({ row => row.line_id == line && (row.field == name || row.field == form.id && row.kind == "confirm_pd") }) { return .None }
-    for sold in steps {
-        if sold.line_id != line || sold.step.id != name { continue }
-        return .Some(cart.types.Need {
-            code: "file_needed",
-            message: sold.step.label.clone(),
-            field: .Some(name.clone()),
-            line_id: need.line_id.clone(),
-            operation: "orders.answer",
-            status: cart.types.NeedStatus.Open,
-            input: .Some(sold.step.clone()),
-        })
-    }
-    .None
 }
 
 /// The form of a need, cut by what its line has answered already (`cut_to`).
@@ -265,14 +241,13 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
         out.payment = .Some(told(decoded<cart.types.Payment>(text)?, locale))
     }
     let needs: Vec<cart.types.Need> = []
-    let rows = need_rows(store, out.id)?
+    let rows = need_rows(store, out.id, zone)?
     for row in rows {
         let need = need_of(row, steps, row.label, text.say(locale, "need.pd") ?? row.label)
         need.input = still_asked(need, steps, out.lines)
-        let file = offered_file(need, steps, rows)
         needs.push(move need)
-        if file is .Some(other) { needs.push(move other) }
     }
+    needs = one_need(needs, steps, rows)
     let unpaid_rest: bool = changed_after_payment(store, out.id)? && sums.owed > 0
     if unpaid_rest {
         needs.push(cart.types.Need {

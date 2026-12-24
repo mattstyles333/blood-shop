@@ -131,12 +131,12 @@ pub fn hanging_of(store: str, order: str, zone: str) -> HangingRow needs { sql.D
                 order by p.attempt desc, p.created_at desc, p.id desc limit 1) as payment".query_one<HangingRow>()?
 }
 
-pub fn need_rows(store: str, order: str) -> Vec<NeedRow> needs { sql.Db } fails { sql.Error } {
-    sql"select line_id, field, label, status, kind from order_need where store_id = $store and order_id = $order
+pub fn need_rows(store: str, order: str, zone: str) -> Vec<NeedRow> needs { sql.Db } fails { sql.Error } {
+    sql"select line_id, field, label, status, kind, shop_time(answered_at, ${zone}) as answered_at from order_need where store_id = $store and order_id = $order
         order by created_at, id".query_as<NeedRow>()?
 }
 
-/// What a line kept of its configurator, for the lines with an open need.
+/// What a line kept of its configurator, for the lines with a need that was not waived.
 @derive(sql.Row)
 pub struct SetupRow {
     pub line_id: str,
@@ -161,7 +161,7 @@ pub fn setup_rows(store: str, order: str) -> Vec<SetupRow> needs { sql.Db } fail
         from order_line l left join cart_line c on c.store_id = l.store_id and c.id = l.cart_line_id
             join variant v on v.store_id = l.store_id and v.id = l.variant_id
         where l.store_id = $store and l.order_id = $order and exists (select 1 from order_need n
-            where n.store_id = l.store_id and n.line_id = l.id and n.status = 'open')
+            where n.store_id = l.store_id and n.line_id = l.id and n.status <> 'waived')
         order by l.position, l.id".query_as<SetupRow>()?
 }
 

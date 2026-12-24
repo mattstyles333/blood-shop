@@ -12,6 +12,7 @@ pub struct NeedRow {
     pub status: str,
     /// `deferred`: the whole answer; `confirm_pd`: a form sent without its PD.
     pub kind: str,
+    pub answered_at: Option<str>,
 }
 
 /// A step of a line as it was sold.
@@ -93,7 +94,43 @@ pub fn need_of(row: NeedRow, steps: Vec<SoldStep>, message: str, pd_message: str
         operation: "orders.answer",
         status,
         input: if status is cart.types.NeedStatus.Open { move input } else { .None },
+        answered_at: if row.status == "answered" { row.answered_at.clone() } else { .None },
     }
+}
+
+/// A form that may be read from a file and that file are one need with two ways to answer,
+/// whatever became of it: the file step goes on the form's need as `or_input`, and a need the
+/// line kept for that file is folded into it (contract section 6).
+pub fn one_need(needs: Vec<cart.types.Need>, steps: Vec<SoldStep>, rows: Vec<NeedRow>) -> Vec<cart.types.Need> {
+    let folded: Vec<(str, str)> = []
+    let all: Vec<cart.types.Need> = needs.clone()
+    for need in mut all {
+        let line: str = (need.line_id ?? "").clone()
+        let field: str = (need.field ?? "").clone()
+        let name: str = ""
+        for sold in steps {
+            if sold.line_id == line && sold.step.id == field { name = sold.step.read_from ?? "" }
+        }
+        if name.is_empty() { continue }
+        // A form that lacks only its PD takes no file.
+        if need.status != cart.types.NeedStatus.Answered
+            && rows.any({ row => row.line_id == line && row.field == field && row.kind == "confirm_pd" }) { continue }
+        for sold in steps {
+            if sold.line_id != line || sold.step.id != name { continue }
+            need.or_input = .Some(sold.step.clone())
+            folded.push((line.clone(), name.clone()))
+            break
+        }
+    }
+    let out: Vec<cart.types.Need> = []
+    for need in all {
+        let line: str = (need.line_id ?? "").clone()
+        let field: str = (need.field ?? "").clone()
+        if folded.any({ f => { let (at, step) = f.clone()
+            at == line && step == field } }) { continue }
+        out.push(need.clone())
+    }
+    out
 }
 
 /// The phone number, which is worked out and not stored: asked for on an order without one

@@ -117,6 +117,22 @@ pub fn visit(secret: str, storefront: str, header: str) -> Option<Visit> needs {
         from handoff h where h.id = $id and h.storefront_id = $storefront and h.ends_at > now()".query_opt<Visit>()?
 }
 
+/// Where this visit's storefront is: its address ("" when none is set) and the `page_base` of the
+/// order or else the cart.
+pub fn front(v: Visit) -> Front needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(sf.urls[1], '') as url, coalesce(nullif(o.page_base, ''), c.page_base, '') as page_base
+        from storefront sf
+        left join orders o on o.store_id = sf.store_id and o.id = ${v.order_id}
+        left join cart c on c.store_id = sf.store_id and c.id = ${v.cart_id}
+        where sf.store_id = ${v.store_id} and sf.id = ${v.storefront_id}".query_opt<Front>()? ?? Front { url: "", page_base: "" }
+}
+
+@derive(sql.Row)
+pub struct Front {
+    pub url: str,
+    pub page_base: str,
+}
+
 /// The order this checkout placed, so that its page stays when the cart is gone. The cart becomes
 /// the order's own: an order from a quote has another, or none.
 pub fn keep_order(v: Visit, order: str) needs { sql.Db } fails { sql.Error } {

@@ -49,3 +49,48 @@ test "the form asked after ordering leaves out what the line has answered" {
     assert !kept([], "{}", []).contains("prism")
     assert kept([], "{}", ["prism"]).contains("right_prism")
 }
+
+priv fn row(field: str, status: str, kind: str) -> NeedRow {
+    NeedRow { line_id: "l", field: field.clone(), label: field.clone(), status: status.clone(), kind: kind.clone(), answered_at: .Some("2026-12-24T10:00:00+00:00") }
+}
+
+/// The steps of a line with a prescription form that may be read from a photo.
+priv fn sold() -> Vec<SoldStep> {
+    let text: str = r#"{"steps":[{"id":"rx","label":"Rx","kind":"form","preset":"optical_rx","pd":"none","private":true,"may_defer":true,"read_from":"rx_photo"},{"id":"rx_photo","label":"Photo","kind":"file","private":true,"may_defer":true,"accept":["image/jpeg"]}]}"#
+    let out: Vec<SoldStep> = []
+    try {
+        let doc: engine.configure.Doc = engine.configure.parse(text)?
+        let facts = engine.ProductFacts.new("GBP", .Some(.Amount(100)))
+        let tree = engine.configure.resolve(doc, engine.ConfiguratorLimits.new(), facts, engine.PriceMap.new(), "")?
+        for step in tree.steps { out.push(SoldStep { line_id: "l", step: step.clone(), read_there: false }) }
+    } catch {
+        _ => assert false,
+    }
+    out
+}
+
+/// The open needs after folding, each as `field` or `field+other way`.
+priv fn folded(rows: Vec<NeedRow>) -> str {
+    let steps: Vec<SoldStep> = sold()
+    let needs: Vec<cart.types.Need> = []
+    for r in rows { needs.push(need_of(r.clone(), steps.clone(), r.label.clone(), "pd")) }
+    let out: str = ""
+    for n in one_need(needs, steps, rows) {
+        out = "$out ${n.field ?? ""}"
+        if n.or_input is .Some(other) { out = "$out+${other.id}" }
+    }
+    out
+}
+
+test "a form that may be read from a file is one need with two ways to answer" {
+    assert folded([row("rx", "open", "deferred")]) == " rx+rx_photo"
+    assert folded([row("rx", "open", "deferred"), row("rx_photo", "open", "deferred")]) == " rx+rx_photo"
+    assert folded([row("rx", "open", "confirm_pd")]) == " rx"
+    assert folded([row("rx_photo", "open", "deferred")]) == " rx_photo"
+    assert folded([row("rx", "answered", "deferred"), row("rx_photo", "answered", "deferred")]) == " rx+rx_photo"
+}
+
+test "a need says when it was answered, and nothing when waived" {
+    assert need_of(row("rx", "answered", "deferred"), [], "m", "p").answered_at is .Some(_)
+    assert need_of(row("rx", "waived", "deferred"), [], "m", "p").answered_at is .None
+}
