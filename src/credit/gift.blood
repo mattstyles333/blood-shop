@@ -110,6 +110,16 @@ pub fn lock_payment(store: str, order: str, payment: str) -> LockedAccount needs
     LockedAccount { store: store.clone(), account: account.clone(), customer: "gift_card", currency, order: order.clone(), tx }
 }
 
+/// Locks the gift cards an order was paid with in ID order, as checkout does, before any is paid
+/// back. After the order's payments, as `lock_payment` locks them.
+pub fn lock_gifts(store: str, order: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"select id from payment where store_id = $store and order_id = $order order by id for no key update".exec()?
+    let _ = sql"select id from credit_account where store_id = $store and kind = 'gift_card' and id in
+            (select e.account_id from credit_entry e join payment p on p.store_id = e.store_id and p.id = e.payment_id
+                where p.store_id = $store and p.order_id = $order and e.kind = 'spend')
+        order by id for no key update".exec()?
+}
+
 /// Whether a gift card paid towards this order.
 pub fn paid_by_gift(store: str, order: str) -> bool needs { sql.Db } fails { sql.Error } {
     sql"select exists (select 1 from payment p join credit_entry e on e.store_id = p.store_id and e.payment_id = p.id and e.kind = 'spend'
@@ -145,6 +155,7 @@ pub fn issue_sold(store: str, order: str) needs { sql.Db } fails { sql.Error } {
             and 0 >= (select coalesce(sum(case when m.kind in ('charge', 'refund') then m.amount else -m.amount end), 0)
                 from money_entry m where m.store_id = o.store_id and m.order_id = o.id and m.currency = o.currency)
         order by l.position, l.id".query_as<Sold>()?
+    let fresh: Vec<str> = []
     for l in lines {
         for i in 0..l.units {
             let unit: i64 = i
@@ -157,8 +168,15 @@ pub fn issue_sold(store: str, order: str) needs { sql.Db } fails { sql.Error } {
             let .Some(card) = made else { continue }
             let _ = sql"insert into credit_entry (store_id, account_id, kind, amount, actor, reason)
                 values ($store, $card, 'issue', ${l.unit_amount}, 'system', 'Sold')".exec()?
-            queue_gift(store, card)?
+            fresh.push(card.clone())
         }
+    }
+    if fresh.len() == 0u64 { return }
+    // What was noted before the cards existed leaves them now: new cards always hold enough.
+    let _ = drain(store, order)?
+    for card in fresh {
+        let left = sql"select balance from credit_account where store_id = $store and id = $card".scalar<i64>()?
+        if left > 0 { queue_gift(store, card)? }
     }
 }
 
@@ -200,27 +218,26 @@ priv struct Held {
     balance: i64,
 }
 
-/// After a refund or a cancel: the value refunded of the cards an order sold leaves them, unused
-/// ones first. A card that was used can be refunded only for what is left on it.
-///
-/// Refuses: `conflict`, when the cards hold less than must come off; roll the refund back.
-pub fn take_back(store: str, order: str) needs { sql.Db } fails { sql.Error, http.Answered } {
+/// Takes off the order's cards what must still leave them. False, and nothing taken, when they
+/// hold less.
+priv fn drain(store: str, order: str) -> bool needs { sql.Db } fails { sql.Error } {
     let found = sql"select coalesce(sum(a.face), 0)::bigint as sold,
-            coalesce((select sum(l.cancelled_quantity * l.unit_amount) from order_line l
+            coalesce((select sum(greatest((select count(*) from credit_account c where c.store_id = l.store_id and c.order_line_id = l.id)
+                    - (l.quantity - l.cancelled_quantity), 0) * l.unit_amount) from order_line l
                 where l.store_id = $store and l.order_id = $order and l.kind = 'gift_card'), 0)::bigint as cancelled,
             coalesce((select sum(m.amount) from money_entry m where m.store_id = $store and m.order_id = $order and m.kind = 'credit_note'), 0)::bigint as noted,
             coalesce((select sum(m.amount) from money_entry m where m.store_id = $store and m.order_id = $order and m.kind = 'charge'), 0)::bigint as charged,
             coalesce((select sum(e.amount) from credit_entry e join credit_account c on c.store_id = e.store_id and c.id = e.account_id
                 where e.store_id = $store and c.order_id = $order and e.kind = 'remove' and e.actor = 'refund'), 0)::bigint as removed
         from credit_account a where a.store_id = $store and a.order_id = $order".query_opt<Back>()?
-    let .Some(b) = found else { return }
-    if b.sold == 0 { return }
+    let .Some(b) = found else { return true }
+    if b.sold == 0 { return true }
     let need = to_take_back(b.sold, b.cancelled, b.noted, b.charged, b.removed)
-    if need == 0 { return }
+    if need == 0 { return true }
     let cards = sql"select id, balance from credit_account where store_id = $store and order_id = $order order by id for no key update".query_as<Held>()?
     let held: i64 = 0
     for c in cards { held += c.balance }
-    if held < need { fail refuse("conflict", "A gift card this order sold was used: refund no more than what is left on it.") }
+    if held < need { return false }
     for c in cards {
         let part = if c.balance < need { c.balance } else { need }
         if part <= 0 { continue }
@@ -228,4 +245,13 @@ pub fn take_back(store: str, order: str) needs { sql.Db } fails { sql.Error, htt
             values ($store, ${c.id}, 'remove', $part, 'refund', 'Order refunded')".exec()?
         need -= part
     }
+    true
+}
+
+/// After a refund or a cancel: the value refunded of the cards an order sold leaves them, unused
+/// ones first. A card that was used can be refunded only for what is left on it.
+///
+/// Refuses: `conflict`, when the cards hold less than must come off; roll the refund back.
+pub fn take_back(store: str, order: str) needs { sql.Db } fails { sql.Error, http.Answered } {
+    if !drain(store, order)? { fail refuse("conflict", "A gift card this order sold was used: refund no more than what is left on it.") }
 }

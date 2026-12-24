@@ -94,13 +94,23 @@ priv fn book_refund(store: str, order: str, payment: str, refund: str, amount: i
 priv fn send_back(store: str, order: str, order_currency: str, currency: str, amount: i64, noted: bool, to: str, key: str, only: str, reference: str, settles: bool = false, return_id: str = "") -> str needs { sql.Db } fails { sql.Error, http.Answered, engine.BadMoneyInput, engine.RefundTooLarge } {
     let paid: Vec<engine.CapturedPayment> = []
     let by_staff: str = ""
-    for p in payments_of(store, order, currency, only)? {
+    let held_money = payments_of(store, order, currency, only)?
+    // Money sent by hand never comes out of credit or a gift card, unless there is nothing else.
+    let by_hand_only: bool = false
+    for p in held_money.clone() {
+        if to == "manual" && p.provider != "store_credit" { by_hand_only = true }
+    }
+    for p in held_money {
+        if by_hand_only && p.provider == "store_credit" { continue }
         let tender: engine.TenderKind = if p.gift { .GiftCard } else if p.provider == "store_credit" { .StoreCredit } else { .Provider }
         if p.provider == "manual" { by_staff = "$by_staff ${p.id}" }
         paid.push(engine.CapturedPayment { payment: p.id.clone(), tender, captured: p.captured, refunded: p.refunded })
     }
     let way: engine.RefundTo = if to == "store_credit" { .StoreCredit } else { .Original }
     let parts = engine.split_refund(paid.view_of(), amount, way)?
+    for part in parts {
+        if part.route == .ReturnCredit { credit.lock_gifts(store, order)? }
+    }
     // The account is locked only when a part touches credit: a card refund needs none, also for a
     // guest, a company or a deleted customer.
     // Spent credit goes back to the account or gift card it came from.
