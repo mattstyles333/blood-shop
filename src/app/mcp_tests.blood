@@ -1,0 +1,36 @@
+/// `tools/list` picks from lines kept for every key: what one key may not call is never in its list.
+namespace app
+
+priv fn kept(id: str, method: str, path: str, scope: str) -> KeptTool {
+    KeptTool { op: agent.ToolOp { id: id.clone(), method: method.clone(), path: path.clone(), summary: "" }, scope: scope.clone(), text: "\"$id\"" }
+}
+
+priv fn small_box() -> Toolbox {
+    Toolbox {
+        document: std.json.Value.Null,
+        tools: [
+            kept("products.get", "GET", "/v1/products/{handle}", ""),
+            kept("orders.list", "GET", "/v1/admin/orders", "read"),
+            kept("orders.private_answers", "GET", "/v1/admin/orders/{id}/private", "private"),
+            kept("products.put", "PUT", "/v1/admin/products/{handle}", "write"),
+            kept("settings.patch", "PATCH", "/v1/admin/settings", "manage"),
+        ],
+    }
+}
+
+test "a key's list holds what its kind and scopes may call and nothing else, whoever asked before" {
+    let box = small_box()
+    let owner = kit.Caller { kind: kit.Kind.Secret, scopes: ["read", "write", "private", "manage"] }
+    let reader = kit.Caller { kind: kit.Kind.Secret, scopes: ["read"] }
+    let shopper = kit.Caller { kind: kit.Kind.Publishable }
+    assert tool_list(box, owner, .Some("all")) == "[\"products.get\",\"orders.list\",\"orders.private_answers\",\"products.put\",\"settings.patch\"]"
+    assert tool_list(box, reader, .Some("all")) == "[\"products.get\",\"orders.list\"]"
+    assert tool_list(box, shopper, .Some("all")) == "[\"products.get\"]"
+    assert tool_list(box, shopper, .None) == "[\"products.get\"]"
+    assert tool_list(box, reader, .Some("content")) == "[]"
+}
+
+test "a staff key that names no area gets the finders before the common calls it may make" {
+    let reader = kit.Caller { kind: kit.Kind.Secret, scopes: ["read"] }
+    assert tool_list(small_box(), reader, .None) == "[${agent.finder_tools()},\"orders.list\"]"
+}

@@ -29,14 +29,59 @@ priv fn tool_op(op: kit.Operation) -> agent.ToolOp {
     agent.ToolOp { id: op.id.clone(), method: op.method.clone(), path: op.path.clone(), summary: op.summary.clone(), params: op.params.clone(), query: op.query.clone(), reads_only: op.reads_only }
 }
 
+/// What the MCP server knows of this release before anyone asks, made once at start. Every worker
+/// reads the same copy and nothing changes it, so it needs no lock. It is the same for every key:
+/// nothing made for one caller is kept, and each `tools/list` picks what its own caller may see.
+pub struct Toolbox {
+    /// The OpenAPI document.
+    pub document: std.json.Value,
+    /// Each operation of the table, in its order.
+    pub tools: Vec<KeptTool>,
+}
+
+/// An operation and its line of `tools/list`.
+pub struct KeptTool {
+    pub op: agent.ToolOp,
+    /// The scope it asks for.
+    pub scope: str,
+    pub text: str,
+}
+
+pub fn toolbox(spec: str, ops: Vec<kit.Operation>) -> Toolbox {
+    let document = (try std.json.Value.parse(spec)).ok() ?? std.json.Value.Null
+    let tools: Vec<KeptTool> = []
+    for op in ops {
+        let bare = tool_op(op)
+        // What no key is offered has no line.
+        let text: str = if agent.is_tool(op.id, op.path, true) { agent.tool_text(document, agent.with_spec(document, bare.clone())) } else { "" }
+        tools.push(KeptTool { op: move bare, scope: op.scope.clone(), text })
+    }
+    Toolbox { document: move document, tools: move tools }
+}
+
+/// Whether this caller may call the operation, which asks for `scope`.
+priv fn may_call(id: str, path: str, method: str, scope: str, who: kit.Caller) -> bool {
+    agent.is_tool(id, path, who.kind == kit.Kind.Secret)
+        && kit.route_refusal(path, method == "GET", who.kind, who.scopes) is .None
+        && (scope != "private" || who.scopes.contains("private"))
+}
+
+priv fn offered(tool: KeptTool, who: kit.Caller) -> bool { may_call(tool.op.id, tool.op.path, tool.op.method, tool.scope, who) }
+
 /// The tools this caller may call, in the table's order.
 priv fn tools_for(ops: Vec<kit.Operation>, who: kit.Caller) -> Vec<agent.ToolOp> {
     let out: Vec<agent.ToolOp> = []
     for op in ops {
-        if !agent.is_tool(op.id, op.path, who.kind == kit.Kind.Secret) { continue }
-        if kit.route_refusal(op.path, op.method == "GET", who.kind, who.scopes) is .Some(_) { continue }
-        if op.scope == "private" && !who.scopes.contains("private") { continue }
-        out.push(tool_op(op.clone()))
+        if may_call(op.id, op.path, op.method, op.scope, who) { out.push(tool_op(op)) }
+    }
+    out
+}
+
+/// The same from the kept tools.
+priv fn kept_for(box: Toolbox, who: kit.Caller) -> Vec<agent.ToolOp> {
+    let out: Vec<agent.ToolOp> = []
+    for tool in box.tools {
+        if offered(tool, who) { out.push(tool.op.clone()) }
     }
     out
 }
@@ -49,26 +94,23 @@ priv fn args_of(pairs: Vec<(str, str)>) -> Vec<kit.Arg> {
 
 /// The result of `tools/list`: a staff key without `?areas=` gets the common calls and the three
 /// that reach the rest.
-priv fn tool_list(document: std.json.Value, who: kit.Caller, areas: Option<str>) -> str needs { kit.Operations } {
-    let all = tools_for(kit.Operations.list(), who)
+priv fn tool_list(box: Toolbox, who: kit.Caller, areas: Option<str>) -> str {
     let small: bool = areas is .None && who.kind == kit.Kind.Secret && !who.scopes.contains("installation")
-    let chosen: Vec<agent.ToolOp> = []
-    for op in all {
+    let out: str = if small { agent.finder_tools() } else { "" }
+    for tool in box.tools {
         let wanted: bool = match areas {
-            .Some(asked) => agent.in_areas(op.id, asked),
-            .None => !small || agent.is_common(op.id),
+            .Some(asked) => agent.in_areas(tool.op.id, asked),
+            .None => !small || agent.is_common(tool.op.id),
         }
-        if wanted { chosen.push(agent.with_spec(document.clone(), op.clone())) }
+        if !wanted || !offered(tool, who) { continue }
+        if out.len() > 0u64 { out.push(",") }
+        out.push(tool.text)
     }
-    let tools = agent.tools_json(document, chosen)
-    if !small { return tools }
-    let inner: [u8] = tools
-    let own: str = (std.bytes.to_str(inner[1u64..inner.len - 1u64]) ?? "").clone()
-    if own.len() == 0u64 { "[${agent.finder_tools()}]" } else { "[${agent.finder_tools()},$own]" }
+    "[$out]"
 }
 
-priv fn called(op: agent.ToolOp, document: std.json.Value, arguments: std.json.Value, who: kit.Caller, asked: McpAsk) -> str needs { kit.Operations, payment.Desk, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
-    let full = agent.with_spec(document, op.clone())
+priv fn called(op: agent.ToolOp, box: Toolbox, arguments: std.json.Value, who: kit.Caller, asked: McpAsk) -> str needs { kit.Operations, payment.Desk, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let full = agent.with_spec(box.document, op.clone())
     let args = agent.split_args(full, arguments)
     // The agent operations are answered here, not by the table.
     if is_agent_operation(op.id) {
@@ -122,9 +164,9 @@ priv fn reply_body(move res: http.Response) -> str {
 
 /// The operation named by `id` or by its tool name, among all that are tools: whether the key may
 /// call it is the server's answer.
-priv fn named_operation(id: str, who: kit.Caller) -> Option<agent.ToolOp> needs { kit.Operations } {
-    for op in kit.Operations.list() {
-        if (op.id == id || agent.tool_name(op.id) == id) && agent.is_tool(op.id, op.path, who.kind == kit.Kind.Secret) { return .Some(tool_op(op.clone())) }
+priv fn named_operation(id: str, box: Toolbox, who: kit.Caller) -> Option<KeptTool> {
+    for tool in box.tools {
+        if (tool.op.id == id || agent.tool_name(tool.op.id) == id) && agent.is_tool(tool.op.id, tool.op.path, who.kind == kit.Kind.Secret) { return .Some(tool.clone()) }
     }
     .None
 }
@@ -134,10 +176,10 @@ priv fn operation_line(op: agent.ToolOp) -> str {
 }
 
 /// `find_operations`, `describe_operation` and `call_operation`; nothing when `name` is another.
-priv fn finder(name: str, document: std.json.Value, arguments: std.json.Value, who: kit.Caller, asked: McpAsk) -> Option<str> needs { kit.Operations, payment.Desk, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+priv fn finder(name: str, box: Toolbox, arguments: std.json.Value, who: kit.Caller, asked: McpAsk) -> Option<str> needs { kit.Operations, payment.Desk, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     if name == "find_operations" {
         let out: str = ""
-        for op in agent.found(tools_for(kit.Operations.list(), who), agent.text_of(arguments, "words")) {
+        for op in agent.found(kept_for(box, who), agent.text_of(arguments, "words")) {
             if out.len() > 0u64 { out.push(",") }
             out.push(operation_line(op.clone()))
         }
@@ -145,23 +187,20 @@ priv fn finder(name: str, document: std.json.Value, arguments: std.json.Value, w
     }
     if name != "describe_operation" && name != "call_operation" { return .None }
     let id = agent.text_of(arguments, "id")
-    let .Some(op) = named_operation(id, who) else { return .Some(refused_tool("not_found", "No operation has this ID: find_operations names them.")) }
+    let .Some(tool) = named_operation(id, box, who) else { return .Some(refused_tool("not_found", "No operation has this ID: find_operations names them.")) }
     if name == "call_operation" {
-        return .Some(called(op, document, agent.member(arguments, "arguments") ?? std.json.Value.Null, who, asked))
+        return .Some(called(tool.op, box, agent.member(arguments, "arguments") ?? std.json.Value.Null, who, asked))
     }
-    let about: str = agent.text_of(agent.operation_of_spec(document.clone(), op), "description")
-    let scope: str = ""
-    for one in kit.Operations.list() {
-        if one.id == op.id { scope = one.scope.clone() }
+    let about: str = match agent.operation_of_spec(box.document, tool.op) {
+        .Some(operation) => agent.text_of(operation, "description"),
+        .None => "",
     }
-    let full = agent.with_spec(document.clone(), op.clone())
-    .Some(agent.tool_result(200u16, "{\"id\":${std.json.encode(op.id)},\"method\":\"${op.method}\",\"path\":${std.json.encode(op.path)},\"scope\":${std.json.encode(scope)},\"description\":${std.json.encode(about)},\"annotations\":${agent.annotations(full)},\"inputSchema\":${agent.input_schema(document, full)}}"))
+    let full = agent.with_spec(box.document, tool.op.clone())
+    .Some(agent.tool_result(200u16, "{\"id\":${std.json.encode(full.id)},\"method\":\"${full.method}\",\"path\":${std.json.encode(full.path)},\"scope\":${std.json.encode(tool.scope)},\"description\":${std.json.encode(about)},\"annotations\":${agent.annotations(full)},\"inputSchema\":${agent.input_schema(box.document, full)}}"))
 }
 
-priv fn parsed(spec: str) -> std.json.Value { (try std.json.Value.parse(spec)).ok() ?? std.json.Value.Null }
-
 /// One JSON-RPC message. `headers` are `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name`.
-priv fn mcp_reply(message: std.json.Value, headers: [str; 3], spec: str, who: kit.Caller, asked: McpAsk) -> http.Response needs { kit.Operations, payment.Desk, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+priv fn mcp_reply(message: std.json.Value, headers: [str; 3], box: Toolbox, who: kit.Caller, asked: McpAsk) -> http.Response needs { kit.Operations, payment.Desk, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let method: str = agent.text_of(message, "method")
     let sent_id = agent.member(message, "id")
     // A notification is taken and answered with nothing.
@@ -186,17 +225,16 @@ priv fn mcp_reply(message: std.json.Value, headers: [str; 3], spec: str, who: ki
         },
         "server/discover" => rpc_result(id, "{\"resultType\":\"complete\",\"supportedVersions\":[\"${agent.MCP_MODERN}\"],\"capabilities\":$CAPABILITIES,\"instructions\":${std.json.encode(INSTRUCTIONS)},\"ttlMs\":3600000,\"cacheScope\":\"private\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":$SERVER_INFO}}"),
         "ping" => rpc_result(id, "{}"),
-        "tools/list" => rpc_result(id, "{\"resultType\":\"complete\",\"tools\":${tool_list(parsed(spec), who, asked.areas.clone())},\"ttlMs\":300000,\"cacheScope\":\"private\"}"),
+        "tools/list" => rpc_result(id, "{\"resultType\":\"complete\",\"tools\":${tool_list(box, who, asked.areas)},\"ttlMs\":300000,\"cacheScope\":\"private\"}"),
         "tools/call" => {
             let name: str = agent.text_of(params, "name")
             let arguments = agent.member(params, "arguments") ?? std.json.Value.Null
-            let document = parsed(spec)
             if who.kind == kit.Kind.Secret {
-                if finder(name, document.clone(), arguments.clone(), who, asked) is .Some(result) { return rpc_result(id, result) }
+                if finder(name, box, arguments, who, asked) is .Some(result) { return rpc_result(id, result) }
             }
-            for op in tools_for(kit.Operations.list(), who) {
-                if agent.tool_name(op.id) == name {
-                    return rpc_result(id, called(op.clone(), document, arguments, who, asked))
+            for tool in box.tools {
+                if agent.tool_name(tool.op.id) == name && offered(tool, who) {
+                    return rpc_result(id, called(tool.op, box, arguments, who, asked))
                 }
             }
             rpc_error(200u16, id, -32602, "Unknown tool for this key: $name. tools/list names them.")
