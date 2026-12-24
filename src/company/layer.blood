@@ -351,17 +351,17 @@ pub layer Accounts.Live: Accounts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
         revoke_invite(store, company, id)?
     }
 
-    fn companies_list(status: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<CompanyRecord> fails { http.Answered } {
+    fn companies_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<CompanyRecord> fails { http.Answered } {
         let store = kit.need_scope("read")?
-        let size = kit.page_limit(limit)
-        let after = kit.cursor_key(cursor)?
-        let wanted: str = (status ?? "").clone()
-        try {
-            let rows = records(store, "", wanted, after, size + 1u64)?
-            kit.page(move rows, size, |c: CompanyRecord| c.id.clone())
-        } catch {
-            e => fail kit.db_error(e),
+        let given = kit.need_list("companies", req, cursor)?
+        let parts: Vec<sql.Query> = [sql"co.store_id = $store"]
+        if kit.given_value(given, "q") is .Some(q) { parts.push(sql"strpos(lower(co.name), lower($q)) > 0") }
+        let found = try { kit.list_page(given, "company co", move parts, limit)? } catch { e => fail kit.db_error(e) }
+        let data: Vec<CompanyRecord> = []
+        for id in found.ids.split(",") {
+            if id.len() > 0u64 { data.push(record(store, id.clone())?) }
         }
+        kit.List { data, page: found.page.clone() }
     }
 
     fn companies_get(id: str) -> CompanyRecord fails { http.Answered } {

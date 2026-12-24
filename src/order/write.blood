@@ -176,6 +176,7 @@ priv fn write_asked(store: str, order: str) needs { sql.Db } fails { sql.Error }
         from order_line l join variant v on v.store_id = l.store_id and v.id = l.variant_id
         join product p on p.store_id = v.store_id and p.id = v.product_id
         where l.store_id = $store and l.order_id = $order and p.intake_required".exec()?
+    write_custom_asked(store, order, "")?
 }
 
 /// `write_asked` for lines added to an order already written: those of these cart lines.
@@ -193,6 +194,19 @@ fn write_asked_for(store: str, order: str, cart_lines: str) needs { sql.Db } fai
         join product p on p.store_id = v.store_id and p.id = v.product_id
         where l.store_id = $store and l.order_id = $order and p.intake_required
             and l.cart_line_id in (select jsonb_array_elements_text(${cart_lines}::jsonb))".exec()?
+    write_custom_asked(store, order, cart_lines)?
+}
+
+/// The same for custom lines, which say it themselves: all of the order's, or those of `cart_lines`.
+priv fn write_custom_asked(store: str, order: str, cart_lines: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into order_need (store_id, order_id, line_id, field, kind, label)
+        select store_id, order_id, id, 'prescription', 'deferred', 'Prescription' from order_line
+        where store_id = $store and order_id = $order and custom ->> 'needs' = 'prescription'
+            and (${cart_lines} = '' or cart_line_id in (select jsonb_array_elements_text(nullif(${cart_lines}, '')::jsonb)))".exec()?
+    let _ = sql"insert into intake (store_id, order_id, line_id, instructions)
+        select store_id, order_id, id, coalesce(custom ->> 'intake_instructions', '') from order_line
+        where store_id = $store and order_id = $order and (custom ->> 'sent_in')::boolean
+            and (${cart_lines} = '' or cart_line_id in (select jsonb_array_elements_text(nullif(${cart_lines}, '')::jsonb)))".exec()?
 }
 
 /// The lines stock is held for: a custom line has no variant and holds none.

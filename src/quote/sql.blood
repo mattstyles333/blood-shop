@@ -206,16 +206,12 @@ pub fn my_quotes(store: str, who: str, company: str, status: str, after: str, li
         order by x.number desc limit $take".query_as<QuoteListed>()?
 }
 
-/// Newest first; `after` is the number of the last row of the page before.
-pub fn list_quotes(store: str, status: str, after: str, limit: u64) -> Vec<QuoteListed> needs { sql.Db } fails { sql.Error } {
-    let take: i64 = limit.to_i64()
-    sql"select x.* from (
-            select q.id, q.number, case when q.status = 'offered' and q.expires_at <= now() then 'expired' else q.status end as status,
-                q.email::text as email, q.company_id, co.name as company_name, c.currency, q.offered_total,
-                to_jsonb(q.created_at at time zone 'UTC') #>> '{}' as created_at
-            from quote q join cart c on c.store_id = q.store_id and c.id = q.cart_id
-            left join company co on co.store_id = q.store_id and co.id = q.company_id
-            where q.store_id = $store) x
-        where ($status = '' or x.status = $status) and ($after = '' or x.number < nullif($after, '')::bigint)
-        order by x.number desc limit $take".query_as<QuoteListed>()?
+/// The quotes of these IDs as staff list them.
+pub fn quotes_by_id(store: str, ids: str, order: sql.Query) -> Vec<QuoteListed> needs { sql.Db } fails { sql.Error } {
+    sql"select q.id, q.number, case when q.status = 'offered' and q.expires_at <= now() then 'expired' else q.status end as status,
+            q.email::text as email, q.company_id, co.name as company_name, c.currency, q.offered_total,
+            to_jsonb(q.created_at at time zone 'UTC') #>> '{}' as created_at
+        from quote q join cart c on c.store_id = q.store_id and c.id = q.cart_id
+        left join company co on co.store_id = q.store_id and co.id = q.company_id
+        where q.store_id = $store and q.id = any(string_to_array($ids, ',')) order by ${order}".query_as<QuoteListed>()?
 }

@@ -1,0 +1,112 @@
+/**
+ * The provider and the hooks. One store lives in the provider; a hook draws again when the store
+ * changes. Payment fields and wallet buttons go into elements of the page's own tree.
+ */
+import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createStore, type Checkout, type Snapshot } from "../core/index.ts";
+import type { ExpressProduct, ExpressState } from "../core/types.ts";
+import type { CheckoutProviderProps, UseCart, UseCheckout, UseExpress, UseOrder, UsePayment } from "./types.ts";
+
+export type * from "./types.ts";
+export type * from "../core/types.ts";
+
+const Context = createContext<{ store: Checkout; search: CheckoutProviderProps["searchAddress"] } | null>(null);
+
+export function CheckoutProvider(props: CheckoutProviderProps) {
+  const latest = useRef(props);
+  latest.current = props;
+  const [store] = useState(() =>
+    createStore({
+      url: props.url,
+      publishableKey: props.publishableKey,
+      ...(props.market && { market: props.market }),
+      ...(props.locale && { locale: props.locale }),
+      ...(props.returnUrl && { returnUrl: props.returnUrl }),
+      testOutcome: () => latest.current.testOutcome?.(),
+    }),
+  );
+  useEffect(() => store.start(), [store]);
+  const value = useMemo(() => ({ store, search: props.searchAddress }), [store, props.searchAddress]);
+  return createElement(Context.Provider, { value }, props.children);
+}
+
+/** What a server-rendered page shows before the browser has read anything. */
+let empty: Snapshot | undefined;
+const nothing = (store: Checkout) => () => (empty ??= store.getSnapshot());
+
+function useStore() {
+  const context = useContext(Context);
+  if (!context) throw new Error("Put this inside <CheckoutProvider>.");
+  const { store } = context;
+  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, nothing(store));
+  return { ...context, snapshot };
+}
+
+export function useCart(): UseCart {
+  const { store, snapshot } = useStore();
+  const { cart, lines, count, totals, amountsCurrent, useCredit, saving, offline, notices } = snapshot;
+  const { add, setQuantity, remove, applyCode, removeCode, removeGiftCard, setUseCredit, use, dismiss } = store;
+  return { cart, lines, count, totals, amountsCurrent, useCredit, saving, offline, notices, add, setQuantity, remove, applyCode, removeCode, removeGiftCard, setUseCredit, use, dismiss, refresh: () => void store.refresh() };
+}
+
+export function useCheckout(): UseCheckout {
+  const { store, snapshot, search } = useStore();
+  const { set, chooseShipping, chooseDeliveryDay, requestCode, enterCode, signedIn, signOut, requestApproval } = store;
+  return {
+    status: snapshot.status,
+    values: snapshot.values,
+    set,
+    countries: snapshot.countries,
+    searchAddress: search ?? null,
+    shippingOptions: snapshot.cart?.shipping_options ?? [],
+    chooseShipping,
+    chooseDeliveryDay,
+    signIn: snapshot.signIn,
+    requestCode,
+    enterCode,
+    signedIn,
+    signOut,
+    requestApproval,
+  };
+}
+
+export function useOrder(order?: { id: string; token?: string }): UseOrder {
+  const { store, snapshot } = useStore();
+  const id = order?.id;
+  const token = order?.token;
+  useEffect(() => void store.showOrder(id, token), [store, id, token]);
+  return {
+    order: snapshot.order,
+    loading: snapshot.orderLoading,
+    error: snapshot.orderError,
+    refresh: () => void store.showOrder(id ?? snapshot.order?.id, token),
+    answer: store.answer,
+    cancel: store.cancel,
+    reorder: store.reorder,
+    close: store.closeOrder,
+  };
+}
+
+export function usePayment(): UsePayment {
+  const { store, snapshot } = useStore();
+  const fieldsRef = useCallback((element: HTMLElement | null) => store.mountFields(element), [store]);
+  return { ...snapshot.payment, choose: store.choose, fieldsRef, pay: store.pay, change: () => void store.changeOrder() };
+}
+
+export function useExpress(product?: ExpressProduct): UseExpress {
+  const { store, snapshot } = useStore();
+  const [state, setState] = useState<ExpressState>({ state: "loading", busy: false, message: null });
+  const [element, ref] = useState<HTMLElement | null>(null);
+  const basket = snapshot.cart;
+  // Drawn again for another product, another basket or another sum.
+  const wanted = product ? JSON.stringify(product) : basket?.lines.length && basket.status === "open" ? `${basket.id}:${basket.totals.total?.display}` : "";
+  useEffect(() => {
+    if (!element) return;
+    if (!wanted) {
+      setState({ state: "none", busy: false, message: null });
+      return;
+    }
+    return store.mountExpress(element, product ? (JSON.parse(wanted) as ExpressProduct) : undefined, (next) => setState({ ...next }));
+  }, [store, element, wanted]);
+  return { ...state, ref };
+}

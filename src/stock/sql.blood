@@ -51,18 +51,20 @@ pub fn delete_location(store: str, code: str) -> bool needs { sql.Db } fails { s
 }
 
 /// Levels after the cursor `location/sku`.
-pub fn levels_after(store: str, sku: Option<str>, location: Option<str>, shortfall: bool, after_location: str, after_sku: str, limit: u64) -> Vec<StockLevel> needs { sql.Db } fails { sql.Error } {
+pub fn levels_after(store: str, given: kit.Given, after_location: str, after_sku: str, limit: u64) -> Vec<StockLevel> needs { sql.Db } fails { sql.Error } {
     let take = limit.to_i64()
+    let parts = kit.list_conditions(given)
+    parts.push(sql"s.store_id = $store")
+    parts.push(sql"(l.code, v.sku::text) > ($after_location, $after_sku)")
+    if kit.given_value(given, "sku") is .Some(sku) { parts.push(sql"v.sku = ${sku}::citext") }
+    if kit.given_value(given, "shortfall") is .Some("true") { parts.push(sql"s.reserved > greatest(s.on_hand, 0)") }
+    let wanted = sql.and_all(parts)
     sql"select v.sku::text as sku, l.code as location, s.on_hand::bigint as on_hand, s.reserved::bigint as reserved,
             case when l.status = 'active' then greatest(s.on_hand - s.reserved, 0) else 0 end::bigint as available, greatest(s.reserved - s.on_hand, 0)::bigint as shortfall
         from stock s
         join location l on l.store_id = s.store_id and l.id = s.location_id
         join variant v on v.store_id = s.store_id and v.id = s.variant_id
-        where s.store_id = $store
-            and (${sku}::text is null or v.sku = ${sku}::citext)
-            and (${location}::text is null or l.code = ${location}::text)
-            and (not ${shortfall} or s.reserved > greatest(s.on_hand, 0))
-            and (l.code, v.sku::text) > ($after_location, $after_sku)
+        where ${wanted}
         order by l.code, v.sku::text limit $take".query_as<StockLevel>()?
 }
 
