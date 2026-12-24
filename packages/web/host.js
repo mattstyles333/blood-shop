@@ -366,7 +366,7 @@ export function start(config) {
       if (at && at !== D.body && at !== host && !host.contains(at)) return;
       const el = box.querySelector(a);
       el?.toggleAttribute("data-quiet", !keyed);
-      el?.focus({ preventScroll: !el.matches("h3,a,[data-scroll]") });
+      el?.focus({ preventScroll: !el.matches("h3,a,[data-scroll],[aria-invalid],[aria-invalid] *") });
     } else if (kind === "show") {
       open = b ? [a] : open.filter((at) => at !== a);
       show(a, b);

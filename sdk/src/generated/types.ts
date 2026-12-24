@@ -1520,11 +1520,17 @@ export interface ProductList {
   searched_for: string | null;
 }
 
-/** The two dates between which goods arrive (contract section 19). */
+/** The two dates between which goods arrive. */
 export interface Arrives {
-  /** A date, `2026-12-31`. */
+  /**
+   * A date.
+   * @example "2026-12-29"
+   */
   from: string;
-  /** A date. */
+  /**
+   * A date.
+   * @example "2026-12-31"
+   */
   to: string;
 }
 
@@ -6414,6 +6420,8 @@ export interface Exchange {
   value: Money;
   /** Left to pay for it, or nothing. */
   to_pay: Money | null;
+  /** On terms: what the replacement adds to the company's account, or nothing. */
+  on_account: Money | null;
   /** Paid back once the items are received, or nothing. */
   to_refund: Money | null;
 }

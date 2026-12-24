@@ -9,13 +9,13 @@ priv const AT: str = "staff"
 
 /// Makes the code row and says what to mail; 429 when the address has had its mails. An address
 /// that is nobody's gets the mail that says so, and the same answer.
-priv fn make_code(tx: u64, found: StoreFound, email: str, request_id: str) -> mail.Letter needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+priv fn make_code(tx: u64, found: StoreFound, email: str, request_id: str, most: i64) -> mail.Letter needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     provide { sql.InTx(tx) } {
         try {
             let store: str = found.id.clone()
             people.lock_email(store, email)?
             people.drop_old_codes(store, email)?
-            if !people.may_send(people.sent_in_the_hour(store, email)?) { fail people.too_many_codes(people.send_wait(store, email)?) }
+            if !people.may_send(people.sent_in_the_hour(store, email)?, most) { fail people.too_many_codes(people.send_wait(store, email, most)?) }
             let known: bool = match member(store, email)? {
                 .Some(m) => m.status == "active" && m.email.eq_ignore_ascii_case(email),
                 .None => false,
@@ -55,9 +55,10 @@ pub fn request_code(input: StaffCodeInput) -> people.CodeSent needs { payment.De
     let request_id = try { kit.new_token("sir")? } catch { e => fail kit.db_error(e) }
     people.reserve_send()?
     defer mail.Mailer.release()
-    people.limit_code_mail()?
+    let most: i64 = mail.Mailer.codes_an_hour()
+    people.limit_code_mail(most)?
     let letter: Option<mail.Letter> = match store_of(input.store)? {
-        .Some(found) => .Some(kit.tx { tx => try make_code(tx, found, email, request_id) }?),
+        .Some(found) => .Some(kit.tx { tx => try make_code(tx, found, email, request_id, most) }?),
         .None => .None,
     }
     people.sent_reply(request_id, letter)

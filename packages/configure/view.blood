@@ -52,11 +52,22 @@ pub fn problem(s: State, path: str) -> str {
         let at: str = swapped(web.part(item, "field"), "answers.", "")
         if at != path { continue }
         if s.ui.tried || (code != "required" && s.ui.used.contains(path)) {
+            // A whole step left empty says nothing its empty fields already say.
+            // A whole step left empty says nothing its empty fields already say.
+            if code == "required" && used_inside(s, path) { return "" }
             let own = if code == "required" { wanted(s, path) } else { "" }
             return if own.is_empty() { web.part(item, "message") } else { own }
         }
     }
     ""
+}
+
+priv fn used_inside(s: State, path: str) -> bool {
+    let inside = "$path."
+    for item in items(s.reply, "problems") {
+        if swapped(web.part(item, "field"), "answers.", "").starts_with(inside) { return true }
+    }
+    false
 }
 
 /// "Enter the SPH for the right eye." for a field left empty; empty for a whole step.
@@ -614,6 +625,10 @@ pub fn open_choice(s: State) -> bool {
     false
 }
 
+priv fn press(what: str, class: str, words: str) -> cart.html.Html {
+    cart.html.el("button", [cart.html.attr("type", "button"), cart.html.attr("class", class), cart.html.attr("data-do", what), cart.html.attr("part", what)], [cart.html.text(words)])
+}
+
 priv fn sum(s: State) -> cart.html.Html {
     let order = !s.attr("order").is_empty()
     let line = !s.attr("line").is_empty()
@@ -680,13 +695,13 @@ priv fn sum(s: State) -> cart.html.Html {
     // Signed out where prices need a sign-in, that is the way forward; the basket still takes the line.
     let locked = !order && signed_out(s) && s.value("signed").is_empty()
     if locked {
-        out.push(cart.html.el("button", [cart.html.attr("type", "button"), cart.html.attr("class", "go"), cart.html.attr("part", "signin"), cart.html.attr("data-do", "signin")], [cart.html.text(said(s, .SignInOrder))]))
+        out.push(press("signin", "go", said(s, .SignInOrder)))
     }
     let go: Vec<cart.html.Attr> = [cart.html.attr("type", "submit"), cart.html.attr("class", if locked { "alt" } else { "go" }), cart.html.attr("part", "add")]
     if !s.ui.doing.is_empty() { go.push(cart.html.attr("aria-busy", "true")) }
     if order && s.ui.phase == "sent" { go.push(cart.html.flag("hidden")) }
     out.push(cart.html.el("button", go, [cart.html.text(said(s, if order { .Send } else if line { .Save } else if daily { .Next } else { .Add }))]))
-    out.push(cart.html.el("p", [cart.html.attr("class", if s.ui.bad { "status bad" } else { "status ok" }), cart.html.attr("role", "status"), cart.html.attr("tabindex", "-1")], [cart.html.text(s.ui.status)]))
+    out.push(cart.html.el("p", [cart.html.attr("class", if s.ui.bad { "status bad" } else { "status ok" }), cart.html.attr("role", "status"), cart.html.attr("tabindex", "-1")], [if s.value("fix").is_empty() { cart.html.text(s.ui.status) } else { press("fix", "fix", s.ui.status) }]))
     cart.html.el("div", [cart.html.attr("class", "sum")], out)
 }
 
@@ -698,7 +713,7 @@ pub fn view(s: State) -> str {
         "gone" => p("note", said(s, .Gone)),
         "failed" => cart.html.join([
             cart.html.el("p", [cart.html.attr("class", "status bad"), cart.html.attr("role", "alert")], [cart.html.text(said(s, .Failed))]),
-            cart.html.el("button", [cart.html.attr("type", "button"), cart.html.attr("data-do", "again")], [cart.html.text(said(s, .Again))]),
+            press("again", "", said(s, .Again)),
         ]),
         _ => {
             let all = steps(s)
