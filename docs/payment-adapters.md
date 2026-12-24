@@ -55,9 +55,10 @@ Where `payment_setup[].card_form` is `field` (`test`; `revolut` with `REVOLUT_CA
 the card inputs are the provider's and the button is ours.
 
 1. Once nothing but payment is missing: `payment_sessions.create` answers `id`, `token`,
-   `amount`, `mode`. It places no order.
+   `amount`, `mode`, `state`. It places no order. `state` `paid` (no `token`) means the money is
+   already taken: draw nothing and go to `carts.checkout` with `payment_session: id`.
 2. `card` with `token` and `mode` (and `locale`, `public_key` for `revolut`). Answers `ready`
-   without `own`. When the sum changes, ask for the session again: a new `token` means `remove`
+   without `own`. Send `form: "field"` too: the adapter then draws nothing without a token. When the sum changes, ask for the session again: a new `token` means `remove`
    and `card` again.
 3. The press: `check`, then `carts.checkout` with `payment_method: "card"` and
    `payment_session: id`. `price_changed` means a new session and the card typed again.

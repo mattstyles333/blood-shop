@@ -6,7 +6,8 @@ namespace payment
 /// What `payment_sessions.create` answers from.
 pub struct Session {
     pub id: str,
-    pub token: str,
+    /// None: the money is already taken. Nothing is drawn; checkout with this ID makes the order.
+    pub token: Option<str>,
     pub expires_at: str,
 }
 
@@ -111,7 +112,7 @@ priv fn use_session(store: str, row: SessionRow, amount: i64, currency: str) -> 
                 expires_at = now() + interval '1 hour', next_at = now() + interval '1 minute' where store_id = $store and id = ${row.id}".exec()?
             let .Some(token) = token_of(made) else { fail silent_provider() }
             let .Some(now) = session_row(store, row.id)? else { fail kit.not_found() }
-            return .Some(Session { id: row.id.clone(), token, expires_at: now.expires_at.clone() })
+            return .Some(Session { id: row.id.clone(), token: payable_token("open", token), expires_at: now.expires_at.clone() })
         } catch {
             ProviderError {} => fail silent_provider(),
             http.Answered { answer } => fail http.Answered { answer: move answer },
@@ -122,7 +123,7 @@ priv fn use_session(store: str, row: SessionRow, amount: i64, currency: str) -> 
     match reuse(found.said, same, row.left_s) {
         .Keep => {
             let .Some(token) = token_of(found) else { fail silent_provider() }
-            .Some(Session { id: row.id.clone(), token, expires_at: row.expires_at.clone() })
+            .Some(Session { id: row.id.clone(), token: payable_token("open", token), expires_at: row.expires_at.clone() })
         },
         .Over => {
             end_session(store, row.id)?
@@ -139,7 +140,8 @@ priv fn use_session(store: str, row: SessionRow, amount: i64, currency: str) -> 
         },
         .Taken => {
             if found.said is Said.Captured { amount: took, .. } { record_taken(store, row.id, took)? }
-            fail paid_already()
+            if !same { fail paid_already() }
+            .Some(Session { id: row.id.clone(), token: .None, expires_at: row.expires_at.clone() })
         },
         .Busy => fail kit.refuse("payment_in_progress", "A payment of this basket is being worked on; try again shortly."),
     }
@@ -168,8 +170,7 @@ pub fn open_session(store: str, cart_id: str, provider: str, amount: i64, curren
             // Taken money waits for this basket: the same session, which checkout binds.
             if row.state != "open" {
                 if row.state != "captured" || row.amount != amount || row.currency != currency { fail paid_already() }
-                let token = provide { Adapters(Desk.settings()) } { token_of(read_order_of(row.provider, store, row.ref)?) ?? "" }
-                return Session { id: row.id.clone(), token, expires_at: row.expires_at.clone() }
+                return Session { id: row.id.clone(), token: .None, expires_at: row.expires_at.clone() }
             }
             let made: Option<Session> = provide { Adapters(Desk.settings()) } { use_session(store, row, amount, currency)? }
             free_session(store, id)
