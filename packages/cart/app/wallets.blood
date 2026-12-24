@@ -368,6 +368,16 @@ priv fn ordered(mut a: App, mut t: Turn, who: str, good: bool, body: str) {
     let .Some((i, k)) = box_at(a, name) else { return }
     let provider: str = a.wallets.places[i].boxes[k].provider.clone()
     let v: std.json.Value = try { std.json.Value.parse(body)? } catch { std.json.Bad { .. } => std.json.Value.Null }
+    // An earlier press paid for this: there is nothing to ask the provider for, and a sheet that is
+    // refused says nothing more, so it is over here.
+    if good && web.yes(v, "already_paid") {
+        a.wallets.places[i].already = true
+        a.wallets.places[i].order = ""
+        say_at(mut t, a.wallets.places[i].id.clone(), word(a, "order_placed"))
+        adapt(mut t, provider, cart.wallet.express_confirm(provider, name, ask, "", "", a.url))
+        sheet_over(mut a, mut t)
+        return
+    }
     let order: std.json.Value = inner_of(v, "order")
     if !good || web.part(order, "id").is_empty() {
         if !a.wallets.places[i].lines.is_empty() { say_at(mut t, a.wallets.places[i].id.clone(), web.part(v, "detail")) }
@@ -379,7 +389,6 @@ priv fn ordered(mut a: App, mut t: Turn, who: str, good: bool, body: str) {
     a.wallets.places[i].order = web.part(order, "id").clone()
     a.wallets.places[i].secret = web.part(v, "order_token").clone()
     a.wallets.places[i].payable = !token.is_empty()
-    a.wallets.places[i].already = web.yes(v, "already_paid")
     adapt(mut t, provider, cart.wallet.express_confirm(provider, name, ask, web.part(payment, "id"), token, a.url))
 }
 
@@ -415,6 +424,11 @@ priv fn ended(mut a: App, mut t: Turn, i: u64, said: cart.wallet.Ending) {
             press(mut a, mut t, .Refresh, false)
         }
     }
+    sheet_over(mut a, mut t)
+}
+
+/// What the page asked while the sheet was up is done now.
+priv fn sheet_over(mut a: App, mut t: Turn) {
     a.wallets.open = false
     let waiting: str = a.wallets.waiting.clone()
     a.wallets.waiting = ""

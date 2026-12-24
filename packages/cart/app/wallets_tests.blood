@@ -81,3 +81,18 @@ test "a provider that cannot be asked after the order ends the sheet" {
 fn step_lock(state: str, key: str) -> (str, str) {
     told(state, "{\"type\":\"pay\",\"name\":\"lock\",\"result\":{\"is\":\"claimed\",\"key\":\"$key\",\"locked\":true,\"was\":false},\"now\":3,\"online\":true,\"seed\":\"33333333333333333333333333333333\",\"kept\":{}}")
 }
+
+test "a repeat press on what is already paid says the order is placed" {
+    let (open, _) = step(drawn(), "{\"is\":\"opened\",\"box\":\"w1:1:test\"}")
+    let kept: str = "{\"express.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":${std.json.encode(RECORD)}}"
+    let (asked, claim) = told(open, "{\"type\":\"pay\",\"name\":\"test\",\"result\":{\"is\":\"authorise\",\"box\":\"w1:1:test\",\"ask\":1,\"wallet\":\"google_pay\",\"billing\":{\"email\":\"a@example.com\"},\"shipping\":{\"name\":\"Sam Jones\",\"lines\":[\"1 High Street\"],\"address\":{\"city\":\"Leeds\",\"postal_code\":\"LS1 1AA\",\"country\":\"GB\"}},\"rate\":\"uk-tracked\"},\"now\":3,\"online\":true,\"seed\":\"cccccccccccccccccccccccccccccccc\",\"kept\":$kept}")
+    assert claim.contains("claim")
+    let (reading, read) = told(asked, "{\"type\":\"pay\",\"name\":\"lock\",\"result\":{\"is\":\"claimed\",\"key\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"locked\":true,\"was\":false},\"now\":3,\"online\":true,\"seed\":\"cccccccccccccccccccccccccccccccc\",\"kept\":$kept}")
+    assert read.contains("/v1/carts/cart_a")
+    let (_, said) = replied(reading, "x", 200, "{\"cart\":{\"status\":\"completed\",\"placed\":{\"order_id\":\"ord_1\",\"order_token\":\"ot\"}}}")
+    // No words are loaded here: what matters is what the sheet is answered.
+    assert said.contains("placed")
+    assert !said.contains("failed")
+}
+
+const RECORD: str = "{\"key\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"body\":\"{}\",\"lines\":\"[{\\\"sku\\\":\\\"A\\\",\\\"quantity\\\":1}]\",\"id\":\"cart_a\",\"token\":\"ct_a\",\"sent\":true,\"at\":1}"
