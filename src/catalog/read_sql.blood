@@ -79,12 +79,45 @@ pub fn product_docs(store: str, ids: str) -> Vec<AdminProduct> needs { sql.Db } 
     out
 }
 
-/// The next product IDs by handle.
-pub fn product_ids_after(store: str, after: str, since: Option<str>, limit: u64) -> Vec<DocRow> needs { sql.Db } fails { sql.Error } {
+/// Product IDs for staff, as `kit.list_of("products")` describes; `doc` is the sort value.
+pub fn listed_product_ids(store: str, given: kit.Given, limit: u64) -> Vec<DocRow> needs { sql.Db } fails { sql.Error } {
     let take = limit.to_i64()
-    sql"select id, handle as doc from product where store_id = $store and handle collate \"C\" > $after
-        and (${since}::text is null or updated_at >= ${since}::timestamptz)
-        order by handle collate \"C\" limit $take".query_as<DocRow>()?
+    let parts = kit.list_conditions(given)
+    parts.push(sql"p.store_id = $store")
+    for (name, value) in given.values {
+        let v: str = value.clone()
+        match name {
+            "q" => parts.push(sql"p.id in (select id from product where store_id = $store and search @@ websearch_to_tsquery('simple', $v)
+                union select id from product where store_id = $store
+                    and handle collate \"C\" >= lower($v) and handle collate \"C\" < (lower($v) || chr(1114111)))"),
+            "collection" => parts.push(sql"p.id in (select cp.product_id from collection col
+                join collection_product cp on cp.store_id = $store and cp.collection_id = col.id
+                where col.store_id = $store and col.handle = $v)"),
+            "sku" => parts.push(sql"p.id in (select product_id from variant where store_id = $store and sku = $v)"),
+            "attribute" => parts.push(attribute_condition(v)),
+            _ => {},
+        }
+    }
+    let wanted = sql.and_all(parts)
+    let key = kit.list_key(given)
+    let order = kit.list_order(given)
+    sql"select p.id, ${key} as doc from product p where ${wanted} order by ${order} limit $take".query_as<DocRow>()?
+}
+
+/// `code:value` of a product attribute, whether it holds text, a list, a number or a flag.
+priv fn attribute_condition(given: str) -> sql.Query {
+    let at: u64 = 0u64
+    let parts: Vec<str> = given.split(":")
+    let code: str = parts[at].clone()
+    let value: str = ""
+    for i in 1u64..parts.len() {
+        if i > 1u64 { value.push(":") }
+        value.push(parts[i])
+    }
+    let text = sql"p.attributes @> jsonb_build_object(${code}::text, ${value}::text)
+        or p.attributes @> jsonb_build_object(${code}::text, jsonb_build_array(${value}::text))"
+    if value != "true" && value != "false" && !kit.is_count(value) { return text }
+    sql"${text} or p.attributes @> jsonb_build_object(${code}::text, ${value}::jsonb)"
 }
 
 /// An active product of this handle that the storefront sells.

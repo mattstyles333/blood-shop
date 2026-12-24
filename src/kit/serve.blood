@@ -101,16 +101,44 @@ priv fn collect(mut w: Walk, service: u32, contract: http.ApiContract, docs: Vec
             let other = kit.RouteName { operation: held.operation.clone(), method: "${held.ep.method}", path: held.ep.path.clone() }
             if kit.route_clash(other, added) is .Some(why) { w.faults.push(why.clone()) }
         }
+        let (ep, doc) = with_list(ep.clone(), docs[i].clone(), mut w.faults)
         w.routes.push(Route {
             operation: operation_id(ep.operation),
-            ep: ep.clone(),
-            doc: docs[i].clone(),
-            own_tx: own_tx.contains(ep.operation),
+            ep,
+            doc,
+            own_tx: own_tx.contains(docs[i].name),
             service,
             base,
         })
         i += 1u64
     }
+}
+
+/// An operation that says `List: name.` gets that list's parameters, as if it had declared them.
+priv fn with_list(move ep: http.EndpointContract, move doc: kit.OpDoc, mut faults: Vec<str>) -> (http.EndpointContract, kit.OpDoc) {
+    if !doc.doc.contains("List: ") { return (ep, doc) }
+    let text: str = ""
+    let name: str = ""
+    for line in doc.doc.split("\n") {
+        let item: str = line.trim().clone()
+        if item.starts_with("List: ") {
+            name = item.replace("List: ", "").replace(".", "").clone()
+            continue
+        }
+        if text.len() > 0u64 { text.push("\n") }
+        text.push(line)
+    }
+    let .Some(list) = list_of(name) else {
+        faults.push("`${ep.operation}` names the list `$name`, which kit.list_of does not have")
+        return (ep, doc)
+    }
+    for (param, schema, about) in list_lines(list) {
+        text.push("\n- `$param`: $about")
+        ep.params.push(http.ParamContract { name: param.clone(), wire_name: param.clone(), location: http.ParamIn.Query, type_name: "str", required: false })
+        doc.params.push(kit.param_doc(param, kit.SchemaNode { json: schema.clone() }))
+    }
+    doc.doc = text
+    (ep, doc)
 }
 
 /// Whether the route's body is a urlencoded form.
