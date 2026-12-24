@@ -133,12 +133,12 @@ priv fn headers(s: State, m: web.Message) -> Vec<(str, str)> {
     out
 }
 
-priv fn fetch(mut out: Step, m: web.Message, id: str, path: str) {
+fn fetch(mut out: Step, m: web.Message, id: str, path: str) {
     let request = web.Request { id: "$id:${out.state.ui.round}", method: "GET", url: "${out.state.ui.url}$path", headers: headers(out.state, m) }
     out.work.push(.Fetch(request))
 }
 
-priv fn post(mut out: Step, m: web.Message, id: str, method: str, path: str, body: str, key: str) {
+fn post(mut out: Step, m: web.Message, id: str, method: str, path: str, body: str, key: str) {
     let all = headers(out.state, m)
     all.push(("Content-Type", "application/json"))
     if !key.is_empty() { all.push(("Idempotency-Key", key.clone())) }
@@ -227,7 +227,7 @@ priv fn info_of(mut out: Step, m: web.Message) {
     fetch(mut out, m, "info-$handle", "/v1/products/$handle$asked")
 }
 
-priv fn product_of(s: State) -> str {
+fn product_of(s: State) -> str {
     let handle: str = s.attr("product")
     if handle.is_empty() { handle = web.of(s.target, "product", "handle") }
     encoded(handle)
@@ -550,6 +550,7 @@ priv fn pressed(mut out: Step, m: web.Message) {
             touched(mut out.state, parts[0u64], path)
             price(mut out, m)
         },
+        "take" => take(mut out, m),
         "again" => load(mut out, m, true),
         "fix" => to_fault(mut out),
         "signin" => {
@@ -583,7 +584,7 @@ priv fn member(name: str, value: str) -> str {
 }
 
 /// The body of `configure` for the page as it is.
-priv fn asked_for(s: State) -> str {
+fn asked_for(s: State) -> str {
     let named = s.attr("variant")
     if named.is_empty() { named = web.part(s.target, "variant") }
     "{${member("market", s.ui.market)}${member("variant", named)}\"quantity\":${quantity(s)},\"answers\":${answers(s, false)}}"
@@ -893,6 +894,7 @@ priv fn priced_reply(mut out: Step, m: web.Message, status: i64, body: str) {
     out.state.ui.stale = false
     let reply = parsed(body)
     let total = get(reply, "line_total")
+    ask(mut out, m)
     emit(mut out, "shop:change", "{\"answers\":${answers(out.state, true)},\"total\":${std.json.encode(total)},\"complete\":${web.yes(reply, "complete")},\"valid\":${web.yes(reply, "valid")}}")
     if out.state.ui.doing == "price" { checked(mut out, m) }
 }
@@ -915,6 +917,7 @@ priv fn replied(mut out: Step, m: web.Message) {
         return
     }
     if parts.len() != 2u64 { return }
+    if parts[0u64] == "fits" || parts[0u64] == "contact" { return found(mut out, m, parts[0u64].clone(), parts[1u64].clone(), status, raw) }
     if parts[0u64] == "basket" {
         uploaded(mut out, m, parts[0u64], status, body)
         return

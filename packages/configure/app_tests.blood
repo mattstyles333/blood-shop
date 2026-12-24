@@ -243,3 +243,47 @@ test "a wait taken off before signing in stays off" {
     restore(mut out, web.Message { kind: "reply", now: 2000i64, online: true, seed: "", body: move body })
     assert out.state.ui.later.is_empty() && out.state.ui.files.contains("f")
 }
+
+test "the arrival is said once the choices are complete, and never beside a refused value" {
+    let s = ready_state()
+    let said: str = "{\"status\":\"priced\",\"complete\":true,\"valid\":true,\"delivery_estimate\":{\"text\":\"Arrives by 4 May\"}}"
+    s.ui.stale = false
+    s.reply = parsed(said)
+    assert view(s).contains("Arrives by 4 May")
+    s.reply = parsed(swapped(said, "\"valid\":true", "\"valid\":false"))
+    assert !view(s).contains("Arrives by 4 May")
+    s.reply = parsed(swapped(said, "\"priced\"", "\"unavailable\""))
+    assert !view(s).contains("Arrives by 4 May")
+}
+
+priv fn refused_state(code: str, value: str) -> State {
+    let s = ready_state()
+    s.ui.attrs.insert("product", "one")
+    s.doc = parsed("{\"steps\":[{\"id\":\"rx\",\"kind\":\"form\",\"available\":true,\"fields\":[{\"id\":\"right_sphere\",\"side\":\"right\",\"label\":\"SPH\",\"kind\":\"number\"}]}]}")
+    s.ui.values.insert("rx.right_sphere", value)
+    s.ui.used = ["rx.right_sphere"]
+    s.reply = parsed("{\"visible_steps\":[\"rx\"],\"problems\":[{\"field\":\"answers.rx.right_sphere\",\"code\":\"$code\",\"message\":\"No.\"}]}")
+    s
+}
+
+test "other products are asked about for a limit, not for a slip of the hand" {
+    assert limited(refused_state("out_of_range", "-7")) == "rx.right_sphere"
+    assert limited(refused_state("wrong_step", "-2.25")) == "rx.right_sphere"
+    assert limited(refused_state("wrong_step", "-1.3")) == ""
+    assert limited(refused_state("required", "")) == ""
+}
+
+test "what fits is shown under the refusal with its link, and with nothing the shop's contact" {
+    let s = refused_state("out_of_range", "-7")
+    s.ui.fits_for = "x"
+    assert !view(s).contains("class=\"fits\"")
+    s.ui.fits = "{\"data\":[{\"handle\":\"two\",\"title\":\"Two\",\"price\":{\"unit\":{\"display\":\"£9.00\"}}}]}"
+    s.ui.page = "https://a.test/shop/products/one?v=1#x"
+    let html = view(s)
+    assert html.contains("href=\"https://a.test/shop/products/two\"")
+    assert html.contains("From £9.00")
+    s.ui.fits = "{\"data\":[]}"
+    s.ui.contact = parsed("{\"contact\":{\"email\":\"hi@a.test\"}}")
+    assert view(s).contains("mailto:hi@a.test")
+    assert address("https://a.test/buy", "one", "two") == "/products/two"
+}

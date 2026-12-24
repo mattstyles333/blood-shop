@@ -1,0 +1,125 @@
+/// What else takes the prescription when this product's limits refuse it: asked of the server,
+/// shown under the refusal, and the prescription taken along to the one chosen.
+namespace configure
+
+/// The first refused power a limit of this product explains: its path, else empty. A value no
+/// prescription could hold (1.3 for an eighth step) is a slip of the hand and asks nothing.
+pub fn limited(s: State) -> str {
+    for item in items(s.reply, "problems") {
+        let code = web.part(item, "code")
+        if code != "out_of_range" && code != "wrong_step" { continue }
+        let path: str = swapped(web.part(item, "field"), "answers.", "")
+        let parts = web.split(path, ".")
+        if parts.len() != 2u64 || !is_power(parts[1u64]) { continue }
+        if code == "wrong_step" && !eighths(s.value(path)) { continue }
+        return path
+    }
+    ""
+}
+
+priv fn eighths(text: str) -> bool {
+    let .Some(plain) = number(text) else { return false }
+    let halves: Vec<str> = web.split(plain, ".")
+    if halves.len() < 2u64 { return true }
+    let part: str = halves[1u64].clone()
+    while part.len() < 3u64 { part.push("0") }
+    for eighth in ["000", "125", "250", "375", "500", "625", "750", "875"] { if part == eighth { return true } }
+    false
+}
+
+/// Asks once for each set of entries a limit refuses.
+pub fn ask(mut out: Step, m: web.Message) {
+    if limited(out.state).is_empty() {
+        out.state.ui.fits_for = ""
+        out.state.ui.fits = ""
+        return
+    }
+    let body = asked_for(out.state)
+    if body == out.state.ui.fits_for { return }
+    out.state.ui.fits_for = body.clone()
+    out.state.ui.fits = ""
+    out.state.ui.fits_round = out.state.ui.round
+    out.state.ui.page = web.part(m.body, "url")
+    post(mut out, m, "fits", "POST", "/v1/products/${encoded(product_of(out.state))}/alternatives", body, "")
+}
+
+/// The answer of either question; a later one replaces it. With nothing found the shop's
+/// contact is read instead.
+pub fn found(mut out: Step, m: web.Message, kind: str, round: str, status: i64, raw: str) {
+    if status != 200i64 || out.state.ui.fits_for.is_empty() { return }
+    if kind == "contact" {
+        out.state.ui.contact = kept(raw)
+    } else if round == "${out.state.ui.fits_round}" {
+        out.state.ui.fits = raw.clone()
+        if items(parsed(raw), "data").is_empty() && out.state.ui.contact.is_null() { fetch(mut out, m, "contact", "/v1/store") }
+    }
+}
+
+/// The same place in the shop's pages for another product.
+pub fn address(page: str, from: str, to: str) -> str {
+    let base: str = web.split(web.split(page, "#")[0u64].clone(), "?")[0u64].clone()
+    let end = "/$from"
+    if !from.is_empty() && base.ends_with(end) { return "${base[0u64..base.len() - end.len()]}/$to" }
+    "/products/$to"
+}
+
+/// Keeps the prescription, job reference and quantity for the product the shopper goes to.
+pub fn take(mut out: Step, m: web.Message) {
+    let handle = web.of(m.body, "data", "handle")
+    let s = out.state.clone()
+    let used: Vec<str> = []
+    let held: Vec<str> = []
+    for step in steps(s) {
+        if web.part(step, "kind") != "form" || !shown(s, step) { continue }
+        if answer_of(s, step) is .Some(value) {
+            let id = web.part(step, "id")
+            for field in items(step, "fields") {
+                let path = "$id.${web.part(field, "id")}"
+                if !s.value(path).is_empty() { used.push(std.json.encode(path)) }
+            }
+            held.push("${std.json.encode(id)}:$value")
+        }
+    }
+    stash_job(mut out, m, "$handle\n\n\n", used, [], "{${joined(held, ",")}}")
+    out.work.push(.Go(web.of(m.body, "href", "")))
+}
+
+/// Under the refusal, at `step`: up to three products, or whom to ask. Nothing until it is known.
+pub fn offers(s: State, step: str) -> cart.html.Html {
+    let path = limited(s)
+    if s.ui.fits.is_empty() || !path.starts_with("$step.") || problem(s, path).is_empty() { return cart.html.none() }
+    let reply = parsed(s.ui.fits)
+    let cards = items(reply, "data")
+    if cards.is_empty() { return whom(s) }
+    let list: Vec<cart.html.Html> = []
+    let from = product_of(s)
+    for card in cards {
+        let handle = web.part(card, "handle")
+        let inside: Vec<cart.html.Html> = []
+        let src = web.of(card, "image", "url")
+        if !src.is_empty() {
+            let full: str = if src.starts_with("/") { "${s.ui.url}$src" } else { src.clone() }
+            inside.push(cart.html.el("img", [cart.html.attr("src", full), cart.html.attr("alt", ""), cart.html.attr("loading", "lazy")], []))
+        }
+        inside.push(classed("span", "name", web.part(card, "title")))
+        let unit = get(get(card, "price"), "unit")
+        if !unit.is_null() { inside.push(classed("span", "price", say(s, .From, [("price", priced(s, web.part(unit, "display")))]))) }
+        list.push(cart.html.el("li", [cart.html.attr("data-key", "fit-$handle")], [
+            cart.html.el("a", [cart.html.attr("href", address(s.ui.page, from, handle)), cart.html.attr("data-on", ""), cart.html.attr("data-do", "take"), cart.html.attr("data-handle", handle)], inside),
+        ]))
+    }
+    boxed("div", "fits", [p("title", said(s, .TheseTake)), boxed("ul", "", list)])
+}
+
+priv fn whom(s: State) -> cart.html.Html {
+    let contact = get(s.ui.contact, "contact")
+    let ways: Vec<cart.html.Html> = []
+    let email = web.part(contact, "email")
+    if !email.is_empty() { ways.push(cart.html.el("a", [cart.html.attr("href", "mailto:$email")], [cart.html.text(email)])) }
+    let phone = web.part(contact, "phone")
+    if !phone.is_empty() { ways.push(tagged("span", phone)) }
+    if ways.is_empty() { return cart.html.none() }
+    let out: Vec<cart.html.Html> = [p("title", said(s, .NoneTake))]
+    for way in ways { out.push(boxed("p", "", [way.clone()])) }
+    boxed("div", "fits", out)
+}

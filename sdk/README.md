@@ -154,5 +154,10 @@ ordering" as a third way where the form has `may_defer`.
 "Sign in" leads to the page `signin` names with `return_url` (this page and its query). What was
 entered is kept in this tab only until the form has read it back; it is never put back after 30 minutes.
 
+Once the choices are complete the form says the reply's `delivery_estimate.text`. A prescription
+the product's limits refuse shows up to three products that take it (`products.alternatives`), at
+the same address with their handle in place of this one's (`/products/{handle}` where the address
+does not end in a handle); the entries go along in this tab.
+
 Events: `shop:change` (answers without private ones, total), `shop:added`, `shop:refused`, and
 `shop:answered` (`{order_id, need}`) once an order's question is answered.

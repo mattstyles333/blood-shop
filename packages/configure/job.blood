@@ -13,12 +13,18 @@ pub fn leave(mut out: Step, m: web.Message, to: str) -> str {
     for path in s.ui.used { used.push(std.json.encode(path)) }
     let how: Vec<str> = []
     for (step, way) in s.ui.how.entries() { how.push("${std.json.encode(step)}:${std.json.encode(way)}") }
-    out.work.push(.Stash { key: "job", value: "{\"at\":${m.now},\"about\":${std.json.encode(about(s))},\"reference\":${std.json.encode(s.ui.reference)},\"quantity\":${std.json.encode(s.ui.quantity)},\"used\":[${joined(used, ",")}],\"how\":{${joined(how, ",")}},\"answers\":${answers(s, false)}}" })
+    stash_job(mut out, m, about(s), used, how, answers(s, false))
     let back: str = web.split(web.part(m.body, "url"), "#")[0u64].clone()
     let parts = web.split(to, "#")
     let page: str = parts[0u64].clone()
-    let at: str = "$page${if page.contains("?") { "&" } else { "?" }}return_url=${encoded(back)}"
+    let at: str = "$page${if web.has(page, "?") { "&" } else { "?" }}return_url=${encoded(back)}"
     if parts.len() > 1u64 { "$at#${parts[1u64]}" } else { at }
+}
+
+/// `used` and `how` hold written JSON, `held` the answers.
+pub fn stash_job(mut out: Step, m: web.Message, of: str, used: Vec<str>, how: Vec<str>, held: str) {
+    let s = out.state.clone()
+    out.work.push(.Stash { key: "job", value: "{\"at\":${m.now},\"about\":${std.json.encode(of)},\"reference\":${std.json.encode(s.ui.reference)},\"quantity\":${std.json.encode(s.ui.quantity)},\"used\":[${joined(used, ",")}],\"how\":{${joined(how, ",")}},\"answers\":$held}" })
 }
 
 /// Puts kept entries back over what the document chose, once, into a form nobody has touched.
@@ -58,6 +64,11 @@ priv fn put_back(mut s: State, job: std.json.Value) {
         if !value.is_null() {
             fill(mut s, step, value)
             put_in(mut s.ui.answered, id, true)
+            // A form behind a choice is shown by choosing it.
+            let by = texts(get(step, "when"), "is")
+            if web.part(step, "kind") == "form" && by.len() == 2u64 && s.picked(by[0u64]).is_empty() {
+                s.ui.picks.insert(by[0u64].clone(), [by[1u64].clone()])
+            }
         }
         let how = web.part(get(job, "how"), id)
         if !how.is_empty() { s.ui.how.insert(id.clone(), how) }
