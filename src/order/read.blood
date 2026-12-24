@@ -21,11 +21,15 @@ priv fn decoded<T: std.Json>(text: str) -> T fails { sql.Error } {
     try { std.json.decode<T>(text)? } catch { _ => fail sql.Error.Decode }
 }
 
-priv fn lines_of(store: str, order: str) -> Vec<SoldLine> needs { sql.Db } fails { sql.Error } {
+priv fn lines_of(store: str, order: str, locale: str) -> Vec<SoldLine> needs { sql.Db } fails { sql.Error } {
     let out: Vec<SoldLine> = []
     for r in line_rows(store, order)? {
         let configuration: Option<cart.types.Configuration> = match r.configuration {
-            .Some(text) => .Some(decoded<cart.types.Configuration>(text)?),
+            .Some(text) => {
+                let held: cart.types.Configuration = decoded<cart.types.Configuration>(text)?
+                held.summary = configurator.sold_summary(store, r.version, locale, held.summary.clone())?
+                .Some(move held)
+            },
             .None => .None,
         }
         out.push(SoldLine {
@@ -57,7 +61,7 @@ priv fn parts_of(store: str, head: HeadRow) -> Parts needs { sql.Db } fails { sq
         .None => .None,
     }
     Parts {
-        lines: lines_of(store, head.id)?,
+        lines: lines_of(store, head.id, head.locale)?,
         shipping_address: address_in(head.shipping_address.clone())?,
         billing_address: address_in(head.billing_address.clone())?,
         shipping_option: shipping,

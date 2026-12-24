@@ -30,6 +30,9 @@ newer than the page. Treat it as "reload the page, once".
 name, brand, addresses of the stylesheet, script, basket and checkout, and the fields every form
 sends) and one view struct.
 
+With `brand.dark`, `<shop-cart theme="light|dark">` and `<shop-configurator theme="light|dark">` fix
+the scheme; without the attribute they follow the visitor.
+
 | Function | Draws |
 |---|---|
 | `basket_page`, `drawer` | the basket in every state; the drawer is a `popover` with its button |
