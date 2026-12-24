@@ -80,7 +80,7 @@ test "signed out, sign in leads to the page's own address, else to the account w
     let (other, _) = told("", begin)
     let (named, _) = told(other, "{\"type\":\"attrs\",\"attrs\":{\"signin\":\"/login\"},\"now\":2,\"online\":true,\"seed\":\"22222222222222222222222222222222\",\"kept\":{}}")
     let (_, own) = told(named, press)
-    assert own.contains("\"/login\"") && !own.contains("/account?")
+    assert own.contains("\"/login?return_url=https%3A%2F%2Fshop.test%2Fp%3Fa%3D1\"") && !own.contains("/account?")
 }
 
 test "a sign-in's basket is taken over, and signing out forgets it" {
@@ -90,4 +90,39 @@ test "a sign-in's basket is taken over, and signing out forgets it" {
     assert work.contains("[\"keep\",\"id\",\"cart_9\"]") && work.contains("/v1/carts/cart_9")
     let (_, out) = told(mine, "{\"type\":\"call\",\"name\":\"signed_out\",\"args\":[],$none")
     assert out.contains("[\"keep\",\"id\",null]")
+}
+
+test "the add under \"Goes well with\" is taken from inside the drawer" {
+    let (state, _) = told("", "{\"type\":\"start\",\"now\":1,\"online\":true,\"seed\":\"00000000000000000000000000000000\",\"kept\":{},\"start\":{\"api\":\"https://api.test\",\"key\":\"pk_1\"}}")
+    let (_, work) = told(state, "{\"type\":\"press\",\"data\":{\"shopAdd\":\"CASE-1\",\"goes\":\"case\"},\"now\":2,\"online\":true,\"seed\":\"11111111111111111111111111111111\",\"kept\":{}}")
+    assert work.contains("CASE-1") && work.contains("/v1/carts")
+}
+
+test "a basket the address asks for waits for a sign-in" {
+    let (_, work) = told("", "{\"type\":\"start\",\"now\":1,\"online\":true,\"url\":\"https://shop.test/cart?cart=cart_abc\",\"seed\":\"00000000000000000000000000000000\",\"kept\":{},\"start\":{\"api\":\"https://api.test\",\"key\":\"pk_1\"}}")
+    assert !work.contains("/v1/carts/cart_abc")
+    let (_, signed) = told("", "{\"type\":\"start\",\"now\":1,\"online\":true,\"url\":\"https://shop.test/cart?cart=cart_abc\",\"seed\":\"00000000000000000000000000000000\",\"kept\":{\"customer\":\"c1\"},\"start\":{\"api\":\"https://api.test\",\"key\":\"pk_1\"}}")
+    assert signed.contains("/v1/carts/cart_abc") && !signed.contains("Cart-Token")
+}
+
+test "a basket is moved when the tag names another market or language" {
+    let uk: str = "{\"id\":\"cart_1\",\"version\":3,\"status\":\"open\",\"market\":\"uk\",\"locale\":\"en-GB\"}"
+    assert move_body(uk, "eu", "fr", "") == .Some("{\"version\":3,\"market\":\"eu\",\"locale\":\"fr\"}")
+    assert move_body(uk, "", "fr", "") == .Some("{\"version\":3,\"locale\":\"fr\"}")
+}
+
+test "a basket is left when it is there, is not open, or the move was refused" {
+    let uk: str = "{\"id\":\"cart_1\",\"version\":3,\"status\":\"open\",\"market\":\"uk\",\"locale\":\"en-GB\"}"
+    assert move_body(uk, "", "", "") is .None
+    assert move_body(uk, "uk", "en", "") is .None
+    assert move_body(uk, "eu", "fr", "cart_1 eu fr") is .None
+    assert move_body(uk.replace("\"open\"", "\"completed\""), "eu", "fr", "") is .None
+}
+
+test "a visited basket is neither waited for nor told the page's base" {
+    let own: App = App { due: true, texts: "x", base: "=/fr", wallets: Wallets { places: [], queue: [], seen: [] } }
+    let visit: App = App { due: true, texts: "x", base: "=/fr", visit: "cart_2", wallets: Wallets { places: [], queue: [], seen: [] } }
+    assert move_awaited(own) && !move_awaited(visit)
+    assert base_to_tell(own, "cart_1", "") == .Some("/fr") && base_to_tell(visit, "cart_2", "") is .None
+    assert base_to_tell(own, "cart_1", "cart_1 /fr") is .None
 }

@@ -6542,6 +6542,8 @@ export interface Suggestion {
   /** Price of one, or the lowest one when `from`; `null` when it may not be seen or is on request. */
   price: Money | null;
   from: boolean;
+  /** Set when one press can put it in the basket: nothing to choose, and it can be bought. */
+  sku: string | null;
 }
 
 /** The cart view (contract section 7, added to by sections 15, 17 and 19). */
