@@ -545,6 +545,7 @@ The rules:
 ## Webhooks
 
 `kit.emit` queues the deliveries in the statement that writes the event; a domain does nothing.
+(`kit.emit_for` is the same where the store is at hand and no request is.)
 It does so only on connections of a server with `WEBHOOKS_ENABLED=true` (they carry
 `bloodshop.webhooks = on`), so a command line tool that writes queues none.
 
@@ -586,6 +587,9 @@ What a receiver is told:
   event, whatever webhooks did.
 - `GET /v1/admin/webhooks/{id}` shows `failing_since`, the last response code and how many wait,
   failed and, of those, `expired` by age. Finished deliveries are dropped after 30 days.
+- `GET /v1/admin/webhooks/{id}/deliveries` lists what was queued, with tries and reply code;
+  `POST …/deliveries/{event_id}/redeliver` queues one again, and `POST …/webhooks/{id}/test` sends
+  a `webhook.test` event to that endpoint alone.
 - `DELETE` removes the queue in batches. If it does not finish, send it again.
 
 **Through the proxy** a host that is not in `EGRESS_HOSTS` is answered 403, and counts as a failed
