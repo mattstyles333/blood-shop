@@ -7577,6 +7577,20 @@ export interface AdminCartLine {
   tax_class?: string;
   /** Whether it sends a parcel. */
   ships?: boolean;
+  /**
+   * The shopper posts their own item in after ordering, such as a frame to be glazed. Dates
+   * count from its arrival.
+   */
+  sent_in?: boolean;
+  /**
+   * With `sent_in`, and only then: what to post and where to, in Markdown, as a product's
+   * `intake_instructions`. Shown on the order page and in the order mail; lines that say the
+   * same share one block.
+   * @example "\"Post your frame to 1 Example Street, London SW1A 1AA.\""
+   */
+  intake_instructions?: string | null;
+  /** `prescription`: asked for after the order, on the order page. */
+  needs?: string | null;
   weight_g?: number;
   /** An `https://` address or a path of the shop's own pages. */
   image?: string | null;
