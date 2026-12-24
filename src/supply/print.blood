@@ -1,0 +1,65 @@
+/// The purchase order as a PDF, drawn by the document domain's printer.
+namespace supply
+
+priv fn address_lines(mut out: Vec<str>, a: SupplierAddress) {
+    let town: str = if a.postcode == "" { a.city.clone() } else { "${a.city} ${a.postcode}" }
+    for part in [a.line1.clone(), a.line2.clone(), town, a.country.clone()] {
+        if part != "" { out.push(part.clone()) }
+    }
+}
+
+priv fn money_text(amount: i64, currency: str) -> str { document.amount_text(amount, currency, "en") }
+
+/// A unit cost with a fraction of a minor unit keeps it, as `2.125 GBP`.
+priv fn unit_text(cost: str, currency: str) -> str {
+    let e4: i64 = cost_of(cost) ?? 0
+    if e4 % 10000 == 0 { return money_text(e4 / 10000, currency) }
+    let digits: i64 = try { engine.currency_decimals(currency)? } catch { _ => 2 }
+    let scale: i64 = 10000
+    for _ in 0..digits { scale = scale * 10 }
+    let padded: str = "${scale + e4 % scale}"
+    let end: u64 = padded.len()
+    while end > 2u64 && padded.byte(end - 1u64) == '0' { end -= 1u64 }
+    "${e4 / scale}.${padded[1u64..end]} $currency"
+}
+
+priv fn purchase_sheet(shop: str, supplier: Supplier, order: PurchaseOrder) -> document.Sheet {
+    let buyer: Vec<str> = [supplier.name.clone()]
+    if supplier.address is .Some(a) { address_lines(mut buyer, a) }
+    let facts: Vec<(str, str)> = [("Number", order.number.clone()), ("Deliver to", order.location.clone())]
+    if order.expected_on is .Some(day) { facts.push(("Expected", day.clone())) }
+    if order.reference != "" { facts.push(("Reference", order.reference.clone())) }
+    if supplier.payment_terms != "" { facts.push(("Payment terms", supplier.payment_terms.clone())) }
+    let rows: Vec<document.Row> = []
+    for l in order.lines {
+        let codes: Vec<str> = []
+        if l.supplier_sku != "" { codes.push("Your code ${l.supplier_sku}") }
+        if l.sku is .Some(sku) { codes.push("Our code $sku") }
+        rows.push(document.Row {
+            title: l.description.clone(), detail: std.text.join(codes, ", "),
+            cells: ["${l.quantity}", unit_text(l.unit_cost_decimal, order.currency), "", "", "", money_text(l.total, order.currency)],
+        })
+    }
+    let title: str = "Purchase order"
+    if order.status == "draft" { title = "Purchase order (draft)" }
+    if order.status == "cancelled" { title = "Purchase order (cancelled)" }
+    let notes: Vec<str> = []
+    if order.notes != "" { notes.push(order.notes.clone()) }
+    document.Sheet {
+        language: "en", title, number: order.number.clone(), seller: [shop.clone()], buyer_label: "Supplier", buyer, facts,
+        heads: ["Item", "Quantity", "Unit cost", "", "", "", "Total"], rows, taxes: [],
+        totals: [("Goods", money_text(order.lines_total, order.currency)), ("Delivery", money_text(order.delivery_cost, order.currency)), ("Total without tax", money_text(order.total, order.currency))],
+        notes,
+    }
+}
+
+/// The reply of `purchase_orders.document`.
+pub fn printed_purchase(store: str, order: PurchaseOrder) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let shop: str = try { sql"select name from store where id = $store".scalar<str>()? } catch { e => fail kit.db_error(e) }
+    let supplier = one_supplier(store, order.supplier_id)?
+    let bytes = document.file(purchase_sheet(shop, supplier, order), "Some letters could not be printed in this file.")
+    http.Response { status: 200u16, content_type: "application/pdf", headers: "", body: http.Body.Bytes(bytes) }
+        .with_header("Content-Disposition", "inline; filename=\"${order.number}.pdf\"")
+        .with_header("Cache-Control", "no-store")
+        .with_header("X-Content-Type-Options", "nosniff")
+}

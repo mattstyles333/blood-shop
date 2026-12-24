@@ -1,0 +1,62 @@
+/// Rules of suppliers and purchase orders: values in, values out.
+namespace supply
+
+/// The most units of one line.
+pub const QUANTITY_MAX: i64 = 1000000
+
+/// The most one unit may cost: 100,000,000 minor units, in ten-thousandths.
+pub const COST_MAX_E4: i64 = 1000000000000
+
+/// The most lines of one purchase order.
+pub const LINES_MAX: u64 = 500u64
+
+/// The first purchase order of a store is this number.
+pub const FIRST_NUMBER: i64 = 1001
+
+/// A unit cost written as minor units with up to four decimals, in ten-thousandths. `None` when it
+/// is not such a number, is negative or is too large.
+pub fn cost_of(text: str) -> Option<i64> {
+    let value: i64 = try { engine.configure.parse_decimal(text)? } catch { _ => return .None }
+    if value < 0 || value > COST_MAX_E4 || text.starts_with("-") { return .None }
+    .Some(value)
+}
+
+/// `123450` is `12.345`.
+pub fn cost_text(e4: i64) -> str {
+    let whole = e4 / 10000
+    let rest = e4 % 10000
+    if rest == 0 { return "$whole" }
+    let padded: str = "${10000 + rest}"
+    let end: u64 = padded.len()
+    while end > 1u64 && padded.byte(end - 1u64) == '0' { end -= 1u64 }
+    "$whole.${padded[1u64..end]}"
+}
+
+/// What a line costs in minor units, halves rounded up.
+pub fn line_total(quantity: i64, unit_cost_e4: i64) -> i64 {
+    (quantity * unit_cost_e4 + 5000) / 10000
+}
+
+/// Where an order that has been sent stands, from each line's ordered and arrived quantity.
+pub fn status_of(lines: [(i64, i64)]) -> str {
+    let short = false
+    let any = false
+    for i in 0u64..lines.len {
+        let (quantity, received) = lines[i]
+        if received < quantity { short = true }
+        if received > 0 { any = true }
+    }
+    if !any { return "ordered" }
+    if short { "part_received" } else { "received" }
+}
+
+/// Whether a sent order's line may take this quantity: it only falls, and not below what arrived.
+pub fn may_fall(quantity: i64, received: i64, wanted: i64) -> bool {
+    let floor: i64 = if received < quantity { received } else { quantity }
+    wanted <= quantity && wanted >= floor
+}
+
+/// Whether `good` more units are more than were ordered.
+pub fn is_over(quantity: i64, received: i64, good: i64) -> bool {
+    received + good > quantity
+}

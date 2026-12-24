@@ -11249,6 +11249,410 @@ export interface OwnerInput {
   name?: string | null;
 }
 
+/** A person to write to at a supplier. */
+export interface SupplierContact {
+  /** @example "Sam Field" */
+  name: string;
+  /** @example "orders@example.com" */
+  email: string;
+  /** @example "+44 20 7946 0000" */
+  phone: string;
+}
+
+/** A person to write to at a supplier. */
+export interface SupplierContactInput {
+  /** @example "Sam Field" */
+  name: string;
+  /** @example "orders@example.com" */
+  email?: string;
+  /** @example "+44 20 7946 0000" */
+  phone?: string;
+}
+
+/** Where a supplier is. */
+export interface SupplierAddress {
+  /** @example "1 Mill Lane" */
+  line1: string;
+  /** @example "Unit 4" */
+  line2: string;
+  /** @example "Leeds" */
+  city: string;
+  /** @example "LS1 1AA" */
+  postcode: string;
+  /**
+   * ISO 3166 alpha-2.
+   * @example "GB"
+   */
+  country: string;
+}
+
+/** Where a supplier is. */
+export interface SupplierAddressInput {
+  /** @example "1 Mill Lane" */
+  line1: string;
+  /** @example "Unit 4" */
+  line2?: string;
+  /** @example "Leeds" */
+  city: string;
+  /** @example "LS1 1AA" */
+  postcode?: string;
+  /**
+   * ISO 3166 alpha-2.
+   * @example "GB"
+   */
+  country: string;
+}
+
+/** Days from ordering to arrival. */
+export interface SupplierLeadDays {
+  /** @example 5 */
+  min: number;
+  /** @example 10 */
+  max: number;
+}
+
+/** A supplier. */
+export interface Supplier {
+  /** @example "supp_01" */
+  id: string;
+  /** @example "Northern Cases Ltd" */
+  name: string;
+  /** @example "northern" */
+  code: string;
+  contacts: SupplierContact[];
+  address: SupplierAddress | null;
+  /** @example "GBP" */
+  currency: string;
+  /** @example "30 days from invoice" */
+  payment_terms: string;
+  lead_days: SupplierLeadDays | null;
+  /** @example 10000 */
+  min_order_amount: number | null;
+  /** @example "Closed in August" */
+  notes: string;
+  /**
+   * `active` or `archived`.
+   * @example "active"
+   */
+  status: string;
+}
+
+export interface SupplierList {
+  data: Supplier[];
+  page: PageInfo;
+}
+
+/** The body that adds or replaces a supplier. */
+export interface SupplierInput {
+  /** @example "Northern Cases Ltd" */
+  name: string;
+  /**
+   * The store's own short name for it, once per store.
+   * @example "northern"
+   */
+  code: string;
+  contacts?: SupplierContactInput[];
+  address?: SupplierAddressInput | null;
+  /**
+   * ISO 4217. Every cost of this supplier is in it.
+   * @example "GBP"
+   */
+  currency: string;
+  /**
+   * Payment terms in words.
+   * @example "30 days from invoice"
+   */
+  payment_terms?: string;
+  lead_days?: SupplierLeadDays | null;
+  /**
+   * Smallest order it takes, in minor units of its currency.
+   * @example 10000
+   */
+  min_order_amount?: number | null;
+  /** @example "Closed in August" */
+  notes?: string;
+  /**
+   * `active` or `archived`.
+   * @example "active"
+   */
+  status?: string;
+}
+
+/** What became of a removed supplier. */
+export interface SupplierRemoved {
+  /**
+   * True when history needs it: it was archived, not deleted.
+   * @example false
+   */
+  archived: boolean;
+}
+
+/** A variant a supplier sells. */
+export interface SupplierItem {
+  /** @example "CASE-BLACK" */
+  sku: string;
+  /** @example "NC-100" */
+  supplier_sku: string;
+  /**
+   * Minor units of the supplier's currency, up to four decimals.
+   * @example "212.5"
+   */
+  unit_cost_decimal: string;
+  /** @example 10 */
+  pack_size: number;
+  /** @example 50 */
+  min_quantity: number;
+  /** @example true */
+  preferred: boolean;
+}
+
+export interface SupplierItemList {
+  data: SupplierItem[];
+  page: PageInfo;
+}
+
+/** The terms on which a supplier sells one variant. */
+export interface SupplierItemInput {
+  /**
+   * The supplier's own code for it.
+   * @example "NC-100"
+   */
+  supplier_sku?: string;
+  /**
+   * Cost of one unit in minor units of the supplier's currency, up to four decimals.
+   * @example "212.5"
+   */
+  unit_cost_decimal: string;
+  /**
+   * Units in a pack.
+   * @example 10
+   */
+  pack_size?: number;
+  /**
+   * Fewest units it takes in one order.
+   * @example 50
+   */
+  min_quantity?: number;
+  /**
+   * Whether this is the supplier to order the variant from.
+   * @example true
+   */
+  preferred?: boolean;
+}
+
+/** One line of a purchase order. */
+export interface PurchaseLine {
+  /** @example "poline_01" */
+  id: string;
+  /**
+   * Null for a line of free words.
+   * @example "CASE-BLACK"
+   */
+  sku: string | null;
+  /** @example "Black case" */
+  description: string;
+  /** @example "NC-100" */
+  supplier_sku: string;
+  /** @example 100 */
+  quantity: number;
+  /** @example "212.5" */
+  unit_cost_decimal: string;
+  /**
+   * Quantity times unit cost, in minor units, halves rounded up.
+   * @example 21250
+   */
+  total: number;
+  /**
+   * Good units that have arrived.
+   * @example 60
+   */
+  received: number;
+  /**
+   * Units that arrived damaged; they are in no stock.
+   * @example 2
+   */
+  damaged: number;
+}
+
+/** What arrived of one line. */
+export interface PurchaseReceiptLine {
+  /** @example "poline_01" */
+  line_id: string;
+  /**
+   * Good units.
+   * @example 60
+   */
+  quantity: number;
+  /**
+   * Damaged units, beside the good ones.
+   * @example 2
+   */
+  damaged: number;
+}
+
+/** What arrived of one line. */
+export interface PurchaseReceiptLineInput {
+  /** @example "poline_01" */
+  line_id: string;
+  /**
+   * Good units.
+   * @example 60
+   */
+  quantity: number;
+  /**
+   * Damaged units, beside the good ones.
+   * @example 2
+   */
+  damaged?: number;
+}
+
+/** One booking of arrived goods. */
+export interface PurchaseArrival {
+  /**
+   * Format: date-time.
+   * @example "2026-03-01T10:00:00Z"
+   */
+  at: DateTime;
+  /**
+   * Such as the number of the delivery note.
+   * @example "DN-55"
+   */
+  reference: string;
+  lines: PurchaseReceiptLine[];
+}
+
+/** A purchase order. Sums are in minor units of `currency`, without tax. */
+export interface PurchaseOrder {
+  /** @example "po_01" */
+  id: string;
+  /** @example "PO-1001" */
+  number: string;
+  /** @example "supp_01" */
+  supplier_id: string;
+  /** @example "Northern Cases Ltd" */
+  supplier_name: string;
+  /** @example "main" */
+  location: string;
+  /**
+   * `draft`, `ordered`, `part_received`, `received` or `cancelled`.
+   * @example "ordered"
+   */
+  status: string;
+  /** @example "GBP" */
+  currency: string;
+  lines: PurchaseLine[];
+  /** @example 21250 */
+  lines_total: number;
+  /** @example 1500 */
+  delivery_cost: number;
+  /** @example 22750 */
+  total: number;
+  /**
+   * True when `lines_total` is under the supplier's smallest order.
+   * @example false
+   */
+  below_minimum: boolean;
+  /**
+   * Format: date.
+   * @example "2026-03-01"
+   */
+  expected_on: string | null;
+  /** @example "Spring restock" */
+  reference: string;
+  /** @example "Deliver to the side door" */
+  notes: string;
+  /** Each booking of arrived goods, oldest first. */
+  arrivals: PurchaseArrival[];
+}
+
+export interface PurchaseOrderList {
+  data: PurchaseOrder[];
+  page: PageInfo;
+}
+
+/** A line to order: a variant by `sku`, or free words in `description`. */
+export interface PurchaseLineInput {
+  /**
+   * The line's ID, needed to change an order that has been sent.
+   * @example "poline_01"
+   */
+  id?: string | null;
+  /** @example "CASE-BLACK" */
+  sku?: string | null;
+  /**
+   * Needed without a SKU; with one it replaces the variant's title.
+   * @example "Printed boxes"
+   */
+  description?: string;
+  /** @example "NC-100" */
+  supplier_sku?: string;
+  /** @example 100 */
+  quantity: number;
+  /**
+   * Minor units of the supplier's currency, up to four decimals.
+   * @example "212.5"
+   */
+  unit_cost_decimal?: string | null;
+}
+
+/** The body that starts or changes a purchase order. */
+export interface PurchaseOrderInput {
+  /** @example "supp_01" */
+  supplier_id: string;
+  /**
+   * Code of the location the goods arrive at; the default one when left out.
+   * @example "main"
+   */
+  location?: string | null;
+  lines: PurchaseLineInput[];
+  /**
+   * Minor units of the supplier's currency.
+   * @example 1500
+   */
+  delivery_cost?: number;
+  /**
+   * The day the goods are expected.
+   * Format: date.
+   * @example "2026-03-01"
+   */
+  expected_on?: string | null;
+  /** @example "Spring restock" */
+  reference?: string;
+  /** @example "Deliver to the side door" */
+  notes?: string;
+}
+
+/** The body of a booking of arrived goods. */
+export interface PurchaseReceiptInput {
+  lines: PurchaseReceiptLineInput[];
+  /** @example "DN-55" */
+  reference?: string;
+  /**
+   * Lets more arrive than was ordered.
+   * @example false
+   */
+  allow_over?: boolean;
+}
+
+/** What is still to arrive of one variant. */
+export interface IncomingStock {
+  /** @example "CASE-BLACK" */
+  sku: string;
+  /** @example 40 */
+  quantity: number;
+  /**
+   * The earliest expected day of those orders; null when none says one.
+   * Format: date.
+   * @example "2026-03-01"
+   */
+  expected: string | null;
+}
+
+export interface IncomingStockList {
+  data: IncomingStock[];
+  page: PageInfo;
+}
+
 /** Every `code` a refusal of this server can carry. */
 export type ProblemCode =
   /** 400 Bad request. Check the path, query and headers against /openapi.json. */
