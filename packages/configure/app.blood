@@ -62,7 +62,7 @@ priv fn attrs(mut s: State, given: std.json.Value) {
 }
 
 /// What the entries are about.
-priv fn about(s: State) -> str { "${s.attr("product")}\n${s.attr("line")}\n${s.attr("order")}\n${s.attr("need")}" }
+fn about(s: State) -> str { "${s.attr("product")}\n${s.attr("line")}\n${s.attr("order")}\n${s.attr("need")}" }
 
 priv fn start(mut out: Step, m: web.Message) {
     let config = get(m.body, "start")
@@ -103,6 +103,7 @@ priv fn resume(mut out: Step, m: web.Message, drawn: str) {
     if out.state.ui.market.is_empty() { out.state.ui.market = web.part(doc, "market") }
     if out.state.ui.attrs.lookup("quantity") is .Some(n) { out.state.ui.quantity = n }
     ready(mut out.state, move doc)
+    restore(mut out, m)
     info_of(mut out, m)
     price(mut out, m)
 }
@@ -237,7 +238,7 @@ priv fn text_of(v: std.json.Value) -> str {
 }
 
 /// The entries of one kept answer.
-priv fn fill(mut s: State, step: std.json.Value, value: std.json.Value) {
+fn fill(mut s: State, step: std.json.Value, value: std.json.Value) {
     let id = web.part(step, "id")
     if web.yes(value, "defer") {
         if web.part(step, "kind") == "form" { s.ui.how.insert(id.clone(), "later") } else { s.ui.later.push(id.clone()) }
@@ -305,7 +306,7 @@ priv fn ready(mut s: State, move doc: std.json.Value) {
 /// A required choice with one possible answer is not a question: it is chosen. A tick box is a
 /// consent, and one that may be answered later is still asked. When more become
 /// possible again the step is asked, with nothing chosen.
-priv fn settle(mut s: State) {
+fn settle(mut s: State) {
     // An order asks for one thing, which is shown even when only one answer can be given.
     if !s.attr("order").is_empty() { return }
     for step in steps(s) {
@@ -494,7 +495,7 @@ priv fn uploaded(mut out: Step, m: web.Message, kind: str, status: i64, body: st
 }
 
 /// A typed field was left, or sent with the form.
-priv fn left(mut out: Step, path: str, value: str) {
+fn left(mut out: Step, path: str, value: str) {
     if path.is_empty() { return }
     if path == "quantity" {
         out.state.ui.quantity = value.clone()
@@ -554,7 +555,11 @@ priv fn pressed(mut out: Step, m: web.Message) {
         "signin" => {
             emit(mut out, "shop:signin", "{}")
             let at = out.state.attr("signin")
-            if !at.is_empty() { out.work.push(.Go(if at.starts_with("/") || at.starts_with("http") || at.starts_with("#") { at.clone() } else { "/$at" })) }
+            // With no page named, the page's script signs in and nothing is left behind.
+            if !at.is_empty() {
+                let to = leave(mut out, m, if at.starts_with("/") || at.starts_with("http") || at.starts_with("#") { at.clone() } else { "/$at" })
+                out.work.push(.Go(to))
+            }
         },
         _ => {},
     }
@@ -949,6 +954,7 @@ priv fn replied(mut out: Step, m: web.Message) {
                 return
             }
             ready(mut out.state, parsed(raw))
+            restore(mut out, m)
             price(mut out, m)
         },
         "need" => {

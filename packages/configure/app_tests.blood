@@ -115,7 +115,7 @@ test "a press to sign in tells the page and goes where it says" {
     let s = ready_state()
     s.ui.attrs.insert("signin", "/login")
     let after = told(s, "{\"type\":\"press\",\"data\":{\"do\":\"signin\"}}")
-    assert after.work.len() == 2u64
+    assert after.work.len() == 3u64
 }
 
 test "a field left empty is asked for by name and eye, once" {
@@ -143,8 +143,8 @@ test "the count of wrong answers is a press to the first, and a bare address is 
     let other = ready_state()
     other.ui.attrs.insert("signin", "login")
     let went = told(other, "{\"type\":\"press\",\"data\":{\"do\":\"signin\"}}")
-    assert went.work.len() == 2u64
-    if went.work[1u64] is .Go(to) { assert to == "/login" } else { assert false }
+    assert went.work.len() == 3u64
+    if went.work[2u64] is .Go(to) { assert to.starts_with("/login?return_url=") } else { assert false }
 }
 
 test "an empty form is not said to be empty above its empty fields" {
@@ -197,4 +197,25 @@ test "a choice that only leads to typing or attaching one prescription is one qu
     let html = view(after.state)
     assert html.contains("Type it in") && html.contains("Upload a photo") && !html.contains("data-how") && !html.contains("data-defer")
     assert answers(after.state, false) == "{\"m\":\"type\",\"rx\":{\"defer\":true}}"
+}
+
+test "a power is written signed with two decimals" {
+    assert dioptres("2") == "+2.00" && dioptres("-1,5") == "-1.50" && dioptres("0") == "0.00" && dioptres("plano") == "plano"
+}
+
+test "the entries are kept for the press on sign in, come back, and are then forgotten" {
+    let s = ready_state()
+    s.ui.attrs.insert("product", "p")
+    s.ui.attrs.insert("signin", "/sign-in")
+    s.doc = parsed("{\"steps\":[{\"id\":\"n\",\"label\":\"Note\",\"kind\":\"text\",\"available\":true}]}")
+    s.ui.values.insert("n", "rimless")
+    let went = told(move s, "{\"type\":\"press\",\"now\":1000,\"url\":\"https://a.test/p?x=1#f\",\"data\":{\"do\":\"signin\"}}")
+    let kept: str = ""
+    let to: str = ""
+    for e in went.work {
+        if e is .Stash { value, .. } { kept = value.clone() }
+        if e is .Go(at) { to = at.clone() }
+    }
+    assert to == "/sign-in?return_url=https%3A%2F%2Fa.test%2Fp%3Fx%3D1"
+    assert kept.contains("rimless")
 }

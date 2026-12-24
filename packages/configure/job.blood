@@ -1,0 +1,53 @@
+/// What was entered before a press on "Sign in", kept in this tab until the form has read it.
+namespace configure
+
+/// Older than this it is not put back, in milliseconds.
+const JOB_LIFE: i64 = 1800000
+
+/// Keeps the entries, and answers where the sign-in at `to` leads: with the way back in the query.
+pub fn leave(mut out: Step, m: web.Message, to: str) -> str {
+    let s = out.state.clone()
+    out.work.push(.Stash { key: "job", value: "{\"at\":${m.now},\"about\":${std.json.encode(about(s))},\"reference\":${std.json.encode(s.ui.reference)},\"quantity\":${std.json.encode(s.ui.quantity)},\"answers\":${answers(s, false)}}" })
+    let back: str = web.split(web.part(m.body, "url"), "#")[0u64].clone()
+    // A fragment is the page's own to read.
+    if to.starts_with("#") { return to.clone() }
+    "$to${if to.contains("?") { "&" } else { "?" }}return_url=${encoded(back)}"
+}
+
+/// Puts kept entries back over what the document chose, once.
+pub fn restore(mut out: Step, m: web.Message) {
+    if m.kept("job") is .Some(text) {
+        let job = parsed(text)
+        let fresh = m.now - web.whole(job, "at") <= JOB_LIFE
+        // Another product's form leaves it for the one it is of.
+        if fresh && web.part(job, "about") != about(out.state) { return }
+        out.work.push(.Forget("job"))
+        if !fresh { return }
+        put_back(mut out.state, job)
+        // Signed powers are written as they were when left.
+        for step in steps(out.state) {
+            for field in items(step, "fields") {
+                let path = "${web.part(step, "id")}.${web.part(field, "id")}"
+                let value: str = out.state.value(path)
+                if !value.is_empty() { left(mut out, path, value) }
+            }
+        }
+    }
+}
+
+priv fn put_back(mut s: State, job: std.json.Value) {
+    let held = get(job, "answers")
+    for step in steps(s) {
+        let id = web.part(step, "id")
+        let value = get(held, id)
+        if value.is_null() { continue }
+        fill(mut s, step, value)
+        put_in(mut s.ui.used, id, true)
+        put_in(mut s.ui.answered, id, true)
+        let from = web.part(step, "read_from")
+        if !from.is_empty() && !get(held, from).is_null() && !in_one_question(s, step) { s.ui.how.insert(id.clone(), "file") }
+    }
+    s.ui.reference = web.part(job, "reference")
+    s.ui.quantity = web.part(job, "quantity")
+    settle(mut s)
+}

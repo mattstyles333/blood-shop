@@ -148,5 +148,8 @@ ordering" as a third way where the form has `may_defer`.
 | `order="ord_…" need="<step>"` | answers what an order still waits for; `token` is the order's token, `line` picks the line when two ask for the same step |
 | `layout="form"` | compact, with job reference and quantity, cleared after each add |
 
+"Sign in" leads to the page `signin` names with `return_url` (this page and its query). What was
+entered is kept in this tab only until the form has read it back, at most 30 minutes.
+
 Events: `shop:change` (answers without private ones, total), `shop:added`, `shop:refused`, and
 `shop:answered` (`{order_id, need}`) once an order's question is answered.
