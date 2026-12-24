@@ -1,5 +1,6 @@
-/// Which products a filter or a collection rule keeps. Conditions are on `p`, a row of
-/// `product_row`, and read the values stored in `facet_value` and `product_facet`.
+/// Which products a filter or a collection rule keeps, read from the values stored in
+/// `facet_value` and `product_facet`. Those hold a product's number, which only `product_row` has:
+/// a rule therefore leaves this file as a table of products ([[member_rows]]), never as a condition.
 namespace catalog
 
 /// A value written as a JSON number also matches that number: `52` finds 52.0.
@@ -23,7 +24,7 @@ priv fn value_products(store: str, code: str, values: Vec<str>, options_only: bo
                 or f.number in ($numbers)))"
 }
 
-/// Some active variant or the product itself carries a wanted value.
+/// Some active variant or the product itself carries a wanted value; on `product_row p`.
 pub fn value_condition(store: str, code: str, values: Vec<str>) -> sql.Query {
     value_products(store, code, values, false)
 }
@@ -60,8 +61,9 @@ priv fn term_condition(store: str, term: RuleTerm) -> sql.Query {
     sql"false"
 }
 
-/// The rule of a collection; a rule without terms keeps nothing.
-pub fn rule_condition(store: str, rule: Rule) -> sql.Query {
+/// The rule of a collection, on `product_row p`; a rule without terms keeps nothing.
+/// A private companion, so that only this file can call it.
+priv fn Rule.condition(rule: Rule, store: str) -> sql.Query {
     if rule.all.len() == 0u64 && rule.any.len() == 0u64 { return sql"false" }
     let all: Vec<sql.Query> = []
     for term in rule.all { all.push(term_condition(store, term)) }
@@ -74,14 +76,16 @@ pub fn rule_condition(store: str, rule: Rule) -> sql.Query {
     sql"($joined)"
 }
 
-/// Picked by hand, or kept by the rule.
-pub fn member_condition(store: str, c: AdminCollection) -> sql.Query {
+/// The rows of `product_row` a collection holds, picked by hand or kept by its rule, to read from:
+/// `from $rows p`. Postgres folds it into the query around it.
+pub fn member_rows(store: str, c: AdminCollection) -> sql.Query {
     let id = c.id.clone()
     let by_rule: sql.Query = match c.rule {
-        .Some(rule) => rule_condition(store, rule),
+        .Some(rule) => rule.condition(store),
         .None => sql"false",
     }
-    sql"(p.id in (select product_id from collection_product where store_id = $store and collection_id = $id) or $by_rule)"
+    sql"(select p.* from product_row p where p.store_id = $store
+        and (p.id in (select product_id from collection_product where store_id = $store and collection_id = $id) or $by_rule))"
 }
 
 /// `product p` is one this storefront shows to a buyer from whom `hidden` (`Hidden.products`) is
@@ -192,9 +196,9 @@ pub fn collections_of_products(store: str, product_ids: Vec<str>, collections: V
     let parts: Vec<sql.Query> = []
     for c in collections {
         let id = c.id.clone()
-        let member = member_condition(store, c)
-        parts.push(sql"select ${id}::text as id, p.id as product_id from product p
-            where p.store_id = $store and p.id in (select jsonb_array_elements_text(${wanted}::jsonb)) and $member")
+        let members = member_rows(store, c)
+        parts.push(sql"select ${id}::text as id, p.id as product_id from $members p
+            where p.id in (select jsonb_array_elements_text(${wanted}::jsonb))")
     }
     sql.join_queries(parts.view_of(), " union all ").query_as<HeldProduct>()?
 }
