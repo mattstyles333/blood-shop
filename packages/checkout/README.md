@@ -25,11 +25,19 @@ untried.
 ## Without React
 
 One tag: `<script type="module" src="https://<shop server>/checkout-ui.js" data-key="pk_…">`, then
-`<bloodshop-checkout>` where the page goes (`continue-url`, `locale`). The elements are drawn in the
-page's own DOM, so its fonts apply; the styles are in the cascade layer `bsc`. All elements of a page
-share one basket. `checkout-ui.js` keeps its name and may be kept 5 minutes; it loads
+where each goes (`examples/checkout-html`; a whole shop: `examples/demo/site`):
+
+| Element | Shows | Attributes |
+| --- | --- | --- |
+| `<bloodshop-basket>` | A button with the count; it opens the drawer. So does an add by `cart.js` or the lens form on the same page, or `shop.cart.open()`. It stands in for `<shop-cart>`, which is hidden beside it. It has no way to add goods of its own. | `checkout-url` (`/checkout`) |
+| `<bloodshop-checkout>` | The checkout, then the thank you. | `continue-url` (`/`) |
+| `<bloodshop-order>` | The order named by the page's address: `/orders/<id>#token=…` as the shop's mails link it, or `?order=<id>`. Without one, the order this browser placed last. | `continue-url`, `order`, `order-token` |
+
+`locale` goes on any of them; the first element's holds for the page. All elements of a page share
+one basket. They are drawn in the page's own DOM, inside `.bsc`, and the styles are in the cascade
+layer `bsc`: a rule of the site's for a plain tag (`button{…}`) wins over them, so stop such rules
+there (`:where(button:not(.bsc *))`) or put them in a layer of their own that comes first. `checkout-ui.js` keeps its name and may be kept 5 minutes; it loads
 `/checkout-ui/<hash>.js`, and a hash from before a deploy answers with the current file.
-`<bloodshop-order>` and `<bloodshop-basket>` are not there yet.
 
 The store setting `checkout_ui: "react"` makes the server's own checkout address serve the same page.
 

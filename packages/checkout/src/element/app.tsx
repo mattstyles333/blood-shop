@@ -11,14 +11,23 @@ import type { Store } from "../core/types.ts";
 import { variables } from "../ui/brand.ts";
 import css from "checkout-styles";
 import { BloodShop, CheckoutPage, useWords } from "../ui/index.ts";
+import { Basket } from "./basket.tsx";
+import { named, OrderElement } from "./order.tsx";
 
-export type Kind = "checkout";
+export type Kind = "checkout" | "basket" | "order";
 
 export interface Config {
   url: string;
   key: string;
   locale: string;
   continueUrl: string;
+  /** Where the basket's "Check out" leads. */
+  checkoutUrl: string;
+  /** The order to show, where the page's address does not name it. */
+  order: string | null;
+  orderToken: string | null;
+  /** The order as found when the element was put on the page. */
+  named?: { id: string; token?: string } | null;
   /** The brand as JSON, from a page that already has it, so that the first paint has its colours. */
   brand: string | null;
   /** A basket to take up, from the hosted page. */
@@ -26,8 +35,14 @@ export interface Config {
   cartToken: string | null;
 }
 
-const PAGES: Record<Kind, (config: Config) => ReactNode> = {
+/** What the elements add to the pages' styles. The button takes the ground and the ink of where it stands;
+ * `cart.js` makes itself a button where a page has none, which would be a second one. */
+const OWN = `:root:has(bloodshop-basket) shop-cart{display:none}@layer bsc{.bsc-in-basket{background:none;color:inherit}.bsc-basket{position:relative;display:grid;place-items:center;width:48px;height:48px;padding:0;border:0;background:none}.bsc-basket>span{position:absolute;top:2px;right:0;min-width:20px;padding:0 5px;border-radius:10px;background:var(--bsc-accent);color:var(--bsc-on-accent);font-size:.8125rem;font-weight:700;line-height:20px;text-align:center}.bsc-refusal{position:fixed;z-index:99;top:16px;right:16px;width:min(360px,calc(100vw - 32px));background:var(--bsc-paper);color:var(--bsc-ink);text-align:start}.bsc-in-order .bsc-order>.bsc-notice{width:min(640px,calc(100% - 32px));margin:24px auto}.bsc-keep{padding:0 16px 32px;text-align:center}}`;
+
+const PAGES: Record<Kind, (config: Config, first: boolean) => ReactNode> = {
   checkout: (config) => <CheckoutPage {...(config.continueUrl && { continueUrl: config.continueUrl })} />,
+  basket: (config, first) => <Basket checkoutUrl={config.checkoutUrl || "/checkout"} first={first} />,
+  order: (config) => <OrderElement config={config} />,
 };
 
 interface Placed {
@@ -59,19 +74,19 @@ function read(brand: string | null): Store["brand"] | undefined {
 }
 
 /** The brand's colours are set on `.bsc`, which each element needs of its own. */
-function Frame({ one }: { one: Placed }) {
+function Frame({ one, first }: { one: Placed; first: boolean }) {
   const brand = useStore()?.brand ?? read(one.config.brand);
   const say = useWords();
   return (
-    <div className="bsc" lang={say.locale} style={brand ? (variables(brand) as CSSProperties) : undefined}>
-      {PAGES[one.kind](one.config)}
+    <div className={`bsc bsc-in-${one.kind}`} lang={say.locale} style={brand ? (variables(brand) as CSSProperties) : undefined}>
+      {PAGES[one.kind](one.config, first)}
     </div>
   );
 }
 
 function Elements() {
   const shown = useSyncExternalStore(subscribe, () => placed);
-  return <>{shown.map((one) => createPortal(<Frame one={one} />, one.element, String(one.at)))}</>;
+  return <>{shown.map((one) => createPortal(<Frame one={one} first={shown.find((each) => each.kind === one.kind) === one} />, one.element, String(one.at)))}</>;
 }
 
 /**
@@ -93,7 +108,7 @@ function start(config: Config) {
   started = true;
   take(config);
   const style = document.createElement("style");
-  style.textContent = css;
+  style.textContent = css + OWN;
   document.head.append(style);
   const host = document.createElement("div");
   host.hidden = true;
@@ -108,6 +123,7 @@ function start(config: Config) {
 export function mount(element: HTMLElement, kind: Kind, config: Config) {
   if (placed.some((each) => each.element === element)) return;
   if (!started) start(config);
+  if (kind === "order") config = { ...config, named: named(config) };
   // What stood there while loading goes.
   element.replaceChildren();
   change([...placed, { element, kind, config, at: next++ }]);

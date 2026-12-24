@@ -1,6 +1,6 @@
 // Sign-in by emailed code, then the person's orders. The basket learns who it is through
 // `shop.cart.signed_in`.
-import { start, make, call } from "./demo.js";
+import { start, make, call, link } from "./demo.js";
 
 const $ = (id) => document.getElementById(id);
 const note = $("note");
@@ -8,10 +8,16 @@ const say = (text) => (note.textContent = text);
 const loaded = start();
 let request;
 
+function row(order) {
+  const item = make("li");
+  item.append(make("a", `Order ${order.number}`, { href: link("order.html", { order: order.id }) }), `: ${order.status.replaceAll("_", " ")}`);
+  return item;
+}
+
 async function orders(token) {
   const { data } = await call("/v1/me/orders", { headers: { "Customer-Token": token } });
   $("orders").replaceChildren(
-    ...(data.length ? data.map((o) => make("li", `Order ${o.number}: ${o.status.replaceAll("_", " ")}`)) : [make("li", "No orders yet.")]),
+    ...(data.length ? data.map(row) : [make("li", "No orders yet.")]),
   );
   $("signin").hidden = true;
   $("account").hidden = false;

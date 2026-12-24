@@ -10,7 +10,7 @@ const own = new URL(import.meta.url);
 const tag = [...document.querySelectorAll<HTMLScriptElement>("script[data-key]")].find((each) => each.src === own.href);
 
 /** What can be put on a page. */
-const KINDS: Record<string, Kind> = { "bloodshop-checkout": "checkout" };
+const KINDS: Record<string, Kind> = { "bloodshop-checkout": "checkout", "bloodshop-basket": "basket", "bloodshop-order": "order" };
 
 for (const [name, kind] of Object.entries(KINDS)) {
   if (customElements.get(name)) continue;
@@ -24,12 +24,17 @@ for (const [name, kind] of Object.entries(KINDS)) {
           key: said("key"),
           locale: said("locale"),
           continueUrl: said("continue-url"),
+          checkoutUrl: said("checkout-url"),
+          order: this.getAttribute("order"),
+          orderToken: this.getAttribute("order-token"),
           brand: this.getAttribute("brand"),
           cart: this.getAttribute("cart"),
           cartToken: this.getAttribute("cart-token"),
         };
         if (!config.key) return console.error(`<${name}> needs data-key="pk_…" on its script tag.`);
-        this.style.display ||= "block";
+        this.style.display ||= kind === "basket" ? "inline-block" : "block";
+        // The button's room, so that a header does not move when it comes.
+        if (kind === "basket") this.style.cssText += ";min-width:48px;min-height:48px;vertical-align:middle";
         void (import(new URL(CHUNK, own).href) as Promise<typeof import("./app.tsx")>).then((app) => {
           if (this.isConnected) app.mount(this, kind, config);
         });
