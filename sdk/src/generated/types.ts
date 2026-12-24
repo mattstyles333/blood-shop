@@ -5766,6 +5766,63 @@ export interface WalletDomainInput {
   host: string;
 }
 
+/** What is in use now. */
+export interface Sending {
+  /**
+   * `store`: the store's own receiver. `installation`: the server's mail. `none`: nothing is sent.
+   * @example "store"
+   */
+  mail: string;
+  /** @example "orders@shop.example.com" */
+  from: string;
+  /**
+   * Empty: the shop's contact address.
+   * @example "help@shop.example.com"
+   */
+  reply_to: string;
+  /** @example "https://mail.example.com/in" */
+  webhook_url: string;
+  webhook_secret_set: boolean;
+  codes_an_hour: number;
+  /** Whether events are sent to the store's webhook endpoints. */
+  webhooks: boolean;
+}
+
+export interface SendingInput {
+  /**
+   * The address this store's mail comes from. Empty goes back to the server's.
+   * @example "orders@shop.example.com"
+   */
+  from?: string | null;
+  /**
+   * Where replies go. Empty goes back to the shop's contact address.
+   * @example "help@shop.example.com"
+   */
+  reply_to?: string | null;
+  /**
+   * Your own mail receiver: each message is posted to it, signed. Empty goes back to the server's.
+   * @example "https://mail.example.com/in"
+   */
+  webhook_url?: string | null;
+  /** The secret the posted messages are signed with. Written and never read back. */
+  webhook_secret?: string | null;
+  /** Sign-in codes one address may be sent in an hour, 1 to 60; 0 goes back to the server's. */
+  codes_an_hour?: number | null;
+  /** Whether this store's webhook endpoints are called. A server with webhooks off calls none. */
+  webhooks?: boolean | null;
+}
+
+export interface TestInput {
+  /** @example "you@example.com" */
+  to: string;
+}
+
+export interface TestResult {
+  ok: boolean;
+  /** @example "Handed over." */
+  detail: string;
+}
+
 /**
  * What a new person fills in, sent in one go with the request for a code. It changes nothing until
  * the code or the link is used.

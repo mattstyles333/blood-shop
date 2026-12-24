@@ -388,6 +388,29 @@ answers 200 when the database is reachable.
 
 Logs: `docker compose logs app`, JSON lines without request bodies or tokens, 5 files of 10 MB.
 
+## A store's own sender and switches
+
+A store sends with the server's `MAIL_*` settings until it sets its own with a key that has
+`manage`. Until then its mail comes from the server's `MAIL_FROM` under the store's name, with its
+contact address for replies; it never takes another store's sender.
+
+```sh
+curl -s -X PUT "$SHOP/v1/admin/sending" -H "Authorization: Bearer $SK" -H 'Content-Type: application/json' \
+  -d '{"from":"orders@shop.example.com","webhook_url":"https://mail.example.com/in","webhook_secret":"..."}'
+curl -s -X POST "$SHOP/v1/admin/sending/test" -H "Authorization: Bearer $SK" -H 'Content-Type: application/json' \
+  -d '{"to":"you@example.com"}'
+```
+
+A store's receiver is called as `MAIL_WEBHOOK_URL` is, signed with its own secret, over HTTPS on a
+public address, and it sends even where the server has `MAIL_MODE=log`. With Docker Compose its
+host must also be in `EGRESS_HOSTS`. A store has no SMTP setting of its own. `webhooks: false`
+stops calls to the store's endpoints; a server with `WEBHOOKS_ENABLED=false` calls none whatever
+the store says. `GET /v1/admin/checkup` names what is missing.
+
+Releases before this one know none of these settings: after a rollback to one, every store sends
+with the server's. Likewise they know no store's own payment keys, so payments taken with those are
+settled at the provider.
+
 ## Outgoing calls
 
 `egress` listens on `egress:3128`, inside the stack only. It takes plain HTTP and calls a listed
