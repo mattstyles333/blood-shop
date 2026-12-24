@@ -18,8 +18,7 @@ done
 # The page as a site gets it: ui with core and react inside, and the stylesheet.
 "$pkg/node_modules/.bin/esbuild" "$pkg/src/ui/index.ts" --bundle --format=esm --minify --target=es2022 --jsx=automatic \
     --external:react --external:react/jsx-runtime --log-level=warning --outfile="$out/all.js"
-cat "$pkg/src/ui/checkout.css" "$pkg/src/ui/drawer/drawer.css" |
-    "$pkg/node_modules/.bin/esbuild" --loader=css --minify --log-level=warning >"$out/checkout.css"
+"$pkg/node_modules/.bin/esbuild" "$pkg/src/ui/ui.css" --bundle --minify --log-level=warning --outfile="$out/checkout.css"
 size() { node -e 'const z=require("zlib"),f=require("fs");process.stdout.write(String(z.brotliCompressSync(f.readFileSync(process.argv[1]),{params:{[z.constants.BROTLI_PARAM_QUALITY]:11}}).length))' "$1"; }
 for file in "all.js 61440" "checkout.css 10240"; do
     set -- $file

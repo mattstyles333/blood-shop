@@ -7,7 +7,7 @@ mkdir -p "$out"
 cp dev/index.html dev/ui.html "$out/"
 cp dev/ui.html "$out/drawer.html"
 sed -i 's/ui\.js/drawer.js/' "$out/drawer.html"
-cat src/ui/checkout.css src/ui/drawer/drawer.css >"$out/checkout.css"
+node_modules/.bin/esbuild src/ui/ui.css --bundle --outfile="$out/checkout.css" --log-level=warning
 node_modules/.bin/esbuild dev/app.tsx --bundle --format=esm --jsx=automatic --target=es2022 \
     --define:process.env.NODE_ENV='"development"' --outfile="$out/app.js" --log-level=warning
 node_modules/.bin/esbuild dev/ui.tsx --bundle --format=esm --jsx=automatic --target=es2022 --minify \
