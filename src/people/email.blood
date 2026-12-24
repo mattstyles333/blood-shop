@@ -93,13 +93,33 @@ priv fn address_of(store: str, customer: str) -> str needs { sql.Db } fails { sq
 
 /// Locks what a change of address writes, before the customer row and in the order of contract
 /// section 7: the person's quotes, their carts, their orders, each by ID.
-priv fn hold_their_records(store: str, customer: str) needs { sql.Db } fails { sql.Error } {
+pub fn hold_their_records(store: str, customer: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"select count(*) from (select id from quote where store_id = $store and customer_id = $customer
             order by id for no key update) x".scalar<i64>()?
     let _ = sql"select count(*) from (select id from cart where store_id = $store and customer_id = $customer and status = 'open'
             order by id for no key update) x".scalar<i64>()?
     let _ = sql"select count(*) from (select id from orders where store_id = $store and customer_id = $customer
             order by id for no key update) x".scalar<i64>()?
+}
+
+/// Gives the account another address. The caller holds both address locks and the customer's
+/// records and row, and has seen that nobody else has it.
+pub fn move_address(store: str, customer: str, email: str) needs { sql.Db } fails { sql.Error } {
+    // Codes mailed to the old address must not sign in any more, and erasure could no longer find them.
+    let _ = sql"delete from sign_in_code
+        where store_id = $store and (customer_id = $customer or email = (select email from customer where store_id = $store and id = $customer))".exec()?
+    // Their own quotes, open carts and orders that carry the old address take the new one, so
+    // that their mail follows; one made out to another address keeps it.
+    let _ = sql"update quote set email = $email, updated_at = now() where store_id = $store and customer_id = $customer
+        and email = (select email from customer where store_id = $store and id = $customer)".exec()?
+    let _ = sql"update cart set email = $email, version = version + 1, updated_at = now()
+        where store_id = $store and customer_id = $customer and status = 'open'
+        and email = (select email from customer where store_id = $store and id = $customer)".exec()?
+    let _ = sql"update orders set email = $email, updated_at = now() where store_id = $store and customer_id = $customer
+        and email = (select email from customer where store_id = $store and id = $customer)".exec()?
+    let _ = sql"update past_order set email = $email where store_id = $store
+        and email = (select email from customer where store_id = $store and id = $customer)".exec()?
+    let _ = sql"update customer set email = $email, updated_at = now() where store_id = $store and id = $customer".exec()?
 }
 
 priv fn apply_change(tx: u64, store: str, customer: str, front: str, code: str) -> Changed needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
@@ -134,21 +154,7 @@ priv fn apply_change(tx: u64, store: str, customer: str, front: str, code: str) 
             if customer_by_email(store, row.email)? is .Some(owner) {
                 if owner != customer { return Changed.Taken }
             }
-            // Codes mailed to the old address must not sign in any more, and erasure could no longer find them.
-            let _ = sql"delete from sign_in_code
-                where store_id = $store and email = (select email from customer where store_id = $store and id = $customer)".exec()?
-            // Their own quotes, open carts and orders that carry the old address take the new
-            // one, so that their mail follows; one made out to another address keeps it.
-            let _ = sql"update quote set email = ${row.email}, updated_at = now() where store_id = $store and customer_id = $customer
-                and email = (select email from customer where store_id = $store and id = $customer)".exec()?
-            let _ = sql"update cart set email = ${row.email}, version = version + 1, updated_at = now()
-                where store_id = $store and customer_id = $customer and status = 'open'
-                and email = (select email from customer where store_id = $store and id = $customer)".exec()?
-            let _ = sql"update orders set email = ${row.email}, updated_at = now() where store_id = $store and customer_id = $customer
-                and email = (select email from customer where store_id = $store and id = $customer)".exec()?
-            let _ = sql"update past_order set email = ${row.email} where store_id = $store
-                and email = (select email from customer where store_id = $store and id = $customer)".exec()?
-            let _ = sql"update customer set email = ${row.email}, updated_at = now() where store_id = $store and id = $customer".exec()?
+            move_address(store, customer, row.email)?
             let session: str = (kit.Ctx.caller().session_id ?? "").clone()
             let _ = sql"delete from customer_session where store_id = $store and customer_id = $customer and id <> $session".exec()?
             kit.emit("customer.updated", "customer", customer, kit.empty_object())?

@@ -1,0 +1,126 @@
+/// What staff change about a customer.
+namespace people
+
+/// The customer who answers to this ID: themself, or the one they were merged into.
+pub fn current(store: str, id: str) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let found = try { sql"select coalesce(merged_into, id) from customer where store_id = $store and id = $id".scalar_opt<str>()? } catch { e => fail kit.db_error(e) }
+    let .Some(person) = found else { fail kit.not_found() }
+    person
+}
+
+/// A write names the customer themself: a merged ID is told where they went.
+pub fn refuse_merged(store: str, id: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let person = current(store, id)?
+    if person != id { fail kit.refuse("conflict", "This customer was merged into $person: use that ID.") }
+}
+
+/// Holds the row of a customer who can still be written to.
+pub fn held_customer(store: str, id: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    refuse_merged(store, id)?
+    let found = try { sql"select status from customer where store_id = $store and id = $id for no key update".scalar_opt<str>()? } catch { e => fail kit.db_error(e) }
+    let .Some(status) = found else { fail kit.not_found() }
+    if status == "deleted" { fail kit.refuse("conflict", "This customer was deleted.") }
+}
+
+pub fn touched(id: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    try { kit.emit("customer.updated", "customer", id, kit.empty_object())? } catch { e => fail kit.db_error(e) }
+}
+
+/// What is wrong with the fields both a new and a changed customer carry.
+priv fn staff_faults(first: Option<str>, last: Option<str>, phone: Option<str>, locale: Option<str>, consent: Option<ConsentGiven>) -> Vec<engine.ProblemField> needs { sql.Db } fails { sql.Error } {
+    let faults: Vec<engine.ProblemField> = []
+    for (path, value, most) in [("first_name", first.clone(), 100u64), ("last_name", last.clone(), 100u64), ("phone", phone.clone(), 40u64), ("locale", locale.clone(), 35u64)] {
+        if value is .Some(text) && text.len() > most { faults.push(kit.field_error(path, "too_long", "This is too long.")) }
+    }
+    if consent is .Some(c) {
+        let source: str = (c.source ?? "").trim().clone()
+        if source.len() == 0u64 || source.len() > 200u64 {
+            faults.push(kit.field_error("marketing_consent.source", "invalid", "Say where it was chosen, in 1 to 200 characters."))
+        }
+        if !moment(c.at)? { faults.push(kit.field_error("marketing_consent.at", "invalid", "A time as 2025-03-01T10:00:00Z, not ahead.")) }
+    }
+    faults
+}
+
+/// Staff's word on marketing. A yes older than a press of unsubscribe is refused.
+priv fn set_consent(store: str, id: str, c: ConsentGiven) needs { sql.Db } fails { sql.Error, http.Answered } {
+    let stopped = sql"select exists (select 1 from mail_stop x join customer u on u.store_id = x.store_id and x.email_hash = digest(lower(u.email::text), 'sha256')
+        where u.store_id = $store and u.id = $id and x.created_at > ${c.at}::timestamptz)".scalar<bool>()?
+    if c.given && stopped { fail kit.refuse("conflict", "They unsubscribed after that time.") }
+    let later_no = sql"select exists (select 1 from customer where store_id = $store and id = $id and not marketing_consent and consented_at > ${c.at}::timestamptz)".scalar<bool>()?
+    if c.given && later_no { fail kit.refuse("conflict", "They said no after that time.") }
+    let _ = sql"update customer set marketing_consent = ${c.given}, consented_at = ${c.at}::timestamptz, consent_source = ${c.source}, updated_at = now()
+        where store_id = $store and id = $id".exec()?
+}
+
+pub fn create_customer(store: str, input: CustomerNew) -> CustomerRecord needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let email: str = input.email.trim().clone()
+    let id: str = try {
+        let faults = staff_faults(input.first_name, input.last_name, input.phone, input.locale, input.marketing_consent)?
+        if !company.email_like(email) { faults.push(kit.field_error("email", "invalid", "Use an email address.")) }
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        lock_email(store, email)?
+        if customer_by_email(store, email)? is .Some(other) { fail kit.refuse("conflict", "Customer $other has this address.") }
+        let id = sql"insert into customer (store_id, email, first_name, last_name, phone, locale)
+            values ($store, $email, ${input.first_name}, ${input.last_name}, nullif(${input.phone}, ''), nullif(${input.locale}, ''))
+            returning id".scalar<str>()?
+        if input.marketing_consent is .Some(c) { set_consent(store, id, c)? }
+        kit.emit("customer.created", "customer", id, kit.empty_object())?
+        id
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+    kit.Ctx.made(id)
+    record(store, id)?
+}
+
+pub fn change_customer(store: str, id: str, input: CustomerChange) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    refuse_merged(store, id)?
+    let email: str = (input.email ?? "").trim().clone()
+    let status: str = (input.status ?? "").clone()
+    try {
+        let faults = staff_faults(input.first_name, input.last_name, input.phone, input.locale, input.marketing_consent)?
+        if input.status != .None && status != "active" && status != "disabled" { faults.push(kit.field_error("status", "invalid", "Use active or disabled.")) }
+        if input.email != .None && !company.email_like(email) { faults.push(kit.field_error("email", "invalid", "Use an email address.")) }
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        let found = sql"select coalesce(email::text, '') from customer where store_id = $store and id = $id and status <> 'deleted'".scalar_opt<str>()?
+        let .Some(was) = found else { fail kit.not_found() }
+        let moves = input.email != .None && email != was
+        if moves {
+            // The order of an address change by its owner (`email.blood`).
+            let first = sql"select least(lower(${was}), lower(${email}))".scalar<str>()?
+            let second = sql"select greatest(lower(${was}), lower(${email}))".scalar<str>()?
+            lock_email(store, first)?
+            lock_email(store, second)?
+            hold_their_records(store, id)?
+        }
+        let held = sql"select coalesce(email::text, '') from customer where store_id = $store and id = $id and status <> 'deleted' for no key update".scalar_opt<str>()?
+        if held != .Some(was.clone()) { fail kit.refuse("conflict", "The customer changed just now. Try again.") }
+        if moves {
+            if customer_by_email(store, email)? is .Some(other) {
+                if other != id { fail kit.refuse("conflict", "Customer $other has this address.") }
+            }
+            // Guest records under the old address stay theirs.
+            join_guest_records(store, was, id)?
+            move_address(store, id, email)?
+            let _ = sql"delete from customer_session where store_id = $store and customer_id = $id".exec()?
+        }
+        let _ = sql"update customer set first_name = coalesce(${input.first_name}, first_name), last_name = coalesce(${input.last_name}, last_name),
+                phone = nullif(coalesce(${input.phone}, phone), ''), locale = nullif(coalesce(${input.locale}, locale), ''),
+                status = coalesce(nullif($status, ''), status), updated_at = now()
+            where store_id = $store and id = $id".exec()?
+        if status == "disabled" { let _ = sql"delete from customer_session where store_id = $store and customer_id = $id".exec()? }
+        if input.marketing_consent is .Some(c) { set_consent(store, id, c)? }
+        kit.emit("customer.updated", "customer", id, kit.empty_object())?
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+pub fn end_sessions(store: str, id: str) -> SessionsEnded needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let ended = try { sql"delete from customer_session where store_id = $store and customer_id = $id".exec()? } catch { e => fail kit.db_error(e) }
+    if ended > 0i64 { touched(id)? }
+    SessionsEnded { ended }
+}
