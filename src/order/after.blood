@@ -95,7 +95,8 @@ pub fn pay(ask: Pay) -> cart.types.OrderReply needs { sql.Db, sql.pg.Pg, kit.Ctx
 priv fn pay_check(store: str, ask: Pay) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     try {
         let o = lock_rows(store, ask.order_id)?
-        if o.status != "pending_payment" || o.hold != .None { fail kit.refuse("invalid_state", "This order cannot be paid.") }
+        let rest: bool = changed_after_payment(store, ask.order_id)? && credit.owed(store, ask.order_id, o.currency)? > 0
+        if (o.status != "pending_payment" && !rest) || o.hold != .None { fail kit.refuse("invalid_state", "This order cannot be paid.") }
         let _ = before_close_pay(store, ask.order_id, ask.use_credit, ask.expected_due)?
     } catch {
         http.Answered { answer } => fail http.Answered { answer: move answer },

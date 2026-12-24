@@ -6,8 +6,33 @@ priv fn office_week() -> Dispatch {
 
 test "dispatch counts working days of the shop" {
     // Wednesday, plus three working days, past a closed Friday and the weekend.
-    assert dispatch_date(office_week(), "2026-12-23", 3) == .Some("2026-12-29")
-    assert dispatch_date(office_week(), "2026-12-23", 0) == .Some("2026-12-23")
-    assert dispatch_date(office_week(), "2026-12-26", 0) == .Some("2026-12-28")
-    assert dispatch_date(office_week(), "not a date", 1) == .None
+    assert dispatch_date(office_week(), "2026-12-23", "09:00", 3) == .Some("2026-12-29")
+    assert dispatch_date(office_week(), "2026-12-23", "09:00", 0) == .Some("2026-12-23")
+    assert dispatch_date(office_week(), "2026-12-26", "09:00", 0) == .Some("2026-12-28")
+    assert dispatch_date(office_week(), "not a date", "09:00", 1) == .None
+}
+
+test "past the cut-off nothing leaves today" {
+    assert dispatch_date(office_week(), "2026-12-23", "19:00", 0) == .Some("2026-12-24")
+    assert dispatch_date(office_week(), "2026-12-23", "14:59", 0) == .Some("2026-12-23")
+    assert dispatch_date(office_week(), "2026-12-23", "19:00", 3) == .Some("2026-12-29")
+}
+
+test "order by the next cut-off, or by the end of the day the count starts from" {
+    let none: LeadRange = LeadRange.new(0u32, 0u32)
+    assert order_by(office_week(), "2026-12-23", "09:00", none) == .Some("2026-12-23T15:00")
+    assert order_by(office_week(), "2026-12-24", "16:00", none) == .Some("2026-12-28T15:00")
+    assert order_by(office_week(), "2026-12-23", "19:00", LeadRange.new(2u32, 3u32)) == .Some("2026-12-23T23:59")
+    assert order_by(office_week(), "2026-12-26", "09:00", LeadRange.new(2u32, 3u32)) == .Some("2026-12-27T23:59")
+}
+
+test "nothing is promised for a line put off or made without a lead time" {
+    let none: Option<LeadRange> = .None
+    let two: Option<LeadRange> = .Some(LeadRange.new(1u32, 2u32))
+    assert line_lead(two, true, false).is_some()
+    assert line_lead(two, false, true).is_none()
+    assert line_lead(none, true, false).is_none()
+    assert line_lead(none, false, false).is_some()
+    assert longest_lead(two, none).is_none()
+    assert (longest_lead(line_lead(none, false, false), two) ?? LeadRange.new(0u32, 0u32)).max == 2u32
 }

@@ -1,0 +1,49 @@
+namespace feed
+
+test "page addresses join the storefront, the page base and the path once" {
+    assert page_url("https://shop.example/", "", "/products/a") == "https://shop.example/products/a"
+    assert page_url("https://shop.example", "/eu/fr", "/pages/b") == "https://shop.example/eu/fr/pages/b"
+}
+
+test "prices are written in the currency's own digits" {
+    assert feed_money(1999, "GBP") == "19.99 GBP"
+    assert feed_money(5, "EUR") == "0.05 EUR"
+    assert feed_money(1999, "JPY") == "1999 JPY"
+}
+
+test "low stock can be bought and nothing else unknown can" {
+    assert feed_availability("low_stock") == "in_stock"
+    assert feed_availability("backorder") == "backorder"
+    assert feed_availability("unavailable") == "out_of_stock"
+}
+
+test "a long text is cut between characters" {
+    assert clip("abc", 3u64) == "abc"
+    assert clip("aé", 2u64) == "a"
+}
+
+test "a reduced item shows the former price and the sale price" {
+    let out = std.bytes.Bytes.new()
+    let it = Item {
+        id: "A&1", group: "", title: "T <x>", description: "", link: "https://shop.example/products/t", images: [],
+        availability: "in_stock", amount: 800, compare_at: .Some(1000), currency: "GBP", brand: "", gtin: "", product_type: "",
+    }
+    item(mut out, it, [Delivery { country: "GB", amount: 395 }])
+    let text: str = std.mem.replace(mut out, std.bytes.Bytes.new()).into_str_lossy()
+    assert text.contains("<g:id>A&amp;1</g:id>")
+    assert text.contains("<g:title>T &lt;x&gt;</g:title>")
+    assert text.contains("<g:price>10.00 GBP</g:price><g:sale_price>8.00 GBP</g:sale_price>")
+    assert text.contains("<g:identifier_exists>no</g:identifier_exists>")
+    assert text.contains("<g:shipping><g:country>GB</g:country><g:price>3.95 GBP</g:price></g:shipping>")
+}
+
+test "the file name says what is asked" {
+    assert file_of("sitemap.xml") is .Some(File.Sitemap)
+    let asked: str = match file_of("uk.xml") {
+        .Some(File.Products(code)) => code.clone(),
+        _ => "",
+    }
+    assert asked == "uk"
+    assert file_of(".xml") is .None
+    assert file_of("uk.json") is .None
+}

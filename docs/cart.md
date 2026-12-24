@@ -54,6 +54,8 @@ after `#`, so no server log holds it; `checkout.js` posts it, the server checks 
 visit's cookie. It needs `PUBLIC_URL`. The page shows tracking, returns and a request form, refunds,
 invoices as PDF and what is still needed. Mail previews keep the storefront's link.
 
+A shop that runs on something else needs one page: [examples/other-shop](../examples/other-shop).
+
 ## Forms and hooks
 
 Every action is a `<form method="post">` that works without JavaScript. `data-op` names the
