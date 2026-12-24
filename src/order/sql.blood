@@ -126,8 +126,11 @@ pub fn hanging_of(store: str, order: str, zone: str) -> HangingRow needs { sql.D
                     'tracking_url', s.tracking_url, 'shipped_at', shop_time(s.shipped_at, ${zone}), 'ready_at', shop_time(s.ready_at, ${zone}),
                     'lines', (select coalesce(jsonb_agg(jsonb_build_object('line_id', l.order_line_id, 'quantity', l.quantity)
                             order by l.order_line_id), '[]') from shipment_line l
-                        where l.store_id = s.store_id and l.shipment_id = s.id)) order by s.shipped_at, s.id), '[]')
-                from shipment s where s.store_id = $store and s.order_id = $order)::text as shipments,
+                        where l.store_id = s.store_id and l.shipment_id = s.id),
+                    'events', (select coalesce(jsonb_agg(jsonb_build_object('state', e.state, 'words', e.words, 'place', e.place,
+                            'at', shop_time(e.at, ${zone})) order by e.at, e.created_at, e.id), '[]') from shipment_event e
+                        where e.store_id = s.store_id and e.shipment_id = s.id)) order by s.shipped_at, s.id), '[]')
+                from shipment s where s.store_id = $store and s.order_id = $order and s.status <> 'cancelled')::text as shipments,
             (select coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'status', r.status, 'message', r.message, 'replace_with', (select coalesce(jsonb_agg(jsonb_build_object('variant_id', w.wish -> 'variant', 'title', w.wish -> 'title',
                             'quantity', w.wish -> 'quantity') order by w.at), '[]')
                         from jsonb_array_elements(coalesce(r.replace_with, '[]')) with ordinality w(wish, at)),
