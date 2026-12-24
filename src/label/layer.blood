@@ -134,16 +134,18 @@ pub layer Labels.Live: Labels needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio 
         // A repeat writes nothing: the tags may have changed since.
         if kit.replay() is .Some(_) { return TagsChanged { records: input.records.len().to_i64() } }
         try {
+            let moved = false
             for key in input.records {
                 let .Some(id) = record_of(store, kind, key)? else { fail kit.invalid([kit.field_error("records", "invalid", "No $kind $key.")]) }
                 for tag in input.remove {
-                    let _ = sql"delete from tag where store_id = $store and record_kind = $kind and record_id = $id and tag = ${tag.trim()}".exec()?
+                    if drop_tag(store, kind, id, tag.trim())? { moved = true }
                 }
                 for tag in input.add {
-                    let _ = sql"insert into tag (store_id, record_kind, record_id, tag) values ($store, $kind, $id, ${tag.trim()}) on conflict do nothing".exec()?
+                    if add_tag(store, kind, id, tag.trim())? { moved = true }
                 }
                 changed(kind, id)?
             }
+            if moved { price.settle(store)? }
             kit.Ctx.made(kind)
             TagsChanged { records: input.records.len().to_i64() }
         } catch {

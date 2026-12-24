@@ -15,12 +15,30 @@ pub struct CustomerGroupInput {
     /// Customer IDs, for people acting for themselves.
     @kit.Shape(example: "[]")
     pub customers: Vec<str> = [],
+    /// Every customer and every company with this tag is in it too, from the moment the tag is set
+    /// until it is removed. Left out: only those named above.
+    @kit.Shape(example: "trade")
+    pub tag: Option<str> = .None,
+}
+
+/// Who is in a group through its tag, beside those it names.
+@derive(std.Json, kit.Shape)
+pub struct TaggedMembers {
+    /// How many customers and companies have the tag.
+    @kit.Shape(example: "0")
+    pub count: i64,
+    /// The first 1000 company IDs, by ID. They count while the company is approved.
+    @kit.Shape(example: "[]")
+    pub companies: Vec<str>,
+    /// The first 1000 customer IDs, by ID.
+    @kit.Shape(example: "[]")
+    pub customers: Vec<str>,
 }
 
 /// A customer group as stored.
 @derive(std.Json, kit.Shape)
 pub struct CustomerGroup {
-    /// What price lists and ranges name it by.
+    /// What price lists and ranges name it by; a discount takes its `code`.
     @kit.Shape(example: "cgrp_4f1a")
     pub id: str,
     @kit.Shape(example: "opticians")
@@ -29,8 +47,14 @@ pub struct CustomerGroup {
     pub name: str,
     @kit.Shape(example: "[]")
     pub companies: Vec<str>,
+    /// Those named one by one, as `companies`.
     @kit.Shape(example: "[]")
     pub customers: Vec<str>,
+    /// The tag that puts a customer or a company in it; null for none.
+    @kit.Shape(example: "trade")
+    pub tag: Option<str>,
+    /// Who is in it through `tag`.
+    pub by_tag: TaggedMembers,
 }
 
 /// The body of `PUT /v1/admin/own_ranges/{code}`: the whole range; what is left out is empty.
@@ -80,8 +104,7 @@ pub fn named_faults(code: str, name: str, lists: Vec<(str, u64)>) -> Vec<engine.
     out
 }
 
-/// Who is in a group: those the body names. Groups by customer tag are added here when customers
-/// have tags.
+/// Those the body names.
 priv fn named_members(input: CustomerGroupInput) -> (str, str) {
     (std.json.encode(input.companies), std.json.encode(input.customers))
 }
@@ -139,7 +162,13 @@ priv fn group_json(store: str, code: str, after: str, limit: u64) -> str needs {
                 (select coalesce(json_agg(m.company_id order by m.company_id), '[]') from customer_group_member m
                     where m.store_id = g.store_id and m.group_id = g.id and m.company_id is not null) as companies,
                 (select coalesce(json_agg(m.customer_id order by m.customer_id), '[]') from customer_group_member m
-                    where m.store_id = g.store_id and m.group_id = g.id and m.customer_id is not null) as customers
+                    where m.store_id = g.store_id and m.group_id = g.id and m.customer_id is not null) as customers,
+                g.tag, json_build_object(
+                    'count', (select count(*) from group_buyer b where b.store_id = g.store_id and b.group_id = g.id and b.by_tag),
+                    'companies', array(select b.buyer from group_buyer b
+                        where b.store_id = g.store_id and b.group_id = g.id and b.by_tag and b.kind = 'company' order by b.buyer limit 1000),
+                    'customers', array(select b.buyer from group_buyer b
+                        where b.store_id = g.store_id and b.group_id = g.id and b.by_tag and b.kind = 'customer' order by b.buyer limit 1000)) as by_tag
             from customer_group g
             where g.store_id = $store and ($code = '' or g.code = $code) and g.code > $after
             order by g.code limit $take
@@ -187,15 +216,20 @@ pub fn range_of(code: str, store: str) -> OwnRange needs { sql.Db, sql.pg.Pg, ki
 /// Writes the whole group, settles the prices its members now have, and emits where it changed.
 pub fn put_group(store: str, code: str, input: CustomerGroupInput) -> CustomerGroup needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let faults = named_faults(code, input.name, [("companies", input.companies.len()), ("customers", input.customers.len())])
+    let tag: Option<str> = .None
+    if input.tag is .Some(given) {
+        tag = label.tag_of(given)
+        if tag is .None { faults.push(kit.field_error("tag", "invalid", "1 to 64 characters, without a comma.")) }
+    }
     if faults.len() > 0u64 { fail kit.invalid(faults) }
     let (companies, customers) = named_members(input)
     let name: str = input.name.trim().clone()
     try {
         refuse_unknown(unknown_members(store, companies, customers)?)?
         price.lock_prices(store)?
-        let changed = sql"insert into customer_group (store_id, code, name) values ($store, $code, $name)
-            on conflict (store_id, code) do update set name = excluded.name, updated_at = now()
-            where customer_group.name is distinct from excluded.name".exec()?
+        let changed = sql"insert into customer_group (store_id, code, name, tag) values ($store, $code, $name, $tag)
+            on conflict (store_id, code) do update set name = excluded.name, tag = excluded.tag, updated_at = now()
+            where (customer_group.name, customer_group.tag) is distinct from (excluded.name, excluded.tag)".exec()?
         let id = sql"select id from customer_group where store_id = $store and code = $code for update".scalar<str>()?
         changed += sql"delete from customer_group_member where store_id = $store and group_id = $id
             and not (company_id is not null and company_id in (select jsonb_array_elements_text(${companies}::jsonb)))
@@ -217,12 +251,16 @@ pub fn put_group(store: str, code: str, input: CustomerGroupInput) -> CustomerGr
     group_of(code, store)?
 }
 
-/// Price lists and ranges stop naming it.
+/// Price lists and ranges stop naming it. One a discount names stays: without its last group the
+/// discount would be for everyone.
 pub fn delete_group(store: str, code: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     try {
         price.lock_prices(store)?
         let found = sql"delete from customer_group where store_id = $store and code = $code returning id".scalar_opt<str>()?
         let .Some(id) = found else { fail kit.refuse("not_found", "No customer group has this code.") }
+        // After the delete, which waited for a discount being saved with this group; a refusal undoes it.
+        let used = sql"select d.key::text from discount d where d.store_id = $store and $id = any (d.groups) order by d.key limit 1".scalar_opt<str>()?
+        if used is .Some(key) { fail kit.refuse("conflict", "The discount $key is for this group: take the group off it, or delete it, first.") }
         let _ = sql"update own_range set groups = array_remove(groups, $id), updated_at = now() where store_id = $store and $id = any (groups)".exec()?
         price.settle(store)?
         kit.emit("customer_group.deleted", "customer_group", id, kit.empty_object())?
