@@ -1,12 +1,12 @@
 namespace order
 
-priv fn answer_staff(mut at: http.At<StaffOrderApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
+priv fn answer_staff(mut at: http.At<StaffOrderApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio, mail.Mailer } {
     provide { StaffOrderApi.Live } { StaffOrderApi.handle(mut at) }
 }
 
 /// Adds staff's order operations. Cancel and `mark_paid` call a provider, so they run their own
 /// transactions.
-pub fn mount_staff(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
+pub fn mount_staff(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio, mail.Mailer } {
     kit.serve<StaffOrderApi.Routes>(mut w, { () -> http.ApiContract => StaffOrderApi.contract() }, { () -> Vec<kit.OpDoc> => StaffOrderApi.docs() }, ["orders_capture", "orders_release", "orders_admin_cancel", "orders_mark_paid", "payment_sessions_refund"]) { mut at => answer_staff(mut at) }
 }
 
@@ -23,7 +23,7 @@ priv enum Act {
 }
 
 /// `orders.change`: the change is made under a savepoint, which a dry run takes back.
-priv fn changed(store: str, order: str, input: ChangeInput) -> OrderChange needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+priv fn changed(store: str, order: str, input: ChangeInput) -> OrderChange needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, mail.Mailer } fails { http.Answered } {
     let made = kit.replay()
     try {
         if made is .Some(id) && id != "dry_run" {
@@ -65,7 +65,7 @@ priv fn run(store: str, order: str, act: Act) needs { sql.Db, sql.pg.Pg, kit.Ctx
 }
 
 /// The order named for the key, the flow once, the order back.
-priv fn written(store: str, order: str, act: Act) -> StaffOrder needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+priv fn written(store: str, order: str, act: Act) -> StaffOrder needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, mail.Mailer } fails { http.Answered } {
     if kit.replay() is .None {
         try {
             run(store, order, act)?
@@ -94,7 +94,7 @@ priv fn start_step(tx: u64, store: str, order: str, kind: str, amount: Option<i6
     }
 }
 
-priv fn held_money(store: str, order: str, kind: str, amount: Option<i64>) -> StaffOrder needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+priv fn held_money(store: str, order: str, kind: str, amount: Option<i64>) -> StaffOrder needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Clock, std.sys.Stdio, mail.Mailer } fails { http.Answered } {
     let key: str = kit.need_key()?
     // A repeat finds its own ask and sends it again only while it is unanswered.
     let _ = kit.replay()
@@ -103,7 +103,7 @@ priv fn held_money(store: str, order: str, kind: str, amount: Option<i64>) -> St
     staff_order(store, order)?
 }
 
-pub layer StaffOrderApi.Live: StaffOrderApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
+pub layer StaffOrderApi.Live: StaffOrderApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio, mail.Mailer } {
     fn orders_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<StaffOrderRow> fails { http.Answered } {
         staff_list(req, limit, cursor)?
     }
