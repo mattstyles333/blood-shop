@@ -1530,6 +1530,7 @@ export interface Arrives {
 
 /** The dates of `shipping_options[].arrives` for one unit ordered now. */
 export interface Delivery {
+  /** @example {"from":"2026-12-29","to":"2026-12-31"} */
   arrives: Arrives;
   /**
    * The shop's local date and time until which ordering gives these dates.
