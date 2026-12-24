@@ -11,6 +11,9 @@ import { deliveryLine } from "../page/summary.tsx";
 import { useShell } from "../shop.tsx";
 import { useWords } from "../words.ts";
 
+/** How long "Check out" waits for the shop to have every change. */
+const PRESS_WAIT = 15_000;
+
 type Discount = Cart["discounts"][number];
 
 export interface BasketDrawerProps {
@@ -80,14 +83,20 @@ function Basket({ checkoutUrl = "/checkout", onCheckout, changeHref, close }: Om
 
   // Unsent changes live only in this page: leave once the server has them, and not if it refused one.
   const [going, setGoing] = useState<number | null>(null);
-  const offline = useOffline() || cart.offline;
+  const unplugged = useOffline();
+  const offline = unplugged || cart.offline;
   // A press while offline is answered at the button, spoken anew each time, and lets go of it.
   const [refused, setRefused] = useState(0);
+  const refuse = () => {
+    setGoing(null);
+    setRefused((times) => times + 1);
+  };
   useEffect(() => {
     if (going === null) return;
     if (offline) {
-      setGoing(null);
-      setRefused((times) => times + 1);
+      refuse();
+      // The shop may be back before the next try of its own.
+      if (!unplugged) cart.refresh();
       return;
     }
     if (cart.saving || !cart.amountsCurrent) return;
@@ -96,6 +105,21 @@ function Basket({ checkoutUrl = "/checkout", onCheckout, changeHref, close }: Om
     if (onCheckout) onCheckout();
     else location.assign(checkoutUrl);
   }, [going, offline, cart.saving, cart.amountsCurrent]);
+  // A shop that takes the call and never answers does not hold the button either.
+  useEffect(() => {
+    if (going === null) return;
+    const timer = setTimeout(refuse, PRESS_WAIT);
+    return () => clearTimeout(timer);
+  }, [going]);
+  const well = !offline && !cart.saving && cart.amountsCurrent;
+  useEffect(() => {
+    if (well) setRefused(0);
+  }, [well]);
+  const down = (offline || refused > 0) && (
+    <Notice key={refused} tone="bad" role={refused ? "alert" : "status"} title={say(unplugged ? "sync.offline.h" : "ck.down")}>
+      <p>{say(unplugged ? "sync.offline" : "ck.down.msg")}</p>
+    </Notice>
+  );
 
   // A code is said once, with what it saves or why it does not, and Remove beside it.
   const code = (each: Discount) => (
@@ -125,7 +149,9 @@ function Basket({ checkoutUrl = "/checkout", onCheckout, changeHref, close }: Om
       )}
       {!lines.length ? (
         <div className="bsc-drawer-body" aria-busy={status.step === "loading"}>
-          {status.step === "loading" ? (
+          {offline && !full ? (
+            down
+          ) : status.step === "loading" ? (
             <div className="bsc-bone" />
           ) : (
             <>
@@ -141,7 +167,7 @@ function Basket({ checkoutUrl = "/checkout", onCheckout, changeHref, close }: Om
           <div className="bsc-drawer-body">
             <ul className="bsc-rows" data-one={lines.length === 1 ? "" : undefined}>
               {lines.map((row) => (
-                <Row key={row.id} row={row} one={lines.length === 1} fault={row.line ? faults[row.line.id] : undefined} href={row.line?.configuration ? (changeHref?.(row.line) ?? null) : null} onRemove={() => remove(row.id)} />
+                <Row key={row.id} row={row} one={lines.length === 1} fault={row.line ? faults[row.line.id] : undefined} href={row.line?.configuration ? (changeHref?.(row.line) ?? null) : null} onRemove={() => remove(row.id)} onFixed={stay} />
               ))}
             </ul>
             {onRequest && <p className="bsc-hint">{say("onreq.msg")}</p>}
@@ -199,11 +225,7 @@ function Basket({ checkoutUrl = "/checkout", onCheckout, changeHref, close }: Om
               {codes.filter((each) => each.applied).map(code)}
               {full && <p className="bsc-when">{deliveryLine(full, say)}</p>}
             </div>
-            {offline && (
-              <Notice key={refused} tone="bad" role={refused ? "alert" : "status"} title={say("sync.offline.h")}>
-                <p>{say("sync.offline")}</p>
-              </Notice>
-            )}
+            {down}
             <button type="button" className="bsc-button" data-old={cart.amountsCurrent ? undefined : ""} aria-busy={going !== null} onClick={() => setGoing(notices.length)}>
               {amount ? say("ck.check.out", { x: amount }) : say("checkout")}
             </button>
@@ -230,7 +252,7 @@ function useOffline(): boolean {
   return off;
 }
 
-function Row({ row, one, fault, href, onRemove }: { row: BasketLine; one: boolean; fault: string | undefined; href: string | null; onRemove(): void }) {
+function Row({ row, one, fault, href, onRemove, onFixed }: { row: BasketLine; one: boolean; fault: string | undefined; href: string | null; onRemove(): void; onFixed(): void }) {
   const say = useWords();
   const { Money } = useParts();
   const cart = useCart();
@@ -267,13 +289,13 @@ function Row({ row, one, fault, href, onRemove }: { row: BasketLine; one: boolea
           </p>
         )}
         {moved && (
-          <button type="button" className="bsc-fix" onClick={() => void set({})}>
+          <button type="button" className="bsc-fix" onClick={() => (void set({}), onFixed())}>
             {say("ck.price.keep")}
             {named}
           </button>
         )}
         {short && most !== null && most > 0 && most < row.quantity && (
-          <button type="button" className="bsc-fix" onClick={() => cart.setQuantity(row.id, most)}>
+          <button type="button" className="bsc-fix" onClick={() => (cart.setQuantity(row.id, most), onFixed())}>
             {say("ck.stock.take", { n: most })}
             {named}
           </button>
@@ -320,6 +342,14 @@ function CodeField() {
     taken.current = false;
     add.current?.focus();
   }, [open]);
+  // A refused code the basket holds is said once, at its own row with Remove.
+  const listed = cart?.discounts.some((each) => !each.applied && each.code?.toUpperCase() === typed);
+  // Once that code is taken off or starts to count, its refusal is over.
+  const held = useRef(false);
+  useEffect(() => {
+    if (held.current && !listed) setError("");
+    held.current = !!listed;
+  }, [listed]);
   if (!open)
     return (
       <button ref={add} type="button" className="bsc-link bsc-code-add" onClick={() => setOpen(true)}>
@@ -338,8 +368,6 @@ function CodeField() {
     setOpen(!result.ok);
     setError(result.ok ? "" : (result.fields.code ?? result.message));
   };
-  // A refused code the basket holds is said once, at its own row with Remove.
-  const listed = cart?.discounts.some((each) => !each.applied && each.code?.toUpperCase() === typed);
   return (
     <form className="bsc-code" onSubmit={send} noValidate>
       <Field label={say("code.label")} name="code" autoFocus autoCapitalize="characters" autoComplete="off" spellCheck={false} error={(!listed && error) || undefined} />
