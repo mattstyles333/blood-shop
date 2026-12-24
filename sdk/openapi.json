@@ -30180,6 +30180,10 @@
   },
   "/v1/admin/messages": {
    "get": {
+    "x-problem-codes": [
+     "bad_request",
+     "invalid_input"
+    ],
     "security": [
      {
       "secretKey": []
@@ -30192,15 +30196,6 @@
      "messages"
     ],
     "parameters": [
-     {
-      "name": "status",
-      "in": "query",
-      "required": false,
-      "schema": {
-       "type": "string"
-      },
-      "description": "`queued`, `sent`, `failed` or `skipped`; left out, all."
-     },
      {
       "name": "days",
       "in": "query",
@@ -30229,6 +30224,51 @@
        "type": "string"
       },
       "description": "`page.next_cursor` of the page before."
+     },
+     {
+      "name": "status",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Only these. One or several of `queued`, `sent`, `failed`, `skipped`, comma separated."
+     },
+     {
+      "name": "kind",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Only mails of these kinds, such as `order_paid`, comma separated."
+     },
+     {
+      "name": "subject_id",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Only those about this order, shipment or other subject."
+     },
+     {
+      "name": "created_since",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Made at or after this moment, such as `2026-01-05T09:00:00Z`."
+     },
+     {
+      "name": "created_until",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Made at or before this moment."
      }
     ],
     "responses": {
@@ -30336,6 +30376,315 @@
         }
        }
       }
+     },
+     "4XX": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/admin/messages/{id}/resend": {
+   "post": {
+    "x-problem-codes": [
+     "not_found",
+     "invalid_state"
+    ],
+    "security": [
+     {
+      "secretKey": []
+     }
+    ],
+    "operationId": "messages.resend",
+    "summary": "Queues a copy of a mail that was sent, failed or skipped. It is written from what is true",
+    "description": "Queues a copy of a mail that was sent, failed or skipped. It is written from what is true\nnow: a mail whose news or link no longer holds is skipped as `stale`. Sign-in mails are\nnever stored, so none can be sent again.",
+    "tags": [
+     "messages"
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "the message's ID."
+     },
+     {
+      "name": "Idempotency-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "minLength": 16,
+       "maxLength": 200
+      },
+      "description": "Send the same key again to repeat a call without doing it twice. A random key of 16 to 200 visible ASCII characters."
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/MessageView"
+        },
+        "example": {
+         "id": "msg_2f9c1a",
+         "kind": "company_approved",
+         "to": "buyer@example.com",
+         "locale": "en-GB",
+         "subject_type": "company",
+         "subject_id": "comp_2f9c1a",
+         "status": "failed",
+         "attempt": 3,
+         "last_error": "connect",
+         "created_at": "2026-07-01T15:04:00Z",
+         "sent_at": null
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/admin/mail_wordings": {
+   "get": {
+    "security": [
+     {
+      "secretKey": []
+     }
+    ],
+    "operationId": "mail.wordings_list",
+    "summary": "The shop's own wording, by mail and language, with the `{fields}` each mail takes. A mail",
+    "description": "The shop's own wording, by mail and language, with the `{fields}` each mail takes. A mail\nwith none set is listed once, with an empty `locale`.",
+    "tags": [
+     "mail"
+    ],
+    "parameters": [],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/MailWordingList"
+        },
+        "example": {
+         "data": [
+          {
+           "kind": "order_paid",
+           "locale": "de",
+           "subject": "Order {number} is paid",
+           "opening": "Thank you for choosing {shop}.",
+           "closing": "Questions? Reply to this mail.",
+           "fields": [
+            "shop",
+            "number"
+           ]
+          }
+         ],
+         "page": {
+          "next_cursor": null,
+          "has_more": false,
+          "total": null
+         }
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/admin/mail_wordings/{kind}/{locale}": {
+   "put": {
+    "x-problem-codes": [
+     "not_found",
+     "invalid_input"
+    ],
+    "security": [
+     {
+      "secretKey": []
+     }
+    ],
+    "operationId": "mail.wordings_put",
+    "summary": "Sets the shop's words for one mail in one language. A mail in `de-AT` takes `de-AT`, else",
+    "description": "Sets the shop's words for one mail in one language. A mail in `de-AT` takes `de-AT`, else\n`de`. The shop's notes are printed as before.",
+    "tags": [
+     "mail"
+    ],
+    "parameters": [
+     {
+      "name": "kind",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "the mail, as `GET /mail_wordings` lists it."
+     },
+     {
+      "name": "locale",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "BCP 47."
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Wording"
+       },
+       "example": {
+        "subject": "Order {number} is paid",
+        "opening": "Thank you for choosing {shop}.",
+        "closing": "Questions? Reply to this mail."
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/MailWording"
+        },
+        "example": {
+         "kind": "order_paid",
+         "locale": "de",
+         "subject": "Order {number} is paid",
+         "opening": "Thank you for choosing {shop}.",
+         "closing": "Questions? Reply to this mail.",
+         "fields": [
+          "shop",
+          "number"
+         ]
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "security": [
+     {
+      "secretKey": []
+     }
+    ],
+    "operationId": "mail.wordings_delete",
+    "summary": "Goes back to the release's own words.",
+    "description": "Goes back to the release's own words.",
+    "tags": [
+     "mail"
+    ],
+    "parameters": [
+     {
+      "name": "kind",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "the mail."
+     },
+     {
+      "name": "locale",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "BCP 47, as it was set."
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Done, with no body."
      },
      "4XX": {
       "description": "Refused.",
@@ -56049,6 +56398,94 @@
      "text",
      "html"
     ]
+   },
+   "MailWording": {
+    "type": "object",
+    "description": "The shop's words for one mail in one language.",
+    "additionalProperties": false,
+    "properties": {
+     "kind": {
+      "type": "string",
+      "example": "order_paid"
+     },
+     "locale": {
+      "type": "string",
+      "example": "de",
+      "description": "Empty when the mail has no wording."
+     },
+     "subject": {
+      "type": "string",
+      "example": "Order {number} is paid"
+     },
+     "opening": {
+      "type": "string",
+      "example": "Thank you for choosing {shop}."
+     },
+     "closing": {
+      "type": "string",
+      "example": "Questions? Reply to this mail."
+     },
+     "fields": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "example": [
+       "shop",
+       "number"
+      ],
+      "description": "What may be written in braces in this mail."
+     }
+    },
+    "required": [
+     "kind",
+     "locale",
+     "subject",
+     "opening",
+     "closing",
+     "fields"
+    ]
+   },
+   "MailWordingList": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+     "data": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MailWording"
+      }
+     },
+     "page": {
+      "$ref": "#/components/schemas/PageInfo"
+     }
+    },
+    "required": [
+     "data",
+     "page"
+    ]
+   },
+   "Wording": {
+    "type": "object",
+    "description": "Empty parts are left as the release has them.",
+    "additionalProperties": false,
+    "properties": {
+     "subject": {
+      "type": "string",
+      "example": "Order {number} is paid",
+      "description": "Replaces the subject."
+     },
+     "opening": {
+      "type": "string",
+      "example": "Thank you for choosing {shop}.",
+      "description": "A paragraph under the title."
+     },
+     "closing": {
+      "type": "string",
+      "example": "Questions? Reply to this mail.",
+      "description": "A paragraph at the end, before the shop's notes."
+     }
+    }
    },
    "StockAlertInput": {
     "type": "object",
