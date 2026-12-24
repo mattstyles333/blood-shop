@@ -12248,6 +12248,8 @@ export interface Job {
   order_number: number | null;
   /** @example "oln_01" */
   line_id: string;
+  /** The order was cancelled: do no more work on it. */
+  order_cancelled: boolean;
   /** @example "Reglaze your frame" */
   title: string;
   /** Units to make: those taken off the order are not counted. */
