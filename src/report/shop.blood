@@ -1,0 +1,223 @@
+/// What the shop's own records say, with no money of the ledger: unsold products, low stock,
+/// searches that found nothing, baskets left and reasons for returns.
+namespace report
+
+@derive(sql.Row, std.Json, kit.Shape)
+pub struct UnsoldRow {
+    @kit.Shape(example: "prod_01")
+    pub product_id: str,
+    @kit.Shape(example: "round-frame")
+    pub handle: str,
+    @kit.Shape(example: "Round frame")
+    pub title: str,
+    @kit.Shape(example: "2026-12-01T09:00:00Z")
+    pub created_at: str,
+    /// Free units of its counted variants, all places.
+    pub available: i64,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct UnsoldReport {
+    @kit.Shape(example: "2026-12-01")
+    pub from: str,
+    @kit.Shape(example: "2026-12-23")
+    pub to: str,
+    @kit.Shape(example: "Europe/London")
+    pub timezone: str,
+    @kit.Shape(example: "What this report counts, in words.")
+    pub counts: str,
+    pub rows: Vec<UnsoldRow>,
+}
+
+@derive(sql.Row, std.Json, kit.Shape)
+pub struct LowStockRow {
+    @kit.Shape(example: "var_01")
+    pub variant_id: str,
+    @kit.Shape(example: "FRAME-1")
+    pub sku: str,
+    @kit.Shape(example: "Round frame")
+    pub title: str,
+    pub on_hand: i64,
+    pub reserved: i64,
+    pub available: i64,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct LowStockReport {
+    pub at_most: i64,
+    @kit.Shape(example: "What this report counts, in words.")
+    pub counts: str,
+    pub rows: Vec<LowStockRow>,
+}
+
+@derive(sql.Row, std.Json, kit.Shape)
+pub struct SearchRow {
+    @kit.Shape(example: "monocle")
+    pub word: str,
+    @kit.Shape(example: "en-GB")
+    pub locale: str,
+    pub times: i64,
+    @kit.Shape(example: "2026-12-23")
+    pub last_day: str,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct SearchReport {
+    @kit.Shape(example: "2026-12-01")
+    pub from: str,
+    @kit.Shape(example: "2026-12-23")
+    pub to: str,
+    @kit.Shape(example: "Europe/London")
+    pub timezone: str,
+    @kit.Shape(example: "What this report counts, in words.")
+    pub counts: str,
+    pub rows: Vec<SearchRow>,
+}
+
+@derive(sql.Row, std.Json, kit.Shape)
+pub struct LeftRow {
+    @kit.Shape(example: "2026-12-23")
+    pub day: str,
+    @kit.Shape(example: "GBP")
+    pub currency: str,
+    pub baskets: i64,
+    pub units: i64,
+    pub value: i64,
+    /// Baskets that know an email address.
+    pub with_email: i64,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct LeftReport {
+    @kit.Shape(example: "2026-12-01")
+    pub from: str,
+    @kit.Shape(example: "2026-12-23")
+    pub to: str,
+    @kit.Shape(example: "Europe/London")
+    pub timezone: str,
+    @kit.Shape(example: "What this report counts, in words.")
+    pub counts: str,
+    pub rows: Vec<LeftRow>,
+}
+
+@derive(sql.Row, std.Json, kit.Shape)
+pub struct ReasonRow {
+    @kit.Shape(example: "Does not fit")
+    pub reason: str,
+    pub requests: i64,
+    pub units: i64,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct ReturnReasonReport {
+    @kit.Shape(example: "2026-12-01")
+    pub from: str,
+    @kit.Shape(example: "2026-12-23")
+    pub to: str,
+    @kit.Shape(example: "Europe/London")
+    pub timezone: str,
+    @kit.Shape(example: "What this report counts, in words.")
+    pub counts: str,
+    pub rows: Vec<ReasonRow>,
+}
+
+const UNSOLD_COUNTS: str = "Products with status `active` that no placed, uncancelled order of these days holds."
+const LOW_COUNTS: str = "Active variants whose stock is counted: units on hand less units reserved, all places together."
+const SEARCH_COUNTS: str = "Product searches from a storefront, with no other filter, that found nothing. Text with an `@` or a long number is not kept."
+const LEFT_COUNTS: str = "Open baskets with lines, not changed for `idle_hours`, by the day last changed, per currency. Value is the lines at the prices last shown, before discounts, delivery and tax: not money."
+const REASON_COUNTS: str = "Return requests made in these days that were not rejected, by the reason as written (letter case aside), with the units asked back."
+
+priv fn unsold_rows(store: str, zone: str, first: str, last: str, take: i64) -> Vec<UnsoldRow> needs { sql.Db } fails { sql.Error } {
+    sql"select p.id as product_id, p.handle, p.title, to_jsonb(p.created_at) #>> '{}' as created_at,
+            coalesce((select sum(s.on_hand - s.reserved) from variant v join stock s on s.store_id = v.store_id and s.variant_id = v.id
+                where v.store_id = p.store_id and v.product_id = p.id and v.stock_policy = 'tracked'), 0)::bigint as available
+        from product p where p.store_id = $store and p.status = 'active' and not exists (
+            select 1 from variant v join order_line l on l.store_id = v.store_id and l.variant_id = v.id
+                join orders o on o.store_id = l.store_id and o.id = l.order_id
+            where v.store_id = p.store_id and v.product_id = p.id and o.status <> 'cancelled'
+                and (o.placed_at at time zone $zone)::date between $first::date and $last::date)
+        order by p.created_at, p.id limit $take".query_as<UnsoldRow>()?
+}
+
+pub fn unsold_report(from: Option<str>, to: Option<str>, limit: Option<u64>) -> UnsoldReport needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_scope("read")?
+    let zone = kit.Ctx.zone()
+    let take = kit.page_limit(limit).to_i64()
+    let days = need_days(from, to, zone)?
+    let rows = try { unsold_rows(store, zone, days.first, days.last, take)? } catch { e => fail kit.db_error(e) }
+    UnsoldReport { from: days.first.clone(), to: days.last.clone(), timezone: zone.clone(), counts: UNSOLD_COUNTS, rows }
+}
+
+priv fn low_rows(store: str, most: i64, take: i64) -> Vec<LowStockRow> needs { sql.Db } fails { sql.Error } {
+    sql"select v.id as variant_id, v.sku, p.title || ' · ' || v.title as title,
+            coalesce(sum(s.on_hand), 0)::bigint as on_hand, coalesce(sum(s.reserved), 0)::bigint as reserved,
+            coalesce(sum(s.on_hand - s.reserved), 0)::bigint as available
+        from variant v join product p on p.store_id = v.store_id and p.id = v.product_id
+            left join stock s on s.store_id = v.store_id and s.variant_id = v.id
+        where v.store_id = $store and v.stock_policy = 'tracked' and v.status = 'active' and p.status = 'active'
+        group by v.id, v.sku, p.title, v.title
+        having coalesce(sum(s.on_hand - s.reserved), 0) <= $most
+        order by available, v.sku limit $take".query_as<LowStockRow>()?
+}
+
+pub fn low_stock_report(at_most: Option<i64>, limit: Option<u64>) -> LowStockReport needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_scope("read")?
+    let take = kit.page_limit(limit).to_i64()
+    let most: i64 = at_most ?? 5
+    let rows = try { low_rows(store, most, take)? } catch { e => fail kit.db_error(e) }
+    LowStockReport { at_most: most, counts: LOW_COUNTS, rows }
+}
+
+priv fn search_rows(store: str, first: str, last: str, take: i64) -> Vec<SearchRow> needs { sql.Db } fails { sql.Error } {
+    sql"select word, locale, sum(times)::bigint as times, max(day)::text as last_day from search_miss
+        where store_id = $store and day between $first::date and $last::date
+        group by 1, 2 order by times desc, word, locale limit $take".query_as<SearchRow>()?
+}
+
+pub fn search_report(from: Option<str>, to: Option<str>, limit: Option<u64>) -> SearchReport needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_scope("read")?
+    let zone = kit.Ctx.zone()
+    let take = kit.page_limit(limit).to_i64()
+    let days = need_days(from, to, zone)?
+    let rows = try { search_rows(store, days.first, days.last, take)? } catch { e => fail kit.db_error(e) }
+    SearchReport { from: days.first.clone(), to: days.last.clone(), timezone: zone.clone(), counts: SEARCH_COUNTS, rows }
+}
+
+priv fn left_rows(store: str, zone: str, first: str, last: str, hours: i64) -> Vec<LeftRow> needs { sql.Db } fails { sql.Error } {
+    sql"select (c.updated_at at time zone $zone)::date::text as day, c.currency, count(*)::bigint as baskets,
+            sum(l.units)::bigint as units, sum(l.value)::bigint as value, count(c.email)::bigint as with_email
+        from cart c join lateral (
+            select sum(quantity) as units, sum(coalesce(fixed_unit_amount, custom_unit_amount, seen_unit_amount, 0) * quantity
+                + coalesce(fixed_line_charge, seen_line_charge, 0)) as value
+            from cart_line where store_id = c.store_id and cart_id = c.id) l on l.units > 0
+        where c.store_id = $store and c.status = 'open' and c.updated_at <= now() - make_interval(hours => $hours::int)
+            and (c.updated_at at time zone $zone)::date between $first::date and $last::date
+        group by 1, 2 order by 1, 2".query_as<LeftRow>()?
+}
+
+pub fn left_report(from: Option<str>, to: Option<str>, idle_hours: Option<i64>) -> LeftReport needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_scope("read")?
+    let zone = kit.Ctx.zone()
+    let hours: i64 = idle_hours ?? 24
+    if hours < 0 || hours > 8760 { fail kit.refuse("invalid_input", "`idle_hours` is 0 to 8760.") }
+    let days = need_days(from, to, zone)?
+    let rows = try { left_rows(store, zone, days.first, days.last, hours)? } catch { e => fail kit.db_error(e) }
+    LeftReport { from: days.first.clone(), to: days.last.clone(), timezone: zone.clone(), counts: LEFT_COUNTS, rows }
+}
+
+priv fn reason_rows(store: str, zone: str, first: str, last: str, take: i64) -> Vec<ReasonRow> needs { sql.Db } fails { sql.Error } {
+    sql"select min(r.reason) as reason, count(*)::bigint as requests,
+            coalesce(sum((select sum(l.quantity) from return_line l where l.store_id = r.store_id and l.return_id = r.id)), 0)::bigint as units
+        from return_request r where r.store_id = $store and r.status <> 'rejected'
+            and (r.created_at at time zone $zone)::date between $first::date and $last::date
+        group by lower(btrim(r.reason)) order by requests desc, units desc, 1 limit $take".query_as<ReasonRow>()?
+}
+
+pub fn reason_report(from: Option<str>, to: Option<str>, limit: Option<u64>) -> ReturnReasonReport needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_scope("read")?
+    let zone = kit.Ctx.zone()
+    let take = kit.page_limit(limit).to_i64()
+    let days = need_days(from, to, zone)?
+    let rows = try { reason_rows(store, zone, days.first, days.last, take)? } catch { e => fail kit.db_error(e) }
+    ReturnReasonReport { from: days.first.clone(), to: days.last.clone(), timezone: zone.clone(), counts: REASON_COUNTS, rows }
+}

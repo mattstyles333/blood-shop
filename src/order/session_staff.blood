@@ -1,0 +1,26 @@
+/// Money taken without an order, as staff see it.
+namespace order
+
+priv fn unordered(store: str, id: str) -> Vec<StaffUnordered> needs { sql.Db } fails { sql.Error } {
+    sql"select id, cart_id, provider, coalesce(provider_ref, '') as provider_ref, state, captured_amount as amount, currency,
+            to_char(captured_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"+00:00\"') as captured_at
+        from payment_session where store_id = $store and captured_at is not null and state in ('captured', 'refunding', 'refunded')
+            and ($id = '' or id = $id)
+        order by captured_at desc, id desc limit 100".query_as<StaffUnordered>()?
+}
+
+pub fn list_unordered() -> Vec<StaffUnordered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    try { unordered(store, "")? } catch { e => fail kit.db_error(e) }
+}
+
+pub fn refund_unordered(id: str) -> StaffUnordered needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    // Safe to repeat: the refund is looked for before it is asked.
+    let _ = kit.replay()
+    let _ = payment.refund_session(store, id)?
+    named(id)?
+    let rows = try { unordered(store, id)? } catch { e => fail kit.db_error(e) }
+    if rows.len() == 0u64 { fail kit.not_found() }
+    rows[0].clone()
+}
