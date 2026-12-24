@@ -1,0 +1,63 @@
+/**
+ * `<bloodshop-basket>`: the button with its count, and the drawer behind it. It hears what
+ * `cart.js` and the lens form of the same page add, and opens as they ask.
+ */
+import { useEffect, useRef, useState } from "react";
+import { useCart } from "../react/index.ts";
+import { BasketDrawer, useWords } from "../ui/index.ts";
+
+/** Where `cart.js` keeps the page's one cart, also one made by npm (`sdk/src/cart/index.ts`). */
+const CART = Symbol.for("bloodshop.cart");
+interface CartJs {
+  cart: { on(event: "added", heard: () => void): () => void };
+}
+
+/** Every basket button of a page opens the same drawer, which the first of them draws. */
+let show: (() => void) | null = null;
+
+export function Basket({ checkoutUrl, first }: { checkoutUrl: string; first: boolean }) {
+  const say = useWords();
+  const { count } = useCart();
+  return (
+    <>
+      <button type="button" className="bsc-basket" aria-haspopup="dialog" aria-label={say("cart.h") && `${say("cart.h")}, ${say(count === 1 ? "items.short.one" : "items.short", { n: count })}`} onClick={() => show?.()}>
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinejoin="round" aria-hidden="true">
+          <path d="M4 8h16l-1 12H5zM8.5 8V7a3.5 3.5 0 0 1 7 0v1" />
+        </svg>
+        {count > 0 && <span>{count}</span>}
+      </button>
+      {first && <Drawer checkoutUrl={checkoutUrl} />}
+    </>
+  );
+}
+
+function Drawer({ checkoutUrl }: { checkoutUrl: string }) {
+  const [open, setOpen] = useState(false);
+  const { refresh } = useCart();
+  const read = useRef(refresh);
+  read.current = refresh;
+  useEffect(() => {
+    show = () => setOpen(true);
+    const opened = () => {
+      read.current();
+      setOpen(true);
+    };
+    // An order's question answered says `shop:added` too.
+    const added = (event: Event) => !(event as CustomEvent).detail?.order && read.current();
+    let off: (() => void) | undefined;
+    const wire = () => void (off ??= (window as unknown as Record<symbol, CartJs | undefined>)[CART]?.cart.on("added", opened));
+    wire();
+    // `cart.js` may stand after this tag: `load` of a script does not bubble, so it is caught.
+    document.addEventListener("load", wire, true);
+    document.addEventListener("shop:added", added);
+    document.addEventListener("shop:open-cart", opened);
+    return () => {
+      show = null;
+      off?.();
+      document.removeEventListener("load", wire, true);
+      document.removeEventListener("shop:added", added);
+      document.removeEventListener("shop:open-cart", opened);
+    };
+  }, []);
+  return <BasketDrawer open={open} onOpenChange={setOpen} checkoutUrl={checkoutUrl} />;
+}

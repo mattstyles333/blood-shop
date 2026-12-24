@@ -26,9 +26,10 @@ reply=$(docker compose exec -T caddy wget -qO- --header "Authorization: Bearer $
 echo "$reply"
 site=$(docker compose config --environment | sed -n 's/^SITE_ADDRESS=//p')
 port=$(docker compose config --environment | sed -n 's/^HTTPS_PORT=//p')
-# The demo's look on the server's own pages (basket, lens form, checkout): needs curl here.
+# The demo's look on the server's own pages, and the React checkout as its hosted one: the basket's
+# checkout link opens that too. An older demo gets both by running this again. Needs curl here;
 # `-k` for the local certificate.
-CURL_OPTS=-k ../examples/demo/brand.sh "https://${site:-localhost}:${port:-8443}" "$secret"
+CURL_OPTS=-k ../examples/demo/brand.sh "https://${site:-localhost}:${port:-8443}" "$secret" '"checkout_ui":"react"'
 public=$(cli keys create "$STORE" --kind publishable)
 # Before the address is printed: each of these starts a container, and a browser on this machine
 # drops whatever it is loading when one starts or stops.
