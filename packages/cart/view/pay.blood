@@ -239,11 +239,16 @@ pub fn pay_page(lang: cart.words.Lang, site: Site, v: PayView) -> str {
     ]
     let send: bool = !gift_only(c)
     if send {
-        done.push(Done { label: cart.words.word(lang, .ShipTo), value: match c.shipping_address { .Some(a) => one_line(lang, a.clone()), .None => "" }, step: "address" })
+        done.push(match collecting(c.clone()) {
+            .Some(o) => Done { label: cart.words.word(lang, .CollectFrom), value: when_collected(lang, o.clone(), c.delivery_day.clone()), step: "address" },
+            .None => Done { label: cart.words.word(lang, .ShipTo), value: match c.shipping_address { .Some(a) => one_line(lang, a.clone()), .None => "" }, step: "address" },
+        })
     }
     for o in c.shipping_options {
-        if o.selected && send {
+        // A way of collecting is already said above.
+        if send && o.selected && !(o.kind is .Collect) {
             let value: str = match o.amount { .Some(m) => "${o.name} · ${delivery_price(lang, m)}", .None => o.name.clone() }
+            if c.delivery_day is .Some(d) { value = "$value · ${day_said(lang, d.clone(), false, .None)}" }
             done.push(Done { label: cart.words.word(lang, .Delivery), value: value, step: "delivery" })
         }
     }
@@ -279,4 +284,10 @@ pub fn pay_page(lang: cart.words.Lang, site: Site, v: PayView) -> str {
         if over_limit(c) { body.push(quote_offer(lang, site, c)) }
     }
     checkout_page(lang, site, c, title, 4u64, body, v.refusal.any() || v.failed is .Some(_))
+}
+
+/// Where it is collected, and the chosen day.
+priv fn when_collected(lang: cart.words.Lang, o: cart.types.ShippingOption, day: Option<str>) -> str {
+    let at: str = match o.place { .Some(p) => where_is(lang, p.clone()), .None => o.name.clone() }
+    match day { .Some(d) => "$at · ${day_said(lang, d.clone(), true, .None)}", .None => at }
 }

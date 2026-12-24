@@ -237,6 +237,10 @@ priv fn sum_parts(mut parts: Vec<Part>, locale: str, currency: str, sums: Sums) 
 priv fn order_parts(mut parts: Vec<Part>, shop: Shop, locale: str, order: OrderFacts, most: u64) {
     goods(mut parts, shop, locale, order.currency, order.items, true, basis(locale, order.sums), most, "more_lines")
     sum_parts(mut parts, locale, order.currency, order.sums)
+    if order.day is .Some((d, collected)) {
+        let key: str = if collected { "order.collect_on" } else { "order.delivery_on" }
+        parts.push(Part.Para(say(locale, key, [("date", day(locale, d.clone()))])))
+    }
     if order.credit_used is .Some(c) && c > 0 { sum(mut parts, locale, "credit_used", .Some(0 - c), order.currency, false) }
     for (last4, amount) in order.gift_used {
         parts.push(Part.Sum(say(locale, "gift_used", [("last4", last4.clone())]), engine.money_display(0 - amount, order.currency, locale), false))
@@ -259,6 +263,11 @@ priv fn order_parts(mut parts: Vec<Part>, shop: Shop, locale: str, order: OrderF
         for i in 0u64..std.num.min(order.ship_to.len(), 8u64) {
             parts.push(Part.Quiet(clean(order.ship_to[i], 200u64)))
         }
+    }
+    if !order.collect.is_empty() {
+        parts.push(Part.Heading(say(locale, "collect_from", [])))
+        for line in order.collect { parts.push(Part.Quiet(clean(line.clone(), 600u64))) }
+        parts.push(Part.Para(say(locale, "collect_wait", [])))
     }
     button(mut parts, say(locale, "order_button", []), address(shop, order.page))
 }
@@ -528,6 +537,7 @@ priv fn news_content(shop: Shop, locale: str, told: NewsFacts, most: u64) -> (st
         News.ReturnReceived => "return_received",
         News.Cancelled => "order_cancelled",
         News.Delivered => "delivered",
+        News.ReadyToCollect => "ready_to_collect",
     }
     let amount: str = match told.amount {
         .Some(pair) => {
@@ -542,6 +552,8 @@ priv fn news_content(shop: Shop, locale: str, told: NewsFacts, most: u64) -> (st
     parts.push(Part.Para(say(locale, "$key.intro", values)))
     // Before the goods, so that a long list does not push it out of sight.
     if told.message is .Some(m) { parts.push(Part.Para(clean(m, 600u64))) }
+    for line in told.place { parts.push(Part.Para(clean(line, 600u64))) }
+    if told.news == .ReadyToCollect { parts.push(Part.Para(say(locale, "ready_to_collect.bring", values))) }
     // No shop has an address for returns here: without its words, say whom to ask.
     if told.news == .ReturnApproved && told.message is .None { parts.push(Part.Para(say(locale, "return_approved.where", values))) }
     goods(mut parts, shop, locale, "", told.items, false, "", most, "more_lines")

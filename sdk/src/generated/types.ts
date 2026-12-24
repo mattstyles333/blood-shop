@@ -1520,7 +1520,7 @@ export interface ProductList {
   searched_for: string | null;
 }
 
-/** The two dates between which goods arrive. */
+/** The two dates between which goods arrive, or are ready to collect. */
 export interface Arrives {
   /**
    * A date.
@@ -3108,6 +3108,83 @@ export interface RuleCodeState {
   ends_at: string | null;
 }
 
+/** The postal address of a place to collect from. */
+export interface PlaceAddress {
+  /** @example "1 Example Street" */
+  line1: string;
+  line2: string | null;
+  /** @example "Hoylake" */
+  city: string;
+  region: string | null;
+  postcode: string | null;
+  /**
+   * ISO 3166 alpha-2. Tax on a collected order is worked out here.
+   * @example "GB"
+   */
+  country: string;
+}
+
+/** The postal address of a place to collect from. */
+export interface PlaceAddressInput {
+  /** @example "1 Example Street" */
+  line1: string;
+  line2?: string | null;
+  /** @example "Hoylake" */
+  city: string;
+  region?: string | null;
+  postcode?: string | null;
+  /**
+   * ISO 3166 alpha-2. Tax on a collected order is worked out here.
+   * @example "GB"
+   */
+  country: string;
+}
+
+/** Where the shopper collects. */
+export interface Place {
+  /** @example "Our shop" */
+  name: string;
+  address: PlaceAddress;
+  /** Opening hours, as the shop writes them. */
+  hours: string | null;
+  /** What to bring and where to go. */
+  instructions: string | null;
+}
+
+/** Where the shopper collects. */
+export interface PlaceInput {
+  /** @example "Our shop" */
+  name: string;
+  address: PlaceAddressInput;
+  /** Opening hours, as the shop writes them. */
+  hours?: string | null;
+  /** What to bring and where to go. */
+  instructions?: string | null;
+}
+
+/** Working days until an order can be collected. */
+export interface RuleReadyDays {
+  /**
+   * Fewest.
+   * @example 1
+   */
+  min: number;
+  /**
+   * Most.
+   * @example 2
+   */
+  max: number;
+}
+
+/** How many days a shopper may choose from. */
+export interface RuleChooseDay {
+  /**
+   * 1 to 60.
+   * @example 10
+   */
+  days: number;
+}
+
 /** One way of delivering within a zone. */
 export interface RuleZoneRate {
   /**
@@ -3171,6 +3248,24 @@ export interface RuleZoneRate {
    * @example 0
    */
   position: number;
+  /**
+   * `ship`, or `collect` for one the shopper collects themself: offered to every basket of its
+   * currency whatever the address, in any zone, and needs `place`.
+   * @example "ship"
+   */
+  kind: string;
+  /** For `collect` only: where. Tax on a collected order is worked out at this address. */
+  place: Place | null;
+  /**
+   * For `collect` only: working days from the order until it can be collected, in place of
+   * `min_days` and `max_days`.
+   */
+  ready_days: RuleReadyDays | null;
+  /**
+   * Lets the shopper choose a day: `days` of them are offered, soonest first. Needs
+   * `settings.dispatch`, and `max_days` (or `ready_days`).
+   */
+  choose_day: RuleChooseDay | null;
 }
 
 /** One way of delivering within a zone. */
@@ -3236,6 +3331,24 @@ export interface RuleZoneRateInput {
    * @example 0
    */
   position?: number;
+  /**
+   * `ship`, or `collect` for one the shopper collects themself: offered to every basket of its
+   * currency whatever the address, in any zone, and needs `place`.
+   * @example "ship"
+   */
+  kind?: string;
+  /** For `collect` only: where. Tax on a collected order is worked out at this address. */
+  place?: PlaceInput | null;
+  /**
+   * For `collect` only: working days from the order until it can be collected, in place of
+   * `min_days` and `max_days`.
+   */
+  ready_days?: RuleReadyDays | null;
+  /**
+   * Lets the shopper choose a day: `days` of them are offered, soonest first. Needs
+   * `settings.dispatch`, and `max_days` (or `ready_days`).
+   */
+  choose_day?: RuleChooseDay | null;
 }
 
 /** A group of destinations and the rates that serve it. */
@@ -5904,6 +6017,9 @@ export type QuoteStatus = "ok" | "refused";
 /** Whether a delivery option has a price (contract section 7). */
 export type ShippingStatus = "priced" | "on_request";
 
+/** Whether a way of delivery sends the goods or has the shopper collect them (contract section 29). */
+export type ShippingKind = "ship" | "collect";
+
 /** A way of delivery (contract sections 7 and 19). */
 export interface ShippingOption {
   code: string;
@@ -5917,6 +6033,25 @@ export interface ShippingOption {
   /** Only where the shop set dispatch days. */
   arrives: Arrives | null;
   selected: boolean;
+  kind: ShippingKind;
+  /** For `collect`: where. */
+  place: Place | null;
+  /**
+   * For `collect`: the two dates between which it can be collected. Only where the shop set
+   * dispatch days.
+   */
+  ready: Arrives | null;
+  /**
+   * The days the shopper may choose, `YYYY-MM-DD`, soonest first (`carts.update`
+   * `delivery_day`); only where the rate offers a choice.
+   */
+  days: string[];
+  /**
+   * Why a rate that offers a choice of day lists none: `no_dispatch` (the shop keeps no
+   * working week) or `time_unknown` (something is still needed from the buyer, or the time to
+   * make or send it is not known).
+   */
+  no_days: string | null;
 }
 
 /** What a provider's script needs in the browser (contract section 18, `payment_setup[]`). */
@@ -6285,6 +6420,11 @@ export interface DeliveryRate {
   min_weight_g: number | null;
   /** Heaviest parcel the rate takes, in grams, itself included. */
   max_weight_g: number | null;
+  /**
+   * Set on a rate the shopper collects themself: where, which is where its tax is worked out.
+   * Offered whatever the destination, and chosen only by asking for it.
+   */
+  collect: Destination | null;
 }
 
 /** Everything the engine needs besides the cart's `currency` and `prices_hidden`. */
@@ -6435,6 +6575,10 @@ export interface Cart {
   drawer: string | null;
   /** Products that go with what is in the cart; only with `include=goes_with`. */
   goes_with: Suggestion[];
+  /** The day the shopper chose, `YYYY-MM-DD`, while it can still be kept. */
+  delivery_day: string | null;
+  /** The last day the parcel may leave to keep `delivery_day`. */
+  dispatch_by: string | null;
 }
 
 /** The reply of `carts.create`. */
@@ -6456,6 +6600,11 @@ export interface CartPatch {
   billing_address?: AddressInput | null;
   /** A `shipping_options[].code`. */
   shipping_option?: string | null;
+  /**
+   * One of the chosen option's `days[]`, `YYYY-MM-DD`; `""` for no particular day. Changing
+   * `shipping_option` forgets it.
+   */
+  delivery_day?: string | null;
   /** Replaces the typed codes. */
   discount_codes?: string[] | null;
   /**
@@ -6629,6 +6778,10 @@ export interface ChosenShipping {
   min_days: number | null;
   max_days: number | null;
   arrives: Arrives | null;
+  /** Whether it is sent or collected. */
+  kind: ShippingKind;
+  /** Where it is collected. */
+  place: Place | null;
 }
 
 /** Store credit on an order or quote, for its owner only (contract section 19). */
@@ -6664,11 +6817,15 @@ export interface Quantity {
 
 /** One parcel (contract section 19). */
 export interface Shipment {
+  /** What `orders.ready` and `orders.deliver` name it by. */
+  id: string;
   carrier: string | null;
   tracking_number: string | null;
   tracking_url: string | null;
   /** RFC 3339 with the shop's offset. */
   shipped_at: string;
+  /** When it was said to be ready to collect (`orders.ready`); only for a collected order. */
+  ready_at: string | null;
   lines: Quantity[];
 }
 
@@ -6890,6 +7047,11 @@ export interface Order {
   notes: ShopNote[];
   /** What gift cards paid; `credit` is the customer's own store credit only. */
   gift_cards: OrderGiftCard[];
+  /**
+   * The day the shopper chose for delivery or collection, `YYYY-MM-DD`; say it in place of a
+   * span of dates.
+   */
+  delivery_day: string | null;
 }
 
 export interface OrderList {
@@ -6903,11 +7065,12 @@ export interface ExpressAnswer {
   email: string;
   /** Never required from a wallet. */
   phone?: string | null;
-  shipping_address: AddressInput;
+  /** Not read while the cart has a way to collect chosen: the sheet asks for none. */
+  shipping_address?: AddressInput | null;
   /** Kept as it came. */
   billing_address?: AddressInput | null;
-  /** A `shipping_options[].code` of the quote the sheet showed. */
-  shipping_option: string;
+  /** A `shipping_options[].code` of the quote the sheet showed; left out where it showed none. */
+  shipping_option?: string;
 }
 
 /** What `carts.checkout` sends (contract sections 7 and 15). */
@@ -7369,6 +7532,16 @@ export interface StaffOrderRow {
   total: number;
   /** @example "2026-01-05T10:00:00+00:00" */
   created_at: string;
+  /**
+   * The day the buyer chose, `YYYY-MM-DD`.
+   * @example "2026-01-09"
+   */
+  delivery_day: string | null;
+  /**
+   * The day it should leave to keep what was promised, `YYYY-MM-DD`.
+   * @example "2026-01-07"
+   */
+  dispatch_by: string | null;
 }
 
 export interface StaffOrderRowList {
