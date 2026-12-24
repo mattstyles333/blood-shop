@@ -15,21 +15,26 @@ const c=$('[data-card]');if(c)import('/pay.js').then(m=>m.inline(c)).catch(()=>{
 wallets();
 const open=$('form[data-open]');
 if(open){const t=new URLSearchParams(location.hash.slice(1)).get('token');if(t){open.elements.token.value=t;history.replaceState(null,'',location.pathname+location.search);open.submit()}}
-const own=f=>f.method==='post'&&!('open'in f.dataset)&&!f.enctype.startsWith('multipart')&&!['carts.checkout','orders.pay'].includes(f.dataset.op);
+const own=f=>f.method==='post'&&!('open'in f.dataset)&&(!f.enctype.startsWith('multipart')||f.dataset.op==='orders.answer')&&!['carts.checkout','orders.pay'].includes(f.dataset.op);
 const where=el=>{if(!el||!el.closest||!el.closest('.page'))return null;if(el.id)return'#'+CSS.escape(el.id);const f=el.closest('form');return el.name&&f?'form[data-op=\"'+f.dataset.op+'\"] [name=\"'+el.name+'\"]':null};
-const show=(text,url)=>{const next=new DOMParser().parseFromString(text,'text/html'),page=$('.page',next);if(!page){location.assign(url);return}
+const show=(text,url,done)=>{const next=new DOMParser().parseFromString(text,'text/html'),page=$('.page',next);if(!page){location.assign(url);return}
 const at=where(document.activeElement),moved=$('h1',next).textContent!==$('h1').textContent;
 $('.page').replaceWith(page);const old=$('.peek'),peek=$('.peek',next);if(old&&peek)old.replaceWith(peek);else if(old)old.remove();else if(peek)page.before(peek);
 document.title=next.title;history.replaceState(null,'',url);wallets();
 // What the answer says comes first: a refusal, a question, then what has changed.
-const err=$('[data-errors]'),box=err||$('[data-ask]')||$('[data-said]'),to=box||(!moved&&at&&$(at))||$('h1');if(to){to.focus({preventScroll:!box&&!moved});if(moved||box)to.scrollIntoView({block:err||!box?'start':'center'})}
+// What a need was just sent with says what became of it.
+const err=$('[data-errors]'),got=done&&$('#'+done+' .box');if(got){got.tabIndex=-1;got.setAttribute('role','status')}
+const box=err||$('[data-ask]')||got||$('[data-said]'),to=box||(!moved&&at&&$(at))||$('h1');if(to){to.focus({preventScroll:!box&&!moved});if(moved||box)to.scrollIntoView({block:err||!box?'start':'center'})}
 const sum=$('.tot .sum'),live=$('[data-live]');if(live&&sum)live.textContent=sum.textContent};
 addEventListener('submit',async e=>{const f=e.target;if(!own(f)){if(busy){e.preventDefault();return}busy=true;return}
 e.preventDefault();if(busy)return;busy=true;document.body.setAttribute('aria-busy','true');
-const data=new URLSearchParams(new FormData(f,e.submitter));
-try{const r=await fetch(f.action,{method:'POST',body:data,credentials:'same-origin'});show(await r.text(),r.url)}
+const form=new FormData(f,e.submitter),data=f.enctype.startsWith('multipart')?form:new URLSearchParams(form),done=f.closest('.need')?.id;
+try{const r=await fetch(f.action,{method:'POST',body:data,credentials:'same-origin'});show(await r.text(),r.url,done)}
 catch{f.submit()}
 finally{busy=false;document.body.removeAttribute('aria-busy')}});
+// The lens form sends an order's answer itself: the page is then read again.
+addEventListener('shop:added',async e=>{const said=e.detail,d=typeof said==='string'?JSON.parse(said):said;if(!d||!d.order)return;
+const done=e.target.closest('.need')?.id;try{const r=await fetch(location.href,{credentials:'same-origin'});show(await r.text(),r.url,done)}catch{location.reload()}});
 addEventListener('pageshow',()=>{busy=false});
 // A card refusal is written into the page later, far from where the shopper may be.
 new MutationObserver(all=>{for(const {target:t} of all)if(t.matches&&t.matches('[data-refused]')&&t.firstChild){t.tabIndex=-1;t.focus({preventScroll:true});t.scrollIntoView({block:'center'})}}).observe(document.body,{childList:true,subtree:true});

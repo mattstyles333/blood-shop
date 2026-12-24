@@ -792,7 +792,6 @@ export interface Shop {
     /**
      * The signed-in shopper's own orders, and those they placed for the company they act for,
      * newest first.
-     * (`placed_by`); only its admin may ask. Not with `past`.
      *
      * `GET /v1/me/orders`. Any key of the store. Needs the customer token.
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
@@ -809,9 +808,9 @@ export interface Shop {
       from?: string;
       /** on or before this day. */
       to?: string;
-      /** true for the orders from the shop's earlier system instead; `status` is not used. */
+      /** true for orders imported from the shop's earlier system instead, not for finished ones; `status` is not used. */
       past?: boolean;
-      /** true for every order of the company the caller acts for, whoever placed it */
+      /** true for every order of the company the caller acts for, with `placed_by`; only its admin may ask; not with `past`. */
       company?: boolean;
       /** 1 to 100, 20 by default. */
       limit?: number;
