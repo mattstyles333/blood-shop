@@ -175,6 +175,8 @@ priv struct Turn {
     last: str,
     /// What the discount code in this page's address does.
     landed: str,
+    /// The notices of this visit not to be said again: `code:X` and `order:ID`.
+    told: str,
     /// The attempts kept of products bought from a wallet's sheet.
     records: Vec<cart.wallet.Held>,
     work: Vec<web.Effect>,
@@ -642,6 +644,25 @@ priv fn open(mut a: App, mut t: Turn) {
     a.open = true
     t.work.push(.Show { at: ".drawer", open: true })
     t.work.push(.Focus(HEAD))
+}
+
+priv fn tell(mut t: Turn, word: str) {
+    if was_told(t.told, word) { return }
+    t.told = "${t.told} $word".trim().clone()
+    t.work.push(.Stash { key: "told", value: t.told.clone() })
+}
+
+priv fn drop_landed(mut t: Turn) {
+    if t.landed.is_empty() { return }
+    t.landed = ""
+    t.work.push(.Forget("landed"))
+}
+
+/// The shopper has turned to something else: what stands beside the button goes. A placed order is
+/// only left unsaid for this visit; its Close is what ends it.
+priv fn hush(mut t: Turn) {
+    drop_landed(mut t)
+    if last_order(t.last) is .Some(v) { tell(mut t, "order:${web.part(v, "id")}") }
 }
 
 priv fn has(m: web.Message, outer: str, inner: str) -> bool {
@@ -1246,7 +1267,7 @@ pub fn update(state: str, m: web.Message) -> str {
     }
     let t = Turn {
         now: m.now, online: m.online, seed: m.seed.clone(),
-        own: m.kept("id") ?? "", own_token: m.kept("token") ?? "", stuck: m.kept("stuck") ?? "", kept_base: m.kept("base") ?? "", last: m.kept("last_order") ?? "", landed: m.kept("landed") ?? "", id: m.kept("id") ?? "", token: m.kept("token") ?? "", customer: m.kept("customer") ?? "",
+        own: m.kept("id") ?? "", own_token: m.kept("token") ?? "", stuck: m.kept("stuck") ?? "", kept_base: m.kept("base") ?? "", last: m.kept("last_order") ?? "", landed: m.kept("landed") ?? "", told: m.kept("told") ?? "", id: m.kept("id") ?? "", token: m.kept("token") ?? "", customer: m.kept("customer") ?? "",
         records: records(m),
         work: [],
     }
@@ -1315,6 +1336,7 @@ pub fn update(state: str, m: web.Message) -> str {
         },
         "toggle" => {
             a.open = web.yes(m.body, "open")
+            if a.open { hush(mut t) }
             t.work.push(.Focus(if a.open { HEAD } else { "[data-basket]" }))
         },
         "reply" => {
@@ -1324,9 +1346,16 @@ pub fn update(state: str, m: web.Message) -> str {
             if id == "drawer" { drawer_reply(mut a, mut t, status, body) }
             else if id == "disc" {
                 if status == 200i64 {
-                    t.landed = body.replace("\n", " ")
-                    t.work.push(.Stash { key: "landed", value: t.landed.clone() })
-                    t.work.push(.Emit { name: "discount", detail: t.landed.clone() })
+                    let came: str = body.replace("\n", " ")
+                    let word: str = "code:${web.part(parsed(came), "code")}"
+                    // Said once a visit, not on every page that names the same code.
+                    if !was_told(t.told, word) {
+                        tell(mut t, word)
+                        t.landed = came.clone()
+                        t.work.push(.Stash { key: "landed", value: came.clone() })
+                        t.work.push(.Wait { name: "news", ms: NEWS_MS })
+                    }
+                    t.work.push(.Emit { name: "discount", detail: came })
                 }
             }
             else if id == "code" { let _ = feed(mut a, mut t, .Refresh) }
@@ -1353,6 +1382,7 @@ pub fn update(state: str, m: web.Message) -> str {
         "timer" => {
             let name: str = web.part(m.body, "name")
             if name == "drawer" { ask_drawer(mut a, mut t) }
+            else if name == "news" { drop_landed(mut t) }
             else if name == "read" { read_order(a, mut t) }
             else if name.starts_with("wallet ") { wallet_timer(mut a, mut t, name[7u64..name.len()].clone()) }
             else {
@@ -1360,6 +1390,8 @@ pub fn update(state: str, m: web.Message) -> str {
                 settle(mut a, mut t, false)
             }
         },
+        // A press elsewhere on the page.
+        "away" => hush(mut t),
         "online" => {
             if a.drawerless() {
                 a.tries = 0i64
@@ -1407,7 +1439,8 @@ pub fn update(state: str, m: web.Message) -> str {
             t.work.push(.Say("$spoken$total"))
         }
         // What `cart.css` hangs the colours and the font on.
-        let beside: str = news(t.last, t.landed, a.texts)
+        let order: str = match last_order(t.last) { .Some(v) => "order:${web.part(v, "id")}", .None => "" }
+        let beside: str = news(if was_told(t.told, order) { "" } else { t.last.clone() }, t.landed, a.texts)
         drawn = .Some("<div class=\"sc\">$html$beside</div>")
     }
     if a.machine.is_some() && (!saved(a) || t.now - a.heard < WATCH || a.pressed > 0i64) {

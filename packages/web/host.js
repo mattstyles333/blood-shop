@@ -352,7 +352,9 @@ export function start(config) {
     else if (kind === "upload") void upload(a, b, c, d);
     else if (kind === "wait") {
       clearTimeout(waits[a]);
-      waits[a] = setTimeout(() => send("timer", { name: a }), b);
+      // Held back while the pointer or the focus is on what asked for it.
+      const fire = () => (box.querySelector(`[data-hold="${CSS.escape(a)}"]:is(:hover,:focus-within)`) ? (waits[a] = setTimeout(fire, 1000)) : send("timer", { name: a }));
+      waits[a] = setTimeout(fire, b);
     } else if (kind === "emit") {
       if (config.el) host.dispatchEvent(new CustomEvent(a, { detail: b, bubbles: true, composed: true }));
       for (const fn of listeners[a] ?? []) {
@@ -637,6 +639,11 @@ export function start(config) {
   } catch {
     // Tabs find out on their next request.
   }
+  // What asks to know of presses elsewhere is told of them.
+  addEventListener("click", (event) => {
+    const at = box.querySelector("[data-away]");
+    if (at && !event.composedPath().includes(at)) send("away");
+  }, true);
   addEventListener("online", () => send("online"));
   addEventListener("offline", () => run && send("offline"));
   addEventListener("pageshow", (event) => event.persisted && run && send("back"));
