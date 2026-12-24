@@ -127,19 +127,21 @@ priv struct VariantRow {
 
 /// The request's price context, turned into the cart's (its company and currency).
 priv fn price_context(move company: Option<str>, move customer: Option<str>, move currency: str) -> price.Context needs { kit.Ctx } fails { http.Answered } {
-    price.cart_context(price.context()?, company, customer, currency)
+    let priced_for = price.with_own_lists(kit.Ctx.caller(), customer)
+    price.cart_context(price.context()?, company, priced_for, currency)
 }
 
 priv fn variants(store: str, storefront: str, hidden: str, ids: Vec<str>) -> Map<str, VariantRow> needs { sql.Db } fails { sql.Error } {
     let out: Map<str, VariantRow> = Map.new()
     if ids.len() == 0u64 { return out }
     let wanted = std.json.encode(ids)
+    let open = catalog.open_condition(sql"p.id", hidden)
     let rows = sql"select v.id, v.sku::text as sku, v.title, v.options::text as options, v.weight_g::bigint as weight_g, v.stock_policy,
             p.id as product_id, p.handle, p.title as product_title, p.kind, p.tax_class, p.requires_configuration,
             p.intake_required, p.gift_amounts::text as gift_amounts,
             p.lead_min_days::bigint as lead_min_days, p.lead_max_days::bigint as lead_max_days,
             (v.status = 'active' and p.status = 'active'
-                and p.id not in (select jsonb_array_elements_text(${hidden}::jsonb)) and (p.all_storefronts or exists (select 1 from product_storefront ps
+                and $open and (p.all_storefronts or exists (select 1 from product_storefront ps
                 where ps.store_id = v.store_id and ps.product_id = p.id and ps.storefront_id = $storefront))) as shown,
             m.id as image_id, m.url as image_url, m.alt as image_alt, m.kind as image_kind, m.role as image_role,
             m.width::bigint as image_width, m.height::bigint as image_height,
@@ -801,7 +803,7 @@ pub fn suggested(mut view: cart.types.Cart, shelf: Shelf, include: Option<str>) 
         for row in catalog.goes_with_ids(store, shelf.storefront_id, catalog.hidden_here(store)?.products, view.id)? { ids.push(row.id.clone()) }
         let at = price.Context {
             store_id: store.clone(), market_id: shelf.market_id.clone(), currency: shelf.currency.clone(),
-            base_currency: shelf.base_currency.clone(), tax_inclusive: shelf.tax_inclusive, company: shelf.company_id.clone(), customer: kit.Ctx.caller().customer_id.clone(),
+            base_currency: shelf.base_currency.clone(), tax_inclusive: shelf.tax_inclusive, company: shelf.company_id.clone(), customer: price.with_own_lists(kit.Ctx.caller(), kit.Ctx.caller().customer_id.clone()),
             sees: !view.prices_hidden, locale: view.locale.clone(), now,
         }
         // One variant and nothing to choose: it can be added where it is named.

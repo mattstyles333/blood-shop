@@ -16,13 +16,23 @@ pub struct Hidden {
     pub collections: str,
 }
 
+/// What a store without a range keeps from anybody.
+pub fn nothing_kept() -> Hidden { Hidden { products: "[]", collections: "[]" } }
+
+/// Whether `ids`, a list of [[Hidden]], leaves `column` open. No condition at all for `[]`.
+pub fn open_condition(column: sql.Query, ids: str) -> sql.Query {
+    if ids == "[]" { return sql"true" }
+    let held = ids.clone()
+    sql"$column not in (select jsonb_array_elements_text(${held}::jsonb))"
+}
+
 /// The one answer to "what may this buyer not see": everything a range holds, less what a range
 /// that names them holds.
 pub fn hidden_from(store: str, company: Option<str>, customer: Option<str>) -> Hidden needs { sql.Db } fails { sql.Error } {
     let ranges = sql"select range_names(store_id, companies, groups, ${company}, ${customer}) as named,
             array_to_json(products)::text as products, array_to_json(collections)::text as collections
         from own_range where store_id = $store".query_as<RangeRow>()?
-    if ranges.len() == 0u64 { return Hidden { products: "[]", collections: "[]" } }
+    if ranges.len() == 0u64 { return nothing_kept() }
     let held: Vec<str> = []
     let open: Vec<str> = []
     let held_in: Vec<str> = []
@@ -73,9 +83,11 @@ priv fn copied(ids: Vec<str>) -> Vec<str> {
     out
 }
 
-/// [[hidden_from]] for whoever this request is from; a guest where nobody is signed in.
+/// [[hidden_from]] for whoever this request is from; a guest where nobody is signed in. Nothing is
+/// asked where the read of the key found no range.
 pub fn hidden_here(store: str) -> Hidden needs { kit.Ctx, sql.Db } fails { sql.Error } {
     let who = kit.Ctx.caller()
+    if !who.has_ranges { return nothing_kept() }
     let company: Option<str> = match who.company {
         .Some(m) => .Some(m.company_id.clone()),
         .None => .None,
@@ -93,6 +105,8 @@ pub fn hidden_to_caller(store: str) -> str needs { kit.Ctx, sql.Db } fails { sql
 /// For the goods of a basket: the shopper's own session. Staff, and work with no key (a payment
 /// reported later), follow the basket's buyer instead.
 pub fn hidden_for_basket(store: str, company: Option<str>, customer: Option<str>) -> Hidden needs { kit.Ctx, sql.Db } fails { sql.Error } {
-    if kit.Ctx.caller().kind == kit.Kind.Publishable { return hidden_here(store)? }
+    let who = kit.Ctx.caller()
+    if !who.has_ranges { return nothing_kept() }
+    if who.kind == kit.Kind.Publishable { return hidden_here(store)? }
     hidden_from(store, company, customer)?
 }
