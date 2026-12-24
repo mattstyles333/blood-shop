@@ -46,6 +46,9 @@ export function variables(brand: Brand): Record<string, string> {
     "--bsc-accent": brand.accent,
     "--bsc-on-accent": brand.on_accent,
     "--bsc-picture": brand.picture_bg || brand.wash,
+    // A wallet's button stands out on the ground it is drawn on.
+    "--bsc-wallet": (lightness(top) ?? 1) < 0.2 ? "#fff" : "#000",
+    "--bsc-wallet-ink": (lightness(top) ?? 1) < 0.2 ? "#000" : "#fff",
     "--bsc-error": readable(error, paper, ink),
     "--bsc-radius": `${brand.radius_px}px`,
     "--bsc-font": brand.font.family,

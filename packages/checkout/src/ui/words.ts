@@ -35,9 +35,16 @@ export async function readWords(url: string, publishableKey: string, locale: str
   return { locale: body.locale, words: Object.fromEntries(body.texts.map((each) => [each.code, each.text])) };
 }
 
-/** A day of the server's (`2026-01-06`) or a range of two, as this language writes it. */
-export function days(locale: string, from: string, to: string = from): string {
+/** A day of the server's (`2026-01-06`) or a range of two, in words: "29 to 30 December". */
+export function days(say: Said, from: string, to: string = from): string {
   const day = (text: string) => new Date(`${text.slice(0, 10)}T12:00:00Z`);
-  const format = new Intl.DateTimeFormat(locale, { day: "numeric", month: "long", timeZone: "UTC" });
-  return from.slice(0, 10) === to.slice(0, 10) ? format.format(day(from)) : format.formatRange(day(from), day(to));
+  const format = new Intl.DateTimeFormat(say.locale, { day: "numeric", month: "long", timeZone: "UTC" });
+  if (from.slice(0, 10) === to.slice(0, 10)) return format.format(day(from));
+  let a = format.format(day(from));
+  // Within one month it is named once.
+  if (from.slice(0, 7) === to.slice(0, 7)) {
+    a = new Intl.DateTimeFormat(say.locale, { day: "numeric", timeZone: "UTC" }).format(day(from));
+    if (say.locale.startsWith("de") && !a.endsWith(".")) a += ".";
+  }
+  return say("ck.days", { a, b: format.format(day(to)) }) || format.formatRange(day(from), day(to));
 }

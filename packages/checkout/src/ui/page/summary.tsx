@@ -13,7 +13,7 @@ export function deliveryLine(cart: Cart, say: Said): string {
   const arrives = estimate?.arrives ?? option?.arrives;
   const free = option?.amount?.amount === 0;
   if (arrives) {
-    const d = days(say.locale, arrives.from, arrives.to);
+    const d = days(say, arrives.from, arrives.to);
     if (free) return say("ck.with.free", { d });
     return option?.amount ? say("ck.with.cost", { d, x: option.amount.display }) : say("ck.with", { d });
   }
@@ -103,6 +103,7 @@ export function Summary({ amount }: { amount: string | null }) {
   const full = cart.cart;
   if (!full) return null;
   const image = only?.line?.image;
+  const under = only ? chosen(only.line) || only.line?.variant_title || "" : "";
   return (
     <>
       <header className="bsc-head">
@@ -120,12 +121,12 @@ export function Summary({ amount }: { amount: string | null }) {
           </div>
         )}
         <button type="button" className="bsc-name" aria-expanded={open} onClick={() => setOpen(!open)}>
-          <span>{only ? only.title : say("items.short", { n: cart.count })}</span>
+          <span>{only ? (only.line?.product?.title ?? only.title) : say("items.short", { n: cart.count })}</span>
           <svg aria-hidden="true" viewBox="0 0 24 24" width="24" height="24">
             <path d="m5 9 7 7 7-7" fill="none" stroke="currentColor" strokeWidth="2.2" />
           </svg>
         </button>
-        {only && chosen(only.line) && <p className="bsc-chosen">{chosen(only.line)}</p>}
+        {only && under && <p className="bsc-chosen">{under}</p>}
       </div>
       {open && (
         <div className="bsc-open">

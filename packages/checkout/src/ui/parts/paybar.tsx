@@ -21,12 +21,27 @@ export function PayBar({ children }: { children: ReactNode }) {
       setStuck(narrow.matches && !keyboard && reached && box.bottom > window.innerHeight);
     };
     measure();
+    // A focused field is never under the stuck bar, its fault neither.
+    let frame = 0;
+    const reveal = (event: FocusEvent) => {
+      const at = event.target as Element;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const bar = slot.current?.firstElementChild;
+        if (!slot.current?.hasAttribute("data-stuck") || !bar || bar.contains(at)) return;
+        const under = (at.closest(".bsc-field, .bsc-card .f") ?? at).getBoundingClientRect().bottom - bar.getBoundingClientRect().top;
+        if (under > -8) scrollBy(0, under + 8);
+      });
+    };
+    addEventListener("focusin", reveal);
     addEventListener("scroll", measure, { passive: true });
     addEventListener("resize", measure);
     visualViewport?.addEventListener("resize", measure);
     const watch = new ResizeObserver(measure);
     watch.observe(document.body);
     return () => {
+      removeEventListener("focusin", reveal);
+      cancelAnimationFrame(frame);
       removeEventListener("scroll", measure);
       removeEventListener("resize", measure);
       visualViewport?.removeEventListener("resize", measure);
