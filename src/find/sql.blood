@@ -1,0 +1,225 @@
+/// The queries of `find`. Each one filters by the store.
+namespace find
+
+pub fn baskets_rows(store: str, ids: str, order: sql.Query) -> Vec<Basket> needs { sql.Db } fails { sql.Error } {
+    sql"select c.id as id,
+            c.status as status,
+            c.email::text as email,
+            c.customer_id as customer_id,
+            c.company_id as company_id,
+            (select count(*) from cart_line l where l.store_id = c.store_id and l.cart_id = c.id) as lines,
+            (select coalesce(sum(coalesce(l.fixed_unit_amount, l.custom_unit_amount, l.seen_unit_amount, 0) * l.quantity + coalesce(l.fixed_line_charge, l.seen_line_charge, 0)), 0)::bigint from cart_line l where l.store_id = c.store_id and l.cart_id = c.id) as value,
+            c.currency as currency,
+            c.po_number as po_number,
+            c.order_id as order_id,
+            to_jsonb(c.created_at) #>> '{}' as created_at,
+            to_jsonb(c.updated_at) #>> '{}' as updated_at,
+            to_jsonb(c.expires_at) #>> '{}' as expires_at
+        from cart c where c.store_id = $store
+            and (c.id) = any(string_to_array($ids, ',')) order by ${order}".query_as<Basket>()?
+}
+
+pub fn payments_rows(store: str, ids: str, order: sql.Query) -> Vec<PaymentRecord> needs { sql.Db } fails { sql.Error } {
+    sql"select p.id as id,
+            p.order_id as order_id,
+            (select o.number from orders o where o.store_id = p.store_id and o.id = p.order_id) as order_number,
+            p.provider as provider,
+            p.method as method,
+            p.status as status,
+            p.amount as amount,
+            coalesce(p.captured_amount, 0) as captured_amount,
+            p.currency as currency,
+            p.provider_ref as provider_ref,
+            p.error_code as error_code,
+            p.late as late,
+            to_jsonb(p.created_at) #>> '{}' as created_at,
+            to_jsonb(p.updated_at) #>> '{}' as updated_at
+        from payment p where p.store_id = $store
+            and (p.id) = any(string_to_array($ids, ',')) order by ${order}".query_as<PaymentRecord>()?
+}
+
+pub fn refunds_rows(store: str, ids: str, order: sql.Query) -> Vec<RefundRecord> needs { sql.Db } fails { sql.Error } {
+    sql"select r.id as id,
+            r.payment_id as payment_id,
+            r.order_id as order_id,
+            r.amount as amount,
+            (select p.currency from payment p where p.store_id = r.store_id and p.id = r.payment_id) as currency,
+            r.reason as reason,
+            r.status as status,
+            r.by_hand as by_hand,
+            r.return_id as return_id,
+            r.provider_ref as provider_ref,
+            to_jsonb(r.created_at) #>> '{}' as created_at,
+            to_jsonb(r.updated_at) #>> '{}' as updated_at
+        from refund r where r.store_id = $store
+            and (r.id) = any(string_to_array($ids, ',')) order by ${order}".query_as<RefundRecord>()?
+}
+
+pub fn shipments_rows(store: str, ids: str, order: sql.Query) -> Vec<ShipmentRecord> needs { sql.Db } fails { sql.Error } {
+    sql"select s.id as id,
+            s.order_id as order_id,
+            (select o.number from orders o where o.store_id = s.store_id and o.id = s.order_id) as order_number,
+            s.status as status,
+            s.carrier as carrier,
+            s.tracking_number as tracking_number,
+            s.tracking_url as tracking_url,
+            (select coalesce(sum(l.quantity), 0)::bigint from shipment_line l where l.store_id = s.store_id and l.shipment_id = s.id) as units,
+            to_jsonb(s.shipped_at) #>> '{}' as shipped_at,
+            to_jsonb(s.delivered_at) #>> '{}' as delivered_at,
+            to_jsonb(s.updated_at) #>> '{}' as updated_at
+        from shipment s where s.store_id = $store
+            and (s.id) = any(string_to_array($ids, ',')) order by ${order}".query_as<ShipmentRecord>()?
+}
+
+pub fn files_rows(store: str, ids: str, order: sql.Query) -> Vec<FileRecord> needs { sql.Db } fails { sql.Error } {
+    sql"select f.id as id,
+            f.cart_id as cart_id,
+            f.order_id as order_id,
+            f.purpose as purpose,
+            f.filename as filename,
+            f.content_type as content_type,
+            f.size as size,
+            f.private as private,
+            f.content is null as purged,
+            to_jsonb(f.created_at) #>> '{}' as created_at
+        from file f where f.store_id = $store
+            and (f.id) = any(string_to_array($ids, ',')) order by ${order}".query_as<FileRecord>()?
+}
+
+pub fn past_orders_rows(store: str, ids: str, order: sql.Query) -> Vec<PastOrderRecord> needs { sql.Db } fails { sql.Error } {
+    sql"select o.id as id,
+            o.source as source,
+            o.number as number,
+            o.email::text as email,
+            to_jsonb(o.placed_at) #>> '{}' as placed_at,
+            o.currency as currency,
+            o.total as total,
+            o.status as status
+        from past_order o where o.store_id = $store
+            and (o.id) = any(string_to_array($ids, ',')) order by ${order}".query_as<PastOrderRecord>()?
+}
+
+pub fn stock_alerts_rows(store: str, ids: str, order: sql.Query) -> Vec<StockAlertRecord> needs { sql.Db } fails { sql.Error } {
+    sql"select a.id as id,
+            a.variant_id as variant_id,
+            (select v.sku::text from variant v where v.store_id = a.store_id and v.id = a.variant_id) as sku,
+            a.email::text as email,
+            a.locale as locale,
+            a.status as status,
+            to_jsonb(a.created_at) #>> '{}' as created_at,
+            to_jsonb(a.queued_at) #>> '{}' as queued_at
+        from stock_alert a where a.store_id = $store
+            and (a.id) = any(string_to_array($ids, ',')) order by ${order}".query_as<StockAlertRecord>()?
+}
+
+pub fn mail_stops_rows(store: str, ids: str, order: sql.Query) -> Vec<MailStop> needs { sql.Db } fails { sql.Error } {
+    sql"select encode(m.email_hash, 'hex') as email_hash,
+            m.kind as kind,
+            to_jsonb(m.created_at) #>> '{}' as created_at
+        from mail_stop m where m.store_id = $store and m.email_hash = any(array(select decode(split_part(x, ':', 1), 'hex') from unnest(string_to_array($ids, ',')) x))
+            and (encode(m.email_hash, 'hex') || ':' || m.kind) = any(string_to_array($ids, ',')) order by ${order}".query_as<MailStop>()?
+}
+
+pub fn discount_uses_rows(store: str, ids: str, order: sql.Query) -> Vec<DiscountUse> needs { sql.Db } fails { sql.Error } {
+    sql"select u.discount_id as discount_id,
+            (select k.code::text from discount_code k where k.store_id = u.store_id and k.id = u.discount_code_id) as code,
+            u.order_id as order_id,
+            u.customer_email::text as email,
+            u.amount as amount,
+            to_jsonb(u.created_at) #>> '{}' as created_at
+        from discount_use u where u.store_id = $store and u.order_id = any(array(select split_part(x, ':', 2) from unnest(string_to_array($ids, ',')) x))
+            and (u.discount_id || ':' || u.order_id) = any(string_to_array($ids, ',')) order by ${order}".query_as<DiscountUse>()?
+}
+
+pub fn price_history_rows(store: str, ids: str, order: sql.Query) -> Vec<PriceSeen> needs { sql.Db } fails { sql.Error } {
+    sql"select h.variant_id as variant_id,
+            h.market_id as market_id,
+            h.currency as currency,
+            h.amount as amount,
+            h.reduced as reduced,
+            to_jsonb(h.since) #>> '{}' as since,
+            to_jsonb(h.until) #>> '{}' as until
+        from price_seen h where h.store_id = $store and h.variant_id = any(array(select split_part(x, ':', 1) from unnest(string_to_array($ids, ',')) x))
+            and (h.variant_id || ':' || h.market_id || ':' || h.currency || ':' || h.since::text) = any(string_to_array($ids, ',')) order by ${order}".query_as<PriceSeen>()?
+}
+
+pub fn money_entries_rows(store: str, ids: str, order: sql.Query) -> Vec<MoneyEntry> needs { sql.Db } fails { sql.Error } {
+    sql"select e.id as id,
+            e.order_id as order_id,
+            e.payment_id as payment_id,
+            e.refund_id as refund_id,
+            e.kind as kind,
+            e.amount as amount,
+            e.currency as currency,
+            to_jsonb(e.created_at) #>> '{}' as created_at
+        from money_entry e where e.store_id = $store
+            and (e.id) = any(string_to_array($ids, ',')) order by ${order}".query_as<MoneyEntry>()?
+}
+
+pub fn private_access_rows(store: str, ids: str, order: sql.Query) -> Vec<PrivateAccess> needs { sql.Db } fails { sql.Error } {
+    sql"select a.id as id,
+            a.actor as actor,
+            a.subject as subject,
+            a.reason as reason,
+            to_jsonb(a.at) #>> '{}' as at
+        from private_access a where a.store_id = $store
+            and (a.id) = any(string_to_array($ids, ',')) order by ${order}".query_as<PrivateAccess>()?
+}
+
+pub fn basket_lines(store: str, cart: str) -> Vec<BasketLine> needs { sql.Db } fails { sql.Error } {
+    sql"select l.id, l.variant_id, v.sku::text as sku, p.title, l.quantity::bigint as quantity,
+            coalesce(l.fixed_unit_amount, l.custom_unit_amount, l.seen_unit_amount) as unit_amount
+        from cart_line l left join variant v on v.store_id = l.store_id and v.id = l.variant_id
+            left join product p on p.store_id = v.store_id and p.id = v.product_id
+        where l.store_id = $store and l.cart_id = $cart order by l.position, l.id".query_as<BasketLine>()?
+}
+
+pub fn message(store: str, id: str) -> Option<mail.MessageView> needs { sql.Db } fails { sql.Error } {
+    sql"select id, kind, coalesce(to_email::text, '') as to, locale, subject_type, subject_id, status,
+            attempt::bigint as attempt, last_error, to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as created_at,
+            to_char(sent_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as sent_at
+        from message where store_id = $store and id = $id".query_opt<mail.MessageView>()?
+}
+
+pub fn baskets_own(store: str, given: kit.Given, mut parts: Vec<sql.Query>) {
+    if kit.given_value(given, "email") is .Some(v) { parts.push(sql"c.email = ${v}::citext") }
+    if kit.given_value(given, "abandoned_since") is .Some(v) { parts.push(sql"c.status = 'open' and c.updated_at <= ${v}::timestamptz and exists (select 1 from cart_line l where l.store_id = c.store_id and l.cart_id = c.id)") }
+    if kit.given_value(given, "value_min") is .Some(v) {
+        parts.push(sql"(${v}::bigint = 0 or c.id in (select l.cart_id from cart_line l where l.store_id = $store group by l.cart_id having sum(coalesce(l.fixed_unit_amount, l.custom_unit_amount, l.seen_unit_amount, 0) * l.quantity + coalesce(l.fixed_line_charge, l.seen_line_charge, 0)) >= ${v}::bigint))")
+    }
+    if kit.given_value(given, "value_max") is .Some(v) {
+        parts.push(sql"c.id not in (select l.cart_id from cart_line l where l.store_id = $store group by l.cart_id having sum(coalesce(l.fixed_unit_amount, l.custom_unit_amount, l.seen_unit_amount, 0) * l.quantity + coalesce(l.fixed_line_charge, l.seen_line_charge, 0)) > ${v}::bigint)")
+    }
+}
+
+pub fn payments_own(_store: str, _given: kit.Given, mut _parts: Vec<sql.Query>) {}
+
+pub fn refunds_own(_store: str, _given: kit.Given, mut _parts: Vec<sql.Query>) {}
+
+pub fn shipments_own(_store: str, _given: kit.Given, mut _parts: Vec<sql.Query>) {}
+
+pub fn files_own(_store: str, _given: kit.Given, mut _parts: Vec<sql.Query>) {}
+
+pub fn past_orders_own(store: str, given: kit.Given, mut parts: Vec<sql.Query>) {
+    if kit.given_value(given, "email") is .Some(v) { parts.push(sql"o.email = ${v}::citext") }
+}
+
+pub fn stock_alerts_own(store: str, given: kit.Given, mut parts: Vec<sql.Query>) {
+    if kit.given_value(given, "email") is .Some(v) { parts.push(sql"a.email = ${v}::citext") }
+    if kit.given_value(given, "sku") is .Some(v) { parts.push(sql"a.variant_id in (select id from variant where store_id = $store and sku = ${v}::citext)") }
+}
+
+pub fn mail_stops_own(store: str, given: kit.Given, mut parts: Vec<sql.Query>) {
+    if kit.given_value(given, "email") is .Some(v) { parts.push(sql"m.email_hash = digest(lower(${v}), 'sha256')") }
+}
+
+pub fn discount_uses_own(store: str, given: kit.Given, mut parts: Vec<sql.Query>) {
+    if kit.given_value(given, "email") is .Some(v) { parts.push(sql"u.customer_email = ${v}::citext") }
+    if kit.given_value(given, "code") is .Some(v) { parts.push(sql"u.discount_code_id in (select id from discount_code where store_id = $store and code = ${v}::citext)") }
+}
+
+pub fn price_history_own(_store: str, _given: kit.Given, mut _parts: Vec<sql.Query>) {}
+
+pub fn money_entries_own(_store: str, _given: kit.Given, mut _parts: Vec<sql.Query>) {}
+
+pub fn private_access_own(_store: str, _given: kit.Given, mut _parts: Vec<sql.Query>) {}

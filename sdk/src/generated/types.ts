@@ -8249,6 +8249,532 @@ export interface SalesReport {
   totals: SalesRow[];
 }
 
+/** One row of `baskets.list`. */
+export interface Basket {
+  /** @example "cart_01" */
+  id: string;
+  /** @example "open" */
+  status: string;
+  /** @example "sam@example.com" */
+  email: string | null;
+  /** @example "cus_01" */
+  customer_id: string | null;
+  /** @example "com_01" */
+  company_id: string | null;
+  /** @example 2 */
+  lines: number;
+  /** @example 4200 */
+  value: number;
+  /** @example "GBP" */
+  currency: string;
+  /** @example "PO-7" */
+  po_number: string | null;
+  /** @example "ord_01" */
+  order_id: string | null;
+  /**
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00+00:00"
+   */
+  created_at: DateTime;
+  /**
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00+00:00"
+   */
+  updated_at: DateTime;
+  /**
+   * Format: date-time.
+   * @example "2026-02-05T09:00:00+00:00"
+   */
+  expires_at: DateTime;
+}
+
+export interface BasketList {
+  data: Basket[];
+  page: PageInfo;
+}
+
+/** A line of a basket. What the shopper entered is not here: see `carts.line_answers`. */
+export interface BasketLine {
+  /** @example "line_01" */
+  id: string;
+  /** @example "var_01" */
+  variant_id: string | null;
+  /** @example "TEE-M" */
+  sku: string | null;
+  /** @example "Cotton tee" */
+  title: string | null;
+  /** @example 1 */
+  quantity: number;
+  /**
+   * The price last shown for one, in minor units of the basket's currency.
+   * @example 1500
+   */
+  unit_amount: number | null;
+}
+
+/** A basket and its lines. */
+export interface BasketDetail {
+  basket: Basket;
+  lines: BasketLine[];
+}
+
+/** One row of `payment_records.list`. */
+export interface PaymentRecord {
+  /** @example "pay_01" */
+  id: string;
+  /** @example "ord_01" */
+  order_id: string;
+  /** @example 1001 */
+  order_number: number;
+  /** @example "stripe" */
+  provider: string;
+  /** @example "card" */
+  method: string | null;
+  /** @example "paid" */
+  status: string;
+  /** @example 4200 */
+  amount: number;
+  /** @example 4200 */
+  captured_amount: number;
+  /** @example "GBP" */
+  currency: string;
+  /** @example "pi_123" */
+  provider_ref: string | null;
+  /** @example "card_declined" */
+  error_code: string | null;
+  /** @example false */
+  late: boolean;
+  /**
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00+00:00"
+   */
+  created_at: DateTime;
+  /**
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00+00:00"
+   */
+  updated_at: DateTime;
+}
+
+export interface PaymentRecordList {
+  data: PaymentRecord[];
+  page: PageInfo;
+}
+
+/** One row of `refunds.list`. */
+export interface RefundRecord {
+  /** @example "ref_01" */
+  id: string;
+  /** @example "pay_01" */
+  payment_id: string;
+  /** @example "ord_01" */
+  order_id: string;
+  /** @example 500 */
+  amount: number;
+  /** @example "GBP" */
+  currency: string;
+  /** @example "Damaged." */
+  reason: string | null;
+  /** @example "done" */
+  status: string;
+  /** @example false */
+  by_hand: boolean;
+  /** @example "ret_01" */
+  return_id: string | null;
+  /** @example "re_123" */
+  provider_ref: string | null;
+  /**
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00+00:00"
+   */
+  created_at: DateTime;
+  /**
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00+00:00"
+   */
+  updated_at: DateTime;
+}
+
+export interface RefundRecordList {
+  data: RefundRecord[];
+  page: PageInfo;
+}
+
+/** One row of `shipments.list`. */
+export interface ShipmentRecord {
+  /** @example "shp_01" */
+  id: string;
+  /** @example "ord_01" */
+  order_id: string;
+  /** @example 1001 */
+  order_number: number;
+  /** @example "shipped" */
+  status: string;
+  /** @example "Royal Mail" */
+  carrier: string | null;
+  /** @example "AB123" */
+  tracking_number: string | null;
+  /** @example "https://example.com/t/AB123" */
+  tracking_url: string | null;
+  /** @example 2 */
+  units: number;
+  /**
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00+00:00"
+   */
+  shipped_at: string | null;
+  /**
+   * Format: date-time.
+   * @example "2026-01-07T09:00:00+00:00"
+   */
+  delivered_at: string | null;
+  /**
+   * Format: date-time.
+   * @example "2026-01-07T09:00:00+00:00"
+   */
+  updated_at: DateTime;
+}
+
+export interface ShipmentRecordList {
+  data: ShipmentRecord[];
+  page: PageInfo;
+}
+
+/** One row of `files.list`. */
+export interface FileRecord {
+  /** @example "file_01" */
+  id: string;
+  /** @example "cart_01" */
+  cart_id: string | null;
+  /** @example "ord_01" */
+  order_id: string | null;
+  /** @example "rx_photo" */
+  purpose: string;
+  /** @example "prescription.pdf" */
+  filename: string;
+  /** @example "application/pdf" */
+  content_type: string;
+  /** @example 48213 */
+  size: number;
+  /** @example true */
+  private: boolean;
+  /** @example false */
+  purged: boolean;
+  /**
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00+00:00"
+   */
+  created_at: DateTime;
+}
+
+export interface FileRecordList {
+  data: FileRecord[];
+  page: PageInfo;
+}
+
+/** One row of `past_orders.list`. */
+export interface PastOrderRecord {
+  /** @example "past_01" */
+  id: string;
+  /** @example "magento" */
+  source: string;
+  /** @example "100004512" */
+  number: string;
+  /** @example "sam@example.com" */
+  email: string;
+  /**
+   * Format: date-time.
+   * @example "2025-03-01T10:00:00+00:00"
+   */
+  placed_at: DateTime;
+  /** @example "GBP" */
+  currency: string;
+  /** @example 4200 */
+  total: number;
+  /** @example "completed" */
+  status: string;
+}
+
+export interface PastOrderRecordList {
+  data: PastOrderRecord[];
+  page: PageInfo;
+}
+
+/** One row of `stock_alerts.list`. */
+export interface StockAlertRecord {
+  /** @example "alert_01" */
+  id: string;
+  /** @example "var_01" */
+  variant_id: string;
+  /** @example "TEE-M" */
+  sku: string;
+  /** @example "sam@example.com" */
+  email: string;
+  /** @example "en-GB" */
+  locale: string;
+  /** @example "waiting" */
+  status: string;
+  /**
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00+00:00"
+   */
+  created_at: DateTime;
+  /**
+   * Format: date-time.
+   * @example "2026-01-06T09:00:00+00:00"
+   */
+  queued_at: string | null;
+}
+
+export interface StockAlertRecordList {
+  data: StockAlertRecord[];
+  page: PageInfo;
+}
+
+/** One row of `mail_stops.list`. */
+export interface MailStop {
+  /** @example "9f86d081" */
+  email_hash: string;
+  /** @example "cart_reminder" */
+  kind: string;
+  /**
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00+00:00"
+   */
+  created_at: DateTime;
+}
+
+export interface MailStopList {
+  data: MailStop[];
+  page: PageInfo;
+}
+
+/** One row of `discount_uses.list`. */
+export interface DiscountUse {
+  /** @example "dis_01" */
+  discount_id: string;
+  /** @example "SAVE10" */
+  code: string | null;
+  /** @example "ord_01" */
+  order_id: string;
+  /** @example "sam@example.com" */
+  email: string | null;
+  /** @example 420 */
+  amount: number;
+  /**
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00+00:00"
+   */
+  created_at: DateTime;
+}
+
+export interface DiscountUseList {
+  data: DiscountUse[];
+  page: PageInfo;
+}
+
+/** One row of `price_history.list`. */
+export interface PriceSeen {
+  /** @example "var_01" */
+  variant_id: string;
+  /** @example "mkt_01" */
+  market_id: string;
+  /** @example "GBP" */
+  currency: string;
+  /** @example 1500 */
+  amount: number | null;
+  /** @example false */
+  reduced: boolean;
+  /**
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00+00:00"
+   */
+  since: DateTime;
+  /**
+   * Format: date-time.
+   * @example "2026-02-05T09:00:00+00:00"
+   */
+  until: string | null;
+}
+
+export interface PriceSeenList {
+  data: PriceSeen[];
+  page: PageInfo;
+}
+
+/** One row of `money_entries.list`. */
+export interface MoneyEntry {
+  /** @example "mon_01" */
+  id: string;
+  /** @example "ord_01" */
+  order_id: string | null;
+  /** @example "pay_01" */
+  payment_id: string | null;
+  /** @example "ref_01" */
+  refund_id: string | null;
+  /** @example "payment" */
+  kind: string;
+  /** @example 4200 */
+  amount: number;
+  /** @example "GBP" */
+  currency: string;
+  /**
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00+00:00"
+   */
+  created_at: DateTime;
+}
+
+export interface MoneyEntryList {
+  data: MoneyEntry[];
+  page: PageInfo;
+}
+
+/** One row of `private_access.list`. */
+export interface PrivateAccess {
+  /** @example "pva_01" */
+  id: string;
+  /** @example "key_01" */
+  actor: string;
+  /** @example "file_01" */
+  subject: string;
+  /** @example "download" */
+  reason: string;
+  /**
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00+00:00"
+   */
+  at: DateTime;
+}
+
+export interface PrivateAccessList {
+  data: PrivateAccess[];
+  page: PageInfo;
+}
+
+export type ApiKeyKind = "publishable" | "secret";
+
+/** An API key. The key itself is shown only when it is made. */
+export interface ApiKey {
+  /** @example "key_1f0c" */
+  id: string;
+  kind: ApiKeyKind;
+  /** @example "warehouse" */
+  name: string;
+  /**
+   * The last four characters of the key.
+   * @example "9a2b"
+   */
+  last4: string;
+  /**
+   * Empty for a publishable key.
+   * @example ["read"]
+   */
+  scopes: string[];
+  /**
+   * The storefront code of a publishable key.
+   * @example "main"
+   */
+  storefront: string | null;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00+00:00"
+   */
+  created_at: DateTime;
+  /**
+   * To the minute.
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00+00:00"
+   */
+  last_used_at: string | null;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00+00:00"
+   */
+  revoked_at: string | null;
+}
+
+/**
+ * What a member of staff may do: a viewer reads; staff also change the shop's things; a manager
+ * and an owner also change settings, keys, staff, webhooks, storefronts and markets.
+ */
+export type StaffRole = "owner" | "manager" | "staff" | "viewer";
+
+export type StaffStatus = "active" | "disabled";
+
+/** A member of the shop's staff. */
+export interface StaffMember {
+  /** @example "stf_1f0c" */
+  id: string;
+  /**
+   * The address they sign in with.
+   * Format: email.
+   * @example "sam@example.com"
+   */
+  email: string;
+  /**
+   * The name the record of changes shows; empty shows the address.
+   * @example "Sam Lee"
+   */
+  name: string;
+  role: StaffRole;
+  /** A disabled person cannot sign in, and their sessions have ended. */
+  status: StaffStatus;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00+00:00"
+   */
+  created_at: DateTime;
+  /**
+   * When they were last seen, to the minute; `null` with no live session.
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00+00:00"
+   */
+  last_seen_at: string | null;
+}
+
+/** One admin write that succeeded. */
+export interface AuditEntry {
+  /** @example "aud_1f0c" */
+  id: string;
+  /**
+   * `staff`, `key` or `system`.
+   * @example "staff"
+   */
+  actor_kind: string;
+  /**
+   * The staff member's ID, or the key's.
+   * @example "stf_1f0c"
+   */
+  actor_id: string;
+  /**
+   * Their name then, or their address; empty once erased.
+   * @example "Sam Lee"
+   */
+  actor_name: string;
+  /** @example "orders.ship" */
+  operation: string;
+  /** @example "orders" */
+  subject_type: string;
+  /**
+   * What was changed or made; empty for a thing the store has one of.
+   * @example "ord_1f0c"
+   */
+  subject_id: string;
+  /**
+   * The names of the fields sent. Never their values.
+   * @example ["carrier"]
+   */
+  changed: string[];
+  /** @example "req_1f0c" */
+  request_id: string;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00+00:00"
+   */
+  at: DateTime;
+}
+
 /** One smaller width of a picture. */
 export interface AssetSize {
   /**
@@ -8391,45 +8917,6 @@ export interface StaffSignInInput {
   request_id?: string | null;
 }
 
-/**
- * What a member of staff may do: a viewer reads; staff also change the shop's things; a manager
- * and an owner also change settings, keys, staff, webhooks, storefronts and markets.
- */
-export type StaffRole = "owner" | "manager" | "staff" | "viewer";
-
-export type StaffStatus = "active" | "disabled";
-
-/** A member of the shop's staff. */
-export interface StaffMember {
-  /** @example "stf_1f0c" */
-  id: string;
-  /**
-   * The address they sign in with.
-   * Format: email.
-   * @example "sam@example.com"
-   */
-  email: string;
-  /**
-   * The name the record of changes shows; empty shows the address.
-   * @example "Sam Lee"
-   */
-  name: string;
-  role: StaffRole;
-  /** A disabled person cannot sign in, and their sessions have ended. */
-  status: StaffStatus;
-  /**
-   * Format: date-time.
-   * @example "2026-12-23T10:00:00+00:00"
-   */
-  created_at: DateTime;
-  /**
-   * When they were last seen, to the minute; `null` with no live session.
-   * Format: date-time.
-   * @example "2026-12-23T10:00:00+00:00"
-   */
-  last_seen_at: string | null;
-}
-
 export interface StaffSession {
   /**
    * Send as `Authorization: Bearer`, wherever a secret key goes. Shown once.
@@ -8472,48 +8959,6 @@ export interface StaffMemberInput {
   role: StaffRole;
 }
 
-export type ApiKeyKind = "publishable" | "secret";
-
-/** An API key. The key itself is shown only when it is made. */
-export interface ApiKey {
-  /** @example "key_1f0c" */
-  id: string;
-  kind: ApiKeyKind;
-  /** @example "warehouse" */
-  name: string;
-  /**
-   * The last four characters of the key.
-   * @example "9a2b"
-   */
-  last4: string;
-  /**
-   * Empty for a publishable key.
-   * @example ["read"]
-   */
-  scopes: string[];
-  /**
-   * The storefront code of a publishable key.
-   * @example "main"
-   */
-  storefront: string | null;
-  /**
-   * Format: date-time.
-   * @example "2026-12-23T10:00:00+00:00"
-   */
-  created_at: DateTime;
-  /**
-   * To the minute.
-   * Format: date-time.
-   * @example "2026-12-23T10:00:00+00:00"
-   */
-  last_used_at: string | null;
-  /**
-   * Format: date-time.
-   * @example "2026-12-23T10:00:00+00:00"
-   */
-  revoked_at: string | null;
-}
-
 export interface ApiKeyList {
   data: ApiKey[];
   page: PageInfo;
@@ -8545,48 +8990,6 @@ export interface NewApiKey {
    */
   key: string;
   details: ApiKey;
-}
-
-/** One admin write that succeeded. */
-export interface AuditEntry {
-  /** @example "aud_1f0c" */
-  id: string;
-  /**
-   * `staff`, `key` or `system`.
-   * @example "staff"
-   */
-  actor_kind: string;
-  /**
-   * The staff member's ID, or the key's.
-   * @example "stf_1f0c"
-   */
-  actor_id: string;
-  /**
-   * Their name then, or their address; empty once erased.
-   * @example "Sam Lee"
-   */
-  actor_name: string;
-  /** @example "orders.ship" */
-  operation: string;
-  /** @example "orders" */
-  subject_type: string;
-  /**
-   * What was changed or made; empty for a thing the store has one of.
-   * @example "ord_1f0c"
-   */
-  subject_id: string;
-  /**
-   * The names of the fields sent. Never their values.
-   * @example ["carrier"]
-   */
-  changed: string[];
-  /** @example "req_1f0c" */
-  request_id: string;
-  /**
-   * Format: date-time.
-   * @example "2026-12-23T10:00:00+00:00"
-   */
-  at: DateTime;
 }
 
 export interface AuditEntryList {
