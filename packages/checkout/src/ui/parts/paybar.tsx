@@ -15,8 +15,8 @@ export function PayBar({ children }: { children: ReactNode }) {
       const view = window.visualViewport;
       const keyboard = !!view && window.innerHeight - view.height > 150;
       const box = place.getBoundingClientRect();
-      // Payment's first control is within the screen: what stands above the button's place.
-      const near = place.previousElementSibling?.getBoundingClientRect();
+      // What the button belongs to (payment) has come into the screen.
+      const near = place.parentElement?.getBoundingClientRect();
       const reached = !!near && near.top < window.innerHeight - box.height;
       setStuck(narrow.matches && !keyboard && reached && box.bottom > window.innerHeight);
     };

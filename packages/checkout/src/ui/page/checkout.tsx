@@ -1,6 +1,6 @@
 /** The checkout on one page: the dark summary, then what is typed, then Pay. */
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
-import { useCart, useCheckout, useOrder, usePayment } from "../../react/index.ts";
+import { useCart, useCheckout, useOrder, usePayment, useStore } from "../../react/index.ts";
 import type { Notice as CartNotice } from "../../core/types.ts";
 import { useParts } from "../context.ts";
 import { useShell } from "../shop.tsx";
@@ -51,15 +51,21 @@ export function Skeleton() {
 function Placed() {
   const say = useWords();
   const { order } = useOrder();
+  const logo = useStore()?.brand.logo;
+  const { Money } = useParts();
   if (!order) return <Skeleton />;
   const first = order.shipping_address?.first_name ?? "";
   return (
     <div className="bsc-page bsc-done">
       <div className="bsc-top">
+        {logo && <img className="bsc-logo" src={logo.url} alt={logo.alt} width={logo.width} height={logo.height} />}
         <h1 tabIndex={-1} ref={(element) => element?.focus()}>
           {say("ck.thanks", { name: first })}
         </h1>
         <p>{say("ck.emailed", { n: order.number ?? "", email: order.email })}</p>
+        <p>
+          {say(order.payment_status === "paid" ? "paid" : "total")} <Money value={order.totals.total?.display} />
+        </p>
       </div>
     </div>
   );
