@@ -54,6 +54,8 @@ priv struct Making {
 
 /// When what these answers make is ready, with the dates the cart would give it.
 priv fn estimate_for(a: Asked, handle: str, out: cart.types.Configuration, answers: std.json.Value) -> Option<cart.types.DeliveryEstimate> needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    // Nothing is promised for answers that are refused.
+    if !out.valid { return .None }
     let store = kit.need_store()?
     let front = kit.need_storefront()?
     // What the answers do not time, the product's own lead time does.
@@ -72,13 +74,14 @@ priv fn estimate_for(a: Asked, handle: str, out: cart.types.Configuration, answe
     let later: bool = !out.confirm_pd.is_empty() || out.summary.any({ row => row.deferred })
     let private_later: bool = !out.confirm_pd.is_empty() || out.summary.any({ row => row.deferred && row.private })
     let after = cart.line_wait(match kept { .Some(m) => m.intake_required, .None => false }, private_later, later)
-    let arrives: Option<cart.types.Arrives> = if after is .Some(_) || !out.complete || !out.valid { .None } else {
-        let at = cart.Buying { market_id: a.ctx.market_id.clone(), currency: a.ctx.currency.clone(), locale: a.ctx.locale.clone(), now: a.ctx.now.clone(), company: .None }
-        match cart.promised(front.id, at, a.variant_id.clone(), std.json.encode(answers))? {
+    let at = cart.Buying { market_id: a.ctx.market_id.clone(), currency: a.ctx.currency.clone(), locale: a.ctx.locale.clone(), now: a.ctx.now.clone(), company: .None }
+    let arrives: Option<cart.types.Arrives> = if after is .Some(_) || !out.complete { .None } else {
+        match cart.promised(front.id, at.clone(), a.variant_id.clone(), std.json.encode(answers))? {
             .Some(found) => .Some(found.arrives.clone()),
             .None => .None,
         }
     }
+    if !cart.buyable(front.id, at, a.variant_id.clone())? { return .None }
     cart.estimate(a.ctx.locale.clone(), lead, after, arrives)
 }
 
