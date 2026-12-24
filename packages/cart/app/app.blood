@@ -149,8 +149,12 @@ priv struct Turn {
     id: str,
     token: str,
     customer: str,
-    /// The `page_base` the kept cart was last told.
+    /// The cart and the `page_base` it was last told, as `id base`.
     kept_base: str,
+    /// The kept `last_order`: its JSON, `x` and its id once closed.
+    last: str,
+    /// What the discount code in this page's address does.
+    landed: str,
     work: Vec<web.Effect>,
 }
 
@@ -242,7 +246,7 @@ priv fn send(a: App, mut t: Turn, r: cart.state.Request) {
 }
 
 /// "Your order is placed", with its link; `paid` to the page.
-priv fn show_order(mut a: App, mut t: Turn, order: str, token: Option<str>) {
+priv fn show_order(mut a: App, mut t: Turn, order: str, token: Option<str>, number: str) {
     // The token rides after the `#`, which no server or log is sent.
     let path: str = "${based(a) ?? ""}/orders/"
     std.enc.push_percent(mut path, order, std.enc.PercentSet.Component)
@@ -251,6 +255,12 @@ priv fn show_order(mut a: App, mut t: Turn, order: str, token: Option<str>) {
         path.push("#token=")
         std.enc.push_percent(mut path, secret, std.enc.PercentSet.Component)
         said = std.json.encode(secret)
+    }
+    if placed(t.last, order, number, path) is .Some(last) {
+        t.last = last.clone()
+        t.work.push(.Keep { key: "last_order", value: last.clone() })
+        t.work.push(.Expose { name: "last_order", value: last.clone() })
+        t.work.push(.Emit { name: "ordered", detail: last })
     }
     a.order = path
     a.ordered = true
@@ -274,7 +284,7 @@ priv fn carry(mut a: App, mut t: Turn, e: cart.state.Effect) {
             t.work.push(.Emit { name: "signin", detail: "{}" })
         },
         .Pay(order) => t.work.push(.Emit { name: "checkout", detail: "{\"order\":${std.json.encode(order.order.id)},\"order_token\":${std.json.encode(order.order_token)}}" }),
-        .ShowOrder { order, token } => show_order(mut a, mut t, order, token),
+        .ShowOrder { order, token } => show_order(mut a, mut t, order, token, ""),
         .Reload(why) => {
             let n: i64 = match why { .No => 0i64, .Cart => 1i64, .Checkout => 2i64, .CartUnsaved => 3i64, .CheckoutUnsaved => 4i64 }
             t.work.push(.Reload(n))
@@ -349,8 +359,9 @@ priv fn onward(mut a: App, mut t: Turn) {
         }
         a.leaving = true
         // The language or market may have changed since the cart was made.
+        let told_base: str = "${t.id} ${based(a) ?? ""}"
         match based(a) {
-            .Some(base) if base != (t.kept_base) => t.work.push(.Fetch(web.Request {
+            .Some(base) if t.kept_base != told_base => t.work.push(.Fetch(web.Request {
                 id: "base ${t.id}",
                 method: "PATCH",
                 url: "${a.api}/v1/carts/${t.id}",
@@ -373,9 +384,19 @@ priv fn to_checkout(mut a: App, mut t: Turn) {
 
 priv fn given(s: str) -> Option<str> { if s.is_empty() { .None } else { .Some(s.clone()) } }
 
+/// The placed order is not said again.
+priv fn close_order(mut t: Turn) {
+    let .Some(v) = last_order(t.last) else { return }
+    t.last = "x${web.part(v, "id")}"
+    t.work.push(.Keep { key: "last_order", value: t.last.clone() })
+    t.work.push(.Expose { name: "last_order", value: "null" })
+}
+
 priv fn add(mut a: App, mut t: Turn, sku: str, variant: str, quantity: i64, answers: str, reference: str, title: str, picture: str) {
     a.ordered = false
     a.refusal = ""
+    // Something new is being bought: the order placed before is no longer news.
+    close_order(mut t)
     let line: str = "\"quantity\":$quantity"
     let key: str = ""
     if !sku.is_empty() {
@@ -471,6 +492,14 @@ priv fn pressed(mut a: App, mut t: Turn, m: web.Message) {
         open(mut a, mut t)
     } else if has(m, "data", "signin") {
         sign_in(a, mut t, web.of(m.body, "data", "signin") == "account")
+    } else if has(m, "data", "seen") {
+        close_order(mut t)
+        t.work.push(.Go(web.part(m.body, "href")))
+    } else if has(m, "data", "dismiss") {
+        if web.of(m.body, "data", "dismiss") == "order" { close_order(mut t) } else {
+            t.landed = ""
+            t.work.push(.Forget("landed"))
+        }
     } else if has(m, "data", "checkout") {
         to_checkout(mut a, mut t)
     } else if has(m, "data", "answers") {
@@ -643,7 +672,10 @@ priv fn machine_reply(mut a: App, mut t: Turn, id: str, status: i64, text: str) 
     }
     let v: Option<std.json.Value> = try { .Some(std.json.Value.parse(text)?) } catch { std.json.Bad { .. } => .None }
     let good: bool = status >= 200i64 && status < 300i64
-    if good && kind == "c" { keep_base(a, mut t) }
+    if good && kind == "c" && v is .Some(made) {
+        let id: str = if made.get_view("cart") is .Some(c) { web.part(c, "id") } else { web.part(made, "id") }
+        keep_base(a, mut t, id)
+    }
     let name: str = "unreached"
     let body: str = "null"
     if good {
@@ -728,7 +760,7 @@ priv fn machine_reply(mut a: App, mut t: Turn, id: str, status: i64, text: str) 
     // Only the reply to an add says a row was taken: a read after a refusal drops one too.
     // A page that finds its basket already paid for links to the order too.
     if got is .Some(c) && !stale && !a.ordered && t.id.is_empty() && c.status is .Completed && c.open_order.is_none() {
-        if c.placed is .Some(order) { show_order(mut a, mut t, order.order_id.clone(), .Some(order.order_token.clone())) }
+        if c.placed is .Some(order) { show_order(mut a, mut t, order.order_id.clone(), .Some(order.order_token.clone()), order.number ?? "") }
     }
     settle(mut a, mut t, good && name != "unreadable" && (kind == "c" || kind == "a"))
     if name != "unreached" { t.work.push(.Emit { name: "change", detail: if a.cart.is_empty() { "null" } else { a.cart.clone() } }) }
@@ -848,10 +880,16 @@ priv fn picture(a: App, t: Turn) -> (str, str) {
             }
             if v.shipping is .None { p.sums.push(("unchosen", Cell.Is(word(a, "deliv_later")))) }
             if s.server is .Some(_) {
-                p.sums.push(("tax", cell(a, v.tax, currency, locale)))
-                p.sums.push(("total", cell(a, v.total, currency, locale)))
-                p.sums.push(("due", cell(a, v.due, currency, locale)))
-                p.sums.push(("recap", cell(a, if a.html.contains("data-amount=\"due\"") { v.due } else { v.total }, currency, locale)))
+                // Where no line has an amount, the sums are said as the lines are: never £0.00.
+                let unpriced: bool = !v.lines.is_empty() && !v.lines.any({ l => !(l.total is .None) })
+                if unpriced { p.sums.push(("subtotal", cell(a, .None, currency, locale))) }
+                let tax: cart.state.Amount = if unpriced { .None } else { v.tax }
+                let total: cart.state.Amount = if unpriced { .None } else { v.total }
+                let due: cart.state.Amount = if unpriced { .None } else { v.due }
+                p.sums.push(("tax", cell(a, tax, currency, locale)))
+                p.sums.push(("total", cell(a, total, currency, locale)))
+                p.sums.push(("due", cell(a, due, currency, locale)))
+                p.sums.push(("recap", cell(a, if a.html.contains("data-amount=\"due\"") { due } else { total }, currency, locale)))
             }
         }
         for n in s.notices {
@@ -959,6 +997,8 @@ priv fn look(mut a: App, mut t: Turn, m: web.Message) {
         "start" => match m.body.get_view("start") { .Some(x) => attribute(x, "signin"), .None => "" },
         _ => attribute(m.body, "signin"),
     }
+    // The attribute taken away: the basket is told there is none.
+    let given: str = if given.is_empty() && !a.base.is_empty() { "=" } else { given }
     if given == a.base { return }
     a.base = unmarked(given)
     if !a.base.is_empty() && based(a) is .None {
@@ -968,8 +1008,8 @@ priv fn look(mut a: App, mut t: Turn, m: web.Message) {
     if !a.create.is_empty() { expose_create(a, mut t) }
 }
 
-priv fn keep_base(a: App, mut t: Turn) {
-    t.work.push(.Keep { key: "base", value: based(a) ?? "" })
+priv fn keep_base(a: App, mut t: Turn, id: str) {
+    t.work.push(.Keep { key: "base", value: "$id ${based(a) ?? ""}" })
 }
 
 priv fn ask_link(a: App, mut t: Turn) {
@@ -991,7 +1031,7 @@ priv fn base_reply(mut a: App, mut t: Turn, id: str, status: i64) {
         a.leaving = false
         return
     }
-    if status >= 200i64 && status < 300i64 { keep_base(a, mut t) }
+    if status >= 200i64 && status < 300i64 { keep_base(a, mut t, asked) }
     ask_link(a, mut t)
 }
 
@@ -1005,7 +1045,7 @@ pub fn update(state: str, m: web.Message) -> str {
     let a: App = match move found { .Some(x) => move x, .None => App {} }
     let t = Turn {
         now: m.now, online: m.online, seed: m.seed.clone(),
-        kept_base: m.kept("base") ?? "", id: m.kept("id") ?? "", token: m.kept("token") ?? "", customer: m.kept("customer") ?? "",
+        kept_base: m.kept("base") ?? "", last: m.kept("last_order") ?? "", landed: m.kept("landed") ?? "", id: m.kept("id") ?? "", token: m.kept("token") ?? "", customer: m.kept("customer") ?? "",
         work: [],
     }
     // Where the shopper is now: a checkout leads back there.
@@ -1024,6 +1064,21 @@ pub fn update(state: str, m: web.Message) -> str {
             let body: str = create_body(came, a.market, a.locale, "{}")
             a.create = body[0u64..body.len() - 1u64].clone()
             expose_create(a, mut t)
+            // On the order's own page it has been seen.
+            if last_order(t.last) is .Some(v) {
+                if a.url.contains("/orders/${web.part(v, "id")}") { close_order(mut t) } else { t.work.push(.Expose { name: "last_order", value: t.last.clone() }) }
+            }
+            t.landed = ""
+            t.work.push(.Forget("landed"))
+            if said_code(a.url) is .Some(code) {
+                let at: str = "${a.api}/v1/discounts/"
+                std.enc.push_percent(mut at, code, std.enc.PercentSet.Component)
+                if !a.market.is_empty() {
+                    at.push("?market=")
+                    std.enc.push_percent(mut at, a.market, std.enc.PercentSet.Component)
+                }
+                t.work.push(.Fetch(web.Request { id: "disc", method: "GET", url: at, headers: headers(a, t, true, "", false) }))
+            }
             ask_drawer(mut a, mut t)
             begin(mut a, mut t, web.whole(m.body, "reloaded"))
         },
@@ -1047,6 +1102,13 @@ pub fn update(state: str, m: web.Message) -> str {
             let status: i64 = web.whole(m.body, "status")
             let body: str = web.part(m.body, "body")
             if id == "drawer" { drawer_reply(mut a, mut t, status, body) }
+            else if id == "disc" {
+                if status == 200i64 {
+                    t.landed = body.replace("\n", " ")
+                    t.work.push(.Stash { key: "landed", value: t.landed.clone() })
+                    t.work.push(.Emit { name: "discount", detail: t.landed.clone() })
+                }
+            }
             else if id.starts_with("ans ") { answers_reply(mut a, id, status, body) }
             else if id == "new" { made(mut a, mut t, status, body) }
             else if id.starts_with("base ") { base_reply(mut a, mut t, id, status) }
@@ -1097,7 +1159,8 @@ pub fn update(state: str, m: web.Message) -> str {
             t.work.push(.Say("$spoken$total"))
         }
         // What `cart.css` hangs the colours and the font on.
-        drawn = .Some("<div class=\"sc\">$html</div>")
+        let beside: str = news(t.last, t.landed, a.texts)
+        drawn = .Some("<div class=\"sc\">$html$beside</div>")
     }
     if a.machine.is_some() && (!saved(a) || t.now - a.heard < WATCH || a.pressed > 0i64) {
         t.work.push(.Wait { name: "tick", ms: 1000i64 })
@@ -1193,7 +1256,7 @@ priv fn made(mut a: App, mut t: Turn, status: i64, text: str) {
         let id: str = if body.get_view("cart") is .Some(c) { web.part(c, "id") } else { web.part(body, "id") }
         let token: str = web.part(body, "token")
         if !id.is_empty() && !token.is_empty() {
-            keep_base(a, mut t)
+            keep_base(a, mut t, id)
             take(mut a, mut t, id, token)
             return
         }
@@ -1284,7 +1347,7 @@ priv fn called(mut a: App, mut t: Turn, m: web.Message) {
             let secret: str = web.part(order, "order_token")
             forget(mut a, mut t)
             begin(mut a, mut t, 0i64)
-            show_order(mut a, mut t, id, if secret.is_empty() { .None } else { .Some(secret) })
+            show_order(mut a, mut t, id, if secret.is_empty() { .None } else { .Some(secret) }, web.part(order, "number"))
         },
         "use" => {
             let .Some(basket) = args.at_view(0u64) else { return }

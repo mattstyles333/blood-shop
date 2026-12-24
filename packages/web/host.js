@@ -648,8 +648,9 @@ export function start(config) {
   const outside = (selector) =>
     D.addEventListener("click", (event) => {
       const el = event.target.closest?.(selector);
-      // Where wasm cannot run, the page's link or form does its own work.
-      if (!el || dead || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey) return;
+      if (!el || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey) return;
+      // Where wasm cannot run, the page's link or form does its own work; a button has neither.
+      if (dead) return void (el.closest("a[href],form") || lost(about(el)));
       event.preventDefault();
       send("press", { ...about(el), outside: true }, busy(el));
     });

@@ -31,7 +31,14 @@ export interface Item {
   image?: string | undefined;
 }
 
-export type Event = "change" | "added" | "refused" | "checkout" | "paid" | "signin";
+export type Event = "change" | "added" | "refused" | "checkout" | "paid" | "signin" | "ordered" | "discount";
+
+/** Said where the app cannot be had, so no word table of its own can be asked. */
+const LOST: Record<string, [string, string]> = {
+  en: ["The basket cannot be opened here.", "Contact the shop"],
+  fr: ["Le panier ne peut pas s’ouvrir ici.", "Contacter la boutique"],
+  de: ["Der Warenkorb lässt sich hier nicht öffnen.", "Shop kontaktieren"],
+};
 
 /** One cart to a page, however often the file is run: an older one stays. */
 const ONE = Symbol.for("bloodshop.cart");
@@ -49,6 +56,21 @@ function make_(options: CartOptions) {
   const api = options.url.replace(/\/+$/, "");
   const locale = options.locale ?? document.documentElement.lang;
 
+  // Where a shopper gets help, once the store has said; and what they last pressed, to answer beside it.
+  let help = "";
+  let pressed: Element | null = null;
+  document.addEventListener("click", (event) => (pressed = (event.target as Element).closest?.("[data-shop-add]") ?? null), true);
+  function cannot() {
+    const [sentence, link] = LOST[locale.slice(0, 2)] ?? LOST["en"]!;
+    const note = document.querySelector("[data-shop-lost]") ?? document.createElement("p");
+    note.setAttribute("data-shop-lost", "");
+    note.setAttribute("role", "status");
+    note.textContent = `${sentence} `;
+    if (help) note.append(Object.assign(document.createElement("a"), { href: help, textContent: link }));
+    const at = pressed ?? document.querySelector("shop-cart");
+    if (at) at.after(note);
+  }
+
   const app = start({
     tag: "shop-cart",
     observed: ["base", "signin"],
@@ -58,7 +80,10 @@ function make_(options: CartOptions) {
       const query = locale ? `?locale=${encodeURIComponent(locale)}` : "";
       const reply = await fetch(`${api}/v1/store${query}`, { headers: { Authorization: `Bearer ${options.key}` } });
       if (!reply.ok) throw new Error("store");
-      const file = (await reply.json()).engine?.drawer;
+      const store = await reply.json();
+      const { email, phone } = store.contact ?? {};
+      help = email ? `mailto:${email}` : phone ? `tel:${phone.replace(/\s+/g, "")}` : "";
+      const file = store.engine?.drawer;
       // A server built without it: the page's links lead to the hosted checkout.
       if (!file) throw new ReferenceError("no drawer");
       return [new URL(file.url, `${api}/`).href, file.hash];
@@ -71,9 +96,9 @@ function make_(options: CartOptions) {
       const n = more?.args?.at(-1);
       if (more?.name === "token" || more?.name === "use" || more?.name === "reread") answer(n, null);
       else if (more?.name === "pay") answer(n, { ok: false, body: {} });
-      else if (more?.name === "add" || more?.data?.shopAdd) console.warn("cart.js: the basket could not be loaded, so nothing was added");
       // The drawer's own checkout is the app's: without it, the hosted one of the kept basket.
       if (more?.href === "#checkout") return void hosted();
+      if (!more?.href && (more?.name === "add" || more?.name === "open" || more?.data?.shopAdd)) cannot();
       return more?.href;
     },
   });
@@ -103,6 +128,8 @@ function make_(options: CartOptions) {
   }
   // The drawer's "Sign in", and a session that ended: told to the page as the lens form tells it.
   app.on("signin", () => (document.querySelector("shop-cart") ?? document).dispatchEvent(new CustomEvent("shop:signin", { bubbles: true, composed: true })));
+  // It could be done after all.
+  app.on("change", () => document.querySelector("[data-shop-lost]")?.remove());
   app.on("warn", (said: string) => console.warn(said));
   app.on("answered", ({ n, value }: { n: number; value: unknown }) => answer(n, value));
   const ask = <T>(call: (n: number) => void) => new Promise<T>((done, fail) => (waiting.set(++asked, [done, fail]), call(asked)));
@@ -225,9 +252,11 @@ function make_(options: CartOptions) {
       customer: (): string | null => kept.get("customer") ?? null,
       /** After a change of company or an approval: basket and forms are read again. */
       refresh: () => reread(null),
-      /** The cart as the API gave it last. */
+      /** The cart as the API gave it last, with `last_order` while a placed order is not yet seen. */
       get state(): any {
-        return app.get("cart") ?? null;
+        const cart = app.get("cart") ?? null;
+        const last_order = app.get("last_order");
+        return last_order ? { ...cart, last_order } : cart;
       },
       on: (event: Event, fn: (detail: any) => void): (() => void) => app.on(event, fn),
     },
