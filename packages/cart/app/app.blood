@@ -43,8 +43,9 @@ pub struct App {
     pub order: str = "",
     /// Calls of `token()` still to be answered, by number.
     pub asked: str = "",
-    /// The call of a wallet's press that waits for the checkout's reply.
+    /// The box and question of a wallet's sheet that waits for the basket's checkout.
     pub wallet: str = "",
+    pub wallets: Wallets,
     /// What was entered, as rows of HTML per line the shopper opened. Memory only.
     pub entered: str = "",
     /// The tag's `base` as written, after a `=`; "" without the attribute.
@@ -147,6 +148,8 @@ priv struct Turn {
     customer: str,
     /// The `page_base` the kept cart was last told.
     kept_base: str,
+    /// The attempts kept of products bought from a wallet's sheet.
+    records: Vec<cart.wallet.Held>,
     work: Vec<web.Effect>,
 }
 
@@ -677,8 +680,9 @@ priv fn machine_reply(mut a: App, mut t: Turn, id: str, status: i64, text: str) 
     // A wallet's sheet waits for the order, or for why there is none.
     if kind == "o" && !a.wallet.is_empty() && (good || (status >= 400i64 && status < 500i64)) {
         let said: str = if v is .Some(_) { text.replace("\n", " ") } else { "{}" }
-        answered(mut t, a.wallet.clone(), "{\"ok\":$good,\"body\":$said}")
+        let who: str = a.wallet.clone()
         a.wallet = ""
+        ordered(mut a, mut t, who, good, said)
     }
     let code: str = if name == "refused" { member_text(body, "code") } else { "" }
     let refused: bool = name == "refused" && !retried(code)
@@ -962,10 +966,11 @@ pub fn update(state: str, m: web.Message) -> str {
     let (handle, found): (u64, Option<App>) = web.held(state)
     // A mark that names nothing: this memory is not the one it was made in. Only a start begins.
     if found.is_none() && !state.is_empty() && m.kind != "start" { return web.answer(state, [], .None) }
-    let a: App = match move found { .Some(x) => move x, .None => App {} }
+    let a: App = match move found { .Some(x) => move x, .None => App { wallets: Wallets { places: [], queue: [], seen: [] } } }
     let t = Turn {
         now: m.now, online: m.online, seed: m.seed.clone(),
         kept_base: m.kept("base") ?? "", id: m.kept("id") ?? "", token: m.kept("token") ?? "", customer: m.kept("customer") ?? "",
+        records: records(m),
         work: [],
     }
     // Where the shopper is now: a checkout leads back there.
@@ -1012,9 +1017,22 @@ pub fn update(state: str, m: web.Message) -> str {
             else if id.starts_with("base ") { base_reply(mut a, mut t, id, status) }
             else if id.starts_with("link ") { link_reply(mut a, mut t, id, status, body) }
             else if id.starts_with("m ") { machine_reply(mut a, mut t, id, status, body) }
+            else if id == "x" { attempt_reply(mut a, mut t, status, body) }
+            else if id == "o" { order_read(mut a, mut t, status, body) }
+            else if id.starts_with("q ") || id.starts_with("s ") {
+                let words: Vec<str> = id.split(" ")
+                if words.len() == 3u64 {
+                    if words[0u64] == "q" { quoted(mut a, mut t, words[1u64].clone(), words[2u64].clone(), status, body) }
+                    else { requoted(mut a, mut t, words[1u64].clone(), words[2u64].clone(), status, body) }
+                }
+            }
         },
         "timer" => {
-            if web.part(m.body, "name") == "drawer" { ask_drawer(mut a, mut t) } else {
+            let name: str = web.part(m.body, "name")
+            if name == "drawer" { ask_drawer(mut a, mut t) }
+            else if name == "read" { read_order(a, mut t) }
+            else if name.starts_with("wallet ") { wallet_timer(mut a, mut t, name[7u64..name.len()].clone()) }
+            else {
                 let _ = feed(mut a, mut t, .Tick(t.now))
                 settle(mut a, mut t, false)
             }
@@ -1035,6 +1053,9 @@ pub fn update(state: str, m: web.Message) -> str {
         },
         "tabs" => again(mut a, mut t),
         "call" => called(mut a, mut t, m),
+        "pay" => {
+            if m.body.get_view("result") is .Some(told) { wallet_told(mut a, mut t, web.part(m.body, "name"), told) }
+        },
         _ => {},
     }
     onward(mut a, mut t)
@@ -1184,43 +1205,15 @@ priv fn called(mut a: App, mut t: Turn, m: web.Message) {
             t.work.push(.Emit { name: "paid", detail: order })
         },
         "noreload" => a.broken = true,
-        // What `pay.js`, which draws the wallets, asks of the basket.
-        "sheet" => {
-            let open: bool = yes_at(args, 0u64)
-            let _ = feed(mut a, mut t, .Sheet(open))
+        // Where the page's wallet places are now.
+        "places" => places(mut a, mut t, args.encode()),
+        "settle" => settle_all(mut a, mut t, false),
+        "buy" => {
+            let .Some(wanted) = args.at_view(0u64) else { return }
+            buy_call(mut a, mut t, wanted, number_at(args, 1u64))
         },
-        "pay" => {
-            let .Some(details) = args.at_view(0u64) else { return }
-            let n: i64 = number_at(args, 1u64)
-            a.wallet = "$n"
-            fresh(mut a)
-            a.unsaid = true
-            let _ = feed(mut a, mut t, .Tick(t.now))
-            let press: Option<cart.state.PayPress> = try { .Some(cart.wire.in_press(details.clone())?) } catch { cart.read.Bad { .. } => .None }
-            if press is .Some(p) { let _ = feed(mut a, mut t, .Pay(p.clone())) }
-            // Nothing went out: the machine refused the press and said why.
-            if !sends_checkout(t) {
-                answered(mut t, a.wallet.clone(), "{\"ok\":false,\"body\":{}}")
-                a.wallet = ""
-                let _ = feed(mut a, mut t, .CancelPay)
-            }
-        },
-        "ended" => { let _ = feed(mut a, mut t, .PaymentEnded) },
-        "reopen" => {
-            let .Some(order) = args.at_view(0u64) else { return }
-            if order.as_str() is .Some(id) { press(mut a, mut t, .Reopen(id.clone()), false) } else { unread(mut a, mut t) }
-        },
+        "done" => forget_last(mut a, mut t),
         "refresh" => press(mut a, mut t, .Refresh, false),
-        // A product's order, paid by a wallet: the basket it replaces is done with.
-        "placed" => {
-            let .Some(order) = args.at_view(0u64) else { return }
-            let id: str = web.part(order, "order_id")
-            if id.is_empty() { return }
-            let secret: str = web.part(order, "order_token")
-            forget(mut a, mut t)
-            begin(mut a, mut t, 0i64)
-            show_order(mut a, mut t, id, if secret.is_empty() { .None } else { .Some(secret) })
-        },
         "use" => {
             let .Some(basket) = args.at_view(0u64) else { return }
             let replace: bool = yes_at(args, 1u64)

@@ -9,10 +9,13 @@ priv fn kept_of(form: Vec<(str, str)>) -> cart.wallet.Sheet {
     try { std.json.decode<cart.wallet.Sheet>(value(form, "kept"))? } catch { _ => cart.wallet.Sheet {} }
 }
 
-priv fn quoted_now(d: Desk, kept: cart.wallet.Sheet) -> Option<cart.types.ExpressQuote> needs { kit.Operations } {
+/// The quote of the kept sheet, and the reply's own text.
+priv fn quoted_now(d: Desk, kept: cart.wallet.Sheet) -> (Option<cart.types.ExpressQuote>, str) needs { kit.Operations } {
     let members: Vec<(str, str)> = [("cart", text(d.v.cart_id))]
     for m in cart.wallet.sheet_members(kept) { members.push(m.clone()) }
-    read<cart.types.ExpressQuote>(call(d, "carts.express_quote", [], object(members), .None))
+    let reply = call(d, "carts.express_quote", [], object(members), .None)
+    let body: str = reply.body.clone()
+    (read<cart.types.ExpressQuote>(reply), body)
 }
 
 /// What each provider's adapter is sent to draw its buttons; nothing where no wallet can be.
@@ -22,7 +25,8 @@ priv fn express_start(d: Desk, form: Vec<(str, str)>) -> Reply needs { kit.Opera
     for each in value(form, "locales").split(",") { locales.push("$each") }
     let country: str = match cart_now(d) { .Some(c) => address_view(d, c, [], cart.view.Refusal {}).country.clone(), .None => "" }
     let kept = cart.wallet.Sheet { country: if country.is_empty() { cart.wallet.likely_country(locales) } else { country.clone() } }
-    let .Some(q) = quoted_now(d, kept) else { return answered([]) }
+    let (first, _) = quoted_now(d, kept)
+    let .Some(q) = first else { return answered([]) }
     if q.prices_hidden { return answered([]) }
     cart.wallet.sheet_quoted(mut kept, q)
     let wallets: Vec<str> = []
@@ -76,9 +80,9 @@ priv fn express_told(d: Desk, form: Vec<(str, str)>, public_url: str) -> Reply n
     match web.part(told, "is") {
         "quote" => {
             cart.wallet.sheet_asked(mut kept, told)
-            let got: Option<cart.types.ExpressQuote> = quoted_now(d, kept)
+            let (got, body) = quoted_now(d, kept)
             if got is .Some(q) { cart.wallet.sheet_quoted(mut kept, q.clone()) }
-            answered([("tell", cart.wallet.express_quoted(provider, WALLET_BOX, cart.wallet.express_ask(told), got)), ("kept", std.json.encode(kept))])
+            answered([("tell", cart.wallet.express_quoted(provider, WALLET_BOX, cart.wallet.express_ask(told), got, body)), ("kept", std.json.encode(kept))])
         },
         "authorise" => authorised(d, provider, kept, told, public_url)?,
         "ended" => express_ended(d, form)?,

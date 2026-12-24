@@ -9,9 +9,8 @@
  * await shop.cart.add({ sku: "SKU" });
  * ```
  */
-import { express } from "./express.ts";
 import { start } from "./host.js";
-import { asker, saved } from "./net.ts";
+import { wallets } from "./wallets.ts";
 
 export interface CartOptions {
   url: string;
@@ -33,6 +32,21 @@ export interface Item {
 
 export type Event = "change" | "added" | "refused" | "checkout" | "paid";
 
+/** A product bought from a wallet's sheet, the basket left alone. */
+export interface Purchase {
+  lines: Record<string, unknown>[];
+  payment_method: string;
+  email: string;
+  phone?: string;
+  shipping_address: Record<string, unknown>;
+  billing_address?: Record<string, unknown>;
+  shipping_option: string;
+  expected_total: number;
+  return_url?: string;
+  /** `test` provider only: `widget` waits for its sheet. */
+  test_outcome?: string;
+}
+
 /** One cart to a page, however often the file is run: an older one stays. */
 const ONE = Symbol.for("bloodshop.cart");
 /** Set once the page's `data-shop-add` buttons are a cart's. */
@@ -49,10 +63,22 @@ function make_(options: CartOptions) {
   const api = options.url.replace(/\/+$/, "");
   const locale = options.locale ?? document.documentElement.lang;
 
-  const app = start({
+  const tag = () => document.querySelector<HTMLElement>("shop-cart");
+  const inDrawer = (selector: string) => tag()?.shadowRoot?.querySelector<HTMLElement>(selector);
+  const places = wallets({
+    api,
+    tag,
+    shown: () => !!inDrawer(".drawer")?.matches(":popover-open, [open]"),
+    places: (list, more) => void app.places(list, more),
+    offered: () => !!app.get("cart")?.payment_methods?.some((each: any) => each.express),
+  });
+  const prefix = `bs.${options.key.slice(-12)}.`;
+
+  const app: ReturnType<typeof start> = start({
     tag: "shop-cart",
+    adapters: places.adapters,
     observed: ["base"],
-    prefix: `bs.${options.key.slice(-12)}.`,
+    prefix,
     start: { api, key: options.key, market: options.market, locale: options.locale },
     async file() {
       const query = locale ? `?locale=${encodeURIComponent(locale)}` : "";
@@ -64,13 +90,13 @@ function make_(options: CartOptions) {
       return [new URL(file.url, `${api}/`).href, file.hash];
     },
     css: ":host{display:inline-block;min-width:10em;min-height:48px}",
-    calls: ["add", "open", "close", "paid", "use", "token", "sheet", "pay", "ended", "reopen", "refresh", "placed"],
+    calls: ["add", "open", "close", "use", "token", "places", "buy", "settle", "done"],
     slots: ["express"],
     // Wasm or the store cannot be had: what waits for an answer is told there is none.
     lost(more: any) {
       const n = more?.args?.at(-1);
       if (more?.name === "token" || more?.name === "use") answer(n, null);
-      else if (more?.name === "pay") answer(n, { ok: false, body: {} });
+      else if (more?.name === "buy") answer(n, { ok: false, body: { code: "unreached" } });
       else if (more?.name === "add" || more?.data?.shopAdd) console.warn("cart.js: the basket could not be loaded, so nothing was added");
       return more?.href;
     },
@@ -94,65 +120,12 @@ function make_(options: CartOptions) {
   app.on("answered", ({ n, value }: { n: number; value: unknown }) => answer(n, value));
   const ask = <T>(call: (n: number) => void) => new Promise<T>((done) => (waiting.set(++asked, done), call(asked)));
 
-  // Wallet buttons, which make carts of their own.
-  const kept = saved(options.key);
-  const buy = express(
-    asker(api, options.key, kept, locale),
-    kept,
-    saved(options.key, () => sessionStorage),
-    (lines) => ({ ...(app.get("create") ?? { market: options.market, locale: locale || undefined }), lines }),
-    (order) => app.paid(order ?? {}),
-    (code) => app.get("texts")?.[code],
-  );
-  void buy.settle();
+  // An attempt of a product that was not ended is settled when a page is opened again.
+  if ([() => localStorage, () => sessionStorage].some((box) => { try { return Object.keys(box()).some((name) => name.startsWith(`${prefix}express.`)); } catch { return false; } })) app.settle();
 
-  // `pay.js` draws the wallets; it is fetched only where one can show (contract section 18).
-  const tag = () => document.querySelector<HTMLElement>("shop-cart");
-  const inDrawer = (selector: string) => tag()?.shadowRoot?.querySelector<HTMLElement>(selector);
-  const lent = {
-    api,
-    locale,
-    market: options.market,
-    ask: asker(api, options.key, kept, locale),
-    attempts: buy,
-    cart: () => app.get("cart"),
-    drawn() {
-      const at = inDrawer('slot[name="express"]');
-      const box = tag()?.querySelector<HTMLElement>(':scope > [slot="express"]');
-      return at && box ? { box, key: at.dataset["key"] ?? "", due: at.dataset["due"] ?? "", declined: at.dataset["declined"] ?? "" } : null;
-    },
-    sheet: {
-      open: () => void app.sheet(true),
-      /** The machine pays; the checkout's reply comes back here. */
-      pay: (press: unknown) =>
-        ask<{ ok: boolean; body: unknown }>((n) => app.pay(press, n)).then((reply) => {
-          if (!reply.ok) throw reply.body;
-          return reply.body;
-        }),
-      ended(ending: string, order: string | undefined) {
-        if (!order) app.sheet(false);
-        else if (ending === "approved" || ending === "waiting") app.ended();
-        else app.reopen(order);
-      },
-    },
-    shown: () => !!inDrawer(".drawer")?.matches(":popover-open, [open]"),
-    text: (code: string) => app.get("texts")?.[code],
-    placed: (order: unknown) => void app.placed(order),
-    refresh: () => void app.refresh(),
-    ready: () => app.ready(),
-  };
-  let pay: Promise<{ update(): void }> | undefined;
-  function wallets() {
-    if (!pay && !document.querySelector("shop-express") && !app.get("cart")?.payment_methods?.some((each: any) => each.express)) return;
-    (pay ??= import(`${api}/pay.js`).then((file) => file.shop(lent))).then(
-      (each) => each.update(),
-      () => {
-        pay = undefined;
-        tag()?.setAttribute("data-nowallet", lent.shown() ? "kept" : "gone");
-      },
-    );
-  }
-  app.on("change", wallets);
+  const update = () => queueMicrotask(places.update);
+  app.on("change", update);
+  app.on("place", places.place);
   // A page's own `<shop-express>`, also one a framework draws later.
   if (!customElements.get("shop-express"))
     customElements.define(
@@ -160,7 +133,7 @@ function make_(options: CartOptions) {
       class extends HTMLElement {
         connectedCallback() {
           this.style.cssText ||= "display:block;min-height:48px";
-          queueMicrotask(wallets);
+          update();
         }
       },
     );
@@ -189,7 +162,17 @@ function make_(options: CartOptions) {
       },
       on: (event: Event, fn: (detail: any) => void): (() => void) => app.on(event, fn),
     },
-    express: buy,
+    express: {
+      /** Makes the cart and checks it out. Throws the server's problem, or `unreached`. */
+      buy: (wanted: Purchase): Promise<any> =>
+        ask<{ ok: boolean; body: unknown }>((n) => app.buy(wanted, n)).then((reply) => {
+          if (!reply.ok) throw reply.body;
+          return reply.body;
+        }),
+      settle: () => void app.settle(),
+      /** This page's order is placed or ended: nothing of it is left to settle. */
+      done: () => void app.done(),
+    },
     /** Loads what a press needs, ahead of it. */
     ready: () => app.ready(),
   };

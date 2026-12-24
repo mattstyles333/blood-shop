@@ -13,7 +13,7 @@ pub const KEY_LIFE: i64 = 86400000i64
 const LATE: i64 = 600000i64
 
 /// What is kept of one attempt.
-@derive(Eq, std.Json)
+@derive(Eq)
 pub struct Held {
     pub key: str,
     /// The body of `carts.create`.
@@ -26,6 +26,22 @@ pub struct Held {
     pub sent: bool = false,
     /// When it was pressed, in milliseconds.
     pub at: i64,
+}
+
+/// As it is kept. Written and read by hand: a derived codec is 12 KB of the drawer.
+pub fn held_written(h: Held) -> str {
+    let sent: str = if h.sent { "true" } else { "false" }
+    "{\"key\":${std.json.encode(h.key)},\"body\":${std.json.encode(h.body)},\"lines\":${std.json.encode(h.lines)},\"id\":${std.json.encode(h.id)},\"token\":${std.json.encode(h.token)},\"sent\":$sent,\"at\":${h.at}}"
+}
+
+/// `.None`: not an attempt's record.
+pub fn held_read(said: str) -> Option<Held> {
+    let v: std.json.Value = parsed(said)
+    let key: str = str_of(v, "key")
+    if key.is_empty() { return .None }
+    let at: i64 = match v.get_view("at") { .Some(x) => x.as_i64() ?? 0, .None => 0i64 }
+    let sent: bool = match v.get_view("sent") { .Some(x) => x.as_bool() ?? false, .None => false }
+    .Some(Held { key: key, body: str_of(v, "body"), lines: str_of(v, "lines"), id: str_of(v, "id"), token: str_of(v, "token"), sent: sent, at: at })
 }
 
 /// `Gone`: nothing is left of it. `Placed`: its order stands. `Busy`: another tab is paying.
