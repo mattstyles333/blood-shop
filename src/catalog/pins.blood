@@ -1,0 +1,106 @@
+/// Which pinned-result terms a search stands for. Pure; `pins_tests.blood` beside it.
+namespace catalog
+
+/// The words of a phrase by their stems; as written when all of them are stop words.
+priv fn stemmed(written: str, stems: str) -> str {
+    let kept: Vec<str> = []
+    for part in stems.split(" ") {
+        if part.len() > 0u64 { kept.push(part.clone()) }
+    }
+    if kept.len() == 0u64 { return written.clone() }
+    std.text.join(kept, " ")
+}
+
+/// The terms a search for `words` stands for, its own first: the words by their stems, stop words
+/// left out unless all are, and then the same with each word or phrase swapped for those a list of
+/// same words names. Pins are stored under the first and looked for under all, so that a list
+/// made later still finds them.
+pub fn pin_keys(words: Vec<Word>, lists: Vec<Vec<Phrase>>) -> Vec<str> {
+    let all_stop = true
+    for w in words {
+        if w.stem.len() > 0u64 { all_stop = false }
+    }
+    let keys: Vec<str> = [""]
+    let i = 0u64
+    while i < words.len() {
+        let end = i + 1u64
+        let ways: Vec<str> = []
+        let width = 4u64
+        while width > 0u64 {
+            if i + width <= words.len() {
+                let written: str = ""
+                let stems: str = ""
+                for j in i..i + width {
+                    if j > i {
+                        written.push(" ")
+                        stems.push(" ")
+                    }
+                    written.push(words[j].w)
+                    stems.push(words[j].stem)
+                }
+                let own = stemmed(written, stems)
+                for list in lists {
+                    let named = false
+                    for p in list {
+                        if p.w == written || stemmed(p.w, p.stem) == own { named = true }
+                    }
+                    if !named { continue }
+                    for p in list {
+                        let other = stemmed(p.w, p.stem)
+                        if other.len() > 0u64 && other != own && !ways.contains(other) { ways.push(other) }
+                    }
+                }
+                if ways.len() > 0u64 {
+                    ways = with_first(own, ways)
+                    end = i + width
+                    break
+                }
+            }
+            width -= 1u64
+        }
+        if ways.len() == 0u64 && (words[i].stem.len() > 0u64 || all_stop) {
+            ways.push(stemmed(words[i].w, words[i].stem))
+        }
+        i = end
+        if ways.len() == 0u64 { continue }
+        let next: Vec<str> = []
+        for way in ways {
+            for key in keys {
+                // A long query of much-listed words would otherwise multiply without end.
+                if next.len() >= 32u64 { break }
+                let joined: str = key.clone()
+                if joined.len() > 0u64 { joined.push(" ") }
+                joined.push(way)
+                if !next.contains(joined) { next.push(joined) }
+            }
+        }
+        keys = next
+    }
+    if keys[0u64].len() == 0u64 { return [] }
+    keys
+}
+
+priv fn with_first(first: str, rest: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = [first.clone()]
+    for r in rest { out.push(r.clone()) }
+    out
+}
+
+/// Why a term's lists of products cannot be kept, apart from products the shop does not have.
+pub fn pin_faults(pinned: Vec<str>, hidden: Vec<str>) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if pinned.len() == 0u64 && hidden.len() == 0u64 {
+        faults.push(kit.field_error("pinned", "required", "Give at least one product to pin or to hide."))
+    }
+    if pinned.len() > 50u64 { faults.push(kit.field_error("pinned", "too_many", "At most 50 products.")) }
+    if hidden.len() > 200u64 { faults.push(kit.field_error("hidden", "too_many", "At most 200 products.")) }
+    let seen: Vec<str> = []
+    for id in pinned {
+        if seen.contains(id) { faults.push(kit.field_error("pinned", "duplicate", "Name each product once.")) }
+        seen.push(id.clone())
+    }
+    for id in hidden {
+        if pinned.contains(id) { faults.push(kit.field_error("hidden", "conflict", "A product cannot be both pinned and hidden.")) }
+    }
+    faults
+}

@@ -1682,6 +1682,22 @@ export interface Facet {
   values: FacetValue[];
 }
 
+/** Why one result of a search stands where it does. */
+export interface SearchExplained {
+  /** @example "prod_01" */
+  product_id: string;
+  /**
+   * Its place among the pinned products, from 1; else `null`. The place counts only when the
+   * results are sorted by relevance.
+   */
+  pinned: number | null;
+  /**
+   * The words of the search it holds, in its own text or a label.
+   * @example "goggles"
+   */
+  matched: string[];
+}
+
 export interface ProductList {
   data: ProductCard[];
   page: PageInfo;
@@ -1692,6 +1708,8 @@ export interface ProductList {
    * @example "swimming goggles"
    */
   searched_for: string | null;
+  /** `null` unless a member of staff asked with `explain=true`. */
+  explain: SearchExplained[] | null;
 }
 
 /** The two dates between which goods arrive, or are ready to collect. */
@@ -10300,6 +10318,71 @@ export interface OwnerInput {
   email: string;
   /** @example "Sam Lee" */
   name?: string | null;
+}
+
+/** The products pinned and hidden for one term. */
+export interface SearchPin {
+  /**
+   * The words as staff wrote them.
+   * @example "Swim goggles"
+   */
+  term: string;
+  /**
+   * The words as searches are compared with them.
+   * @example "swim goggl"
+   */
+  matched_as: string;
+  /**
+   * Product IDs, first one first.
+   * @example "prod_01"
+   */
+  pinned: string[];
+  /**
+   * Product IDs left out of this term's results.
+   * @example "prod_02"
+   */
+  hidden: string[];
+  /**
+   * When the row was first written.
+   * @example "2026-05-14T09:00:00+00:00"
+   */
+  created_at: string;
+  /**
+   * When it was last written.
+   * @example "2026-05-14T09:00:00+00:00"
+   */
+  updated_at: string;
+}
+
+export interface SearchPinList {
+  data: SearchPin[];
+  page: PageInfo;
+}
+
+export interface SearchPinInput {
+  /**
+   * Product IDs, first one first; at most 50.
+   * @example "prod_01"
+   */
+  pinned?: string[];
+  /**
+   * Product IDs to leave out; at most 200.
+   * @example "prod_02"
+   */
+  hidden?: string[];
+}
+
+export interface SearchPinAdd {
+  /**
+   * Product IDs to pin after those already pinned.
+   * @example "prod_01"
+   */
+  pinned?: string[];
+  /**
+   * A word the shop's products use for the same thing, at most 60 bytes.
+   * @example "goggles"
+   */
+  same_as?: string | null;
 }
 
 /** Every `code` a refusal of this server can carry. */

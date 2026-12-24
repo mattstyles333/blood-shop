@@ -182,11 +182,22 @@ pub fn product_page(store: str, storefront: str, at: price.Context, locale: str,
     let attributes = ask.attributes
     let asked = ask
     let searched_for: Option<str> = .None
+    let explaining = ask.explain
+    // The words searched, their languages and terms: what an explanation is made from.
+    let words: str = ""
+    let locales: Vec<str> = []
+    let terms: Vec<str> = []
     if ask.q is .Some(q) {
         let search = plan_search(store, storefront, q, ask.locales.clone())?
         searched_for = search.searched_for
+        if explaining {
+            words = search.q.clone()
+            for l in asked.locales { locales.push(l.clone()) }
+            for t in search.terms { terms.push(t.clone()) }
+        }
         asked.q = .Some(search.q)
         asked.wider = search.wider
+        asked.terms = search.terms
     }
     let found = list_products(store, storefront, at, asked)?
     let listed: Listed = try { std.json.decode<Listed>(found)? } catch { _ => fail sql.Error.Decode }
@@ -212,7 +223,9 @@ pub fn product_page(store: str, storefront: str, at: price.Context, locale: str,
         if listed.facets is .Some(found) { counted = found.clone() }
         facets = .Some(facet_views(store, counted, locale)?)
     }
-    ProductList { data, page: kit.PageInfo { next_cursor: next, has_more: more, total: .Some(listed.total) }, facets, searched_for }
+    let explain: Option<Vec<SearchExplained>> = .None
+    if explaining && words.len() > 0u64 { explain = .Some(explained(store, storefront, words, locales, terms, data)?) }
+    ProductList { data, page: kit.PageInfo { next_cursor: next, has_more: more, total: .Some(listed.total) }, facets, searched_for, explain }
 }
 
 /// Cards of these products, in this order.
