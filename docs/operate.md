@@ -422,7 +422,10 @@ sets its own, by API or in the console:
 - The webhook at the provider points at the same `/v1/webhooks/{provider}` of this server.
 - A payment already under way, a payment session, and their refunds, keep the keys they began
   with. Do not revoke old keys at the provider until those are over. A basket whose session was
-  opened on the old keys gets a new one on the new keys the next time it asks.
+  opened on the old keys gets a new one on the new keys the next time it asks. If the old key is
+  already revoked (401 or 403), that session ends as `unreadable` (event
+  `payment.session_unreadable`, listed by `GET /v1/admin/payment_sessions`): check at the
+  provider whether it took money.
 - Live needs `PAYMENTS_MODE=live`. Going live, and any change on a server in that mode, needs the
   owner or a secret key with the scope `payments`. On such a server a store that sets test keys
   takes test money: its orders are confirmed and nothing is paid.

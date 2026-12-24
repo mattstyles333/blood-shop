@@ -2681,7 +2681,8 @@ export interface Shop {
      */
     sessions_create(id: string, body: PaymentSessionInput, options?: CallOptions): Promise<PaymentSession>;
     /**
-     * Card payments taken for a basket that became no order (event `payment.unordered`), newest
+     * Card payments taken for a basket that became no order (event `payment.unordered`), and
+     * sessions that could not be read (`payment.session_unreadable`), newest
      * first, at most 100.
      *
      * `GET /v1/admin/payment_sessions`. Needs the secret key.
