@@ -368,22 +368,20 @@ pub layer Catalog.Live: Catalog needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx
         }
     }
 
-    fn products_admin_list(limit: Option<u64>, cursor: Option<str>, updated_since: Option<str>) -> kit.List<AdminProduct> fails { http.Answered } {
+    fn products_admin_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<AdminProduct> fails { http.Answered } {
         let store = kit.need_scope("read")?
         let size = kit.page_limit(limit)
-        let after = kit.cursor_key(cursor)?
-        if kit.moment_fault("updated_since", updated_since) is .Some(f) { fail kit.invalid([f]) }
+        let given = kit.need_list("products", req, cursor)?
+        if kit.given_value(given, "attribute") is .Some(a) {
+            if !a.contains(":") { fail kit.invalid([kit.field_error("attribute", "invalid", "Use code:value.")]) }
+        }
         try {
-            let rows = product_ids_after(store, after, updated_since, size + 1u64)?
-            let more = rows.len() > size
+            let rows = listed_product_ids(store, given, size + 1u64)?
+            let page = kit.page(move rows, size, |r: DocRow| kit.list_cursor(given, r.doc, r.id))
             let ids: Vec<str> = []
-            for i in 0u64..rows.len() {
-                if i < size { ids.push(rows[i].id.clone()) }
-            }
+            for r in page.data { ids.push(r.id.clone()) }
             let data = product_docs(store, std.json.encode(ids))?
-            let next: Option<str> = .None
-            if more && data.len() > 0u64 { next = .Some(cursor_of_handle(data[data.len() - 1u64].handle)) }
-            kit.List { data, page: kit.PageInfo { next_cursor: next, has_more: more } }
+            kit.List { data, page: kit.PageInfo { next_cursor: page.page.next_cursor.clone(), has_more: page.page.has_more } }
         } catch {
             e => fail kit.db_error(e),
         }
