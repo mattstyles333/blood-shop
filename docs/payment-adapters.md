@@ -1,0 +1,69 @@
+# Payment adapters
+
+A payment provider's script meets a page through one module the shop server serves,
+`<server>/pay-<provider>.js` (`stripe`, `revolut`, `test`). It exports one function:
+
+```ts
+inline(data: object, tell: (told: object) => void, box: HTMLElement): void
+```
+
+`data` is a message to the adapter, `tell` is how it answers, `box` is an element of the page's
+own tree (not a shadow root: providers' fields do not work there). An adapter only copies fields
+between these messages and the provider's script. These messages are a contract: the server's
+checkout, `cart.js` and the React checkout all use them.
+
+## Messages to the adapter (`do`)
+
+| `do` | With | Does |
+| --- | --- | --- |
+| `load` | `box`, `script`, `public_key`, `options.locale` | Loads the provider's script. Answers `ready` or `failed`. |
+| `card` | `box`, provider fields below | Draws card fields into `box` before any order exists. Answers `ready`; `own: true` means the fields have their own Pay button. |
+| `check` | `box` | Checks what was typed. Answers `checked`, with `error` if it cannot be paid with. |
+| `submit` | `box`, `confirm` | Confirms the order's payment with what is typed. Ends with `ended`. |
+| `confirm` | `box`, `secret` | The provider's window for a payment that waits for one more step (`stripe`). |
+| `express` | `box`, fields below | Draws wallet buttons. Answers `ready`; no `available` means none were drawn. |
+| `answer` | `box`, `ask`, the answer | Answers a `quote` or `authorise` with the same `ask`. |
+| `remove` | `box` | Takes away what was drawn. |
+
+`card` by provider:
+
+- `stripe`: `elements` `{mode: "payment", amount, currency, paymentMethodTypes: ["card"]}`, `element: {}`.
+- `revolut`: `public_key`, `mode` (`prod` or `sandbox`), `locale`, `email`, optional `billing`
+  `{countryCode, postcode, city, streetLine1}`.
+- `test`: nothing.
+
+`express` by provider:
+
+- `stripe`: `elements` `{mode, amount, currency, paymentMethodTypes: ["card", "link"]}`,
+  `element` `{buttonHeight, paymentMethods}`, `sheet` (required fields and `shippingRates`).
+- `revolut`: `wallets` (`apple_pay`, `google_pay`), `locale`, `amount`, `currency`,
+  `options` `[{id, label, amount}]`.
+- `test`: `wallets` `[{code, label}]`.
+
+`submit.confirm` is `{clientSecret, confirmParams: {return_url}}` for `stripe` and
+`{payment, outcome}` for `test`. `revolut` draws its own button, so its payment is an `answer`
+with `token`.
+
+Amounts are the server's minor units. Stripe takes some currencies in other units: a page
+converts those exactly or does not offer Stripe's fields; it never rounds.
+
+## Messages from the adapter (`is`)
+
+Every message carries `is` and the `box` name it was sent for.
+
+| `is` | With | Means |
+| --- | --- | --- |
+| `ready` | `own`, `available` | Done loading or drawing. A page gives it 5 seconds. |
+| `opened` | | A wallet sheet opened. Not every provider says so. |
+| `checked` | `error` | The answer to `check`. |
+| `quote` | `ask`, `address`, `name`, `rate` | A sheet wants the total for this part of an address or this delivery. |
+| `authorise` | `ask`, `wallet`, `billing`, `shipping`, `rate` | The shopper authorised: make the order, then `answer`. A card widget with its own button asks this too. |
+| `ended` | `status`, `error`, `closed` | The provider is done. |
+| `failed` | `do`, `message` | What `do` asked could not be done. |
+
+The answer to `quote` is the provider's `update` (and `reply` for `stripe` and `test`), or
+nothing to keep the last total. The answer to `authorise` is `confirm` (`stripe`, `test`) or
+`token` (`revolut`); `placed: true` when nothing is left to pay; `failed` or `reply.reason`
+when the order was refused.
+
+`ended` is what the provider says, not what was paid: the page reads the order.
