@@ -16,6 +16,12 @@ export function unfinished(line: Line | null): boolean {
   return !!form && (!form.complete || form.confirm_pd.length > 0 || form.summary.some((each) => each.deferred));
 }
 
+/** The first step still to be answered: the form opens there. */
+export function firstOpen(line: Line | null): string {
+  const refused = line?.problems.find((each) => each.field?.startsWith("answers."))?.field?.split(".")[1];
+  return refused ?? line?.configuration?.summary.find((each) => each.deferred)?.step ?? "";
+}
+
 let file: Promise<void> | null = null;
 /** `configure.js` once per page; a page that has it already keeps its own. */
 function load(url: string, key: string, market: string, locale: string): Promise<void> {
@@ -39,12 +45,14 @@ export interface LensesProps {
   /** The server's id of the line. */
   line: string;
   title: string;
+  /** The step to open at. */
+  at?: string;
   open: boolean;
   onClose(): void;
   onSaved(): void;
 }
 
-export function Lenses({ line, title, open, onClose, onSaved }: LensesProps) {
+export function Lenses({ line, title, at, open, onClose, onSaved }: LensesProps) {
   const say = useWords();
   const { Sheet, Notice } = useParts();
   const { url, publishableKey } = useServer();
@@ -69,6 +77,19 @@ export function Lenses({ line, title, open, onClose, onSaved }: LensesProps) {
     element?.addEventListener("shop:added", heard);
     return () => element?.removeEventListener("shop:added", heard);
   }, []);
+  // The form draws itself once it has read the line; what is answered already is passed over.
+  useEffect(() => {
+    if (state !== "ready" || !at) return;
+    const name = CSS.escape(at);
+    let tries = 0;
+    const timer = setInterval(() => {
+      const root = box.current?.querySelector("shop-configurator")?.shadowRoot;
+      const step = root?.querySelector(`[data-key="s-${name}"],[data-step="${name}"]`);
+      if (step) (step.closest("fieldset") ?? step).scrollIntoView({ block: "start" });
+      if (step || ++tries > 60) clearInterval(timer);
+    }, 150);
+    return () => clearInterval(timer);
+  }, [state, at]);
   return (
     <Sheet open={open} title={title} onClose={onClose}>
       <div ref={box} className="bsc-lenses" aria-busy={state === "loading"}>
@@ -80,7 +101,7 @@ export function Lenses({ line, title, open, onClose, onSaved }: LensesProps) {
             </button>
           </Notice>
         )}
-        {state === "ready" && createElement("shop-configurator", { line })}
+        {state === "ready" && createElement("shop-configurator", { line, theme: "light" })}
       </div>
     </Sheet>
   );

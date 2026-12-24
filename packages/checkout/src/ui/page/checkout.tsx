@@ -152,6 +152,14 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
     payment.pay();
   }, [press, cart.saving, cart.amountsCurrent, status.step, amount, payment, say]);
 
+  // The last line that stopped the checkout went with the button just pressed: on to the form.
+  const stopped = cart.lines.filter((row) => row.line && (row.line.problems.length || status.missing.some((each) => each.lineId === row.line!.id))).length;
+  const stoppedBefore = useRef(0);
+  useEffect(() => {
+    if (stoppedBefore.current && !stopped && document.activeElement === document.body) form.current?.focus();
+    stoppedBefore.current = stopped;
+  }, [stopped]);
+
   // With nothing chosen and one way to send it, the server's choice stands; with a choice of several, the first.
   useEffect(() => {
     const first = shippingOptions[0];
@@ -236,7 +244,7 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
           ))}
           {stuck.length > 0 && <Lines lines={stuck} current={cart.amountsCurrent} faults={faults} onRemove={cart.remove} />}
           <Wallets />
-          <form ref={form} onSubmit={submit} noValidate>
+          <form ref={form} tabIndex={-1} onSubmit={submit} noValidate>
             <Contact draft={draft} fault={fault} />
             {status.step !== "quote" && (
               <>
