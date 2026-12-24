@@ -1,0 +1,83 @@
+namespace clock
+
+/// Time in a test shop: see what happens in a week without waiting one.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1/admin", summary: "Test clock")
+pub service ClockApi {
+    /// Whether this shop's time may be moved on, and how far it has been.
+    ///
+    /// Refuses: forbidden.
+    @http.get(path: "/test_clock")
+    fn clock_get() -> TestClock fails { http.Answered }
+
+    /// Moves a test shop's time on, then runs the due jobs once and says what happened.
+    ///
+    /// Every moment the store holds becomes that much older (dates by whole days as the hours add
+    /// up), so reservations end, reminders and review requests go out, and quotes, codes and gift
+    /// cards expire. Kept as they are: keys, staff sessions, the audit, idempotency keys and the
+    /// day of an exchange rate. A signed link or token that carries its own end keeps it.
+    /// Only for a test shop: the installation sets `TEST_CLOCK_ENABLED=true`, takes no live
+    /// payments, and the store never had a live provider account or money taken by a real
+    /// provider on the server's keys. Time cannot be moved back.
+    ///
+    /// As after a server that was down, what is long past is not told: a reminder or review request
+    /// more than 3 days late is not sent, and an offer that ran out more than 3 days ago writes no
+    /// `quote.expired`. To see each of them, move in steps of 3 days at most.
+    ///
+    /// Refuses: invalid_input, forbidden, not_offered.
+    @http.post(path: "/test_clock/advance")
+    fn clock_advance(input: TestClockAdvance) -> TestClockRun fails { http.Answered }
+}
+
+/// How far a shop's time has been moved on.
+@derive(std.Json, kit.Shape)
+pub struct TestClock {
+    /// Whether `advance` would be accepted.
+    pub available: bool,
+    /// Why not; empty when available.
+    @kit.Shape(example: "This installation takes live payments.")
+    pub reason: str,
+    /// All calls together, in hours.
+    pub moved_hours: u64,
+}
+
+/// How far to move: the two add up, to 1 hour at least and 400 days at most.
+@derive(std.Json, kit.Shape)
+pub struct TestClockAdvance {
+    @kit.Shape(example: "7")
+    pub days: Option<u64>,
+    pub hours: Option<u64>,
+}
+
+/// One thing that happened: an event, a mail queued or an order that ended.
+@derive(sql.Row, std.Json, kit.Shape)
+pub struct TestClockItem {
+    /// The event's type, the mail's kind, or `order.cancelled`.
+    @kit.Shape(example: "quote.expired")
+    pub kind: str,
+    /// What it is about.
+    @kit.Shape(example: "quo_01hv3k")
+    pub id: str,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct TestClockList {
+    /// All there were.
+    pub count: u64,
+    /// The first 50.
+    pub data: Vec<TestClockItem>,
+}
+
+/// What a call of `advance` did.
+@derive(std.Json, kit.Shape)
+pub struct TestClockRun {
+    pub moved_hours: u64,
+    /// Rows made older.
+    pub rows: u64,
+    /// Events written since the call began.
+    pub events: TestClockList,
+    /// Mails queued since the call began; they are sent as usual.
+    pub mails: TestClockList,
+    /// Orders cancelled since the call began, which gives their reserved stock back.
+    pub holds_ended: TestClockList,
+}
