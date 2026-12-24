@@ -6,6 +6,7 @@
 import { createShop, ShopProblem, type Shop, type TokenKind, type TokenStorage } from "../../../../sdk/src/index.ts";
 import type { CartLineInput, CartPatch, Order, SavedAddress } from "../../../../sdk/src/generated/types.ts";
 import { forget, random, saved } from "../../../../sdk/src/cart/net.ts";
+import { shopSearch } from "./address.ts";
 import { arrived, type Campaign } from "./campaign.ts";
 import { fullName, namePath, splitName } from "./name.ts";
 import { paying } from "./pay.ts";
@@ -611,6 +612,8 @@ export function createStore(options: Options) {
       tell();
       void drain();
     },
+    /** The shop's own address search, for the open basket or who is signed in. */
+    addressSearch: shopSearch(shop, () => kept.get("id")),
     dismiss(notice: Notice) {
       state.notices = state.notices.filter((each) => each !== notice);
       emit();

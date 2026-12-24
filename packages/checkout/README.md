@@ -12,7 +12,8 @@ dependency; there is nothing else.
 - The basket is kept under the same storage keys as `cart.js`, so both see one basket.
   So are a `?discount=` link and the `utm_` tags of the page's address, kept 30 days.
 - One `name` field is enough: `core` splits it into the server's first and last name.
-- An address lookup is the site's own: hand `searchAddress` to the provider.
+- `searchAddress` and `pickAddress` ask the shop's own address search. A site with a lookup of its
+  own hands `searchAddress` to the provider; null turns the search off.
 - `onEvent` tells the site what happened, for its own measuring behind its own consent. It carries
   no name, address, email, reference or prescription.
 - With one delivery option the server's choice stands and `delivery` is never a step.
