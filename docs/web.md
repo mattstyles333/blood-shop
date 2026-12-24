@@ -159,6 +159,22 @@ question (`result` with an `ask` number) is answered with another `Effect.Pay`, 
 `answer`; the adapter settles the provider's promise with it. An adapter makes no decisions. Load
 the app before the button is shown (`api.ready()`), or the first press comes too late.
 
+The same adapters (`/pay-<provider>.js`, one function `inline`) serve the drawer, `<shop-express>`
+and the hosted checkout, where `pay.js` posts what they tell and the server answers
+(`src/checkout/wallet.blood`, `src/checkout/inline.blood`).
+
+| `data.do` | answered by |
+|---|---|
+| `load` | `ready` |
+| `express` | `ready` (`available`), then `opened`, `quote`, `authorise`, `ended` |
+| `card` | `ready` (`own`: it has its own button) |
+| `check` | `checked` (`error`) |
+| `submit`, `confirm` | `ended` (`status`, `error`) |
+| `answer` | nothing: it settles the `quote` or `authorise` with the same `ask` |
+| `remove` | nothing |
+
+Any of them may be told `failed` (`do`). A closed sheet is `ended` with `closed`.
+
 ## Limits
 
 `host.js` is at most 5,000 bytes brotli, minified.

@@ -99,7 +99,7 @@ fn methods_in(v: std.json.Value, mut bad: Miss) -> Vec<cart.types.PaymentMethod>
         }
         out.push(cart.types.PaymentMethod {
             code: code_in(txt(m, "code", mut bad), mut bad), provider: otxt(m, "provider", mut bad), kind: kind,
-            express: bit(m, "express", mut bad), smallest: opt_money_in(m, "smallest", mut bad),
+            express: bit(m, "express", mut bad), smallest: opt_money_in(m, "smallest", mut bad), label: otxt(m, "label", mut bad) ?? "",
         })
     }
     out
@@ -305,4 +305,27 @@ fn problem_in(v: std.json.Value, mut bad: Miss) -> cart.types.Problem {
 fn collect_of(v: view std.json.Value, mut bad: Miss) -> Option<engine.Destination> {
     let .Some(d) = opt(v, "collect") else { return .None }
     .Some(engine.Destination { country: txt(d, "country", mut bad), r#region: otxt(d, "region", mut bad), postcode: otxt(d, "postcode", mut bad) })
+}
+
+/// `ExpressQuote`, as `carts.express_quote` answers it: a wallet's buttons and sheet are drawn
+/// from it.
+pub fn express_quote(v: std.json.Value) -> cart.types.ExpressQuote fails { Bad } {
+    let bad: Miss = Miss {}
+    let status: cart.types.QuoteStatus = match txt(v, "status", mut bad) {
+        "ok" => .Ok,
+        "refused" => .Refused,
+        _ => {
+            miss("status", mut bad)
+            .Refused
+        },
+    }
+    let shipping_options: Vec<cart.types.ShippingOption> = []
+    for i in 0u64..rows(v, "shipping_options", mut bad) { shipping_options.push(shipping_option_in(row(v, "shipping_options", i, mut bad), mut bad)) }
+    let got = cart.types.ExpressQuote {
+        status: status, reason: otxt(v, "reason", mut bad), shipping_options: shipping_options,
+        shipping_option: otxt(v, "shipping_option", mut bad), totals: totals_in(v, mut bad), prices_hidden: bit(v, "prices_hidden", mut bad),
+        due: opt_money_in(v, "due", mut bad), currency: txt(v, "currency", mut bad), payment_methods: methods_in(v, mut bad), payment_setup: setups_in(v, mut bad),
+    }
+    seen(bad)?
+    got
 }

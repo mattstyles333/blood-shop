@@ -107,6 +107,9 @@ DIR` writes `cart.js`) from your own origin or the shop's:
 - The `href` is what a shopper without JavaScript follows.
 - Other data attributes: `data-shop-quantity`, `data-shop-configuration` (JSON). On the script tag:
   `data-api` (else the script's origin), `data-market`, `data-locale`.
+- Express wallets: `<shop-express sku="…">` on a product page (`variant`, `quantity`, `country`
+  optional) and the basket's own buttons in the drawer. Where no wallet can be drawn, the place
+  closes.
 - `window.shop.express.buy(…)` buys one product from a wallet sheet. Call `shop.express.done()` once
   its payment is confirmed; a payment refused needs nothing, the next press ends the old order.
 - `window.shop.cart`: `add`, `open`, `close`, `state`, `token()`, `use({id, token}, {replace})`, `on("change"|"added"|"refused"|"checkout"|"paid"|"signin", fn)`,

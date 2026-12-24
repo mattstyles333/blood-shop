@@ -1,0 +1,36 @@
+namespace cart.wallet
+
+test "a wallet's authorisation becomes an express checkout's fields" {
+    let told = value("{\"is\":\"authorise\",\"ask\":7,\"wallet\":\"google_pay\",\"rate\":\"b\",\"billing\":{\"email\":\"a@example.com\",\"phone\":\"1\",\"address\":{\"country\":\"gb\"}},\"shipping\":{\"name\":\"Ada King\",\"lines\":[\"1 Road\",\"\",\"Town end\"],\"address\":{\"city\":\"Leeds\",\"country\":\"gb\"}}}")?
+    let .Some(a) = express_authorised(told) else { assert false; return }
+    assert express_ask(told) == 7
+    assert a.method == .GooglePay
+    assert a.email == "a@example.com" && a.phone == "1" && a.delivery == "b"
+    assert a.shipping.line1 == "1 Road" && a.shipping.line2 == .Some("Town end")
+    assert a.billing is .None
+    assert express_authorised(value("{\"wallet\":\"google_pay\"}")?) is .None
+}
+
+test "each provider is answered in its own words" {
+    assert express_quoted("test", "w", 1, .None, "") == "{\"do\":\"answer\",\"box\":\"w\",\"ask\":1}"
+    assert express_confirm("revolut", "w", 2, "pay_1", "tok", "") == "{\"do\":\"answer\",\"box\":\"w\",\"ask\":2,\"token\":\"tok\"}"
+    assert express_confirm("test", "w", 2, "pay_1", "tok", "").contains("\"confirm\":{\"payment\":\"pay_1\"}")
+    assert express_failed("test", "w", 3).contains("\"failed\":true")
+    assert express_failed("stripe", "w", 3).contains("\"reason\":\"fail\"")
+    assert inline_ending("test", value("{\"status\":\"other_amount\"}")?) == .Approved
+    assert inline_ending("test", value("{\"status\":\"late\"}")?) == .Waiting
+}
+
+test "a sheet keeps its address and checks out what it was shown" {
+    let s = Sheet {}
+    sheet_asked(mut s, value("{\"address\":{\"country\":\"gb\",\"city\":\"Leeds\",\"postal_code\":\"LS1\"}}")?)
+    sheet_asked(mut s, value("{\"rate\":\"b\"}")?)
+    assert s.country == "GB" && s.city == "Leeds" && s.delivery == "b"
+    assert sheet_members(s).len() == 4u64
+    s.total = 500
+    s.due = 400
+    let .Some(a) = express_authorised(value("{\"wallet\":\"apple_pay\",\"billing\":{\"email\":\"a@example.com\"},\"shipping\":{\"address\":{\"country\":\"gb\"}}}")?) else { assert false; return }
+    let body: str = sheet_checkout(s, a, true)
+    assert body.contains("\"payment_method\":\"apple_pay\",\"expected_total\":500,\"expected_due\":400,\"test_outcome\":\"widget\"}")
+    assert body.contains("\"shipping_option\":\"b\"") && !body.contains("billing_address")
+}

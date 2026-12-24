@@ -1,0 +1,128 @@
+/// A provider's express wallets, as messages: what every adapter is sent and what it tells. The
+/// drawer and the server's checkout both write them here. Messages use Stripe's names for an
+/// address, so that one reader takes all three.
+namespace cart.wallet
+
+priv fn json(s: str) -> str { std.json.encode(s) }
+
+priv fn text_of(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) { .Some(x) => x.as_str() ?? "", .None => "" }
+}
+
+priv fn number_of(v: std.json.Value, key: str) -> i64 {
+    match v.get_view(key) { .Some(x) => x.as_i64() ?? 0, .None => 0 }
+}
+
+priv fn list(items: Vec<str>) -> str {
+    let out: str = ""
+    for i in 0u64..items.len() {
+        if i > 0u64 { out.push(",") }
+        out.push(items[i].clone())
+    }
+    "[$out]"
+}
+
+/// Revolut's delivery choices, the chosen one first.
+priv fn revolut_options(quote: cart.types.ExpressQuote) -> str {
+    let out: Vec<str> = []
+    for o in delivery_first(quote) {
+        let .Some(money) = o.amount else { continue }
+        out.push("{\"id\":${json(o.code)},\"label\":${json(o.name)},\"amount\":${money.amount}}")
+    }
+    list(out)
+}
+
+/// `express`: draw the wallet buttons for a quote. `.None`: draw none. `wallets` are the
+/// provider's, from `express_wallets`; `labels` the cart's methods, for their names.
+pub fn express_message(setup: cart.types.PaymentSetup, locale: str, box: str, quote: cart.types.ExpressQuote) -> Option<str> {
+    let wallets: Vec<cart.types.PaymentCode> = express_wallets(quote.payment_methods.clone(), setup.provider.clone())
+    if wallets.is_empty() || !quote_usable(quote) { return .None }
+    let .Some(due) = quote.due else { return .None }
+    match setup.provider {
+        "stripe" => stripe_express(box, quote, wallets),
+        "revolut" => {
+            let shown: Vec<str> = []
+            for code in wallets {
+                if code == .ApplePay { shown.push(json("apple_pay")) }
+                if code == .GooglePay { shown.push(json("google_pay")) }
+            }
+            if shown.is_empty() { return .None }
+            .Some("{\"do\":\"express\",\"box\":${json(box)},\"wallets\":${list(shown)},\"locale\":${json(revolut_locale(locale))},\"amount\":${due.amount},\"currency\":${json(quote.currency)},\"options\":${revolut_options(quote)}}")
+        },
+        "test" => {
+            let shown: Vec<str> = []
+            for m in quote.payment_methods {
+                if m.express && (m.provider ?? "") == "test" { shown.push("{\"code\":${std.json.encode(m.code)},\"label\":${json(m.label)}}") }
+            }
+            .Some("{\"do\":\"express\",\"box\":${json(box)},\"wallets\":${list(shown)}}")
+        },
+        _ => .None,
+    }
+}
+
+/// The `answer` to a `quote`. `.None`: the shop refused, and the sheet keeps the last total.
+/// `body` is the shop's reply as it came, which the `test` provider's sheet reads itself.
+pub fn express_quoted(provider: str, box: str, ask: i64, quote: Option<cart.types.ExpressQuote>, body: str) -> str {
+    if provider == "stripe" { return stripe_quoted(box, ask, quote) }
+    let head: str = "{\"do\":\"answer\",\"box\":${json(box)},\"ask\":$ask"
+    let .Some(q) = quote else { return "$head}" }
+    if provider == "test" { return "$head,\"reply\":$body}" }
+    if !quote_usable(q) { return "$head}" }
+    let .Some(due) = q.due else { return "$head}" }
+    "$head,\"update\":{\"status\":\"success\",\"shippingOptions\":${revolut_options(q)},\"total\":{\"amount\":${due.amount}}}}"
+}
+
+/// What a `quote` asks to be quoted: the part of the address a sheet gives before it is
+/// authorised, and the delivery picked in it ("" for none).
+pub fn express_asked(told: std.json.Value) -> (Given, str) {
+    (stripe_given(told), text_of(told, "rate"))
+}
+
+/// What an `authorise` gave.
+pub struct Authorised {
+    pub method: cart.types.PaymentCode,
+    pub email: str = "",
+    pub phone: str = "",
+    pub shipping: cart.types.Address,
+    pub billing: Option<cart.types.Address> = .None,
+    pub delivery: str = "",
+}
+
+/// `.None`: the wallet is not one that is offered, or gave no email or country.
+pub fn express_authorised(told: std.json.Value) -> Option<Authorised> {
+    let method: cart.types.PaymentCode = stripe_wallet(text_of(told, "wallet"))?
+    let shipping: Given = match told.get_view("shipping") { .Some(v) => stripe_given(v), .None => Given {} }
+    let billing: Given = match told.get_view("billing") { .Some(v) => stripe_given(v), .None => Given {} }
+    let email: str = match told.get_view("billing") { .Some(v) => text_of(v, "email"), .None => "" }
+    if email.is_empty() || shipping.country.is_empty() { return .None }
+    let phone: str = if shipping.phone.is_empty() { billing.phone.clone() } else { shipping.phone.clone() }
+    // A billing address with no street is no address; its recipient may be left to the delivery's.
+    let own: Option<cart.types.Address> = if billing.lines.all({ l => l.is_empty() }) {
+        .None
+    } else {
+        let whole: Given = billing
+        if whole.name.is_empty() { whole.name = shipping.name.clone() }
+        .Some(address_of(whole))
+    }
+    .Some(Authorised { method: method, email: email, phone: phone, shipping: address_of(shipping), billing: own, delivery: text_of(told, "rate") })
+}
+
+/// The number of the question a `quote` or `authorise` asked.
+pub fn express_ask(told: std.json.Value) -> i64 { number_of(told, "ask") }
+
+/// The `answer` to an `authorise`, for the order's payment: `token` of its action, "" where the
+/// order waits for nothing more.
+pub fn express_confirm(provider: str, box: str, ask: i64, payment: str, token: str, return_url: str) -> str {
+    let head: str = "{\"do\":\"answer\",\"box\":${json(box)},\"ask\":$ask"
+    match provider {
+        "stripe" => stripe_authorised(box, ask, if token.is_empty() { .None } else { .Some(token.clone()) }, return_url),
+        "revolut" => "$head,\"token\":${json(token)}}",
+        _ => if token.is_empty() { "$head,\"placed\":true}" } else { "$head,\"confirm\":{\"payment\":${json(payment)}}}" },
+    }
+}
+
+/// The `answer` to an `authorise` the shop refused: the sheet says it failed.
+pub fn express_failed(provider: str, box: str, ask: i64) -> str {
+    if provider == "stripe" { return stripe_authorised(box, ask, .None, "") }
+    "{\"do\":\"answer\",\"box\":${json(box)},\"ask\":$ask,\"failed\":true}"
+}

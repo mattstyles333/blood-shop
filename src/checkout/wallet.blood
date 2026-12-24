@@ -1,0 +1,89 @@
+/// The express wallets of the hosted pages. `pay.js` posts what the provider's adapter told and
+/// gets back what to tell it next; `cart.wallet` writes the messages. The sheet's state (`kept`)
+/// is posted back each time, and the shop prices every order itself.
+namespace checkout
+
+const WALLET_BOX: str = "express"
+
+priv fn kept_of(form: Vec<(str, str)>) -> cart.wallet.Sheet {
+    try { std.json.decode<cart.wallet.Sheet>(value(form, "kept"))? } catch { _ => cart.wallet.Sheet {} }
+}
+
+/// The quote of the kept sheet, and the reply's own text.
+priv fn quoted_now(d: Desk, kept: cart.wallet.Sheet) -> (Option<cart.types.ExpressQuote>, str) needs { kit.Operations } {
+    let members: Vec<(str, str)> = [("cart", text(d.v.cart_id))]
+    for m in cart.wallet.sheet_members(kept) { members.push(m.clone()) }
+    let reply = call(d, "carts.express_quote", [], object(members), .None)
+    let body: str = reply.body.clone()
+    (read<cart.types.ExpressQuote>(reply), body)
+}
+
+/// What each provider's adapter is sent to draw its buttons; nothing where no wallet can be.
+priv fn express_start(d: Desk, form: Vec<(str, str)>) -> Reply needs { kit.Operations } {
+    let locale: str = value(form, "lang")
+    let country: str = match cart_now(d) { .Some(c) => address_view(d, c, [], cart.view.Refusal {}).country.clone(), .None => "" }
+    let kept = cart.wallet.Sheet { country: country.clone() }
+    let (first, _) = quoted_now(d, kept)
+    let .Some(q) = first else { return answered([]) }
+    if q.prices_hidden { return answered([]) }
+    cart.wallet.sheet_quoted(mut kept, q)
+    let wallets: Vec<str> = []
+    for setup in q.payment_setup {
+        let .Some(express) = cart.wallet.express_message(setup.clone(), locale.clone(), WALLET_BOX, q.clone()) else { continue }
+        wallets.push(object([("provider", text(setup.provider.clone())), ("load", cart.wallet.inline_load(setup.clone(), locale.clone())), ("express", express)]))
+    }
+    answered([("wallets", "[${std.text.join(wallets.clone(), ",")}]"), ("kept", std.json.encode(kept))])
+}
+
+/// The order of an authorised sheet, and what the adapter does with its payment.
+priv fn authorised(d: Desk, provider: str, kept: cart.wallet.Sheet, told: std.json.Value, public_url: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let ask: i64 = cart.wallet.express_ask(told)
+    let failed: str = cart.wallet.express_failed(provider, WALLET_BOX, ask)
+    let .Some(a) = cart.wallet.express_authorised(told) else { return answered([("tell", failed)]) }
+    let version: i64 = match cart_now(d) { .Some(c) => c.version, .None => 0i64 }
+    let body: str = cart.wallet.sheet_checkout(kept, a, provider == "test")
+    let sent_body: str = joined([("version", "$version"), ("return_url", return_to(d, public_url))], body)
+    let reply = call(d, "carts.checkout", on_cart(d), sent_body, .Some(once(d.secret, d.v, sent_body)?))
+    let .Some(done) = read<cart.types.OrderReply>(reply) else {
+        return answered([("tell", failed), ("said", text(refusal(reply).detail.clone()))])
+    }
+    keep_order(d.v, done.order.id)?
+    let payment: str = ""
+    let token: str = ""
+    if done.payment is .Some(p) {
+        payment = p.id.clone()
+        if p.action is .Some(action) { token = (action.token ?? "").clone() }
+    }
+    answered([("tell", cart.wallet.express_confirm(provider, WALLET_BOX, ask, payment, token, return_url(d, public_url)))])
+}
+
+/// The sheet is gone. The order's page says what became of money that may be moving; after a
+/// decline or a close the basket is opened again.
+priv fn express_ended(d: Desk, form: Vec<(str, str)>) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let ending = cart.wallet.inline_ending(value(form, "provider"), told_of(form))
+    let made: bool = match cart_now(d) { .Some(c) => c.open_order.is_some() || c.status is .Completed, .None => false }
+    if ending == .Approved || ending == .Waiting {
+        return if made { go("${base_path(d.v.storefront_id)}/order") } else { answered([]) }
+    }
+    let with_version: Vec<(str, str)> = [("version", "")]
+    for each in form { with_version.push(each.clone()) }
+    inline_ended(d, with_version)?
+}
+
+/// One message of an adapter.
+priv fn express_told(d: Desk, form: Vec<(str, str)>, public_url: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let provider: str = value(form, "provider")
+    let told: std.json.Value = told_of(form)
+    let kept: cart.wallet.Sheet = kept_of(form)
+    match web.part(told, "is") {
+        "quote" => {
+            cart.wallet.sheet_asked(mut kept, told)
+            let (got, body) = quoted_now(d, kept)
+            if got is .Some(q) { cart.wallet.sheet_quoted(mut kept, q.clone()) }
+            answered([("tell", cart.wallet.express_quoted(provider, WALLET_BOX, cart.wallet.express_ask(told), got, body)), ("kept", std.json.encode(kept))])
+        },
+        "authorise" => authorised(d, provider, kept, told, public_url)?,
+        "ended" => express_ended(d, form)?,
+        _ => answered([]),
+    }
+}
