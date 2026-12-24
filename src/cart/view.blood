@@ -40,6 +40,8 @@ pub struct Facts {
     pub checkout_open: bool,
     /// The market shows this caller no amounts.
     pub hidden: bool,
+    /// A customer is signed in: amounts still hidden wait for an approved company, not for a sign-in.
+    pub known: bool = false,
     pub company: Option<cart.types.Company>,
     pub lines: Vec<LineRow>,
     pub goods: Goods,
@@ -83,6 +85,7 @@ pub enum Trouble {
     CompanyNotApproved
     OrderLimit
     SignInRequired
+    AccountNotApproved
     CartCompleted
     CartQuoted
     CartExpired
@@ -99,7 +102,7 @@ pub enum Trouble {
 pub fn every_trouble() -> Vec<Trouble> {
     [Trouble.CartEmpty, Trouble.CheckoutClosed, Trouble.MarketClosed, Trouble.CurrencyClosed, Trouble.EmailMissing, Trouble.AddressMissing,
         Trouble.AddressInvalid, Trouble.NotDeliverable, Trouble.ShippingOptionMissing, Trouble.TaxRateMissing,
-        Trouble.CompanyNotApproved, Trouble.OrderLimit, Trouble.SignInRequired, Trouble.CartCompleted, Trouble.CartQuoted, Trouble.CartExpired, Trouble.ExpressOrder, Trouble.TooLarge,
+        Trouble.CompanyNotApproved, Trouble.OrderLimit, Trouble.SignInRequired, Trouble.AccountNotApproved, Trouble.CartCompleted, Trouble.CartQuoted, Trouble.CartExpired, Trouble.ExpressOrder, Trouble.TooLarge,
         Trouble.Unavailable, Trouble.LineLapsed, Trouble.OutOfStock,
         Trouble.Unpriced, Trouble.ConfigurationInvalid, Trouble.PriceChanged]
 }
@@ -129,6 +132,7 @@ pub fn trouble_row(t: Trouble) -> TroubleRow {
         .CompanyNotApproved => row("company_not_approved", "companies.approve", ""),
         .OrderLimit => row("order_limit", "carts.update", "currency"),
         .SignInRequired => row("sign_in_required", "auth.sign_in", ""),
+        .AccountNotApproved => row("account_not_approved", "me.company", ""),
         .CartCompleted => row("cart_completed", "carts.create", ""),
         .CartQuoted => row("cart_quoted", "carts.create", ""),
         .CartExpired => row("cart_expired", "carts.create", ""),
@@ -789,7 +793,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
     if f.head.use_credit && f.credit_available is .Some(a) && totals is .Some(_) && !f.hidden {
         sums.due = ink.of(.Some(total_minor - spent_of(a, total_minor)))
     }
-    if f.hidden { blockers.push(next_of(.SignInRequired, locale, .None)) }
+    if f.hidden { blockers.push(next_of(if f.known { .AccountNotApproved } else { .SignInRequired }, locale, .None)) }
     // A quote with every amount in it is settled: nothing is left for staff to confirm.
     let quoted: bool = f.head.status is cart.types.CartStatus.Quoted
     let unsettled: bool = (needs_confirmation || on_request) && !(quoted && !partial && !delivery_unpriced)

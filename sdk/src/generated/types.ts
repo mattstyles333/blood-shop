@@ -5052,6 +5052,17 @@ export interface CartDrawerText {
   text: string;
 }
 
+/** A font file of the store's brand. */
+export interface CartDrawerFont {
+  /**
+   * The family, or the list it heads, as CSS writes it.
+   * @example "\"Inter\", system-ui"
+   */
+  family: string;
+  /** @example "https://shop.example/inter.woff2" */
+  url: string;
+}
+
 /** What the drop-in cart draws before the server has drawn a cart. */
 export interface CartDrawer {
   /**
@@ -5077,6 +5088,11 @@ export interface CartDrawer {
   css: string;
   /** What only the browser can say, by the code of the cart's state. */
   texts: CartDrawerText[];
+  /**
+   * The brand's font files, for the page to load: the stylesheet only names them.
+   * @example []
+   */
+  fonts: CartDrawerFont[];
 }
 
 /**
@@ -5209,7 +5225,7 @@ export interface Customer {
 /** Something the person still has to do. */
 export interface PersonNeed {
   /**
-   * `profile_incomplete` or `choose_company`.
+   * `profile_incomplete`, `choose_company` or `accept_invite`.
    * @example "profile_incomplete"
    */
   code: string;
