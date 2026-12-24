@@ -27,6 +27,12 @@ const contrast = (a: string, b: string) => {
 /** `wanted` where it can be read on `ground`, else `other`. */
 const readable = (wanted: string, ground: string, other: string) => ((contrast(wanted, ground) ?? 21) >= 4.5 ? wanted : other);
 
+/** What the browser draws itself (radio buttons, lists, scroll bars) suits this ground, not the device. */
+const scheme = (ground: string) => ((lightness(ground) ?? 1) < 0.2 ? "dark" : "light");
+
+/** The grey of the letter that stands for a product without a picture. */
+const LETTER = "#555";
+
 export function variables(brand: Brand): Record<string, string> {
   const darkPaper = (lightness(brand.paper) ?? 1) < 0.2;
   // The light ground and the ink on it.
@@ -36,19 +42,29 @@ export function variables(brand: Brand): Record<string, string> {
   const headIsDark = (lightness(brand.head_bg) ?? 1) < 0.2;
   const top = headIsDark ? brand.head_bg : darkPaper ? brand.paper : brand.head_bg;
   const onTop = headIsDark ? brand.head_ink : darkPaper ? brand.ink : brand.head_ink;
+  const picture = brand.picture_bg || brand.wash;
+  // Of black and white one always reads.
+  const strongest = readable("#000", picture, "#fff");
+  // The text of a picture that did not load takes the colour of the text around it, where that reads.
+  const onPicture = readable(onTop, picture, readable(ink, picture, strongest));
+  const alwaysReads = onPicture === onTop && readable(ink, picture, "") === ink;
   const error = brand.bad_text && !darkPaper ? brand.bad_text : "#a81c14";
   return {
     "--bsc-paper": paper,
     "--bsc-ink": ink,
+    "--bsc-scheme": scheme(paper),
     // The shop's own lens form keeps the brand's own ground.
     "--bsc-form": brand.paper,
     "--bsc-form-ink": brand.ink,
+    "--bsc-form-scheme": scheme(brand.paper),
     "--bsc-top": top,
     "--bsc-top-ink": onTop,
     "--bsc-top-mark": readable(brand.accent, top, onTop),
     "--bsc-accent": brand.accent,
     "--bsc-on-accent": brand.on_accent,
-    "--bsc-picture": brand.picture_bg || brand.wash,
+    "--bsc-picture": picture,
+    ...(!alwaysReads && { "--bsc-picture-ink": onPicture }),
+    "--bsc-picture-letter": readable(LETTER, picture, strongest),
     // A wallet's button stands out on the ground it is drawn on.
     "--bsc-wallet": (lightness(top) ?? 1) < 0.2 ? "#fff" : "#000",
     "--bsc-wallet-ink": (lightness(top) ?? 1) < 0.2 ? "#000" : "#fff",
