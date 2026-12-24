@@ -77,8 +77,9 @@ pub layer StockApi.Live: StockApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
         }
     }
 
-    fn stock_list(sku: Option<str>, location: Option<str>, shortfall: Option<bool>, limit: Option<u64>, cursor: Option<str>) -> kit.List<StockLevel> fails { http.Answered } {
+    fn stock_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<StockLevel> fails { http.Answered } {
         let store = kit.need_scope("read")?
+        let given = kit.need_list("stock", req, .None)?
         let size = kit.page_limit(limit)
         let after = kit.cursor_key(cursor)?
         // Location codes hold no `/`, so the first one ends the code.
@@ -90,7 +91,7 @@ pub layer StockApi.Live: StockApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
             after_sku = (std.bytes.to_str(bytes[at + 1u64..bytes.len]) ?? "").clone()
         }
         try {
-            let rows = levels_after(store, sku, location, shortfall ?? false, after_location, after_sku, size + 1u64)?
+            let rows = levels_after(store, given, after_location, after_sku, size + 1u64)?
             kit.page(move rows, size, |l: StockLevel| "${l.location}/${l.sku}")
         } catch {
             e => fail kit.db_error(e),
