@@ -177,13 +177,17 @@ Any of them may be told `failed` (`do`). A closed sheet is `ended` with `closed`
 
 ## Limits
 
-`host.js` is at most 5,000 bytes brotli, minified.
+`host.js` is at most 5,600 bytes brotli, minified.
 
 ## Who is signed in
 
 A storefront's own sign-in page tells the ready parts through `window.shop.cart` of `/cart.js`, never
 by writing storage itself:
 
+- An address with `?cart=<id>`: that basket is shown for this visit to who signed in and may open
+  it; the kept one stays. Signed out, the sign-in comes first and leads back to the address (the
+  tag's `signin` gets `return_url`).
+- `use(reply)`: `{id, token}`, or the `{cart: {id}, token}` of `carts.create` and `orders.reorder`.
 - `signed_in(reply)`: the whole reply of `POST /v1/auth/sessions`, or the token. Takes over
   `reply.cart`, reads the basket and every `<shop-configurator>` again; resolves when the basket is read.
 - `signed_out()`: forgets the token and the customer's basket.

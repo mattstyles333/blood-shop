@@ -14,15 +14,15 @@ fn said(s: State, key: Word) -> str { say(s, key, []) }
 
 // The three shapes most of the view is made of, once each: written out at every place they are a
 // share of the download.
-priv fn boxed(name: str, class: str, inside: Vec<cart.html.Html>) -> cart.html.Html {
+fn boxed(name: str, class: str, inside: Vec<cart.html.Html>) -> cart.html.Html {
     cart.html.el(name, [cart.html.attr("class", class)], inside)
 }
 
-priv fn tagged(name: str, words: str) -> cart.html.Html { cart.html.el(name, [], [cart.html.text(words)]) }
+fn tagged(name: str, words: str) -> cart.html.Html { cart.html.el(name, [], [cart.html.text(words)]) }
 
-priv fn classed(name: str, class: str, words: str) -> cart.html.Html { boxed(name, class, [cart.html.text(words)]) }
+fn classed(name: str, class: str, words: str) -> cart.html.Html { boxed(name, class, [cart.html.text(words)]) }
 
-priv fn p(class: str, words: str) -> cart.html.Html { classed("p", class, words) }
+fn p(class: str, words: str) -> cart.html.Html { classed("p", class, words) }
 
 /// `inc VAT` or `ex VAT`, as the last reply about this buyer's amounts says; empty when unsaid.
 pub fn tax(s: State) -> str {
@@ -35,7 +35,7 @@ pub fn tax(s: State) -> str {
     }
 }
 
-priv fn priced(s: State, amount: str) -> str {
+fn priced(s: State, amount: str) -> str {
     let word = tax(s)
     if amount.is_empty() || word.is_empty() { amount.clone() } else { "$amount $word" }
 }
@@ -499,6 +499,7 @@ priv fn form(s: State, step: std.json.Value) -> cart.html.Html {
         out.push(cart.html.el("div", [cart.html.attr("data-key", "up-$id")], [if help.is_empty() { cart.html.none() } else { p("help", help) }, attached(s, from)]))
     }
     out.push(error(s, id))
+    out.push(offers(s, id))
     cart.html.join(out)
 }
 
@@ -617,7 +618,7 @@ pub fn review(s: State) -> Vec<(str, str)> {
 }
 
 /// A sphere, cylinder or addition, which is written signed with two decimals.
-priv fn is_power(name: str) -> bool {
+pub fn is_power(name: str) -> bool {
     for end in ["sphere", "cylinder", "sph", "cyl", "add"] { if name.ends_with(end) { return true } }
     false
 }
@@ -793,6 +794,10 @@ priv fn sum(s: State) -> cart.html.Html {
         ]))
         let each = if total.is_empty() { "" } else { per_lens(s) }
         if !each.is_empty() { out.push(p("note each", each)) }
+        // The arrival is said only for choices that are complete and can be bought.
+        let dated = !open && !s.ui.stale && web.yes(reply, "complete") && web.yes(reply, "valid") && web.part(reply, "status") != "unavailable"
+        let arrival = if dated { web.of(reply, "delivery_estimate", "text") } else { "" }
+        if !arrival.is_empty() { out.push(p("note arrival", arrival)) }
         let note = if open && !signed_out(s) {
             said(s, .Pick)
         } else {
@@ -805,7 +810,7 @@ priv fn sum(s: State) -> cart.html.Html {
             }
             let parts: Vec<str> = []
             let lead = get(reply, "lead_days")
-            if !lead.is_null() {
+            if !lead.is_null() && arrival.is_empty() {
                 let min = web.whole(lead, "min")
                 let max = web.whole(lead, "max")
                 parts.push(say(s, if min == max { .LeadOne } else { .Lead }, [("min", "$min"), ("max", "$max")]))
@@ -830,6 +835,13 @@ priv fn sum(s: State) -> cart.html.Html {
     let locked = !order && signed_out(s) && s.value("signed").is_empty()
     if locked {
         out.push(press("signin", "go", said(s, .SignInOrder)))
+    }
+    let left_out = missing(s)
+    if !left_out.is_empty() {
+        let list: Vec<str> = []
+        for entry in left_out { list.push(entry.words.clone()) }
+        out.push(p("status bad", say(s, .LeftOut, [("values", joined(list, ", "))])))
+        out.push(press("without", "alt", said(s, .Without)))
     }
     let go: Vec<cart.html.Attr> = [cart.html.attr("type", "submit"), cart.html.attr("class", if locked { "alt" } else { "go" }), cart.html.attr("part", "add")]
     if !s.ui.doing.is_empty() { go.push(cart.html.attr("aria-busy", "true")) }

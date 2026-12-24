@@ -34,6 +34,7 @@ pub struct LineRow {
     pub reference: Option<str>,
     pub shipped: i64,
     pub returned: i64,
+    pub cancelled: i64,
     /// The public answers by step, as an object.
     pub answers: str,
     /// Of a gift card line, `""` for none.
@@ -45,7 +46,7 @@ pub fn line_rows(store: str, order: str) -> Vec<LineRow> needs { sql.Db } fails 
             coalesce(l.shown, jsonb_build_object('title', l.title, 'variant_title', l.variant_title))::text as shown,
             l.quantity::bigint as quantity, l.unit_amount as unit, l.line_charge_amount as line_charge,
             l.discount_amount as discount, l.total, l.tax_amount as tax, l.configuration::text as configuration, l.reference,
-            l.shipped_quantity::bigint as shipped, l.returned_quantity::bigint as returned,
+            l.shipped_quantity::bigint as shipped, l.returned_quantity::bigint as returned, l.cancelled_quantity::bigint as cancelled,
             (coalesce(c.answers, '{}'::jsonb) || coalesce(l.answers, '{}'::jsonb))::text as answers,
             coalesce(l.gift::text, case when l.kind = 'gift_card' then '{}' else '' end) as gift
         from order_line l
@@ -255,6 +256,15 @@ fn pays_on_account(store: str, order: str, member: Option<kit.Membership>) -> bo
 @derive(sql.Row)
 priv struct PublicAnswers {
     answers: str,
+}
+
+/// Whether a member of the order's company could order it on account: the company has terms
+/// and nothing else stands in the way.
+pub fn company_on_terms(store: str, order: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select exists (select 1 from orders o join company c on c.store_id = o.store_id and c.id = o.company_id
+        where o.store_id = $store and o.id = $order and o.hold is null
+            and o.payment_status = 'unpaid' and o.terms_due_at is null
+            and c.status = 'approved' and c.terms_days is not null and c.currency = o.currency)".scalar<bool>()?
 }
 
 /// The public answers of one line of the order.

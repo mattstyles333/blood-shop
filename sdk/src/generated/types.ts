@@ -335,7 +335,7 @@ export interface PaymentMethod {
 export type NotePlace = "product" | "basket" | "checkout" | "pay" | "order" | "order_mail" | "shipped_mail" | "returns";
 
 /** When a note applies. */
-export type NoteWhen = "always" | "posts_in" | "configured" | "on_terms" | "needs_open";
+export type NoteWhen = "always" | "posts_in" | "configured" | "on_terms" | "needs_open" | "on_request";
 
 export type NoteTone = "plain" | "important";
 
@@ -6258,8 +6258,13 @@ export interface Line {
   answers: JsonValue;
   /** Steps of a repeated line to ask about again: "still the same?". Set on a cart only. */
   check: string[];
-  /** The lead time the line was sold with. Set on an order only. */
+  /** The lead time the line was sold with. Set on an order only, while some is still to be sent. */
   lead_days: LeadRange | null;
+  /**
+   * Made to order with no lead time and still to be sent: show no arrival date. Set on an
+   * order only.
+   */
+  untimed: boolean;
   /** A service: its `availability` says nothing about a shelf, so show no stock word. */
   service: boolean;
   /** What stock, the product or a custom line allows; `+` stops there. Set on a cart only. */
@@ -6279,7 +6284,7 @@ export interface Line {
 }
 
 /** Why a way of paying is not offered (contract section 25). */
-export type WithheldReason = "credit_limit" | "order_limit" | "no_terms" | "not_approved" | "other_currency" | "on_request" | "below_smallest";
+export type WithheldReason = "credit_limit" | "order_limit" | "no_terms" | "not_approved" | "other_currency" | "on_request" | "below_smallest" | "sign_in";
 
 /** A way of paying the shop has and this shopper could expect, and why it is not offered. */
 export interface WithheldMethod {
@@ -6543,6 +6548,8 @@ export interface Suggestion {
   /** Price of one, or the lowest one when `from`; `null` when it may not be seen or is on request. */
   price: Money | null;
   from: boolean;
+  /** Set when one press can put it in the basket: nothing to choose, and it can be bought. */
+  sku: string | null;
 }
 
 /** The cart view (contract section 7, added to by sections 15, 17 and 19). */
@@ -6831,6 +6838,10 @@ export interface CompanyRef {
 export interface ChosenShipping {
   code: string;
   name: string;
+  /**
+   * `min_days`, `max_days` and `arrives` are left out of an order that is cancelled, delivered
+   * or returned.
+   */
   min_days: number | null;
   max_days: number | null;
   arrives: Arrives | null;
@@ -7086,7 +7097,7 @@ export interface Order {
   shipping_option: ChosenShipping | null;
   /**
    * When what is made or worked on to order is ready; null once it is sent, and for what leaves
-   * at once.
+   * at once, and left out of a cancelled, delivered or returned order.
    */
   delivery_estimate: DeliveryEstimate | null;
   lines: Line[];
@@ -7123,7 +7134,10 @@ export interface Order {
   payment: Payment | null;
   payment_methods: PaymentMethod[];
   payment_setup: PaymentSetup[];
-  /** The date it should leave the shop; absent while something is awaited. */
+  /**
+   * The date it should leave the shop; absent while something is awaited, and on a cancelled,
+   * delivered or returned order.
+   */
   expected_dispatch: string | null;
   /** What the shopper was shown at `pay`, as it was, then the shop's notes for `order`. */
   notes: ShopNote[];
@@ -7131,7 +7145,7 @@ export interface Order {
   gift_cards: OrderGiftCard[];
   /**
    * The day the shopper chose for delivery or collection, `YYYY-MM-DD`; say it in place of a
-   * span of dates.
+   * span of dates. Left out of a cancelled, delivered or returned order.
    */
   delivery_day: string | null;
 }

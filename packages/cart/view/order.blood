@@ -165,6 +165,12 @@ priv fn all_back(o: cart.types.Order) -> bool {
     any
 }
 
+/// Nothing is on its way any more: the order is cancelled, delivered or back. No day or span of
+/// days is said for it, on its page or by `orders.get`.
+pub fn nothing_coming(o: cart.types.Order) -> bool {
+    o.status == .Cancelled || o.fulfilment_status == .Delivered || o.fulfilment_status == .Returned || all_back(o)
+}
+
 /// The place an order is collected from.
 priv fn collected_at(o: cart.types.Order) -> Option<cart.types.Place> {
     let .Some(s) = o.shipping_option.clone() else { return .None }
@@ -198,11 +204,17 @@ priv fn collect_from(lang: cart.words.Lang, p: cart.types.Place, day: Option<str
 priv fn delivery_to(lang: cart.words.Lang, v: OrderView) -> cart.html.Html {
     // Everything having come back is said alone: no day, place to collect from or arrival beside it.
     let back: bool = all_back(v.order.clone())
-    if collected_at(v.order) is .Some(place) { return if back { cart.html.none() } else { collect_from(lang, place, v.order.delivery_day.clone()) } }
-    let waited: Option<str> = match v.order.delivery_estimate.clone() {
-        .Some(e) => if e.arrives is .None && !back { .Some(e.text.clone()) } else { .None },
-        .None => .None,
+    let done: bool = nothing_coming(v.order.clone())
+    if collected_at(v.order) is .Some(place) {
+        let day: Option<str> = if done { .None } else { v.order.delivery_day.clone() }
+        return if back { cart.html.none() } else { collect_from(lang, place, day) }
     }
+    // With a line nobody can time, the delivery's days are not the wait.
+    let untimed: bool = !done && v.order.lines.clone().any({ l => l.untimed })
+    let waited: Option<str> = if untimed { .Some(cart.words.word(lang, .ReadyTell)) } else { match v.order.delivery_estimate.clone() {
+        .Some(e) => if e.arrives is .None && !done { .Some(e.text.clone()) } else { .None },
+        .None => .None,
+    } }
     let .Some(a) = v.order.shipping_address else {
         return match waited { .Some(said) => para(said), .None => cart.html.none() }
     }
@@ -214,13 +226,16 @@ priv fn delivery_to(lang: cart.words.Lang, v: OrderView) -> cart.html.Html {
     if v.order.shipping_option is .Some(s) {
         out.push(cart.html.el("br", [], []))
         out.push(cart.html.text(s.name))
-        if !back {
+        if !done {
             let chosen: Option<str> = match v.order.delivery_day.clone() { .Some(d) => .Some(day_said(lang, d, false, .None)), .None => match waited.clone() { .Some(said) => .Some(said), .None => arrival(lang, s.arrives, s.min_days, s.max_days, v.today.clone()) } }
             if chosen is .Some(when) {
                 out.push(cart.html.el("br", [], []))
                 out.push(cart.html.text(when))
             }
         }
+    } else if waited is .Some(said) {
+        out.push(cart.html.el("br", [], []))
+        out.push(cart.html.text(said))
     }
     cart.html.el("p", [cart.html.attr("class", "address")], out)
 }
@@ -652,7 +667,7 @@ priv fn return_form(lang: cart.words.Lang, site: Site, v: OrderView) -> cart.htm
 priv fn ways_on(lang: cart.words.Lang, site: Site, v: OrderView) -> cart.html.Html {
     let out: Vec<cart.html.Html> = []
     // A collected order is not sent: its own words say when to come.
-    if v.order.delivery_day is .None && collected_at(v.order.clone()) is .None && (v.order.fulfilment_status == .Unfulfilled || v.order.fulfilment_status == .InProgress) {
+    if !nothing_coming(v.order.clone()) && v.order.delivery_day is .None && collected_at(v.order.clone()) is .None && (v.order.fulfilment_status == .Unfulfilled || v.order.fulfilment_status == .InProgress) {
         // A day to send by means nothing while something is still waited for.
         let waiting: bool = match v.order.delivery_estimate.clone() { .Some(e) => e.after.is_some(), .None => false }
         if v.order.expected_dispatch is .Some(d) && !waiting {
@@ -776,7 +791,12 @@ priv fn waiting_body(lang: cart.words.Lang, site: Site, v: OrderView) -> Vec<car
     inside.push(refused_card(lang))
     inside.push(button(Button { label: cart.words.filled(lang, .PayGo, [("x", due)]), sends: sends }))
     out.push(form(post, "", inside))
-    for said in withheld(o.withheld_methods.clone()) { out.push(said.clone()) }
+    let others: Vec<cart.types.WithheldMethod> = []
+    for w in o.withheld_methods {
+        // Said with its button, below.
+        if w.reason != cart.types.WithheldReason.SignIn { others.push(w.clone()) }
+    }
+    for said in withheld(others) { out.push(said.clone()) }
     out
 }
 
@@ -795,8 +815,9 @@ priv fn other_answers(lang: cart.words.Lang, site: Site, v: OrderView) -> Vec<ca
         post.hidden.push(("payment_method", "invoice"))
         if o.totals.due is .Some(m) { post.hidden.push(("expected_due", "${m.amount}")) }
         out.push(form(post, "", [button(Button { label: cart.words.word(lang, .AgreeAccount), look: .Quiet })]))
-    } else if o.company is .Some(_) {
+    } else if o.withheld_methods.any({ w => w.reason == cart.types.WithheldReason.SignIn }) {
         out.push(para(cart.words.word(lang, .AgreeSignIn)))
+        out.push(link_button("${v.order_url}?signin=1", cart.words.word(lang, .AgreeSignInGo)))
     }
     out.push(cart.html.el("details", [], [
         cart.html.el("summary", [], [cart.html.text(cart.words.word(lang, .AgreeNo))]),
@@ -952,6 +973,12 @@ priv fn order_errors(lang: cart.words.Lang, o: cart.types.Order, r: Refusal) -> 
 /// The order page, whatever state the order is in.
 pub fn order_page(lang: cart.words.Lang, site: Site, v: OrderView) -> str {
     let o: cart.types.Order = v.order.clone()
+    // While money is awaited the pay notes are read at the top; afterwards the order's are.
+    o.notes = if o.status == .PendingPayment {
+        drawn_once(o.notes.clone(), cart.types.NotePlace.Pay, cart.types.NotePlace.Order)
+    } else {
+        drawn_once(o.notes.clone(), cart.types.NotePlace.Order, cart.types.NotePlace.Pay)
+    }
     let why: Unpriced = Unpriced.OnRequest
     let title: str = cart.words.filled(lang, .OrderH, [("n", o.number.clone() ?? "")])
     let body: Vec<cart.html.Html> = [order_errors(lang, o.clone(), v.refusal.clone())]
@@ -1118,4 +1145,35 @@ pub fn quote_page(lang: cart.words.Lang, site: Site, v: QuoteView) -> str {
     }
     let title: str = cart.words.filled(lang, .QuoteH, [("n", q.number.clone())])
     page(lang, site, PageView { title: title, body: body, aside: .Some(order_aside(lang, q.lines.clone(), s, why)), err: !v.refusal.fields.is_empty() })
+}
+
+/// Signing in to order on account, from an order opened by its mail: the address, then the code.
+pub struct SignInView {
+    pub email: str,
+    pub locale: str,
+    /// The code is sent: ask for it.
+    pub sent: bool = false,
+    pub refusal: Refusal = Refusal {},
+}
+
+pub fn order_sign_in_page(lang: cart.words.Lang, site: Site, order_url: str, v: SignInView) -> str {
+    let post = site.post(order_url, if v.sent { "auth.sign_in" } else { "auth.request_code" })
+    post.hidden.push(("step", "order"))
+    let body: Vec<cart.html.Html> = [refused(lang, v.refusal.clone())]
+    if v.sent {
+        post.hidden.push(("email", v.email.clone()))
+        body.push(cart.html.el("p", [], [cart.words.filled_html(lang, .CodeSent, [("email", cart.html.el("b", [], [cart.html.text(v.email)]))])]))
+        body.push(form(post, "", [
+            field(lang, Field { id: "code", name: "code", label: cart.words.word(lang, .Otp), control: .Input { kind: "text", inputmode: .Some("numeric") }, autocomplete: "one-time-code", width: "short", pattern: "[0-9]*", max_length: 6i64, error: v.refusal.of("code") }),
+            button(Button { label: cart.words.word(lang, .SigninGo) }),
+            button(Button { label: cart.words.word(lang, .OtpAgain), look: .Text, sends: .Some(("do", "resend")) }),
+        ]))
+    } else {
+        body.push(form(post, "", [
+            field(lang, Field { id: "email", name: "email", label: cart.words.word(lang, .Email), control: .Input { kind: "email", inputmode: .Some("email") }, value: v.email.clone(), autocomplete: "email", error: v.refusal.of("email") }),
+            button(Button { label: cart.words.word(lang, .SigninSend) }),
+        ]))
+    }
+    body.push(cart.html.el("p", [], [cart.html.el("a", [cart.html.attr("href", order_url)], [cart.html.text(cart.words.word(lang, .AgreeBack))])]))
+    page(lang, site, PageView { title: cart.words.word(lang, .AgreeSignInGo), body: body, err: !v.refusal.fields.is_empty() })
 }

@@ -32,6 +32,14 @@ pub fn cart_sums(c: cart.types.Cart) -> Sums {
         }
     }
     let why: Unpriced = why_unpriced(c)
+    // Where no line has an amount, neither have the goods: they are not £0.00.
+    let totals: cart.types.Totals = c.totals.clone()
+    if !c.lines.is_empty() && !c.lines.any({ l => l.total is .Some(_) }) {
+        totals.subtotal = .None
+        totals.tax = .None
+        totals.total = .None
+        totals.due = .None
+    }
     let missing: Vec<str> = []
     for l in c.lines {
         if l.total is .None && !c.prices_hidden { missing.push(l.title.clone()) }
@@ -40,7 +48,7 @@ pub fn cart_sums(c: cart.types.Cart) -> Sums {
         send: !gift_only(c),
         gifts: gifts_paid(c.gift_cards.clone()),
         missing,
-        totals: c.totals.clone(),
+        totals: totals,
         discounts: c.discounts.clone(),
         tax_included: c.tax_included,
         words: c.tax_words.clone(),
@@ -265,6 +273,30 @@ pub fn basket_page(lang: cart.words.Lang, site: Site, v: BasketView) -> str {
     page(lang, site, PageView { title: title, body: body, aside: beside, err: !holding(c).is_empty() })
 }
 
+/// What goes with the basket, in one row: added by one press where nothing is to be chosen, else
+/// a way to the product. `goes-with="off"` on the tag hides it.
+priv fn goes_with(lang: cart.words.Lang, all: Vec<cart.types.Suggestion>) -> cart.html.Html {
+    let items: Vec<cart.html.Html> = []
+    for s in all {
+        let said: Vec<cart.html.Html> = []
+        let image: str = s.image.clone() ?? ""
+        if !image.is_empty() { said.push(cart.html.el("img", [cart.html.attr("src", image), cart.html.attr("alt", ""), cart.html.attr("loading", "lazy")], [])) }
+        said.push(cart.html.el("p", [], [cart.html.text(s.title)]))
+        if s.price is .Some(m) {
+            said.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(if s.from { cart.words.filled(lang, .DeliveryFrom, [("x", m.display.clone())]) } else { m.display.clone() })]))
+        }
+        said.push(match s.sku {
+            .Some(sku) => cart.html.el("button", [cart.html.attr("type", "button"), cart.html.attr("class", "quiet"), cart.html.attr("aria-label", "${cart.words.word(lang, .GoesAdd)}: ${s.title}"), cart.html.attr("data-shop-add", sku), cart.html.attr("data-goes", s.handle), cart.html.attr("data-shop-title", s.title), cart.html.attr("data-shop-image", image)], [cart.html.text(cart.words.word(lang, .GoesAdd))]),
+            .None => cart.html.el("a", [cart.html.attr("class", "quiet"), cart.html.attr("href", "/products/${s.handle}"), cart.html.attr("aria-label", "${cart.words.word(lang, .GoesSee)}: ${s.title}"), cart.html.flag("data-on"), cart.html.attr("data-goes", s.handle)], [cart.html.text(cart.words.word(lang, .GoesSee))]),
+        })
+        items.push(cart.html.el("li", [], said))
+    }
+    cart.html.el("div", [cart.html.attr("class", "goes"), cart.html.attr("data-part", "goes")], [
+        cart.html.el("h3", [], [cart.html.text(cart.words.word(lang, .GoesH))]),
+        cart.html.el("ul", [], items),
+    ])
+}
+
 /// The id of the drawer's panel, the same in every drawer so the browser can match them.
 pub const DRAWER: str = "cart"
 
@@ -282,7 +314,7 @@ priv fn drawer_frame(lang: cart.words.Lang, n: i64, parts: Vec<cart.html.Html>) 
         cart.html.el("span", [cart.html.flag("data-count")], [cart.html.text("$n")]),
     ])
     let head = cart.html.el("div", [cart.html.attr("class", "d-head"), cart.html.attr("data-part", "head")], [
-        cart.html.el("h2", [cart.html.attr("id", "$DRAWER-h"), cart.html.attr("tabindex", "-1")], [cart.html.text(cart.words.word(lang, .CartH))]),
+        cart.html.el("h2", [cart.html.attr("id", "$DRAWER-h"), cart.html.attr("tabindex", "-1"), cart.html.flag("autofocus")], [cart.html.text(cart.words.word(lang, .CartH))]),
         cart.html.el("button", [cart.html.attr("type", "button"), cart.html.attr("class", "text"), cart.html.attr("popovertarget", DRAWER), cart.html.attr("popovertargetaction", "hide")], [cart.html.text(cart.words.word(lang, .Close))]),
     ])
     let all: Vec<cart.html.Html> = [head]
@@ -389,6 +421,7 @@ pub fn drawer(lang: cart.words.Lang, site: Site, v: BasketView) -> cart.html.Htm
         body.push(blocked(lang, if c.prices_hidden { beside_sign_in(c) } else { c.clone() }))
         body.push(shop_notes(c.notes.clone(), cart.types.NotePlace.Basket))
         body.push(lines(lang, site, c, !v.closed))
+        if !v.closed && !c.goes_with.is_empty() { body.push(goes_with(lang, c.goes_with.clone())) }
         if !v.closed && noted(c) && wallet_slot(lang, c) is .Some(pay) { body.push(pay.clone()) }
         if !v.closed && !c.prices_hidden {
             body.push(free_delivery(lang, c))

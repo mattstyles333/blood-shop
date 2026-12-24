@@ -119,6 +119,12 @@ DIR` writes `cart.js`) from your own origin or the shop's:
 - **Your own sign-in tells the shop's parts who it is:** `shop.cart.signed_in(reply)` with the reply of
   `POST /v1/auth/sessions` (or the token), `signed_out()`, `customer()` for your own calls, and
   `refresh()` after `POST /v1/me/company/select` or an approval.
+- **A link to a basket** (`?cart=<id>`, as approval mails send): `<shop-cart>` shows that basket
+  for this visit to a signed-in member who may open it, and keeps their own; signed out, it asks
+  them to sign in first. `shop.cart.use(reply)` also takes the reply of `carts.create` and
+  `orders.reorder`.
+- **"Goes well with"** shows under the lines when products are linked to what is in the basket;
+  `<shop-cart goes-with="off">` hides it.
 - The brand's own font files are loaded by the drawer; a family the page already declares is left alone.
 - Colours and type are CSS variables on `shop-cart`; parts: `button`, `drawer`, `head`, `body`,
   `foot`, `checkout`.
@@ -153,6 +159,11 @@ ordering" as a third way where the form has `may_defer`.
 
 "Sign in" leads to the page `signin` names with `return_url` (this page and its query). What was
 entered is kept in this tab only until the form has read it back; it is never put back after 30 minutes.
+
+Once the choices are complete the form says the reply's `delivery_estimate.text`. A prescription
+the product's limits refuse shows up to three products that take it (`products.alternatives`), at
+the same address with their handle in place of this one's (`/products/{handle}` where the address
+does not end in a handle); the entries go along in this tab.
 
 Events: `shop:change` (answers without private ones, total), `shop:added`, `shop:refused`, and
 `shop:answered` (`{order_id, need}`) once an order's question is answered.
