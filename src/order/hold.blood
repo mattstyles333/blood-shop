@@ -129,26 +129,110 @@ priv fn let_go(store: str, payment_id: str) needs { sql.Db } fails { sql.Error }
     let _ = sql"update payment set status = 'cancelled' where store_id = $store and id = $payment_id and status = 'held'".exec()?
 }
 
-/// The provider has let an ended hold go by itself. Under the order's lock, so that a capture asked
-/// for meanwhile is seen and gets its answer first.
-priv fn end_hold_step(tx: u64, store: str, payment_id: str) -> Result<(), http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+/// Money taken from a hold, once for each capture `id`. Under the order's lock.
+priv fn book_capture(store: str, order: str, payment_id: str, id: str, amount: i64, currency: str, parts: bool) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let _ = sql"update payment set status = 'paid', captured_amount = captured_amount + $amount, captured_currency = $currency
+        where store_id = $store and id = $payment_id".exec()?
+    let _ = sql"insert into money_entry (store_id, order_id, payment_id, capture_id, kind, amount, currency)
+        values ($store, $order, $payment_id, $id, 'payment', $amount, $currency)".exec()?
+    // Where one capture is all there is, the provider gives the rest back with it. Taken there, it
+    // may be more than was held.
+    let _ = sql"update payment_hold set captured = captured + $amount, amount = greatest(amount, captured + $amount),
+        released = case when $parts then released else greatest(amount - captured - $amount, 0) end where store_id = $store and payment_id = $payment_id".exec()?
+    kit.emit_for(store, "payment.captured", "order", order, kit.empty_object())?
+}
+
+/// A hold as its provider is asked about it.
+@derive(sql.Row)
+priv struct SeenHold {
+    order_id: str,
+    provider: str,
+    ref: str,
+    currency: str,
+    ends_s: i64,
+    now_s: i64,
+    pending: bool,
+    /// Money is left of it.
+    open: bool,
+}
+
+priv fn seen_hold(store: str, payment_id: str) -> Option<SeenHold> needs { sql.Db } fails { sql.Error } {
+    sql"select h.order_id, p.provider, coalesce(p.provider_ref, '') as ref, p.currency,
+            floor(extract(epoch from h.ends_at))::bigint as ends_s, floor(extract(epoch from now()))::bigint as now_s,
+            exists (select 1 from payment_capture c where c.store_id = h.store_id and c.payment_id = h.payment_id and c.status = 'pending') as pending,
+            h.captured + h.released < h.amount as open
+        from payment_hold h join payment p on p.store_id = h.store_id and p.id = h.payment_id
+        where h.store_id = $store and h.payment_id = $payment_id and h.ends_at is not null and p.status in ('held', 'paid')
+            and p.unrecorded_at is null and not p.extra_open".query_opt<SeenHold>()?
+}
+
+/// Writes what the provider said of a hold, against the row as it is now under the order's lock.
+priv fn hear_hold(store: str, payment_id: str, order: str, said: Option<payment.Said>) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let o = lock_rows(store, order)?
+    let .Some(h) = seen_hold(store, payment_id)? else { return }
+    if !h.open { return }
+    match hold_step(hold_news(said, h.currency), h.ends_s, h.now_s, h.pending) {
+        .Keep { ends_s } => {
+            // Read again each hour, and when it ends.
+            let _ = sql"update payment_hold set ends_at = case when ${ends_s} = floor(extract(epoch from ends_at)) then ends_at else to_timestamp(${ends_s}) end,
+                look_at = least(now() + interval '1 hour', to_timestamp(${ends_s + 1i64})) where store_id = $store and payment_id = $payment_id".exec()?
+        },
+        .Again => {
+            let _ = sql"update payment_hold set look_at = now() + interval '1 minute' where store_id = $store and payment_id = $payment_id".exec()?
+        },
+        .Take { amount } => {
+            let id = sql"insert into payment_capture (store_id, order_id, payment_id, kind, amount, status)
+                values ($store, $order, $payment_id, 'capture', $amount, 'done') returning id".scalar<str>()?
+            book_capture(store, order, payment_id, id, amount, h.currency, false)?
+            // The order was to give it back: staff decide.
+            if o.status == "cancelled" { let _ = hold_late(store, order, payment_id)? }
+            after_ledger(store, order)?
+        },
+        .LetGo => {
+            let _ = sql"update payment_capture set status = case when kind = 'release' then 'done' else 'failed' end
+                where store_id = $store and payment_id = $payment_id and status = 'pending'".exec()?
+            let_go(store, payment_id)?
+            if o.status != "cancelled" { kit.emit_for(store, "payment.hold_ended", "order", order, kit.empty_object())? }
+            after_ledger(store, order)?
+        },
+    }
+}
+
+priv fn seen_step(tx: u64, store: str, payment_id: str) -> Result<Option<SeenHold>, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { sql.InTx(tx) } {
+        try { .Ok(seen_hold(store, payment_id)?) } catch { e => .Err(kit.db_error(e)) }
+    }
+}
+
+priv fn hear_step(tx: u64, store: str, payment_id: str, order: str, said: Option<payment.Said>) -> Result<(), http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     provide { sql.InTx(tx) } {
         try {
-            let order = sql"select order_id from payment_hold where store_id = $store and payment_id = $payment_id".scalar<str>()?
-            let _ = lock_rows(store, order)?
-            let over = sql"select exists (select 1 from payment_hold h where h.store_id = $store and h.payment_id = $payment_id
-                and h.captured + h.released < h.amount and h.ends_at <= now()
-                and not exists (select 1 from payment_capture c where c.store_id = h.store_id and c.payment_id = h.payment_id and c.status = 'pending'))".scalar<bool>()?
-            if over {
-                let_go(store, payment_id)?
-                after_ledger(store, order)?
-            }
+            hear_hold(store, payment_id, order, said)?
             .Ok(())
         } catch {
             http.Answered { answer } => .Err(http.Answered { answer: move answer }),
             e => .Err(kit.db_error(e)),
         }
     }
+}
+
+/// Reads a hold at its provider, outside any transaction, and writes what became of it there.
+/// `None`: this payment has no hold to read. `Some(false)`: the provider did not answer.
+fn look_hold(store: str, payment_id: str) -> Option<bool> needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let found = kit.tx({ tx => seen_step(tx, store, payment_id) })?
+    let .Some(h) = found else { return .None }
+    if !h.open { return .Some(true) }
+    let said: Option<payment.Said> = try { payment.hold_read(store, payment_id, h.provider, h.ref)? } catch { e => fail kit.db_error(e) }
+    kit.tx({ tx => hear_step(tx, store, payment_id, h.order_id, said) })?
+    .Some(said is .Some(_))
+}
+
+/// The order was confirmed on held money, and what it still owes is held no more.
+fn hold_gone(store: str, order: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select exists (select 1 from orders o where o.store_id = $store and o.id = $order and o.status = 'confirmed' and o.payment_status = 'unpaid'
+        and exists (select 1 from payment_hold h where h.store_id = o.store_id and h.order_id = o.id and h.ends_at is not null)
+        and not exists (select 1 from payment_hold h join payment p on p.store_id = h.store_id and p.id = h.payment_id
+            where h.store_id = o.store_id and h.order_id = o.id and h.ends_at > now() and h.captured + h.released < h.amount and p.status in ('held', 'paid')))".scalar<bool>()?
 }
 
 /// Writes the provider's answer once.
@@ -164,15 +248,7 @@ priv fn settle_ask(store: str, id: str, done: bool) needs { sql.Db, kit.Ctx } fa
         return
     }
     if row.kind == "capture" {
-        let _ = sql"update payment set status = 'paid', captured_amount = captured_amount + ${row.amount}, captured_currency = ${row.currency}
-            where store_id = $store and id = $payment_id".exec()?
-        let _ = sql"insert into money_entry (store_id, order_id, payment_id, capture_id, kind, amount, currency)
-            values ($store, $order, $payment_id, $id, 'payment', ${row.amount}, ${row.currency})".exec()?
-        // Where one capture is all there is, the provider gives the rest back with it.
-        let parts: bool = payment.takes_parts(row.provider)
-        let _ = sql"update payment_hold set captured = captured + ${row.amount},
-            released = case when $parts then released else amount - captured - ${row.amount} end where store_id = $store and payment_id = $payment_id".exec()?
-        kit.emit_for(store, "payment.captured", "order", order, kit.empty_object())?
+        book_capture(store, order, payment_id, id, row.amount, row.currency, payment.takes_parts(row.provider))?
     } else {
         let_go(store, payment_id)?
     }
@@ -212,6 +288,8 @@ fn send_ask(store: str, id: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Des
     } catch { e => fail kit.db_error(e) }
     let .Some(done) = answered else { return }
     let _ = kit.tx({ tx => settle_step(tx, store, id, done) })?
+    // Refused: it may have been taken or let go there.
+    if !done { let _ = look_hold(store, row.payment_id)? }
 }
 
 @derive(sql.Row)
@@ -220,17 +298,19 @@ priv struct DueAsk {
     id: str,
 }
 
-/// Pending asks, holds about to end (`payment.hold_ending`, once) and holds that have ended.
+/// Pending asks, holds about to end (`payment.hold_ending`, once) and
+/// what became of holds at their providers.
 fn run_holds() -> u64 needs { sql.Db, sql.pg.Pg, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
     let ending = sql"update payment_hold set warned_at = now() where warned_at is null and captured + released < amount
         and ends_at - interval '2 days' <= now() returning store_id, order_id as id".query_as<DueAsk>()?
     for e in ending { kit.emit_for(e.store_id, "payment.hold_ending", "order", e.id, kit.empty_object())? }
-    let over = sql"select h.store_id, h.payment_id as id from payment_hold h where h.captured + h.released < h.amount and h.ends_at <= now()
-        and not exists (select 1 from payment_capture c where c.store_id = h.store_id and c.payment_id = h.payment_id and c.status = 'pending')
-        order by h.ends_at limit 50".query_as<DueAsk>()?
-    for h in over {
+    let looks = sql"update payment_hold set look_at = now() + interval '1 minute' where (store_id, payment_id) in (
+            select store_id, payment_id from payment_hold where captured + released < amount and ends_at is not null
+                and look_at <= now() order by look_at limit 20 for no key update skip locked)
+        returning store_id, payment_id as id".query_as<DueAsk>()?
+    for h in looks {
         provide { kit.Request(kit.Caller { store_id: .Some(h.store_id.clone()) }, kit.Held {}, "", "", 0u64, job_counts(), 0u64, kit.new_sending()) } {
-            if (try kit.tx({ tx => end_hold_step(tx, h.store_id, h.id) })) is .Err(_) {
+            if (try look_hold(h.store_id, h.id)) is .Err(_) {
                 std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"job\",\"job\":\"payment_hold\",\"payment\":${std.json.encode(h.id)}}")
             }
         }

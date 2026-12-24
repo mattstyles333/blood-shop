@@ -17,3 +17,37 @@ test "the last parcel takes the rest" {
     assert parcel_share(30, false, 100, 100) == 30
     assert parcel_share(30, true, 70, 70) == 70
 }
+
+test "what a provider says of a hold" {
+    assert hold_news(.Some(payment.Said.Captured { amount: 30, currency: "GBP" }), "GBP") == .Taken { amount: 30 }
+    assert hold_news(.Some(payment.Said.Captured { amount: 30, currency: "EUR" }), "GBP") == .Unsure
+    assert hold_news(.Some(payment.Said.Closed), "GBP") == .Gone
+    assert hold_news(.Some(payment.Said.Expired), "GBP") == .Gone
+    assert hold_news(.Some(payment.Said.Waits), "GBP") == .Unsure
+    assert hold_news(.Some(payment.Said.Authorised { amount: 50, currency: "GBP", later: true, ends_s: 9 }), "GBP") == .Held { ends_s: 9 }
+    assert hold_news(.None, "GBP") == .Unsure
+}
+
+test "money taken there is written, unless it may be our own capture" {
+    assert hold_step(.Taken { amount: 30 }, 200, 100, false) == .Take { amount: 30 }
+    assert hold_step(.Taken { amount: 30 }, 200, 100, true) == .Again
+}
+
+test "a hold that is gone ends, whatever was asked" {
+    assert hold_step(.Gone, 200, 100, false) == .LetGo
+    assert hold_step(.Gone, 200, 100, true) == .LetGo
+}
+
+test "a hold stands until the provider's end, or ours when it names none" {
+    assert hold_step(.Held { ends_s: 300 }, 90, 100, false) == .Keep { ends_s: 300 }
+    assert hold_step(.Held { ends_s: 0 }, 200, 100, false) == .Keep { ends_s: 200 }
+    assert hold_step(.Held { ends_s: 0 }, 100, 100, false) == .LetGo
+    assert hold_step(.Held { ends_s: 0 }, 100, 100, true) == .Again
+}
+
+test "silence ends a hold only a day after its end" {
+    assert hold_step(.Unsure, 200, 100, false) == .Again
+    assert hold_step(.Unsure, 100, 86499, false) == .Again
+    assert hold_step(.Unsure, 100, 86500, false) == .LetGo
+    assert hold_step(.Unsure, 100, 86500, true) == .Again
+}

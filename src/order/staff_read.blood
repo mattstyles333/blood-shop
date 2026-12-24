@@ -129,10 +129,11 @@ pub fn staff_order(store: str, id: str) -> StaffOrder needs { payment.Desk, sql.
                 from refund where store_id = $store and order_id = $id and (contradicts_at is not null or extra_at is not null)
                 order by created_at, id".query_as<StaffReversed>()?,
             amount_held: sql"select coalesce(sum(amount - captured - released), 0)::bigint from payment_hold
-                where store_id = $store and order_id = $id and ends_at is not null".scalar<i64>()?,
+                where store_id = $store and order_id = $id and ends_at > now()".scalar<i64>()?,
             amount_captured: sql"select coalesce(sum(captured), 0)::bigint from payment_hold where store_id = $store and order_id = $id".scalar<i64>()?,
             hold_ends_at: sql"select shop_time(min(ends_at), ${zone}) from payment_hold where store_id = $store and order_id = $id
                 and captured + released < amount".scalar<Option<str>>()?,
+            hold_gone: hold_gone(store, id)?,
             notes: sql"select id, note, shop_time(created_at, ${zone}) as created_at, shop_time(edited_at, ${zone}) as edited_at from order_staff_note
                 where store_id = $store and order_id = $id order by created_at, id".query_as<StaffNote>()?,
         }
