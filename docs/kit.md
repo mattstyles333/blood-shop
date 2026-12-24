@@ -1560,3 +1560,9 @@ The area reads it with `kit.need_list("<name>", req, cursor)?`. `kit.list_condit
 ordinary conditions and the page's; push the `Own` ones and the store's onto them and join with
 `sql.and_all`. Select `kit.list_key` for the cursor, order by `kit.list_order`, and give
 `kit.list_cursor` to `kit.page`. Every filter needs an index.
+
+## Tags, own fields, outside IDs
+
+`src/label` holds them for every domain: name a new record's operations in `labelled_operation`
+and dispatch writes the `tags`, `fields` and `external_ids` sent, adds them to the reply and answers
+`?external=system:id`. A list takes `?tag=` and `?field=` with one `label_fields` line.
