@@ -539,6 +539,7 @@ priv fn pressed(mut out: Step, m: web.Message) {
 }
 
 priv fn variant(s: State) -> (str, str) {
+    if s.ui.phase == "gift" { return ("variant", gift_variant(s)) }
     let named = s.attr("variant")
     if named.is_empty() { named = web.part(s.target, "variant") }
     let all = items(s.info, "variants")
@@ -584,6 +585,7 @@ priv fn price(mut out: Step, m: web.Message) {
 }
 
 priv fn submitted(mut out: Step, m: web.Message) {
+    if out.state.ui.phase == "gift" { return add_gift(mut out, m) }
     if out.state.ui.phase != "ready" || !out.state.ui.doing.is_empty() { return }
     // Enter is pressed before the field is left.
     let fields = get(m.body, "fields")
@@ -605,6 +607,24 @@ priv fn submitted(mut out: Step, m: web.Message) {
     out.state.ui.doing = "price"
     out.state.ui.asked = ""
     price(mut out, m)
+}
+
+/// Enter is pressed before the field is left, so what the form holds is taken first.
+priv fn add_gift(mut out: Step, m: web.Message) {
+    if !out.state.ui.doing.is_empty() { return }
+    let fields = get(m.body, "fields")
+    for name in ["amount", "to_email", "to_name", "message", "send_on"] {
+        if fields.get_view("gift.$name") is .Some(x) { out.state.ui.values.insert("gift.$name", x.as_str() ?? "") }
+    }
+    out.state.ui.tried = true
+    out.state.ui.tries = 0i64
+    out.state.ui.status = ""
+    out.state.ui.faults = Map.new()
+    if !amount_fault(out.state).is_empty() {
+        to_fault(mut out)
+        return
+    }
+    read_cart(mut out, m)
 }
 
 priv fn tell(mut s: State, words: str, bad: bool) {
@@ -676,6 +696,7 @@ priv fn read_cart(mut out: Step, m: web.Message) {
 
 /// The line as it is sent.
 priv fn item(s: State) -> str {
+    if s.ui.phase == "gift" { return gift_line(s) }
     let (name, value) = variant(s)
     let reference: str = s.ui.reference.trim()
     "{${member(name, value)}${member("reference", reference)}\"quantity\":${quantity(s)},\"answers\":${answers(s, false)}}"
@@ -859,6 +880,7 @@ priv fn replied(mut out: Step, m: web.Message) {
             return
         }
         out.state.info = kept(raw)
+        if web.part(out.state.info, "kind") == "gift_card" { out.state.ui.phase = "gift" } else if out.state.ui.nodoc { out.state.ui.phase = "failed" }
         // A press that waited for it goes on.
         if out.state.ui.doing == "info" { read_cart(mut out, m) }
         return
@@ -871,7 +893,12 @@ priv fn replied(mut out: Step, m: web.Message) {
     let ok = status >= 200i64 && status < 300i64
     match kind {
         "doc" => {
-            if !ok { out.state.ui.phase = "failed"; return }
+            // A gift card has no document: the product, which may come after, says it is one.
+            if status == 404i64 && out.state.info.is_null() { out.state.ui.nodoc = true; return }
+            if !ok {
+                if out.state.ui.phase != "gift" { out.state.ui.phase = "failed" }
+                return
+            }
             ready(mut out.state, parsed(raw))
             price(mut out, m)
         },
