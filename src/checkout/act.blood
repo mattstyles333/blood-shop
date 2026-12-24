@@ -257,7 +257,14 @@ fn charge_order(d: Desk, form: Vec<(str, str)>, public_url: str) -> kit.Reply ne
     call(d, "orders.pay", [("id", d.v.order_id.clone())], object(body), .None)
 }
 
-fn pay_order(d: Desk, form: Vec<(str, str)>, public_url: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+/// The buyer says no to a confirmed order. Whatever was paid already goes back.
+priv fn cancel_order(d: Desk) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let reply = call(d, "orders.cancel", [("id", d.v.order_id.clone())], object([("refund", text("full"))]), .None)
+    if read<cart.types.OrderReply>(reply) is .Some(done) { return placed(d, done)? }
+    order(d, refusal(reply), reply.status)?
+}
+
+priv fn pay_order(d: Desk, form: Vec<(str, str)>, public_url: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
     let reply = charge_order(d, form, public_url)
     if read<cart.types.OrderReply>(reply) is .Some(done) { return placed(d, done)? }
     order(d, refusal(reply), reply.status)?
@@ -532,6 +539,7 @@ pub fn act(d: Desk, page: str, form: Vec<(str, str)>, files: Vec<Upload>, public
         "auth.request_code" => send_code(d, value(form, "email").trim().clone())?,
         "auth.sign_in" => sign_in(d, form)?,
         "orders.pay" => if sent(form, "inline") { inline_order(d, form, public_url)? } else { pay_order(d, form, public_url)? },
+        "orders.cancel" => cancel_order(d)?,
         "orders.answer" => answer(d, form, files)?,
         "carts.request_quote" => ask_quote(d, form)?,
         "orders.request_return" => request_return(d, form)?,

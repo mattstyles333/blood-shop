@@ -81,6 +81,12 @@ pub fn flow_pay(store: str, order: str, closed: str, use_credit: bool, expected_
     if expected_due is .Some(expected) {
         if expected != due { fail kit.refuse("price_changed", "What is left to pay has changed.") }
     }
+    // Staff confirmed a new price: the basket's gift cards pay their part only now that the buyer
+    // agrees to it. The provider is asked for what is left, never more than the sum agreed.
+    if o.status == "pending_payment" && was_placed(store, order)? {
+        let _ = credit.spend_gifts(store, order, o.currency, engine.smallest_charge(o.currency))?
+        due = credit.owed(store, order, o.currency)?
+    }
     if due == 0 {
         if o.status == "pending_payment" { confirm_paid(store, order)? }
     } else {
@@ -88,6 +94,11 @@ pub fn flow_pay(store: str, order: str, closed: str, use_credit: bool, expected_
     }
     after_ledger(store, order)?
     "applied $applied due $due"
+}
+
+/// Placed and waiting for money: only a staff confirmation leaves an order so.
+priv fn was_placed(store: str, order: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select placed_at is not null from orders where store_id = $store and id = $order".scalar<bool>()?
 }
 
 priv fn provider_payment(store: str, order: str, amount: i64, currency: str, provider: str) needs { sql.Db } fails { sql.Error } {
