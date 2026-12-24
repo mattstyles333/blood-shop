@@ -27,6 +27,15 @@ priv fn sees_prices(access: kit.Access) -> bool needs { kit.Ctx } {
     }
 }
 
+/// Who the caller buys as: their approved company, or themselves.
+priv fn buying() -> Option<str> needs { kit.Ctx } {
+    let who = kit.Ctx.caller()
+    match who.company {
+        .Some(m) => .Some(m.company_id.clone()),
+        .None => who.customer_id.clone(),
+    }
+}
+
 priv fn discount_of(store: str, key: str) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let found = try { find_discount_id(store, key)? } catch { e => fail kit.db_error(e) }
     let .Some(id) = found else { fail kit.refuse("not_found", "No discount has this key.") }
@@ -51,7 +60,7 @@ pub layer RuleApi.Live: RuleApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
         if codes_spent() { fail codes_slow_down() }
         try {
             count_if_unknown(store, code, front)?
-            let .Some(row) = find_banner(store, code, front, now)? else {
+            let .Some(row) = find_banner(store, code, front, buying(), now)? else {
                 return none
             }
             let texts = text.overlay(store, text.Kind.Discount, [row.id.clone()], kit.Ctx.locale())?
@@ -202,6 +211,11 @@ pub layer RuleApi.Live: RuleApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
             }
             if input.kind == "gift" && input.gift is .Some(sku) && !giftable(store, sku)? {
                 faults.push(kit.field_error("gift", "unknown", "Name the SKU of a variant that needs no choices and is no gift card."))
+            }
+            if !input.groups.is_empty() && input.groups.len() <= DISCOUNT_GROUPS_MAX {
+                for n in unknown_groups(store, input.groups)? {
+                    faults.push(kit.field_error("groups[$n]", "unknown", "No customer group has this ID."))
+                }
             }
             if faults.len() > 0u64 { fail kit.invalid(faults) }
             if !save_discount(store, key, front, input)? { fail kit.refuse("conflict", "Another discount has one of these codes.") }

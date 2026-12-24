@@ -3538,10 +3538,29 @@ export interface AddressBookEntry {
   is_default_billing?: boolean;
 }
 
+/** Who is in a group through its tag, beside those it names. */
+export interface TaggedMembers {
+  /**
+   * How many customers and companies have the tag.
+   * @example 0
+   */
+  count: number;
+  /**
+   * The first 1000 company IDs, by ID. They count while the company is approved.
+   * @example []
+   */
+  companies: string[];
+  /**
+   * The first 1000 customer IDs, by ID.
+   * @example []
+   */
+  customers: string[];
+}
+
 /** A customer group as stored. */
 export interface CustomerGroup {
   /**
-   * What price lists and ranges name it by.
+   * What price lists, ranges and discounts name it by.
    * @example "cgrp_4f1a"
    */
   id: string;
@@ -3551,8 +3570,18 @@ export interface CustomerGroup {
   name: string;
   /** @example [] */
   companies: string[];
-  /** @example [] */
+  /**
+   * Those named one by one, as `companies`.
+   * @example []
+   */
   customers: string[];
+  /**
+   * The tag that puts a customer or a company in it; null for none.
+   * @example "trade"
+   */
+  tag: string | null;
+  /** Who is in it through `tag`. */
+  by_tag: TaggedMembers;
 }
 
 export interface CustomerGroupList {
@@ -3574,6 +3603,12 @@ export interface CustomerGroupInput {
    * @example []
    */
   customers?: string[];
+  /**
+   * Every customer and every company with this tag is in it too, from the moment the tag is set
+   * until it is removed. Left out: only those named above.
+   * @example "trade"
+   */
+  tag?: string | null;
 }
 
 /** An own range as stored. */
@@ -4090,7 +4125,8 @@ export interface RuleCodeState {
    */
   title: string | null;
   /**
-   * `available`, `not_active`, `used_up` or `not_found`.
+   * `available`, `not_active`, `used_up`, `not_found`, or `not_for_you`: it is for customer groups
+   * the caller is not in, or not signed in to.
    * @example "available"
    */
   status: string;
@@ -4737,6 +4773,11 @@ export interface RuleDiscount {
    */
   automatic: boolean;
   /**
+   * The IDs of the customer groups it is for; empty for everyone.
+   * @example []
+   */
+  groups: string[];
+  /**
    * How many codes it has, switched off ones included.
    * @example 1
    */
@@ -4845,6 +4886,13 @@ export interface RuleDiscountInput {
    * @example "active"
    */
   status?: string;
+  /**
+   * The IDs of the customer groups it is for; left out or empty for everyone. A company or a
+   * customer in one of them gets it once signed in. For anyone else its code is refused as
+   * `not_for_you`, and one that applies by itself does not. (`applies_to.groups` is about goods.)
+   * @example []
+   */
+  groups?: string[];
   /**
    * Named codes to add; ones it already has stay as they are.
    * @example ["SPRING10"]
@@ -8244,7 +8292,7 @@ export interface CartGiftCard {
 export type DiscountSource = "typed" | "link" | "automatic";
 
 /** Why a discount did nothing (contract section 19). Words: `code.r.<value>`. */
-export type DiscountReason = "not_found" | "not_active" | "used_up" | "wrong_currency" | "no_matching_lines" | "below_minimum" | "not_combinable" | "would_cost_more" | "no_saving" | "email_needed";
+export type DiscountReason = "not_found" | "not_active" | "used_up" | "wrong_currency" | "no_matching_lines" | "below_minimum" | "not_combinable" | "would_cost_more" | "no_saving" | "email_needed" | "not_for_you";
 
 /** The discount used in place of one that was not (contract section 19). */
 export interface Kept {
@@ -12491,6 +12539,82 @@ export interface OwnerInput {
   email: string;
   /** @example "Sam Lee" */
   name?: string | null;
+}
+
+/** One planned change. */
+export interface PlannedChange {
+  /** @example "plan_01" */
+  id: string;
+  /**
+   * When it is made, RFC 3339.
+   * @example "2027-01-01T00:00:00Z"
+   */
+  at: string;
+  /**
+   * `products.put`, `products.delete`, `collections.put`, `collections.delete`,
+   * `price.lists_put` or `price.lists_delete`.
+   * @example "products.put"
+   */
+  operation: string;
+  /** The operation's path parameters: `handle`, or `code` for a price list. */
+  params: JsonValue;
+  /** The body as written; none for a delete. */
+  body: JsonValue;
+  /**
+   * Staff's own words.
+   * @example "New year prices"
+   */
+  note: string;
+  /**
+   * `planned`, `done`, `refused` or `cancelled`.
+   * @example "planned"
+   */
+  status: string;
+  /** The problem the operation answered at its time, when `refused`. */
+  refusal: JsonValue;
+  /**
+   * The ID of the API key or member of staff it runs as.
+   * @example "key_01"
+   */
+  planned_by: string;
+  /** @example "2026-12-24T09:00:00Z" */
+  created_at: string;
+  /** @example "2026-12-24T09:00:00Z" */
+  updated_at: string;
+  /** When it was made, refused or cancelled. */
+  finished_at: string | null;
+}
+
+export interface PlannedChangeList {
+  data: PlannedChange[];
+  page: PageInfo;
+}
+
+/** The body that plans a change or rewrites a plan. */
+export interface PlannedChangeInput {
+  /**
+   * RFC 3339, in the future.
+   * @example "2027-01-01T00:00:00Z"
+   */
+  at: string;
+  /**
+   * `products.put`, `products.delete`, `collections.put`, `collections.delete`,
+   * `price.lists_put` or `price.lists_delete`. A variant changes with its product.
+   * @example "products.put"
+   */
+  operation: string;
+  /** The operation's path parameters: `{"handle":"sun-frame"}`, or `{"code":"sale"}` for a price list. */
+  params: JsonValue;
+  /**
+   * The body the operation takes, kept as written; left out for a delete. A `put` writes the
+   * whole record, so what others change on it before `at` is overwritten.
+   */
+  body?: JsonValue;
+  /**
+   * Staff's own words, at most 500 characters.
+   * @example "New year prices"
+   */
+  note?: string;
 }
 
 /** A person to write to at a supplier. */

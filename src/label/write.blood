@@ -17,14 +17,37 @@ pub fn split_members(body: str, variants: bool) -> Option<(str, str)> needs { sq
     .Some((rest, taken))
 }
 
-priv fn set_tags(store: str, kind: str, record: str, tags: Vec<str>) needs { sql.Db } fails { sql.Error, http.Answered } {
+priv fn set_tags(store: str, kind: str, record: str, tags: Vec<str>) needs { sql.Db, std.sys.Stdio } fails { sql.Error, http.Answered } {
     if !takes_labels(kind) { fail refused("tags", "This record takes no tags.") }
     if tags.len() > 100u64 { fail refused("tags", "At most 100.") }
-    let _ = sql"delete from tag where store_id = $store and record_kind = $kind and record_id = $record".exec()?
+    let wanted: Vec<str> = []
     for i in 0u64..tags.len() {
         let .Some(tag) = tag_of(tags[i]) else { fail refused("tags[$i]", "1 to 64 characters, without a comma.") }
-        let _ = sql"insert into tag (store_id, record_kind, record_id, tag) values ($store, $kind, $record, $tag) on conflict do nothing".exec()?
+        wanted.push(tag)
     }
+    // One that stays is not written again: a customer group may be filled by it.
+    let kept = std.json.encode(wanted)
+    let moved = sql"with gone as (delete from tag where store_id = $store and record_kind = $kind and record_id = $record
+            and tag not in (select jsonb_array_elements_text(${kept}::jsonb)) returning tag)
+        select coalesce(bool_or(tag_moves_prices($store, $kind, tag)), false) from gone".scalar<bool>()?
+    for tag in wanted {
+        if add_tag(store, kind, record, tag)? { moved = true }
+    }
+    if moved { price.settle(store)? }
+}
+
+/// Sets a tag; true when prices moved by it, which `price.settle` then works out.
+priv fn add_tag(store: str, kind: str, record: str, tag: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"with made as (insert into tag (store_id, record_kind, record_id, tag) values ($store, $kind, $record, $tag)
+            on conflict do nothing returning tag)
+        select coalesce(bool_or(tag_moves_prices($store, $kind, tag)), false) from made".scalar<bool>()?
+}
+
+/// Takes a tag off; answers as [[add_tag]] does.
+priv fn drop_tag(store: str, kind: str, record: str, tag: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"with gone as (delete from tag where store_id = $store and record_kind = $kind and record_id = $record and tag = $tag
+            returning tag)
+        select coalesce(bool_or(tag_moves_prices($store, $kind, tag)), false) from gone".scalar<bool>()?
 }
 
 priv fn set_fields(store: str, kind: str, record: str, members: str, names: Vec<str>, values: Vec<std.json.Value>) needs { sql.Db } fails { sql.Error, http.Answered } {
@@ -59,7 +82,7 @@ priv fn set_external(store: str, kind: str, record: str, systems: Vec<str>, valu
 }
 
 /// Writes what `members` (`{"tags":[..],"fields":{..},"external_ids":{..}}`) carries.
-pub fn write_labels(store: str, kind: str, record: str, members: str) needs { sql.Db } fails { sql.Error, http.Answered } {
+pub fn write_labels(store: str, kind: str, record: str, members: str) needs { sql.Db, std.sys.Stdio } fails { sql.Error, http.Answered } {
     let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(members)?) } catch { std.json.Bad { .. } => .None }
     let .Some(std.json.Value.Object { keys, values }) = parsed else { fail refused("tags", "Not an object.") }
     for i in 0u64..keys.len() {

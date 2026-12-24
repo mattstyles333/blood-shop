@@ -31,9 +31,16 @@ priv fn take_uses_and_stock(store: str, order: str) -> Vec<engine.ProblemField> 
         // A code is named as the shopper typed it; a discount that needs none has only its place.
         let named: Vec<engine.ProblemField> = []
         for u in kept {
-            if !spent.contains(u.discount_id) { continue }
+            let at: Option<u64> = .None
+            for n in 0u64..spent.len() { if spent[n].discount_id == u.discount_id { at = .Some(n) } }
+            let .Some(n) = at else { continue }
+            let not_theirs = spent[n].not_theirs
             let path: str = match u.code { .Some(code) => "discount_codes.$code", .None => "discounts" }
-            named.push(kit.field_error(path, "used_up", "This discount is used up."))
+            if not_theirs {
+                named.push(kit.field_error(path, "not_for_you", "This discount is only for some customers, and this buyer is not one of them."))
+            } else {
+                named.push(kit.field_error(path, "used_up", "This discount is used up."))
+            }
         }
         return named
     }
@@ -131,7 +138,7 @@ priv fn take_units_off(store: str, order: str, line: str, units: i64) -> i64 nee
 
 /// 409 `conflict`, naming each line that is short or each discount that is used up.
 priv fn short_refusal(named: Vec<engine.ProblemField>) -> http.Answered {
-    let p = kit.problem("conflict", "Not enough stock, or a discount is used up.")
+    let p = kit.problem("conflict", "Not enough stock, or a discount cannot be used any more.")
     for f in named { p.fields.push(f.clone()) }
     http.Answered { answer: kit.problem_response(p) }
 }
