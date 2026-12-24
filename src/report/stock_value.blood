@@ -1,0 +1,146 @@
+/// What the goods on the shelf cost, per place.
+namespace report
+
+/// Goods with a cost in one currency. Sums of different currencies are never added up.
+@derive(std.Json, kit.Shape)
+pub struct StockValueSum {
+    /// The currency the goods were bought in.
+    @kit.Shape(example: "GBP")
+    pub currency: str,
+    /// Variants counted here.
+    @kit.Shape(example: "12")
+    pub variants: i64,
+    @kit.Shape(example: "340")
+    pub units: i64,
+    /// Units times last cost, in minor units of `currency`. Rounded once per place.
+    @kit.Shape(example: "72250")
+    pub value: i64,
+    /// Those of `variants` that no purchase order has brought yet: they count at the supplier's
+    /// present price.
+    @kit.Shape(example: "3")
+    pub variants_at_supplier_price: i64,
+}
+
+/// The goods of one place.
+@derive(std.Json, kit.Shape)
+pub struct StockValuePlace {
+    /// Location code.
+    @kit.Shape(example: "main")
+    pub location: str,
+    @kit.Shape(example: "Main")
+    pub name: str,
+    /// One for each currency.
+    pub values: Vec<StockValueSum>,
+    /// Variants on the shelf here whose cost nobody knows; in no value.
+    @kit.Shape(example: "2")
+    pub variants_without_cost: i64,
+    @kit.Shape(example: "15")
+    pub units_without_cost: i64,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct StockValueReport {
+    /// What this report counts and leaves out, in words.
+    @kit.Shape(example: "What this report counts and leaves out, in words.")
+    pub counts: str,
+    /// Places with goods on the shelf, by code.
+    pub places: Vec<StockValuePlace>,
+    /// All places together, one for each currency. A variant in two places is one variant.
+    pub totals: Vec<StockValueSum>,
+    /// Variants in any place whose cost nobody knows.
+    @kit.Shape(example: "2")
+    pub variants_without_cost: i64,
+    @kit.Shape(example: "15")
+    pub units_without_cost: i64,
+}
+
+const VALUE_COUNTS: str = "Units on the shelf now, held for orders or not, in active and disabled places, at the last cost: the unit cost of the purchase order that last brought the variant, else the present price of its preferred or only active supplier. Left out: goods on order, goods on the way between places, delivery cost and tax of purchases, variants whose stock is not counted, places where the count is 0 or below, and variants without a cost, which are counted beside the values. Currencies are kept apart."
+
+@derive(sql.Row)
+pub struct ValueRow {
+    /// None on a row of all places.
+    pub location: Option<str>,
+    pub name: Option<str>,
+    /// None where the cost is not known.
+    pub currency: Option<str>,
+    pub variants: i64,
+    pub units: i64,
+    pub value: i64,
+    pub at_price: i64,
+}
+
+/// One statement, so every number is of the same moment.
+priv fn value_rows(store: str) -> Vec<ValueRow> needs { sql.Db } fails { sql.Error } {
+    sql"with held as (
+            select s.variant_id, l.code, l.name, s.on_hand::bigint as units
+            from stock s join location l on l.store_id = s.store_id and l.id = s.location_id
+                join variant v on v.store_id = s.store_id and v.id = s.variant_id
+            where s.store_id = $store and s.on_hand > 0 and v.stock_policy <> 'untracked'
+        ), cost as (
+            select h.variant_id, coalesce(b.currency, o.currency) as currency, coalesce(b.unit_cost_e4, o.unit_cost_e4) as e4,
+                b.currency is null as at_price
+            from (select distinct variant_id from held) h
+            left join lateral (
+                select p.currency, n.unit_cost_e4 from purchase_order_line n
+                    join purchase_order p on p.store_id = n.store_id and p.id = n.purchase_order_id
+                    cross join lateral (select max(a->>'at') as at from jsonb_array_elements(p.arrivals) a
+                        where exists (select 1 from jsonb_array_elements(a->'lines') g
+                            where g->>'line_id' = n.id and (g->>'quantity')::bigint > 0)) came
+                where n.store_id = $store and n.variant_id = h.variant_id and n.received > 0
+                order by came.at desc nulls last, p.number desc, n.position desc limit 1) b on true
+            left join lateral (
+                select s.currency, i.unit_cost_e4, i.preferred, count(*) over () as sellers from supplier_item i
+                    join supplier s on s.store_id = i.store_id and s.id = i.supplier_id and s.status = 'active'
+                where i.store_id = $store and i.variant_id = h.variant_id
+                order by i.preferred desc limit 1) o on o.preferred or o.sellers = 1
+        )
+        select h.code as location, max(h.name) as name, c.currency, count(distinct h.variant_id)::bigint as variants,
+            sum(h.units)::bigint as units, coalesce(round(sum(h.units::numeric * c.e4) / 10000), 0)::bigint as value,
+            count(distinct h.variant_id) filter (where c.at_price and c.currency is not null)::bigint as at_price
+        from held h join cost c on c.variant_id = h.variant_id
+        group by grouping sets ((h.code, c.currency), (c.currency))
+        order by grouping(h.code), h.code, c.currency nulls last".query_as<ValueRow>()?
+}
+
+/// Rows of the places come first, by code; the rows without a place are of all of them.
+pub fn stock_value_of(rows: Vec<ValueRow>) -> StockValueReport {
+    let places: Vec<StockValuePlace> = []
+    let totals: Vec<StockValueSum> = []
+    let variants_without: i64 = 0
+    let units_without: i64 = 0
+    for r in rows {
+        if r.location is .Some(code) {
+            if places.len() == 0u64 || places[places.len() - 1u64].location != code {
+                places.push(StockValuePlace { location: code.clone(), name: (r.name ?? "").clone(), values: [], variants_without_cost: 0, units_without_cost: 0 })
+            }
+            let last = places.len() - 1u64
+            if r.currency is .Some(currency) {
+                places[last].values.push(StockValueSum { currency: currency.clone(), variants: r.variants, units: r.units, value: r.value, variants_at_supplier_price: r.at_price })
+            } else {
+                places[last].variants_without_cost = r.variants
+                places[last].units_without_cost = r.units
+            }
+            continue
+        }
+        if r.currency is .Some(currency) {
+            // The places' rounded values added up, so the report adds up.
+            let value: i64 = 0
+            for p in places {
+                for v in p.values {
+                    if v.currency == currency { value += v.value }
+                }
+            }
+            totals.push(StockValueSum { currency: currency.clone(), variants: r.variants, units: r.units, value, variants_at_supplier_price: r.at_price })
+        } else {
+            variants_without = r.variants
+            units_without = r.units
+        }
+    }
+    StockValueReport { counts: VALUE_COUNTS, places, totals, variants_without_cost: variants_without, units_without_cost: units_without }
+}
+
+pub fn stock_value_report() -> StockValueReport needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_scope("read")?
+    let rows = try { value_rows(store)? } catch { e => fail kit.db_error(e) }
+    stock_value_of(rows)
+}

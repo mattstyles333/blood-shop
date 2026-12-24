@@ -1,0 +1,206 @@
+/// Runs the operations of ordering again.
+namespace supply
+
+priv fn days_faults(days: i64, cover_days: i64) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if days < 1 || days > 365 { faults.push(kit.field_error("days", "invalid", "Use 1 to 365.")) }
+    if cover_days < 1 || cover_days > 365 { faults.push(kit.field_error("cover_days", "invalid", "Use 1 to 365.")) }
+    faults
+}
+
+/// The row with what follows from it.
+priv fn advice_of(r: ReorderRow, days: i64, cover_days: i64) -> ReorderAdvice {
+    let lead: i64 = r.lead_max ?? LEAD_DAYS_ASSUMED
+    let plan = reorder_plan(ReorderFacts {
+        available: r.available, coming: r.incoming + r.on_the_way + r.in_drafts, sold: r.sold, days, lead_days: lead, cover_days,
+        point_set: r.point_set, quantity_set: r.quantity_set, pack_size: r.pack_size ?? 1, min_quantity: r.min_quantity ?? 1,
+    })
+    let supplier: Option<ReorderSupplier> = .None
+    let cost: Option<i64> = .None
+    let missing: Option<str> = .None
+    if r.supplier_id is .Some(id) {
+        let unit: i64 = r.unit_cost_e4 ?? 0
+        supplier = .Some(ReorderSupplier {
+            id: id.clone(), name: (r.supplier_name ?? "").clone(), supplier_sku: (r.supplier_sku ?? "").clone(),
+            currency: (r.currency ?? "").clone(), unit_cost_decimal: cost_text(unit), pack_size: r.pack_size ?? 1,
+            min_quantity: r.min_quantity ?? 1,
+        })
+        cost = .Some(line_total(plan.suggested, unit))
+    } else {
+        missing = .Some(if r.sellers == 0 { "no_supplier" } else { "none_preferred" })
+    }
+    ReorderAdvice {
+        sku: r.sku.clone(), title: r.title.clone(), short: plan.short, suggested: plan.suggested, suggested_cost: cost,
+        point: plan.point, point_from: if r.point_set is .Some(_) { "set" } else { "sales" },
+        quantity: plan.quantity, quantity_from: if r.quantity_set is .Some(_) { "set" } else { "sales" },
+        available: r.available, incoming: r.incoming, on_the_way: r.on_the_way, in_drafts: r.in_drafts,
+        sold: r.sold, days, lead_days: lead, lead_days_from: if r.lead_max is .Some(_) { "supplier" } else { "assumed" },
+        cover_days, supplier, supplier_missing: missing,
+    }
+}
+
+/// Everything short, by SKU; with `supplier` only what is ordered of it.
+priv fn all_short(store: str, days: i64, cover_days: i64, supplier: Option<str>) -> Vec<ReorderAdvice> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<ReorderAdvice> = []
+    for row in reorder_rows(store, days, .None)? {
+        if supplier is .Some(wanted) {
+            if (row.supplier_id ?? "") != wanted { continue }
+        }
+        let advice = advice_of(row, days, cover_days)
+        if advice.short { out.push(advice) }
+    }
+    out
+}
+
+priv fn one_advice(store: str, sku: str, days: i64, cover_days: i64) -> ReorderAdvice needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    let rows = reorder_rows(store, days, .Some(sku.clone()))?
+    if rows.len() == 0u64 { fail kit.refuse("not_found", "No variant with counted stock has this SKU.") }
+    advice_of(rows[0u64], days, cover_days)
+}
+
+priv fn left_out_of(a: ReorderAdvice) -> ReorderLeftOut {
+    let reason: str = (a.supplier_missing ?? "no_supplier").clone()
+    let message: str = if reason == "no_supplier" {
+        "No active supplier sells it. Say who does with PUT /v1/admin/suppliers/{id}/items/{sku}."
+    } else {
+        "Several suppliers sell it and none is preferred. Send preferred: true with PUT /v1/admin/suppliers/{id}/items/{sku}."
+    }
+    ReorderLeftOut { sku: a.sku.clone(), quantity: a.suggested, reason, message }
+}
+
+/// One supplier's drafts, 500 lines each.
+priv fn draft_for(store: str, run: str, supplier: str, location: Option<str>, short: Vec<ReorderAdvice>) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    let lines: Vec<PurchaseLineInput> = []
+    for i in 0u64..short.len() {
+        if short[i].supplier is .Some(of) {
+            if of.id == supplier { lines.push(PurchaseLineInput { sku: .Some(short[i].sku.clone()), quantity: short[i].suggested }) }
+        }
+        if lines.len() == LINES_MAX || (i + 1u64 == short.len() && lines.len() > 0u64) {
+            let id = start_draft(store, PurchaseOrderInput { supplier_id: supplier.clone(), location: location.clone(), lines: lines.clone(), reference: "Order again" })?
+            mark_run(store, run, id)?
+            lines = []
+        }
+    }
+}
+
+priv fn read_run(store: str, id: str) -> ReorderRun needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    try {
+        let .Some(text) = run_left_out(store, id)? else { fail kit.not_found() }
+        let left_out: Vec<ReorderLeftOut> = try { std.json.decode<Vec<ReorderLeftOut>>(text)? } catch { _ => fail sql.Error.Decode }
+        let orders: Vec<PurchaseOrder> = []
+        for order in run_orders(store, id)? { orders.push(one_purchase(store, order)?) }
+        ReorderRun { id: id.clone(), orders, left_out }
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+priv fn answer_reorders(mut at: http.At<Reorders.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { Reorders.Live } { Reorders.handle(mut at) }
+}
+
+/// Adds these operations to the server. [[mount]] calls it.
+pub fn mount_reorders(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<Reorders.Routes>(mut w, { () -> http.ApiContract => Reorders.contract() }, { () -> Vec<kit.OpDoc> => Reorders.docs() }, []) { mut at => answer_reorders(mut at) }
+}
+
+pub layer Reorders.Live: Reorders needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn reorder_list(days: Option<i64>, cover_days: Option<i64>, supplier: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<ReorderAdvice> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let faults = days_faults(days ?? 90, cover_days ?? 30)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        try {
+            let rows: Vec<ReorderAdvice> = []
+            for a in all_short(store, days ?? 90, cover_days ?? 30, supplier)? {
+                if rows.len() > size { break }
+                if after == "" || a.sku.cmp(after) == .Greater { rows.push(a.clone()) }
+            }
+            kit.page(move rows, size, |a: ReorderAdvice| a.sku.clone())
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn reorder_orders(input: ReorderInput) -> ReorderRun fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let _ = kit.need_key()?
+        if kit.replay() is .Some(done) { return read_run(store, done)? }
+        let faults = days_faults(input.days, input.cover_days)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        let made: str = try {
+            lock_reorder(store)?
+            if input.supplier_id is .Some(id) {
+                let .Some(found) = supplier_row(store, id)? else { fail wrong("supplier_id", "No supplier has this ID.") }
+                if found.status != "active" { fail wrong("supplier_id", "This supplier is archived.") }
+            }
+            if stock.find_location_id(store, input.location)? is .None { fail wrong("location", "No location has this code.") }
+            let short = all_short(store, input.days, input.cover_days, input.supplier_id)?
+            let left_out: Vec<ReorderLeftOut> = []
+            let suppliers: Vec<(str, str)> = []
+            for a in short {
+                if a.supplier is .Some(of) {
+                    let entry: (str, str) = (of.name.clone(), of.id.clone())
+                    if !suppliers.contains(entry) { suppliers.push(entry) }
+                } else {
+                    left_out.push(left_out_of(a))
+                }
+            }
+            suppliers.sort_by { a, b => a.0.cmp(b.0) }
+            let run = insert_run(store, std.json.encode(left_out))?
+            for (_, supplier) in suppliers { draft_for(store, run, supplier, input.location, short)? }
+            run
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+        kit.Ctx.made(made)
+        read_run(store, made)?
+    }
+
+    fn reorder_rules_get(sku: str, days: Option<i64>, cover_days: Option<i64>) -> ReorderAdvice fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let faults = days_faults(days ?? 90, cover_days ?? 30)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        try { one_advice(store, sku, days ?? 90, cover_days ?? 30)? } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn reorder_rules_put(sku: str, input: ReorderRuleInput) -> ReorderAdvice fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let faults: Vec<engine.ProblemField> = []
+        if input.point is .None && input.quantity is .None { faults.push(kit.field_error("point", "required", "Give a point, a quantity or both.")) }
+        if input.point is .Some(n) {
+            if n < 0 || n > QUANTITY_MAX { faults.push(kit.field_error("point", "invalid", "Use 0 to 1000000.")) }
+        }
+        if input.quantity is .Some(n) {
+            if n < 1 || n > QUANTITY_MAX { faults.push(kit.field_error("quantity", "invalid", "Use 1 to 1000000.")) }
+        }
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        try {
+            let .Some(variant) = stock.find_variant(store, sku)? else { fail kit.refuse("not_found", "No variant has this SKU.") }
+            write_rule(store, variant, input)?
+            kit.emit("reorder_rule.updated", "variant", variant, kit.empty_object())?
+            one_advice(store, sku, 90, 30)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn reorder_rules_delete(sku: str) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            let .Some(variant) = stock.find_variant(store, sku)? else { fail kit.refuse("not_found", "No variant has this SKU.") }
+            if !delete_rule(store, variant)? { fail kit.refuse("not_found", "Nothing is set by hand for this SKU.") }
+            kit.emit("reorder_rule.deleted", "variant", variant, kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+}
