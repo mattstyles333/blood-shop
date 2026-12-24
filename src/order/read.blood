@@ -133,7 +133,7 @@ priv fn notes_shown(shop: str, order: str, out: cart.types.Order) -> Vec<cart.ty
     }
     for line in out.lines { if line.configuration is .Some(_) { facts.configured = true } }
     for n in out.needs { if n.status is cart.types.NeedStatus.Open { facts.needs_open = true } }
-    for n in store.notes_for(store.notes_of(shop, r.storefront, out.locale)?, [cart.types.NotePlace.Order], facts) {
+    for n in store.notes_for(store.notes_of(shop, r.storefront, out.locale)?, [cart.types.NotePlace.Order, cart.types.NotePlace.Returns], facts) {
         shown.push(n.clone())
     }
     shown
@@ -248,13 +248,21 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
         paid.push(cart.types.OrderGiftCard { last4: g.last4.clone(), applied: .Some(kit.money(g.applied, head.currency, locale)) })
     }
     out.gift_cards = move paid
+    if out.refunds.len() > 0u64 {
+        if delivery_told(store, out.id)? is .Some(said) {
+            out.delivery_refund = .Some(cart.types.DeliveryRefund { amount: kit.money(said.0, head.currency, locale), included: said.1 })
+        }
+        out.kept = .Some(kit.money(std.num.max(charge_left(store, out.id, head.currency)?, 0i64), head.currency, locale))
+    }
     let hanging = hanging_of(store, out.id, zone)?
     out.shipments = decoded<Vec<cart.types.Shipment>>(hanging.shipments)?
     out.returns = decoded<Vec<cart.types.Return>>(hanging.returns)?
     if out.returns.len() > 0u64 {
         let left = charge_left(store, out.id, head.currency)?
         let figures = return_sums(store, out.id)?
+        let delivery: Option<(str, i64)> = if who.kind == kit.Kind.Secret { delivery_back(store, out.id)? } else { .None }
         for r in mut out.returns {
+            if delivery is .Some(found) && found.0 == r.id { r.delivery = .Some(kit.money(found.1, head.currency, locale)) }
             for sum in figures {
                 if sum.id != r.id { continue }
                 r.refunded = .Some(kit.money(sum.refunded, head.currency, locale))

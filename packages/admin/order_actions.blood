@@ -232,6 +232,9 @@ pub fn order_dialog(a: App, s: StaffOrder) -> cart.html.Html {
         "return" => {
             let verb: str = parts[1u64].clone()
             for i in 0u64..s.order.returns.len() {
+                if verb == "refund" && s.order.returns[i].id == parts[2u64] && s.order.returns[i].status == "received" {
+                    return dialog("Refund the return", [return_refund(a, s, s.order.returns[i])])
+                }
                 if s.order.returns[i].id != parts[2u64] || !return_verbs(s.order.returns[i].status.clone()).contains(verb.clone()) { continue }
                 if verb == "approve" {
                     return dialog("Approve the return", [form(a, a.dialog, approve_fields(s, s.order.returns[i]), "Approve", false, []), previewed(a, s, a.dialog)])
@@ -250,6 +253,23 @@ pub fn order_dialog(a: App, s: StaffOrder) -> cart.html.Html {
         },
         _ => none(),
     }
+}
+
+/// Pays a received return: its worth, and the delivery charge when staff tick it.
+priv fn return_refund(a: App, s: StaffOrder, r: ReturnCase) -> cart.html.Html {
+    let c: str = s.order.currency.clone()
+    let due: i64 = std.num.max(r.worth - r.refunded, 0i64)
+    let without: str = if due > 0i64 { "Refund ${money(due, c)}" } else { "Tick the box to refund delivery" }
+    if r.delivery <= 0i64 { return form_of(a, a.dialog, [], without, true, []) }
+    let fields: Vec<Field> = [Field {
+        name: "delivery", label: "Also refund delivery (${money(r.delivery, c)})", kind: "checkbox",
+        hint: "A shopper who cancels a whole online order in time normally gets standard delivery back.",
+    }]
+    // The button says the sum that will go: the style sheet shows the one that fits the box.
+    form_showing(a, a.dialog, fields, [
+        cart.html.el("span", [cls("unticked")], [t(without)]),
+        cart.html.el("span", [cls("ticked")], [t("Refund ${money(due + r.delivery, c)}")]),
+    ], true)
 }
 
 /// The units typed into each unsent line, as the API takes them.
@@ -374,6 +394,11 @@ pub fn order_submit(mut a: App, mut turn: Turn, name: str, m: web.Message) -> bo
             let path: str = "/v1/admin/returns/${seg(parts[2u64])}/approve"
             if exchange { ask_dry(mut a, mut turn, name, path, body) } else { write(mut a, mut turn, name, "POST", path, body, "Return updated.") }
         }
+        return true
+    }
+    if parts[0u64] == "return" && parts[1u64] == "refund" {
+        let carriage: str = if field(m, "delivery").is_empty() { "" } else { ",\"delivery\":true" }
+        write(mut a, mut turn, name, "POST", "${order_path(s.order.id)}/refund", "{\"return_id\":${std.json.encode(parts[2u64].clone())}$carriage}", "Refund recorded.")
         return true
     }
     if parts[0u64] == "return" {

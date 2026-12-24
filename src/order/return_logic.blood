@@ -18,3 +18,44 @@ pub fn payable(share: i64, noted: i64, refunded: i64, left: i64, due: i64) -> (b
     // What failed and is no longer due was sent some other way.
     (false, std.num.min(share - std.num.max(noted, refunded), left))
 }
+
+/// What is missing from a request, all of it at once: the goods (`lines` of them) and why.
+pub fn asking_faults(lines: u64, reason: str) -> Vec<engine.ProblemField> {
+    let out: Vec<engine.ProblemField> = []
+    if lines == 0u64 { out.push(kit.field_error("lines", "required", "Say what comes back.")) }
+    if reason.trim().len() == 0u64 {
+        out.push(kit.field_error("reason", "required", "Say why, in up to 1000 characters."))
+    } else if reason.len() > 1000u64 {
+        out.push(kit.field_error("reason", "invalid", "Say why, in up to 1000 characters."))
+    }
+    out
+}
+
+/// Each line's units still on the order, shipped and returned: all of it was sent and all of that
+/// has come back.
+pub fn everything_back(lines: Vec<(i64, i64, i64)>) -> bool {
+    let any: bool = false
+    for (ordered, shipped, returned) in lines {
+        if shipped < ordered || returned < shipped { return false }
+        if shipped > 0i64 { any = true }
+    }
+    any
+}
+
+/// The delivery charge still to give back: what was charged and not yet refunded with a return,
+/// and no more than is left of the charge once the goods still to be paid are out of it.
+pub fn delivery_left(charged: i64, paid: i64, left: i64, goods_due: i64) -> i64 {
+    std.num.max(std.num.min(charged - paid, left - goods_due), 0i64)
+}
+
+/// Whether a wholly returned order's refunds hold its delivery charge. None: a part of it, which
+/// is not said either way. `carried`: None with no delivery recorded on a return, else whether
+/// every return that carries it is paid in full.
+pub fn delivery_included(charged: i64, total: i64, refunded: i64, carried: Option<bool>) -> Option<bool> {
+    if charged <= 0i64 || refunded <= 0i64 { return .None }
+    if refunded >= total { return .Some(true) }
+    match carried {
+        .Some(paid) => if paid { .Some(true) } else { .None },
+        .None => if refunded <= total - charged { .Some(false) } else { .None },
+    }
+}

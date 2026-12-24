@@ -345,6 +345,10 @@ priv fn refund_content(shop: Shop, locale: str, r: RefundFacts, most: u64) -> (s
         }
         if r.parts.len() > 1u64 { sum(mut parts, locale, "to.sum", .Some(total), r.currency, true) }
     }
+    if r.delivery_told is .Some(told) {
+        let key: str = if told.1 { "delivery.back" } else { "delivery.kept" }
+        parts.push(Part.Para(say(locale, key, [("amount", engine.money_display(told.0, r.currency, locale))])))
+    }
     listed(mut parts, shop, locale, "to_come", r.currency, r.to_come, false, most)
     if r.credit_note { parts.push(Part.Para(say(locale, "credit_note_there", []))) }
     button(mut parts, say(locale, "order_button", []), address(shop, r.page))
@@ -547,6 +551,7 @@ priv fn news_content(shop: Shop, locale: str, told: NewsFacts, most: u64) -> (st
     let key: str = match told.news {
         News.ItemReceived => "item_received",
         News.Credited => "account_credited",
+        News.ReturnAsked => "return_asked",
         News.ReturnApproved => "return_approved",
         News.ReturnRejected => "return_rejected",
         News.ReturnReceived => "return_received",
@@ -569,12 +574,12 @@ priv fn news_content(shop: Shop, locale: str, told: NewsFacts, most: u64) -> (st
     if told.message is .Some(m) { parts.push(Part.Para(clean(m, 600u64))) }
     for line in told.place { parts.push(Part.Para(clean(line, 600u64))) }
     if told.news == .ReadyToCollect { parts.push(Part.Para(say(locale, "ready_to_collect.bring", values))) }
-    // No shop has an address for returns here: without its words, say whom to ask.
-    if told.news == .ReturnApproved && told.message is .None { parts.push(Part.Para(say(locale, "return_approved.where", values))) }
+    // A shop's returns note, added below, says where goods go.
+    if told.news == .ReturnApproved && told.message is .None && !shop.notes.any({ n => n.place == .Returns }) { send_back_to(mut parts, shop, locale) }
     goods(mut parts, shop, locale, "", told.items, false, "", most, "more_lines")
     if !told.instead.is_empty() {
         let items: str = clean(std.text.join(told.instead.clone(), ", "), 600u64)
-        parts.push(Part.Para(say(locale, "exchange.instead", [("items", items)])))
+        parts.push(Part.Para(say(locale, if told.news == .ReturnAsked { "exchange.asked" } else { "exchange.instead" }, [("items", items)])))
     }
     if told.to_pay is .Some(pair) {
         let (sum, currency) = pair.clone()
@@ -584,8 +589,26 @@ priv fn news_content(shop: Shop, locale: str, told: NewsFacts, most: u64) -> (st
     if told.news == .ReturnReceived { parts.push(Part.Para(say(locale, "return_received.money", []))) }
     if told.refunding { parts.push(Part.Para(say(locale, "order_cancelled.money", []))) }
     if told.credit_note { parts.push(Part.Para(say(locale, "credit_note_there", []))) }
+    if told.news == .ReturnAsked && shop.returns is .Some(pair) {
+        let (title, url) = pair.clone()
+        let to: Option<str> = if url.starts_with("https://") && store.link_ok(url) { .Some(url.clone()) } else { address(shop, url) }
+        if to is .Some(u) { parts.push(Part.Link(clean(title, 100u64), u.clone())) }
+    }
     button(mut parts, say(locale, "order_button", []), address(shop, told.page))
     (referred(mut parts, locale, say(locale, "$key.subject", values), told.po), parts, say(locale, "order.why", values))
+}
+
+/// Where an agreed return goes when staff wrote nothing: the shop's postal and mail address.
+priv fn send_back_to(mut parts: Vec<Part>, shop: Shop, locale: str) {
+    let mail: str = clean(shop.contact.email.clone() ?? "", 254u64)
+    if shop.contact.address is .Some(a) {
+        parts.push(Part.Para(say(locale, "return_approved.send_to", [("address", clean(a, 250u64))])))
+        if !mail.is_empty() { parts.push(Part.Para(say(locale, "return_approved.questions", [("mail", mail)]))) }
+    } else if !mail.is_empty() {
+        parts.push(Part.Para(say(locale, "return_approved.ask", [("mail", mail)])))
+    } else {
+        parts.push(Part.Para(say(locale, "return_approved.where", [("shop", clean(shop.name, 100u64))])))
+    }
 }
 
 /// `html`, already escaped, with each number of `keep` held on one line.
@@ -780,20 +803,22 @@ priv fn html_of(shop: Shop, locale: str, subject: str, parts: Vec<Part>, why: st
     let accent: str = k.accent.clone()
     let on_accent: str = k.on_accent.clone()
     let out: str = "<!doctype html>\n<html lang=\"$lang\" xmlns=\"http://www.w3.org/1999/xhtml\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"color-scheme\" content=\"light dark\"><meta name=\"supported-color-schemes\" content=\"light dark\"><title>$title</title>"
-    out.push("<style>@media (max-width:480px){.pad{padding-left:16px!important;padding-right:16px!important}}@media (prefers-color-scheme:dark){.page{background-color:#14171c!important}.card{background-color:#1e232b!important;border-color:#3a414d!important}.ink{color:#eceef2!important}.muted{color:#b4bcc9!important}.rule{border-color:#3a414d!important}.logo{background-color:#ffffff!important}}</style></head>")
+    out.push("<style>@media (max-width:480px){.pad{padding-left:16px!important;padding-right:16px!important}}@media (prefers-color-scheme:dark){.page{background-color:#14171c!important}.card{background-color:#1e232b!important;border-color:#3a414d!important}.ink{color:#eceef2!important}.muted{color:#b4bcc9!important}.rule{border-color:#3a414d!important}}</style></head>")
     out.push("<body class=\"page\" style=\"margin:0;padding:0;background-color:$wash;-webkit-text-size-adjust:100%\">")
     out.push("<table role=\"presentation\" class=\"page\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"background-color:$wash\"><tr><td align=\"center\" style=\"padding:16px 8px\">")
     out.push("<!--[if mso]><table role=\"presentation\" width=\"600\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\"><tr><td><![endif]-->")
     out.push("<table role=\"presentation\" class=\"card\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"max-width:600px;table-layout:fixed;background-color:$paper;border:1px solid $line;word-wrap:break-word;overflow-wrap:anywhere;$FONT\">")
+    let head_bg: str = colour(shop.head_bg, "#ffffff")
+    let head_ink: str = colour(shop.head_ink, "#1c2430")
     let brand: str = if logo_address(shop) is .Some(logo) {
         let (url, alt, width) = logo
         let src: str = escaped(url)
         let said: str = escaped(clean(if alt.len() > 0u64 { alt } else { shop.name.clone() }, 100u64))
-        "<span class=\"logo\" style=\"display:inline-block;border-radius:4px;padding:4px\"><img src=\"$src\" width=\"$width\" alt=\"$said\" style=\"display:block;border:0;max-width:100%;height:auto;font-size:20px;font-weight:bold;color:#1c2430\"></span>"
+        "<img src=\"$src\" width=\"$width\" alt=\"$said\" style=\"display:block;border:0;max-width:100%;height:auto;font-size:20px;font-weight:bold;color:$head_ink\">"
     } else {
-        "<span class=\"ink\" style=\"font-size:20px;font-weight:bold;color:$ink\">$name</span>"
+        "<span style=\"font-size:20px;font-weight:bold;color:$head_ink\">$name</span>"
     }
-    row(mut out, "padding-top:24px", brand)
+    out.push("<tr><td class=\"pad\" bgcolor=\"$head_bg\" style=\"background-color:$head_bg;color:$head_ink;padding:16px 32px;border-bottom:1px solid $line\">$brand</td></tr>")
     let greeting: str = escaped(say(locale, "greeting", []))
     row(mut out, "padding-top:20px", "<p class=\"ink\" style=\"margin:0;font-size:16px;color:$ink\">$greeting</p>")
     for part in parts {
