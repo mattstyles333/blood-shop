@@ -1,3 +1,5 @@
+import { useRef } from "react";
+import { useCart, useCheckout } from "../../react/index.ts";
 import type { BasketLine, Line } from "../../core/types.ts";
 import { useParts } from "../context.ts";
 import { useWords } from "../words.ts";
@@ -23,33 +25,76 @@ export interface LinesProps {
   onRemove?: (id: string) => void;
   /** Line ids that stop the checkout, with the server's sentence. */
   faults?: Record<string, string>;
+  /** How many there are can be changed here, and a line removed. */
+  edit?: boolean;
 }
 
-export function Lines({ lines, current, onRemove, faults = {} }: LinesProps) {
+export function Lines({ lines, current, onRemove, faults = {}, edit = false }: LinesProps) {
   const say = useWords();
   const { Money } = useParts();
+  const { setQuantity, remove } = useCart();
+  const { set } = useCheckout();
+  const list = useRef<HTMLUListElement>(null);
+  // The row and its button go: the list takes the focus, so that it is not lost.
+  const take = (id: string) => {
+    list.current?.focus();
+    (onRemove ?? remove)(id);
+  };
   return (
-    <ul className="bsc-lines">
+    <ul className="bsc-lines" ref={list} tabIndex={-1}>
       {lines.map((row) => {
         const line = row.line;
-        const fault = (line && faults[line.id]) || faults[row.id];
+        const problems = line?.problems ?? [];
+        const moved = problems.some((each) => each.code === "price_changed");
+        const short = problems.some((each) => each.code === "out_of_stock");
+        const most = line?.max_quantity ?? null;
+        const fault = (line && faults[line.id]) || faults[row.id] || problems.find((each) => each.code !== "price_changed")?.message;
+        const was = line?.was?.unit && line.unit ? say("price.moved", { was: line.was.unit.display, now: line.unit.display }) : "";
+        const named = <span className="bsc-sr"> {row.title}</span>;
         return (
           <li key={row.id}>
             <Picture src={line?.image?.url ?? row.image} srcset={line?.image?.srcset} sizes="64px" alt="" />
             <div>
               <p className="bsc-title">
                 {row.title}
-                {row.quantity > 1 && <span> × {row.quantity}</span>}
+                {!edit && row.quantity > 1 && <span> × {row.quantity}</span>}
               </p>
               {line?.reference && <p className="bsc-hint">{line.reference}</p>}
               <p className="bsc-hint">{chosen(line)}</p>
-              {line?.was?.unit && line.unit && <p className="bsc-warn">{say("price.moved", { was: line.was.unit.display, now: line.unit.display })}</p>}
-              {fault && <p className="bsc-error">{fault}</p>}
-              {fault && onRemove && (
-                <button type="button" className="bsc-link" onClick={() => onRemove(row.id)}>
-                  {say("remove")}
-                </button>
-              )}
+              {was && <p className="bsc-warn">{was}</p>}
+              {moved && !was && <p className="bsc-warn">{faults[line!.id] ?? problems[0]?.message}</p>}
+              {fault && !moved && <p className="bsc-error">{fault}</p>}
+              <div className="bsc-acts">
+                {moved && (
+                  <button type="button" className="bsc-fix" onClick={() => void set({})}>
+                    {say("ck.price.keep")}
+                    {named}
+                  </button>
+                )}
+                {short && most !== null && most > 0 && most < row.quantity && (
+                  <button type="button" className="bsc-fix" onClick={() => setQuantity(row.id, most)}>
+                    {say("ck.stock.take", { n: most })}
+                    {named}
+                  </button>
+                )}
+                {edit && !(short && !most) && (row.quantity > 1 || most !== 1) && (
+                  <span className="bsc-qty" role="group" aria-label={`${say("qty")}: ${row.title}`}>
+                    <button type="button" aria-label={say("qty.less")} aria-disabled={row.quantity <= 1} onClick={() => row.quantity > 1 && setQuantity(row.id, row.quantity - 1)}>
+                      −
+                    </button>
+                    <span aria-live="polite">{row.quantity}</span>
+                    <button type="button" aria-label={say("qty.more")} aria-disabled={most !== null && row.quantity >= most} onClick={() => (most === null || row.quantity < most) && setQuantity(row.id, row.quantity + 1)}>
+                      +
+                    </button>
+                  </span>
+                )}
+                {(edit || (fault && !moved)) && (
+                  <button type="button" className="bsc-link" onClick={() => take(row.id)}>
+                    {say("remove")}
+                    {named}
+                  </button>
+                )}
+              </div>
             </div>
             <Money value={line ? (line.total?.display ?? say("onreq")) : null} current={current && !row.pending} />
           </li>

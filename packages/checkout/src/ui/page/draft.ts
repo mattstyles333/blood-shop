@@ -3,7 +3,7 @@
  * on leaving a field, never cleared by a reply.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useCheckout, useStore } from "../../react/index.ts";
+import { useCart, useCheckout, useStore } from "../../react/index.ts";
 import type { AddressFields, CheckoutFields, Country } from "../../core/types.ts";
 
 export type Key = "email" | "name" | "company" | "line1" | "line2" | "city" | "region" | "postcode" | "country" | "phone" | "poNumber" | "note";
@@ -15,10 +15,15 @@ export function useDraft() {
   const store = useStore();
   const [draft, setDraft] = useState<Partial<Record<Key, string>>>({});
   const [refused, setRefused] = useState<Record<string, string>>({});
+  // The address is being typed over what is known: the name is then asked with it.
+  const [manual, setManual] = useState(false);
   const { values, countries } = checkout;
   const at = values.shippingAddress;
 
-  const marketCountry = store?.markets.find((each) => each.is_default)?.countries[0] ?? store?.markets[0]?.countries[0];
+  // The country of the market's own language where it sends there (en-GB: GB), else its first.
+  const market = store?.markets.find((each) => each.is_default) ?? store?.markets[0];
+  const home = market?.locale.split("-")[1];
+  const marketCountry = home && market.countries.includes(home) ? home : market?.countries[0];
   const value = (key: Key): string => {
     if (draft[key] !== undefined) return draft[key]!;
     if (key === "email") return values.email;
@@ -53,6 +58,25 @@ export function useDraft() {
     });
     running.current = Promise.all([running.current, call]);
   };
+
+  // Shared devices: what one person typed or had saved is not left for the next.
+  const who = checkout.signIn.customer?.id ?? null;
+  const basket = useCart().cart?.id ?? null;
+  const before = useRef({ who, basket });
+  useEffect(() => {
+    const was = before.current;
+    before.current = { who, basket };
+    if (was.who && was.who !== who) {
+      clearTimeout(timer.current);
+      live.current.draft = {};
+      sent.current = {};
+      setDraft({});
+      setRefused({});
+      setManual(false);
+    }
+    // A new basket holds nothing of what an earlier one was sent.
+    else if (was.basket !== basket) sent.current = {};
+  }, [who, basket]);
 
   /** Sends what is complete enough to send. Resolves when the server has answered it all. */
   const flush = useCallback(async () => {
@@ -97,6 +121,8 @@ export function useDraft() {
 
   return {
     value,
+    manual,
+    setManual,
     change,
     fill,
     flush,

@@ -18,6 +18,12 @@ function SignIn({ email }: { email: string }) {
   const { signIn, requestCode, enterCode, signOut } = useCheckout();
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
+  // Nothing of an earlier sign-in is left in the box.
+  useEffect(() => {
+    if (signIn.codeSentTo) return;
+    setCode("");
+    setError("");
+  }, [signIn.codeSentTo]);
   if (signIn.customer)
     return (
       <p className="bsc-signed">
@@ -42,7 +48,15 @@ function SignIn({ email }: { email: string }) {
     return (
       <div className="bsc-signin">
         <p role="status">{say("code.sent", { email: signIn.codeSentTo })}</p>
-        <Field label={say("otp")} name="one-time-code" autoFocus autoComplete="one-time-code" inputMode="numeric" value={code} onChange={(event) => void enter(event.target.value)} error={error || undefined} />
+        <Field label={say("otp")} name="one-time-code" autoFocus autoComplete="one-time-code" inputMode="numeric" value={code} onChange={(event) => void enter(event.target.value)}
+          // Enter here sends the code; it does not pay.
+          onKeyDown={(event) => {
+            if (event.key !== "Enter") return;
+            event.preventDefault();
+            void enter(code);
+          }}
+          error={error || undefined} />
+        <p className="bsc-sr" role="alert">{error}</p>
         <button type="button" className="bsc-link" onClick={() => void ask()}>
           {say("otp.again")}
         </button>
@@ -54,7 +68,11 @@ function SignIn({ email }: { email: string }) {
       <button type="button" className="bsc-link" onClick={() => void ask()} aria-busy={signIn.busy}>
         {say("ck.known")}
       </button>
-      {error && <p className="bsc-error">{error}</p>}
+      {error && (
+        <p className="bsc-error" role="alert">
+          {error}
+        </p>
+      )}
     </>
   );
 }
@@ -62,8 +80,19 @@ function SignIn({ email }: { email: string }) {
 export function Contact({ draft, fault }: Said) {
   const say = useWords();
   const { Field } = useParts();
-  const { signIn } = useCheckout();
+  const { signIn, values } = useCheckout();
   const email = draft.value("email").trim();
+  // The shop knows the name of who signed in: filled, not asked.
+  const own = [signIn.customer?.first_name, signIn.customer?.last_name].filter(Boolean).join(" ");
+  const filled = useRef<string>(undefined);
+  useEffect(() => {
+    const id = signIn.customer?.id;
+    if (!own || filled.current === id || draft.value("name") || values.shippingAddress?.name) return;
+    filled.current = id;
+    draft.fill({ name: own });
+  }, [own, signIn.customer, values.shippingAddress, draft]);
+  // Said with the address below: not asked again.
+  const known = !!(signIn.customer && values.shippingAddress?.line1 && values.shippingAddress.name && !draft.manual && !fault("name"));
   return (
     <>
       {!signIn.customer && (
@@ -83,22 +112,24 @@ export function Contact({ draft, fault }: Said) {
         />
       )}
       <SignIn email={email} />
-      <Field
-        label={say("ck.name")}
-        name="name"
-        autoComplete="name"
-        required
-        value={draft.value("name")}
-        onChange={(event) => draft.change("name", event.target.value)}
-        onBlur={() => void draft.flush()}
-        error={fault("name")}
-      />
+      {!known && (
+        <Field
+          label={say("ck.name")}
+          name="name"
+          autoComplete="name"
+          required
+          value={draft.value("name")}
+          onChange={(event) => draft.change("name", event.target.value)}
+          onBlur={() => void draft.flush()}
+          error={fault("name")}
+        />
+      )}
     </>
   );
 }
 
 /** The site's lookup: type, press a line. "Enter it by hand" is always there. */
-function Search({ draft, onPicked, manual }: { draft: Draft; onPicked: () => void; manual: () => void }) {
+function Search({ draft, onPicked, manual, error }: { draft: Draft; onPicked: () => void; manual: () => void; error: string | undefined }) {
   const say = useWords();
   const { Field } = useParts();
   const { searchAddress } = useCheckout();
@@ -113,13 +144,15 @@ function Search({ draft, onPicked, manual }: { draft: Draft; onPicked: () => voi
     searchAddress!.suggest(typed, country, stop.signal).then(setFound, () => {});
   };
   const pick = async (id: string) => {
-    const address = await searchAddress!.pick(id, new AbortController().signal);
+    const address = await searchAddress!.pick(id, new AbortController().signal).catch(() => null);
+    // The lookup failed: the fields are filled in by hand.
+    if (!address) return manual();
     draft.fill(address as Partial<Record<Key, string>>);
     onPicked();
   };
   return (
     <div className="bsc-search">
-      <Field label={say("ck.address")} name="address-search" autoComplete="off" placeholder={say("ck.address.hint")} value={text} onChange={(event) => look(event.target.value)} />
+      <Field label={say("ck.address")} name="address-search" autoComplete="off" placeholder={say("ck.address.hint")} value={text} error={error} onChange={(event) => look(event.target.value)} />
       {found.length > 0 && (
         <ul className="bsc-found">
           {found.map((each) => (
@@ -144,15 +177,15 @@ export function Address({ draft, fault }: Said) {
   const say = useWords();
   const { Field, Select } = useParts();
   const { countries, searchAddress, signIn, values } = useCheckout();
-  const [manual, setManual] = useState(false);
+  const { manual, setManual } = draft;
   const [opened, setOpened] = useState<Record<string, boolean>>({});
   const land = draft.country;
   const saved = signIn.savedAddresses.find((each) => each.is_default_shipping) ?? signIn.savedAddresses[0];
   // A person known to the shop has the address there, without a press.
-  const used = useRef(false);
+  const used = useRef<string>(undefined);
   useEffect(() => {
-    if (!saved || values.shippingAddress || used.current) return;
-    used.current = true;
+    if (!saved || values.shippingAddress || used.current === saved.id) return;
+    used.current = saved.id;
     const a = saved.address;
     draft.fill({ ...a, name: `${a.first_name} ${a.last_name}`.trim() } as Partial<Record<Key, string>>);
   }, [saved, values.shippingAddress, draft]);
@@ -206,7 +239,7 @@ export function Address({ draft, fault }: Said) {
   return (
     <>
       {searching ? (
-        <Search draft={draft} manual={() => setManual(true)} onPicked={() => setManual(true)} />
+        <Search error={fault("line1")} draft={draft} manual={() => setManual(true)} onPicked={() => setManual(true)} />
       ) : (
         rest.filter((each) => !folded.includes(each)).map(field)
       )}

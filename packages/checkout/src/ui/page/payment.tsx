@@ -51,17 +51,21 @@ function Sure() {
 
 export function Payment({ waiting }: { waiting: boolean }) {
   const say = useWords();
-  const { Choice, Notice, PayBar } = useParts();
+  const { Choice, Field, Notice, PayBar } = useParts();
   const payment = usePayment();
   const { cart, totals } = useCart();
-  const { status, requestApproval, requestQuote } = useCheckout();
+  const { status, requestApproval, withdrawApproval, requestQuote } = useCheckout();
   const [said, setSaid] = useState("");
+  const [why, setWhy] = useState("");
   const full = cart!;
   const due = totals?.due ?? totals?.total;
   const amount = full.total_is_partial ? "" : (payment.amount?.display ?? due?.display ?? "");
   const asking = payment.withheld.find((each) => each.operation === "carts.request_approval");
   const quote = status.step === "quote";
   const approval = status.step === "approval";
+  // Asked and not yet answered: said once, not asked twice.
+  const asked = full.approval?.status === "requested" && !full.approval.changed;
+  const quoted = quote && full.quote?.status === "requested";
   const label = quote
     ? say("quote.ask")
     : approval
@@ -85,6 +89,21 @@ export function Payment({ waiting }: { waiting: boolean }) {
     const result = await call();
     setSaid(result.ok ? done : (result.message ?? ""));
   };
+  const send = () => void ask(() => requestApproval(why.trim() || undefined), "");
+  const reason = (
+    <Field
+      label={say("approval.note")}
+      name="approval-note"
+      value={why}
+      onChange={(event) => setWhy(event.target.value)}
+      // Enter here asks; it does not pay.
+      onKeyDown={(event) => {
+        if (event.key !== "Enter") return;
+        event.preventDefault();
+        send();
+      }}
+    />
+  );
   return (
     <section className="bsc-pay" aria-labelledby="bsc-pay-h">
       <h2 id="bsc-pay-h" className={quote || approval || (due && due.amount === 0) ? "bsc-sr" : undefined}>
@@ -112,13 +131,26 @@ export function Payment({ waiting }: { waiting: boolean }) {
           })}
         </p>
       )}
-      {asking && !approval && (
-        <Notice title={asking.message}>
-          <button type="button" className="bsc-quiet" onClick={() => void ask(() => requestApproval(), say("approval.sent"))}>
-            {say("approval.ask")}
+      {asked ? (
+        <Notice title={say("approval.sent")}>
+          <button type="button" className="bsc-link" onClick={() => void ask(withdrawApproval, "")}>
+            {say("approval.withdraw")}
           </button>
         </Notice>
+      ) : (
+        <>
+          {asking && !approval && (
+            <Notice title={asking.message}>
+              {reason}
+              <button type="button" className="bsc-quiet" onClick={send}>
+                {say("approval.ask")}
+              </button>
+            </Notice>
+          )}
+          {approval && reason}
+        </>
       )}
+      {quoted && <Notice title={say("quote.requested")} />}
       {payment.declined && (
         <Notice tone="bad" role="alert" title={say("declined.h")}>
           <p>{payment.message ?? say("pay.e.declined")}</p>
@@ -126,14 +158,14 @@ export function Payment({ waiting }: { waiting: boolean }) {
       )}
       {!payment.declined && payment.message && <Notice tone="bad" role="alert" title={payment.message} />}
       {said && <Notice title={said} />}
-      {!payment.ownButton && (
+      {!payment.ownButton && !quoted && !(approval && asked) && (
         <PayBar>
           <button
             type={quote || approval ? "button" : "submit"}
             className="bsc-button"
             aria-busy={busy}
             aria-disabled={busy}
-            onClick={quote ? () => void ask(() => requestQuote(), say("quote.requested")) : approval ? () => void ask(() => requestApproval(), say("approval.sent")) : undefined}
+            onClick={quote ? () => void ask(() => requestQuote(), "") : approval ? send : undefined}
           >
             {busy ? say("ck.sending") : label}
           </button>
