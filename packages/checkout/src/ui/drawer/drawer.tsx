@@ -267,13 +267,14 @@ function Row({ row, one, fault, href, onRemove, onFixed }: { row: BasketLine; on
   const wrong = moved && was ? problems.find((each) => each.code !== "price_changed")?.message : (fault ?? problems[0]?.message);
   const named = <span className="bsc-sr"> {row.title}</span>;
   const image = line?.image;
+  const photo = image?.url ?? row.image;
   const name = line?.title ?? row.title;
   // A product with one variant often names it as itself.
   const variant = line?.variant_title === name ? null : line?.variant_title;
   const summary = line?.configuration?.summary.length || !variant ? chosen(line) : "";
   return (
-    <li>
-      <Picture src={image?.url ?? row.image} srcset={image?.srcset} sizes={one ? "(min-width:600px) 440px, 100vw" : "72px"} alt={image?.alt ?? ""} eager />
+    <li data-bare={photo ? undefined : ""}>
+      {photo && <Picture src={photo} srcset={image?.srcset} sizes={one ? "(min-width:600px) 440px, 100vw" : "72px"} alt={image?.alt ?? ""} eager />}
       <div className="bsc-row-name">
         <p className="bsc-row-title">{name}</p>
         <Money value={line ? (line.total?.display ?? say("onreq")) : null} current={cart.amountsCurrent && !row.pending} />

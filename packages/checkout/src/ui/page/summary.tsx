@@ -1,5 +1,5 @@
 /** The dark top: what is bought, what it costs, when it comes. */
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useCart, useStore } from "../../react/index.ts";
 import type { Cart } from "../../core/types.ts";
 import { useParts } from "../context.ts";
@@ -68,6 +68,14 @@ function CodeEntry() {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // A refused code the basket holds is said once, at its own row with Remove.
+  const listed = cart?.discounts.some((each) => !each.applied && each.code?.toUpperCase() === typed);
+  // Once that code is taken off or starts to count, its refusal is over.
+  const held = useRef(false);
+  useEffect(() => {
+    if (held.current && !listed) setError("");
+    held.current = !!listed;
+  }, [listed]);
   if (!open)
     return (
       <button type="button" className="bsc-link bsc-code-open" onClick={() => setOpen(true)}>
@@ -87,8 +95,6 @@ function CodeEntry() {
       setError("");
     } else setError(result.fields.code ?? result.message);
   };
-  // A refused code the basket holds is said once, at its own row with Remove.
-  const listed = cart?.discounts.some((each) => !each.applied && each.code?.toUpperCase() === typed);
   return (
     <form className="bsc-code" onSubmit={send} noValidate>
       <Field label={say("code.label")} name="code" autoFocus autoCapitalize="characters" autoComplete="off" spellCheck={false} error={(!listed && error) || undefined} />

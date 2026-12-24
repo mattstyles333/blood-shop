@@ -10,6 +10,44 @@ export type Key = "email" | "name" | "company" | "line1" | "line2" | "city" | "r
 const ADDRESS: Key[] = ["name", "company", "line1", "line2", "city", "region", "postcode", "country", "phone"];
 const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
+/** One save of its own. */
+interface Part {
+  name: string;
+  fields: CheckoutFields;
+  prefix?: string;
+}
+interface Typed {
+  draft: Partial<Record<Key, string>>;
+  value(key: Key): string;
+  country: Country | null;
+  who: string | null;
+}
+
+/** What is typed, in the parts it is saved in, and whether some of it cannot be saved as it stands. */
+function parts({ draft: typed, value: read, country: land, who }: Typed): { ready: Part[]; email: boolean; address: boolean } {
+  const ready: Part[] = [];
+  const email = read("email").trim();
+  // Who signed in has the address of the account; the box is not on the page.
+  const mail = typed.email !== undefined && !who;
+  if (mail && EMAIL.test(email)) ready.push({ name: "email", fields: { email } });
+  const about = ADDRESS.some((key) => typed[key] !== undefined);
+  let whole = !about;
+  if (about && land) {
+    const address: Record<string, string> = { country: land.code, name: read("name").trim() };
+    for (const field of land.fields) {
+      if (field.name === "first_name" || field.name === "last_name") continue;
+      const text = read(field.name as Key).trim();
+      if (text) address[field.name] = text;
+    }
+    whole = !!address.name && land.fields.every((field) => !field.required || field.name === "first_name" || field.name === "last_name" || !!address[field.name]);
+    if (whole) ready.push({ name: "address", fields: { name: address.name!, shippingAddress: address as AddressFields }, prefix: "shipping_address." });
+    else if (typed.name !== undefined && address.name) ready.push({ name: "name", fields: { name: address.name } });
+  }
+  if (typed.poNumber !== undefined) ready.push({ name: "po", fields: { poNumber: typed.poNumber } });
+  if (typed.note !== undefined) ready.push({ name: "note", fields: { note: typed.note } });
+  return { ready, email: !mail || EMAIL.test(email), address: whole };
+}
+
 export function useDraft() {
   const checkout = useCheckout();
   const store = useStore();
@@ -17,6 +55,8 @@ export function useDraft() {
   const [refused, setRefused] = useState<Record<string, string>>({});
   // The address is being typed over what is known: the name is then asked with it.
   const [manual, setManual] = useState(false);
+  /** What the server has taken, by part, as it was sent. */
+  const [taken, setTaken] = useState<Record<string, string>>({});
   const { values, countries } = checkout;
   const at = values.shippingAddress;
 
@@ -36,18 +76,22 @@ export function useDraft() {
   const country: Country | null = countries.find((each) => each.code === value("country")) ?? countries[0] ?? null;
 
   // The newest of everything, for a save that runs after a timer.
-  const live = useRef({ draft, value, country, checkout });
-  live.current = { draft, value, country, checkout };
+  const who = checkout.signIn.customer?.id ?? null;
+  const live = useRef({ draft, value, country, checkout, who });
+  live.current = { draft, value, country, checkout, who };
   const sent = useRef<Record<string, string>>({});
   const bad = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const running = useRef<Promise<unknown>>(Promise.resolve());
 
-  const send = (name: string, fields: CheckoutFields, prefix = "") => {
+  const send = ({ name, fields, prefix = "" }: Part) => {
     const body = JSON.stringify(fields);
     if (sent.current[name] === body) return;
     sent.current[name] = body;
+    const mark = (to: string) => setTaken((was) => ({ ...was, [name]: to }));
+    mark("");
     const call = live.current.checkout.set(fields).then((result) => {
+      if (result.ok) mark(body);
       setRefused((was) => {
         const next = Object.fromEntries(Object.entries(was).filter(([, each]) => !each.startsWith(`${name}\n`)));
         if (!result.ok) {
@@ -62,7 +106,6 @@ export function useDraft() {
   };
 
   // Shared devices: what one person typed or had saved is not left for the next.
-  const who = checkout.signIn.customer?.id ?? null;
   const basket = useCart().cart?.id ?? null;
   const before = useRef({ who, basket });
   useEffect(() => {
@@ -72,33 +115,23 @@ export function useDraft() {
       clearTimeout(timer.current);
       live.current.draft = {};
       sent.current = {};
+      setTaken({});
       setDraft({});
       setRefused({});
       setManual(false);
     }
     // A new basket holds nothing of what an earlier one was sent.
-    else if (was.basket !== basket) sent.current = {};
+    else if (was.basket !== basket) {
+      sent.current = {};
+      setTaken({});
+      if (basket) void flush();
+    }
   }, [who, basket]);
 
   /** Sends what is complete enough to send. Resolves when the server has answered it all. */
   const flush = useCallback(async () => {
     clearTimeout(timer.current);
-    const { draft: typed, value: read, country: land } = live.current;
-    const email = typed.email?.trim();
-    if (email && EMAIL.test(email)) send("email", { email });
-    if (ADDRESS.some((key) => typed[key] !== undefined) && land) {
-      const address: Record<string, string> = { country: land.code, name: read("name").trim() };
-      for (const field of land.fields) {
-        if (field.name === "first_name" || field.name === "last_name") continue;
-        const text = read(field.name as Key).trim();
-        if (text) address[field.name] = text;
-      }
-      const whole = !!address.name && land.fields.every((field) => !field.required || field.name === "first_name" || field.name === "last_name" || !!address[field.name]);
-      if (whole) send("address", { name: address.name!, shippingAddress: address as AddressFields }, "shipping_address.");
-      else if (typed.name !== undefined && address.name) send("name", { name: address.name });
-    }
-    if (typed.poNumber !== undefined) send("po", { poNumber: typed.poNumber });
-    if (typed.note !== undefined) send("note", { note: typed.note });
+    for (const part of parts(live.current).ready) send(part);
     await running.current;
   }, []);
 
@@ -125,8 +158,22 @@ export function useDraft() {
     if (filled) void flush();
   }, [filled, flush]);
 
+  // The server still holds the last whole address and email: nothing is paid with those once the
+  // form shows others, or a field of them emptied.
+  const now = parts(live.current);
+  const owed = !now.email || !now.address || now.ready.some((part) => taken[part.name] !== JSON.stringify(part.fields));
+  const { owe } = checkout;
+  useEffect(() => {
+    owe(owed);
+    return () => owe(false);
+  }, [owe, owed]);
+
   return {
     value,
+    /** The form shows something the server does not have. */
+    owed,
+    /** A part of it is empty or no address of mail: it cannot be saved as it stands. */
+    lacks: !now.email || !now.address,
     manual,
     setManual,
     change,
