@@ -166,9 +166,10 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
     alert.current?.scrollIntoView({ block: "center" });
   }, [note]);
 
-  if (status.step === "done") return shown.order?.status === "cancelled" ? <Cancelled message={shown.order.cancel_message} continueUrl={continueUrl} /> : <OrderPage fresh />;
   // Without the shop's words there is nothing to say yet.
-  if (status.step === "loading" || !say("checkout")) return <Skeleton />;
+  if (!say.ready) return <Skeleton />;
+  if (status.step === "done") return shown.order?.status === "cancelled" ? <Cancelled message={shown.order.cancel_message} continueUrl={continueUrl} /> : <OrderPage fresh />;
+  if (status.step === "loading") return <Skeleton />;
   if (status.step === "confirming") return <Confirming />;
   const unheard = cart.notices.some((each) => each.code === "check_orders");
   // The provider said no and the order stands: it is paid again or left, not waited for.
