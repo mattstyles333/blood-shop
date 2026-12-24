@@ -62,8 +62,13 @@ priv fn stripe_due(quote: cart.types.ExpressQuote) -> Option<i64> {
     stripe_units(due.amount, due.currency)
 }
 
+/// Fields drawn before the intent exists must name the capture it will have.
+fn stripe_later(setup: cart.types.PaymentSetup) -> str {
+    if setup.capture is .Some(_) { ",\"captureMethod\":\"manual\"" } else { "" }
+}
+
 /// `express`: the wallet buttons for a quote. `.None`: draw none.
-pub fn stripe_express(box: str, quote: cart.types.ExpressQuote, wallets: Vec<cart.types.PaymentCode>) -> Option<str> {
+pub fn stripe_express(setup: cart.types.PaymentSetup, box: str, quote: cart.types.ExpressQuote, wallets: Vec<cart.types.PaymentCode>) -> Option<str> {
     if wallets.is_empty() { return .None }
     let .Some(amount) = stripe_due(quote) else { return .None }
     let .Some(rates) = stripe_rates(quote) else { return .None }
@@ -80,7 +85,7 @@ pub fn stripe_express(box: str, quote: cart.types.ExpressQuote, wallets: Vec<car
         "{\"emailRequired\":true,\"billingAddressRequired\":true}"
     }
     let currency: str = js(small_letters(quote.currency))
-    .Some("{\"do\":\"express\",\"box\":${js(box)},\"elements\":{\"mode\":\"payment\",\"amount\":$amount,\"currency\":$currency,\"paymentMethodTypes\":[\"card\",\"link\"]},\"element\":{\"buttonHeight\":48,\"paymentMethods\":{$shown,\"amazonPay\":\"never\",\"paypal\":\"never\",\"klarna\":\"never\"}},\"sheet\":$sheet}")
+    .Some("{\"do\":\"express\",\"box\":${js(box)},\"elements\":{\"mode\":\"payment\",\"amount\":$amount,\"currency\":$currency,\"paymentMethodTypes\":[\"card\",\"link\"]${stripe_later(setup)}},\"element\":{\"buttonHeight\":48,\"paymentMethods\":{$shown,\"amazonPay\":\"never\",\"paypal\":\"never\",\"klarna\":\"never\"}},\"sheet\":$sheet}")
 }
 
 /// The `answer` to a `quote`: the new total, or refused, and the sheet keeps the last one.

@@ -149,10 +149,12 @@ priv fn use_session(store: str, row: SessionRow, provider: str, amount: i64, cur
             // Before the call: a lost answer is still an order at this account.
             let _ = sql"update payment_session set account_id = nullif($account, '') where store_id = $store and id = ${row.id}".exec()?
             let made = provide { Adapters(Desk.settings()) } {
-                Provider.create(row.provider, CreateAsk {
+                let ask = CreateAsk {
                     store_id: store.clone(), payment_id: row.id.clone(), amount, currency: currency.clone(), method: .Some(.Card),
                     test_outcome: .Some(.Widget), due_at: .Some(in_an_hour()?), field: true,
-                })?
+                    later: can_hold(row.provider) && capture_setting(store, row.provider)?.capture == "later",
+                }
+                if ask.later { Provider.authorize(row.provider, ask)? } else { Provider.create(row.provider, ask)? }
             }
             let _ = sql"update payment_session set provider_ref = ${made.ref}, amount = $amount, currency = $currency,
                 expires_at = now() + interval '1 hour', next_at = now() + interval '1 minute' where store_id = $store and id = ${row.id}".exec()?
@@ -194,6 +196,7 @@ priv fn use_session(store: str, row: SessionRow, provider: str, amount: i64, cur
             if !same { fail paid_already() }
             .Some(Session { id: row.id.clone(), token: .None, expires_at: row.expires_at.clone() })
         },
+        .Held => .Some(Session { id: row.id.clone(), token: .None, expires_at: row.expires_at.clone() }),
         .Busy => fail kit.refuse("payment_in_progress", "A payment of this basket is being worked on; try again shortly."),
     }
 }
@@ -277,6 +280,10 @@ pub fn look_session(store: str, id: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, Des
             return
         }
         if found.said == .NeedsAction && (row.state == "ending" || row.left_s <= 0i64) {
+            found = close_pinned(row.provider, store, id, row.ref)?
+        }
+        // Held for a basket that became no order with it: the shopper gets it back.
+        if found.said is Said.Authorised { later: true, .. } && (row.state != "open" || row.left_s <= 0i64) {
             found = close_pinned(row.provider, store, id, row.ref)?
         }
         match found.said {

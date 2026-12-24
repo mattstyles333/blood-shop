@@ -29,6 +29,8 @@ checkout, `cart.js` and the React checkout all use them.
 `card` by provider:
 
 - `stripe`: `elements` `{mode: "payment", amount, currency, paymentMethodTypes: ["card"]}`, `element: {}`.
+  With `payment_setup[].capture` `later`, `elements` also has `captureMethod: "manual"`, here and in
+  `express`: Stripe refuses fields drawn for another capture than the intent has.
 - `revolut`: `public_key`, `mode` (`prod` or `sandbox`), `locale`, `email`, optional `billing`
   `{countryCode, postcode, city, streetLine1}`. With `token` it draws the card field instead of
   the embedded checkout: see "A card field under our Pay button".
@@ -99,7 +101,39 @@ when the order was refused.
 
 `ended` is what the provider says, not what was paid: the page reads the order.
 
+## Holding money and taking it later
+
+`PUT /v1/admin/payment_providers/{stripe or revolut}` with only `capture: "later"` (and
+`capture_when_sent`) needs no keys and leaves them as they are. Payments already begun stay as they
+were made.
+
+| | Stripe | Revolut |
+| --- | --- | --- |
+| Made with | `capture_method=manual`; on Stripe's page `payment_intent_data[capture_method]` | `capture_mode: manual` |
+| The hold ends | the charge's `capture_before` | `capture_deadline` |
+| It does not say when | 7 days are counted | 7 days are counted |
+| Taken | `POST /v1/payment_intents/{id}/capture` | `POST /api/orders/{id}/capture` |
+| Given back | cancel of the intent | cancel of the order |
+
+- **One capture for a hold.** What a smaller capture leaves goes back to the shopper at once, as
+  both providers document, and the order still owes it. So a parcel marked sent captures nothing
+  until the last one, which captures all that is owed. The `test` provider takes parts. Stripe's
+  multicapture is a priced extra and is not used.
+- **An order is confirmed only by a hold of its whole sum** in its currency. Any other is let go
+  when the order's time to pay is over.
+- **A lost answer** to a capture is asked again every minute with the same key, one ask of a payment
+  at a time. Stripe's intent is read before a failure is believed; Revolut answers a repeat of the
+  same sum with the order as it is.
+- **Do not capture or cancel in the provider's own dashboard:** the shop does not notice it for a held
+  payment. A capture asked for here afterwards is recorded when the sum is the same, else refused.
+- `PAYMENTS_MODE=off` sends no capture; it waits. A release is still sent.
+
 ## What has been run
+
+Holding, capturing and releasing at Stripe and Revolut is **untried at both**: it was written from
+their public documents and run against `examples/payment-stand-in` only. Before a shop uses it, try
+in each sandbox a whole and a smaller capture, a release, a hold that ends by itself, and a wallet.
+
 
 The React checkout (`packages/checkout`) has been run against the `test` provider only. Its
 Stripe and Revolut messages follow the server's pages but are untried: that needs an account. It

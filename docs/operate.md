@@ -435,7 +435,7 @@ sets its own, by API or in the console:
 
 | Call | What it does |
 |---|---|
-| `PUT /v1/admin/payment_providers/{stripe or revolut}` | `public_key`, `secret_key`, `webhook_secret`, `mode` (`test` or `live`), `methods`, and for Revolut `card_form` (`widget` or `field`; never set, it follows `REVOLUT_CARD_FORM`). What is left out is kept. `capture` takes only `automatic`. |
+| `PUT /v1/admin/payment_providers/{stripe or revolut}` | `public_key`, `secret_key`, `webhook_secret`, `mode` (`test` or `live`), `methods`, and for Revolut `card_form` (`widget` or `field`; never set, it follows `REVOLUT_CARD_FORM`). What is left out is kept. `capture` (`automatic` or `later`) and `capture_when_sent` may be sent alone, without keys: [payment-adapters.md](payment-adapters.md#holding-money-and-taking-it-later). |
 | `GET /v1/admin/payment_providers` | Where each provider's settings come from, the last four characters of the secrets and when they were set. |
 | `POST /v1/admin/payment_providers/{provider}/check` | Asks the provider for a list of one payment, which proves the secret key and charges nothing. |
 | `DELETE /v1/admin/payment_providers/{provider}` | Back to the installation's settings. |
@@ -584,7 +584,8 @@ card fields in your page. Set `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` and
 `PAYMENTS_MODE=sandbox` (test keys) or `live` (live keys). In the Stripe dashboard add a webhook
 with the address `https://<your address>/v1/webhooks/stripe` and the events
 `payment_intent.succeeded`, `payment_intent.processing`, `payment_intent.payment_failed`,
-`payment_intent.canceled`, `checkout.session.completed`, `checkout.session.expired`,
+`payment_intent.canceled`, `payment_intent.amount_capturable_updated` (needed before `capture` is
+set to `later`: it tells of held money), `checkout.session.completed`, `checkout.session.expired`,
 `refund.updated`, `refund.failed`, `charge.dispute.created`, `charge.dispute.updated` and
 `charge.dispute.closed`. With `REVOLUT_SECRET_KEY` set as well, new payments go to Revolut.
 

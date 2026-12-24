@@ -46,6 +46,20 @@ test "an intent says where it stands" {
     assert stripe_intent_found(st_intent("new_word", "")?, "live", "").said == .Unknown
 }
 
+test "a held intent says how much and until when, also behind its session" {
+    let intent = st_intent("requires_capture", ",\"amount_capturable\":1250,\"latest_charge\":{\"payment_method_details\":{\"type\":\"card\",\"card\":{\"capture_before\":1798761600}}}")?
+    let held = Said.Authorised { amount: 1250i64, currency: "GBP", later: true, ends_s: 1798761600i64 }
+    assert stripe_intent_found(intent, "live", "").said == held
+    let behind = stripe_session_behind(st_session("complete", "unpaid")?, intent)
+    assert behind.said == held && behind.ref == "cs_1"
+}
+
+test "only our own sum counts as taken" {
+    let done = st_intent("succeeded", "")?
+    assert stripe_took(done, 1250i64) && !stripe_took(done, 1000i64)
+    assert !stripe_took(st_intent("requires_capture", "")?, 1250i64)
+}
+
 test "a session says where it stands" {
     let open = stripe_session_found(st_session("open", "unpaid")?)
     assert open.said == .NeedsAction

@@ -8,9 +8,9 @@ service Provider {
     fn create(provider: str, ask: CreateAsk) -> Found fails { ProviderError }
     /// As `create`, but the money is held and not taken.
     fn authorize(provider: str, ask: CreateAsk) -> Found fails { ProviderError }
-    /// Takes part of a held sum. The same key acts once.
-    fn capture(provider: str, store_id: str, ref: str, key: str, amount: i64) fails { ProviderError }
-    /// Gives up what is still held. The same key acts once.
+    /// Takes a held sum, or part of it (see `takes_parts`). Asked again, it never takes it twice.
+    fn capture(provider: str, ask: CaptureAsk) fails { ProviderError }
+    /// Gives up what is still held; done when nothing is held any more.
     fn void(provider: str, store_id: str, ref: str, key: str) fails { ProviderError }
     /// The order with this reference. `None`: the provider has no such order.
     fn read(provider: str, store_id: str, ref: str) -> Option<Found> fails { ProviderError }
@@ -50,6 +50,15 @@ priv fn id_only_refund(one: RefundFound) -> RefundFound fails { ProviderError } 
     one.clone()
 }
 
+/// What a closed hold says: gone is done, taken is refused, anything else is asked again.
+priv fn voided(found: Found) fails { ProviderError } {
+    match found.said {
+        Said.Closed | Said.Expired => {},
+        Said.Captured { .. } => fail ProviderError { refused: true },
+        _ => fail absent(),
+    }
+}
+
 /// Add a provider by adding its arm to each method.
 layer Adapters(settings: Settings): Provider needs { sql.Db, sql.pg.Pg, Desk, std.sys.Clock, std.sys.Stdio } {
     fn capabilities(provider: str) -> Capabilities {
@@ -74,18 +83,42 @@ layer Adapters(settings: Settings): Provider needs { sql.Db, sql.pg.Pg, Desk, st
         }
     }
     fn authorize(provider: str, ask: CreateAsk) -> Found fails { ProviderError } {
-        if !offered(provider, settings.mode, real_keys(settings)) { fail absent() }
-        // Stripe and Revolut cannot yet.
-        if provider != "test" { fail ProviderError { refused: true } }
-        id_only(test_create(settings, ask)?)?
+        let held = CreateAsk { later: true, ..ask.clone() }
+        try {
+            if !offered(provider, settings.mode, real_keys(settings)) { fail absent() }
+            match provider {
+                "test" => id_only(test_create(settings, held)?)?,
+                "revolut" => id_only(revolut_create(held)?)?,
+                "stripe" => id_only(stripe_create(held)?)?,
+                _ => fail absent(),
+            }
+        } catch {
+            ProviderError { refused, status } => fail logged(provider, "authorize", refused, status),
+        }
     }
-    fn capture(provider: str, store_id: str, ref: str, key: str, amount: i64) fails { ProviderError } {
-        if provider != "test" { fail ProviderError { refused: true } }
-        test_capture(settings, store_id, ref, key, amount)?
+    fn capture(provider: str, ask: CaptureAsk) fails { ProviderError } {
+        try {
+            match provider {
+                "test" => test_capture(settings, ask.store_id, ask.payment_ref, ask.key, ask.amount)?,
+                "revolut" => revolut_capture(ask)?,
+                "stripe" => stripe_capture(ask)?,
+                _ => fail absent(),
+            }
+        } catch {
+            ProviderError { refused, status } => fail logged(provider, "capture", refused, status),
+        }
     }
     fn void(provider: str, store_id: str, ref: str, key: str) fails { ProviderError } {
-        if provider != "test" { fail ProviderError { refused: true } }
-        test_void(settings, store_id, ref, key)?
+        try {
+            match provider {
+                "test" => test_void(settings, store_id, ref, key)?,
+                "revolut" => voided(revolut_close(ref)?)?,
+                "stripe" => voided(stripe_close(ref)?)?,
+                _ => fail absent(),
+            }
+        } catch {
+            ProviderError { refused, status } => fail logged(provider, "void", refused, status),
+        }
     }
     fn read(provider: str, store_id: str, ref: str) -> Option<Found> fails { ProviderError } {
         try {

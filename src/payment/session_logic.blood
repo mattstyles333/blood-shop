@@ -11,6 +11,8 @@ pub enum Reuse {
     Over,
     /// Money was taken in it.
     Taken,
+    /// Money is held in it for this basket: nothing is drawn, and checkout makes the order.
+    Held,
     /// The provider is working on a payment, or says nothing we understand: change nothing.
     Busy,
 }
@@ -23,7 +25,9 @@ pub fn reuse(said: Said, same_sum: bool, seconds_left: i64) -> Reuse {
         Said.Captured { .. } => .Taken,
         Said.NeedsAction => if same_sum && seconds_left > SPARE_S { .Keep } else { .Replace },
         Said.Closed | Said.Expired | Said.Declined { .. } => .Over,
-        Said.Waits | Said.Authorised | Said.Unknown => .Busy,
+        // Held for another sum, or for an hour that is over: closing it lets the money go.
+        Said.Authorised { later, .. } => if !later { .Busy } else if same_sum && seconds_left > 0i64 { .Held } else { .Replace },
+        Said.Waits | Said.Unknown => .Busy,
     }
 }
 

@@ -20,13 +20,19 @@ test "a refused card leaves a pending order to be paid again" {
 
 test "the other states" {
     assert revolut_found(rv_order("processing", "")?).said == .Waits
-    assert revolut_found(rv_order("authorised", "")?).said == .Authorised
+    assert revolut_found(rv_order("authorised", "")?).said is Said.Authorised { later: false, .. }
     assert revolut_found(rv_order("cancelled", "")?).said == .Closed
     assert revolut_found(rv_order("failed", "")?).said == .Expired
     assert revolut_found(rv_order("something_new", "")?).said == .Unknown
     assert revolut_refund_found(rv_order("completed", "")?).said == .Done
     assert revolut_refund_found(rv_order("processing", "")?).said == .Pending
     assert revolut_refund_found(rv_order("failed", "")?).said == .Failed
+}
+
+test "a held order says how much and until when" {
+    let order = RevolutOrder { capture_mode: "manual", capture_deadline: .Some("2027-01-01T00:00:00Z"), ..rv_order("authorised", "")? }
+    assert revolut_found(order).said == .Authorised { amount: 1250i64, currency: "GBP", later: true, ends_s: 1798761600i64 }
+    assert revolut_seconds(.Some("soon")) == 0i64 && revolut_seconds(.None) == 0i64
 }
 
 test "only listed codes mean that nothing was made" {

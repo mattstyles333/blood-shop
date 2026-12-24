@@ -14,5 +14,9 @@ It answers Stripe's paths (`/v1/…`) too: `PAYMENTS_MODE=sandbox`,
 and card fields), `STRIPE_API_BASE=http://127.0.0.1:8282` and no Revolut key, which would come
 first.
 
+An order made to be captured later is held by `/_/pay` and then takes one capture, as both
+providers document. `POST /_/fault {"capture":"lost"}` takes the next one and drops the reply;
+`{"capture":"refused"}` refuses it. `{"outcome":"paid","hold_s":60}` ends the hold in a minute.
+
 `stripe.js` stands in for Stripe.js in a page that uses `sdk/src/pay/stripe.ts`: the wallet's
 sheet, the card field and the extra step are plain buttons.

@@ -6938,7 +6938,8 @@ export interface ProviderInput {
   mode?: ProviderMode | null;
   /**
    * `automatic`: the money is taken as the order is placed. `later`: it is held and captured
-   * later, only where `can_hold`.
+   * later, only where `can_hold`. Left out: as before. Sent with only `capture_when_sent`
+   * beside it, or alone, it needs no keys and leaves them as they are.
    * @example "automatic"
    */
   capture?: string | null;
@@ -6947,7 +6948,10 @@ export interface ProviderInput {
    * @example ["card","page"]
    */
   methods?: string[] | null;
-  /** With `later`: a parcel marked sent captures its share. Left out: true. */
+  /**
+   * With `later`: a parcel marked sent captures its share. Stripe and Revolut take one capture
+   * for a hold, so there the last parcel captures for all. Left out: as before, at first true.
+   */
   capture_when_sent?: boolean | null;
   /**
    * Revolut only: `widget`, its embedded checkout, or `field`, its card field under the
@@ -8008,6 +8012,8 @@ export interface PaymentSetup {
    * under the shop's Pay button, which needs a payment session. None where it does not apply.
    */
   card_form: string | null;
+  /** `later`: the money is held and taken later, which Stripe's fields must be told. None: at once. */
+  capture: string | null;
 }
 
 /** The reply of `carts.express_quote`, which stores nothing (contract section 18). */

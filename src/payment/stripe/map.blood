@@ -56,6 +56,8 @@ pub struct StripeWallet {
 @derive(std.Json)
 pub struct StripeCard {
     pub wallet: Option<StripeWallet> = .None,
+    /// Of a card that is held: when it is let go, in Unix seconds.
+    pub capture_before: Option<i64> = .None,
 }
 
 @derive(std.Json)
@@ -83,6 +85,8 @@ pub struct StripeIntent {
     pub id: str = "",
     pub status: str = "",
     pub amount_received: i64 = 0i64,
+    /// What is held and can still be captured.
+    pub amount_capturable: i64 = 0i64,
     pub currency: str = "",
     pub client_secret: Option<str> = .None,
     pub last_payment_error: Option<StripeFailure> = .None,
@@ -148,13 +152,31 @@ priv fn stripe_taken(amount: i64, currency: str) -> Said {
     }
 }
 
+/// Whether exactly this sum, in Stripe's units, was taken.
+pub fn stripe_took(intent: StripeIntent, amount: i64) -> bool {
+    intent.status == "succeeded" && intent.amount_received == amount
+}
+
+/// Money held by `capture_method=manual`.
+priv fn stripe_held(intent: StripeIntent) -> Said {
+    let code: str = cart.wallet.capitals(intent.currency)
+    let ends_s: i64 = 0i64
+    if intent.latest_charge is .Some(charge) && charge.payment_method_details is .Some(used) && used.card is .Some(card) {
+        ends_s = card.capture_before ?? 0i64
+    }
+    match stripe_ours(intent.amount_capturable, code) {
+        .Some(amount) => .Authorised { amount, currency: code, later: true, ends_s },
+        .None => .Unknown,
+    }
+}
+
 /// What an intent says. A refused card leaves it open for another, as `NeedsAction` with
 /// `last_error`. The widget is named only when there is a public key to draw it with.
 pub fn stripe_intent_found(intent: StripeIntent, mode: str, public_key: str) -> Found {
     let said: Said = match intent.status {
         "requires_payment_method" | "requires_confirmation" | "requires_action" => .NeedsAction,
         "processing" => .Waits,
-        "requires_capture" => .Authorised,
+        "requires_capture" => stripe_held(intent),
         "succeeded" => stripe_taken(intent.amount_received, intent.currency),
         "canceled" => .Closed,
         _ => .Unknown,
@@ -191,6 +213,13 @@ pub fn stripe_session_found(session: StripeSession) -> Found {
         out.action = .Some(cart.types.PaymentAction { kind: .Redirect, url: .Some(url.clone()) })
     }
     out
+}
+
+/// A session that is complete and unpaid, as its intent says: with money to be held that is where
+/// it stays, and the intent knows the rest.
+pub fn stripe_session_behind(session: StripeSession, intent: StripeIntent) -> Found {
+    let behind = stripe_intent_found(intent, "", "")
+    Found { said: if behind.said == .NeedsAction { .Waits } else { behind.said.clone() }, method: behind.method, ..stripe_session_found(session) }
 }
 
 /// A refund as we count it; `.None` when the amount cannot be read.
