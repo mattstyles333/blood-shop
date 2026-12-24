@@ -774,14 +774,26 @@ priv fn refused(mut out: Step, m: web.Message, status: i64, body: std.json.Value
     } else {
         detail.clone()
     }
-    tell(mut out.state, words, true)
+    let faults: Vec<str> = []
     for name in ["errors", "fields"] {
         for item in items(body, name) {
             let at: str = refused_at(item)
             let cut = web.split(at, "answers.")
-            out.state.ui.faults.insert(cut[cut.len() - 1u64].clone(), web.part(item, "message"))
+            let control: str = cut[cut.len() - 1u64].clone()
+            out.state.ui.faults.insert(control.clone(), web.part(item, "message"))
+            // A field of a step, or a step itself, has a control to go to.
+            if at.starts_with("answers.") && !faults.contains(control) { faults.push(control.clone()) }
         }
     }
+    let apart = answers_wrong(faults)
+    if apart.len() == 1u64 {
+        tell(mut out.state, say(out.state, .FixOne, []), true)
+    } else if !apart.is_empty() {
+        tell(mut out.state, say(out.state, .Fix, [("n", "${apart.len()}")]), true)
+    } else {
+        tell(mut out.state, words, true)
+    }
+    if !apart.is_empty() { counted(mut out.state) }
     to_fault(mut out)
     price(mut out, m)
     emit(mut out, "shop:refused", "{\"code\":${std.json.encode(web.part(body, "code"))},\"message\":${std.json.encode(detail)}}")

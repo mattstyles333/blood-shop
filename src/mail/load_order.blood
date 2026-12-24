@@ -227,6 +227,13 @@ priv fn sold_facts(store: str, order: str, address: str, secret: str, live: bool
         partial: o.partial,
         total: o.total - gone.total,
     }
+    let asked = sql"select btrim(l.line, E' \t\r') as text from
+            (select instructions, min(id) as first from intake
+                where store_id = $store and order_id = $order and status = 'awaiting_item' group by instructions) i
+            cross join lateral regexp_split_to_table(i.instructions, E'\n') with ordinality l(line, at)
+        where btrim(l.line, E' \t\r') <> '' order by i.first, l.at".query_as<TextRow>()?
+    let send_in: Vec<str> = []
+    for r in asked { send_in.push(r.text.clone()) }
     let cards = sql"select coalesce(c.last4, '') as last4, sum(p.amount)::bigint as amount
         from payment p join credit_entry e on e.store_id = p.store_id and e.payment_id = p.id and e.kind = 'spend'
         join credit_account c on c.store_id = e.store_id and c.id = e.account_id and c.kind = 'gift_card'
@@ -242,7 +249,7 @@ priv fn sold_facts(store: str, order: str, address: str, secret: str, live: bool
     Loaded.Ready(Facts.OrderPlaced { order: OrderFacts {
         number: o.number.clone(), page: page_of(store, order, secret)?, currency: o.currency.clone(), items: move lines, sums,
         credit_used: .Some(o.credit_used), paid: .Some(o.paid), due: .Some(o.due), ship_to: move ship_to, collect: move collect,
-        po: o.po.clone(), invoiced: o.invoiced, gift_used: move gift_used, ready: ready,
+        po: o.po.clone(), invoiced: o.invoiced, send_in: move send_in, gift_used: move gift_used, ready: ready,
         day: match o.day.clone() { .Some(d) => .Some((d, o.collected)), .None => .None },
     } }, address.clone())
 }
@@ -280,7 +287,27 @@ pub fn answer_needed_facts(store: str, order: str, address: str, secret: str) ->
             null::text as picture, 1::bigint as quantity,
             null::text as about
         from order_need n join orders o on o.store_id = n.store_id and o.id = n.order_id
-        where n.store_id = $store and n.order_id = $order and n.status = 'open' order by n.created_at, n.field".query_as<ItemRow>()?
+        where n.store_id = $store and n.order_id = $order and n.status = 'open'
+            -- As the order page says it: a form whose file is already here waits for the shop (a
+            -- missing PD stays the shopper's), and a form that may be read from a file and that
+            -- file are one thing to ask for.
+            and not (n.kind <> 'confirm_pd' and exists (
+                select 1 from order_line l
+                    join configurator_version v on v.store_id = l.store_id and v.id = l.configurator_version_id
+                    cross join lateral jsonb_array_elements(v.doc -> 'steps') s
+                    left join cart_line c on c.store_id = l.store_id and c.id = l.cart_line_id
+                where l.store_id = n.store_id and l.id = n.line_id and s ->> 'id' = n.field
+                    and (jsonb_typeof((coalesce(c.answers, '{}') || coalesce(l.answers, '{}')) -> (s ->> 'read_from')) = 'string'
+                        or exists (select 1 from private_answer a where a.store_id = l.store_id and a.order_line_id = l.id
+                            and a.field = s ->> 'read_from' and a.value is not null and a.value::text not like '%defer%'))))
+            and not exists (
+                select 1 from order_need f
+                    join order_line l on l.store_id = f.store_id and l.id = f.line_id
+                    join configurator_version v on v.store_id = l.store_id and v.id = l.configurator_version_id
+                    cross join lateral jsonb_array_elements(v.doc -> 'steps') s
+                where f.store_id = n.store_id and f.order_id = n.order_id and f.line_id = n.line_id and f.status = 'open'
+                    and f.kind <> 'confirm_pd' and s ->> 'id' = f.field and s ->> 'read_from' = n.field)
+        order by n.created_at, n.field".query_as<ItemRow>()?
     let asked: Vec<str> = []
     for r in rows {
         let pd: Option<str> = match r.variant_title {
@@ -451,6 +478,7 @@ pub fn refunded_facts(store: str, refund: str, address: str, secret: str) -> Loa
             join payment p on p.store_id = r.store_id and p.id = r.payment_id
         where r.store_id = $store and r.id = $refund and r.status = 'done'".query_opt<SentBack>()?
     let .Some(r) = found else { return Loaded.Stale }
+    let told = order.delivery_told(store, r.order_id.clone())?
     let order: str = r.order_id.clone()
     let to: RefundTo = if !r.gift_card.is_empty() { RefundTo.GiftCard }
         else if r.provider == "store_credit" { RefundTo.StoreCredit }
@@ -458,6 +486,7 @@ pub fn refunded_facts(store: str, refund: str, address: str, secret: str) -> Loa
         else { RefundTo.Card }
     Loaded.Ready(Facts.Refunded { refund: RefundFacts {
         number: r.number.clone(), page: page_of(store, order, secret)?, currency: r.currency.clone(), parts: [(to, r.amount)], po: r.po.clone(), credit_note: r.credit_note, gift_card: r.gift_card.clone(),
+        delivery_told: told,
     } }, address.clone())
 }
 
@@ -508,14 +537,35 @@ pub fn account_credited_facts(store: str, entry: str, address: str, secret: str)
     news(store, r.clone(), .Credited, [], address, secret)?
 }
 
+/// A return the shopper has just asked for. Once staff answer, their mail says it all.
+pub fn asked_back_facts(store: str, id: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    return_mail(store, id, .Asked, address, secret)?
+}
+
 /// A return as staff answered it, or once its goods are back (`back`).
 pub fn return_facts(store: str, id: str, back: bool, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    return_mail(store, id, if back { .Received } else { .Answered }, address, secret)?
+}
+
+/// Which mail about a return is read.
+@derive(Copy, std.Eq)
+priv enum ReturnStage {
+    Asked,
+    Answered,
+    Received,
+}
+
+priv fn return_mail(store: str, id: str, stage: ReturnStage, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let back: bool = stage == .Received
     let found = sql"select o.id as order_id, coalesce(o.number::text, '') as number, o.po_number as po,
             r.status, 0::bigint as amount, o.currency, false as credit_note, false as refunding
         from return_request r join orders o on o.store_id = r.store_id and o.id = r.order_id
         where r.store_id = $store and r.id = $id".query_opt<NewsRow>()?
     let .Some(r) = found else { return Loaded.Stale }
-    let what: News = if back {
+    let what: News = if stage == .Asked {
+        if r.status != "requested" { return Loaded.Stale }
+        News.ReturnAsked
+    } else if back {
         if r.status != "received" && r.status != "closed" { return Loaded.Stale }
         News.ReturnReceived
     } else if r.status == "approved" {
@@ -531,7 +581,7 @@ pub fn return_facts(store: str, id: str, back: bool, address: str, secret: str) 
         from return_line q join order_line l on l.store_id = q.store_id and l.id = q.order_line_id
             join orders o on o.store_id = l.store_id and o.id = l.order_id
         where q.store_id = $store and q.return_id = $id order by l.position, l.id".query_as<ItemRow>()?
-    let said: Option<str> = if back { .None } else {
+    let said: Option<str> = if stage != .Answered { .None } else {
         sql"select message from return_request where store_id = $store and id = $id and message is not null".scalar_opt<str>()?
     }
     match news(store, r.clone(), what, rows, address, secret)? {

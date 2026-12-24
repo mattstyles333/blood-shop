@@ -48,7 +48,7 @@ priv fn order_sums(o: cart.types.Order) -> Sums {
     for g in o.gift_cards {
         if g.applied is .Some(m) { gifts.push((g.last4.clone(), m.clone())) }
     }
-    Sums { delivery_from: move delivery, send: !nothing_to_send(o.clone()), gifts: gifts, totals: o.totals.clone(), discounts: o.discounts.clone(), tax_included: o.tax_included, words: o.tax_words.clone(), tax_estimated: o.tax_estimated, duties_unpaid: o.duties_unpaid, partial: o.total_is_partial, credit: used, why: why, settle: settle_of(o.clone()), locale: o.locale.clone() }
+    Sums { delivery_from: move delivery, send: !nothing_to_send(o.clone()), gifts: gifts, totals: o.totals.clone(), discounts: o.discounts.clone(), tax_included: o.tax_included, words: o.tax_words.clone(), tax_estimated: o.tax_estimated, duties_unpaid: o.duties_unpaid, partial: o.total_is_partial, credit: used, refunded: o.refunded.clone(), kept: o.kept.clone(), why: why, settle: settle_of(o.clone()), locale: o.locale.clone() }
 }
 
 priv fn fixed_lines(lang: cart.words.Lang, list: Vec<cart.types.Line>, why: Unpriced) -> cart.html.Html {
@@ -66,12 +66,103 @@ priv fn order_aside(lang: cart.words.Lang, list: Vec<cart.types.Line>, s: Sums, 
     ])
 }
 
+/// The lines as they stand now: a step asked after ordering says what became of it, in place of
+/// what was true when the order was placed.
+pub fn lines_now(lang: cart.words.Lang, list: Vec<cart.types.Line>, wanted: Vec<cart.types.Need>) -> Vec<cart.types.Line> {
+    let out: Vec<cart.types.Line> = []
+    for l in list {
+        let line: cart.types.Line = l.clone()
+        if line.configuration is .Some(held) {
+            let c: cart.types.Configuration = held.clone()
+            for n in wanted {
+                if (n.line_id ?? "") != line.id { continue }
+                let field: str = n.field ?? ""
+                let label: str = ""
+                let summary: Vec<engine.SummaryRow> = []
+                let other: str = match n.or_input { .Some(s) => s.id.clone(), .None => "" }
+                for row in c.summary {
+                    // The other way to answer is the same need: its step has no row of its own.
+                    if !other.is_empty() && row.step == other && row.deferred { continue }
+                    let next: engine.SummaryRow = row.clone()
+                    if row.step == field {
+                        label = std.text.ascii_lower_str(row.label.clone())
+                        next.value = match n.status {
+                            // Only a part is wanted: what was entered stays, else the need says which.
+                            .Open => if n.missing.is_empty() {
+                                .Some(cart.words.word(lang, .RowNeeded))
+                            } else if row.value is .Some(said) { .Some(said.clone()) } else { .Some(n.message.clone()) },
+                            .WithUs => .Some(cart.words.word(lang, .RowPhoto)),
+                            .Answered => match n.answered_at {
+                                .Some(at) => .Some(cart.words.filled(lang, .RowReceived, [("d", cart.words.date(lang, at.clone(), .None))])),
+                                .None => .None,
+                            },
+                        }
+                        next.deferred = false
+                        // Only what was entered can be shown again.
+                        if n.answered_at is .None { next.private = false }
+                    }
+                    summary.push(move next)
+                }
+                // A choice that said "later" spoke of this step: the step's own row says it now.
+                let kept: Vec<engine.SummaryRow> = []
+                for row in summary {
+                    if !label.is_empty() && row.value is .Some(said) && std.text.ascii_lower_str(said.clone()).ends_with(" later")
+                        && label.contains(std.text.ascii_lower_str(row.label.clone())) { continue }
+                    kept.push(row.clone())
+                }
+                c.summary = move kept
+            }
+            line.configuration = .Some(move c)
+        }
+        out.push(move line)
+    }
+    out
+}
+
+/// The line a need is for, by product and variant; empty when the order has one line.
+priv fn need_about(lang: cart.words.Lang, lines: Vec<cart.types.Line>, line: Option<str>) -> str {
+    if lines.len() < 2u64 { return "" }
+    let wanted: str = line ?? ""
+    let name: str = ""
+    for l in lines {
+        if l.id == wanted { name = pair_name(l.title, l.variant_title ?? "") }
+    }
+    if name.is_empty() { return "" }
+    // Lines that read the same are told apart by their place among them.
+    let same: u64 = 0u64
+    let place: u64 = 0u64
+    for l in lines {
+        if pair_name(l.title, l.variant_title ?? "") != name { continue }
+        same = same + 1u64
+        if l.id == wanted { place = same }
+    }
+    if same < 2u64 { return name }
+    cart.words.filled(lang, .LinePair, [("name", name.clone()), ("n", "$place"), ("m", "$same")])
+}
+
+priv fn pair_name(title: str, variant: str) -> str {
+    if variant.is_empty() || variant == title { title.clone() } else { "$title – $variant" }
+}
+
 priv fn reorder(lang: cart.words.Lang, site: Site, v: OrderView) -> cart.html.Html {
     form(site.post(v.order_url, "orders.reorder"), "", [button(Button { label: cart.words.word(lang, .ReorderItems), look: .Quiet })])
 }
 
 priv fn link_button(address: str, label: str) -> cart.html.Html {
     cart.html.el("p", [], [cart.html.el("a", [cart.html.attr("class", "go"), cart.html.attr("href", address)], [cart.html.text(label)])])
+}
+
+/// Everything was sent and all of it has come back: no parcel is still to arrive.
+priv fn all_back(o: cart.types.Order) -> bool {
+    if o.fulfilment_status == .Unfulfilled || o.fulfilment_status == .InProgress || o.fulfilment_status == .PartShipped { return false }
+    let any: bool = false
+    for l in o.lines {
+        let sent: i64 = l.shipped ?? 0i64
+        if (l.returned ?? 0i64) < sent { return false }
+        if sent > 0i64 { any = true }
+    }
+    any
+    any
 }
 
 /// The place an order is collected from.
@@ -105,9 +196,11 @@ priv fn collect_from(lang: cart.words.Lang, p: cart.types.Place, day: Option<str
 }
 
 priv fn delivery_to(lang: cart.words.Lang, v: OrderView) -> cart.html.Html {
-    if collected_at(v.order) is .Some(place) { return collect_from(lang, place, v.order.delivery_day.clone()) }
+    // Everything having come back is said alone: no day, place to collect from or arrival beside it.
+    let back: bool = all_back(v.order.clone())
+    if collected_at(v.order) is .Some(place) { return if back { cart.html.none() } else { collect_from(lang, place, v.order.delivery_day.clone()) } }
     let waited: Option<str> = match v.order.delivery_estimate.clone() {
-        .Some(e) => if e.arrives is .None { .Some(e.text.clone()) } else { .None },
+        .Some(e) => if e.arrives is .None && !back { .Some(e.text.clone()) } else { .None },
         .None => .None,
     }
     let .Some(a) = v.order.shipping_address else {
@@ -121,10 +214,12 @@ priv fn delivery_to(lang: cart.words.Lang, v: OrderView) -> cart.html.Html {
     if v.order.shipping_option is .Some(s) {
         out.push(cart.html.el("br", [], []))
         out.push(cart.html.text(s.name))
-        let chosen: Option<str> = match v.order.delivery_day.clone() { .Some(d) => .Some(day_said(lang, d, false, .None)), .None => match waited.clone() { .Some(said) => .Some(said), .None => arrival(lang, s.arrives, s.min_days, s.max_days, v.today.clone()) } }
-        if chosen is .Some(when) {
-            out.push(cart.html.el("br", [], []))
-            out.push(cart.html.text(when))
+        if !back {
+            let chosen: Option<str> = match v.order.delivery_day.clone() { .Some(d) => .Some(day_said(lang, d, false, .None)), .None => match waited.clone() { .Some(said) => .Some(said), .None => arrival(lang, s.arrives, s.min_days, s.max_days, v.today.clone()) } }
+            if chosen is .Some(when) {
+                out.push(cart.html.el("br", [], []))
+                out.push(cart.html.text(when))
+            }
         }
     }
     cart.html.el("p", [cart.html.attr("class", "address")], out)
@@ -156,9 +251,10 @@ priv fn read_back(lang: cart.words.Lang, list: Vec<(str, Vec<(str, str)>)>) -> c
 }
 
 /// The shopper's own carrier and number. The number is text, never a link.
-priv fn tracking_form(lang: cart.words.Lang, site: Site, v: OrderView, k: cart.types.Intake, at: u64) -> cart.html.Html {
+/// One form for the parcel that holds `lines`; `k` fills it in.
+priv fn tracking_form(lang: cart.words.Lang, site: Site, v: OrderView, k: cart.types.Intake, at: str, lines: Vec<str>) -> cart.html.Html {
     let post = site.post(v.order_url, "orders.answer")
-    post.hidden.push(("line", k.line_id.clone()))
+    for line in lines { post.hidden.push(("line", line.clone())) }
     form(post, "", [
         field(lang, Field { id: "carrier-$at", name: "tracking.carrier", label: cart.words.word(lang, .OwnCarrier), value: k.carrier.clone() ?? "", required: false }),
         field(lang, Field { id: "tracking-$at", name: "tracking.tracking_number", label: cart.words.word(lang, .OwnNumber), value: k.tracking_number.clone() ?? "", capitals: true, error: v.refusal.of("tracking_number") }),
@@ -173,7 +269,8 @@ priv fn intake(lang: cart.words.Lang, site: Site, v: OrderView, k: cart.types.In
         .Received => (Tone.Good, cart.words.Key.InReceivedH, cart.words.Key.InReceivedMsg),
         .InWork => (Tone.Good, cart.words.Key.InWorkH, cart.words.Key.InWorkMsg),
         .Ready => (Tone.Good, cart.words.Key.InReadyH, cart.words.Key.InReadyMsg),
-        .Returned => (Tone.Good, cart.words.Key.InReturnedH, cart.words.Key.InReturnedMsg),
+        // With a return open, "on their way back" would read as the shopper's parcel to the shop.
+        .Returned => returned_head(v.order.clone()),
     }
     let out: Vec<cart.html.Html> = [notice(tone, .Some(cart.words.word(lang, head)), [para(cart.words.word(lang, msg))])]
     if k.status == .AwaitingItem || k.status == .OnItsWay {
@@ -188,21 +285,187 @@ priv fn intake(lang: cart.words.Lang, site: Site, v: OrderView, k: cart.types.In
             out.push(cart.html.el("section", [cart.html.attr("class", "need")], how))
         } else if k.tracking_number is .Some(_) {
             out.push(para(std.text.join(number, " · ")))
-            out.push(cart.html.el("details", [], [cart.html.el("summary", [], [cart.html.text(cart.words.word(lang, .OwnChange))]), tracking_form(lang, site, v, k, at)]))
+            out.push(cart.html.el("details", [], [cart.html.el("summary", [], [cart.html.text(cart.words.word(lang, .OwnChange))]), tracking_form(lang, site, v, k, "$at", [k.line_id.clone()])]))
             out.push(cart.html.el("section", [cart.html.attr("class", "need")], how))
         } else {
             out.push(cart.html.el("section", [cart.html.attr("class", "need")], how))
             out.push(cart.html.el("section", [], [
                 cart.html.el("h3", [], [cart.html.text(cart.words.word(lang, .OwnH))]),
                 cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(cart.words.word(lang, .OwnWhy))]),
-                tracking_form(lang, site, v, k, at),
+                tracking_form(lang, site, v, k, "$at", [k.line_id.clone()]),
             ]))
         }
     }
     cart.html.join(out)
 }
 
-priv fn returned(lang: cart.words.Lang, o: cart.types.Order) -> cart.html.Html {
+/// What is said of a parcel sent back to the shopper. Once they ask to return something, "on their
+/// way back" would read as their parcel to the shop, and once it has arrived the page says so.
+priv fn returned_head(o: cart.types.Order) -> (Tone, cart.words.Key, cart.words.Key) {
+    if o.returns.is_empty() { return (Tone.Good, cart.words.Key.InReturnedH, cart.words.Key.InReturnedMsg) }
+    let received: bool = false
+    for l in o.lines {
+        if (l.returned ?? 0i64) > 0i64 { received = true }
+    }
+    let list: Vec<cart.types.Return> = o.returns.clone()
+    for r in list {
+        if r.status == .Received { received = true }
+    }
+    if received && !return_waiting(o.clone()) { return (Tone.Good, cart.words.Key.InBackH, cart.words.Key.InSentMsg) }
+    (Tone.Good, cart.words.Key.InSentH, cart.words.Key.InSentMsg)
+}
+
+/// A return asked for and not yet at the shop: the shop's notes about returns go with it.
+priv fn return_waiting(o: cart.types.Order) -> bool {
+    let list: Vec<cart.types.Return> = o.returns.clone()
+    for r in list {
+        if r.status == .Requested || r.status == .Approved { return true }
+    }
+    false
+}
+
+/// Where to send an agreed return when staff wrote nothing: the shop's postal and mail address.
+priv fn send_to(lang: cart.words.Lang, site: Site) -> cart.html.Html {
+    let said: Vec<cart.html.Html> = []
+    let mail: str = site.email.clone() ?? ""
+    if site.address is .Some(a) {
+        said.push(para(cart.words.word(lang, .ReturnSendTo)))
+        said.push(para(a))
+        if !mail.is_empty() { said.push(para(cart.words.filled(lang, .ReturnQuestions, [("mail", mail)]))) }
+    } else if !mail.is_empty() {
+        said.push(para(cart.words.filled(lang, .ReturnAskWhere, [("mail", mail)])))
+    }
+    if said.is_empty() { return cart.html.none() }
+    notice(.Neutral, .None, said)
+}
+
+/// The intakes the page says as one block each, by place in the list: lines that wait for the
+/// shopper's item with the same instructions and label go in one parcel.
+pub fn parcel_groups(intakes: Vec<cart.types.Intake>) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    let taken: Vec<u64> = []
+    for i in 0u64..intakes.len() {
+        if taken.contains(i) { continue }
+        let group: Vec<u64> = [i]
+        if item_awaited(intakes[i]) {
+            for j in (i + 1u64)..intakes.len() {
+                if !item_awaited(intakes[j]) || intakes[j].instructions != intakes[i].instructions
+                    || (intakes[j].label_url ?? "") != (intakes[i].label_url ?? "") { continue }
+                group.push(j)
+                taken.push(j)
+            }
+        }
+        out.push(move group)
+    }
+    out
+}
+
+priv fn item_awaited(k: cart.types.Intake) -> bool { k.status == .AwaitingItem || k.status == .OnItsWay }
+
+/// Carrier and number as one line; empty until there is a number.
+priv fn told(k: cart.types.Intake) -> str {
+    let out: Vec<str> = []
+    if k.tracking_number is .Some(n) {
+        if k.carrier is .Some(c) { out.push(c.clone()) }
+        out.push(n.clone())
+    }
+    std.text.join(out, " · ")
+}
+
+/// Several lines the shopper sends in: said once, with one number for all unless they post apart.
+priv fn parcel(lang: cart.words.Lang, site: Site, v: OrderView, o: cart.types.Order, group: Vec<u64>) -> cart.html.Html {
+    let first: cart.types.Intake = o.intakes[group[0u64]].clone()
+    let at = "${group[0u64] + 1u64}"
+    let ids: Vec<str> = []
+    let pairs: i64 = 0i64
+    let names: Vec<str> = []
+    let tracked: u64 = 0u64
+    let same: bool = true
+    for i in group {
+        let k: cart.types.Intake = o.intakes[i].clone()
+        ids.push(k.line_id.clone())
+        if k.tracking_number is .Some(_) { tracked += 1u64 }
+        if told(k) != told(first) { same = false }
+        for l in o.lines {
+            if l.id != k.line_id { continue }
+            pairs += l.quantity
+            let name = pair_name(l.title, l.variant_title ?? "")
+            if !names.contains(name) { names.push(name.clone()) }
+        }
+    }
+    let labelled: bool = first.label_url is .Some(_)
+    let done: bool = !labelled && tracked == group.len()
+    let head: str = if done { cart.words.word(lang, .InTrackedH) } else { cart.words.filled(lang, .InSendMany, [("n", "$pairs")]) }
+    let msg: str = cart.words.word(lang, if done { .InTrackedMsg } else { .InSendMsg })
+    let out: Vec<cart.html.Html> = [notice(if done { .Good } else { .Warn }, .Some(head), [para(msg)])]
+    if names.len() > 1u64 {
+        let list: Vec<cart.html.Html> = []
+        for name in names { list.push(cart.html.el("li", [], [cart.html.text(name)])) }
+        out.push(cart.html.el("ul", [], list))
+    }
+    let how: Vec<cart.html.Html> = [cart.html.el("h3", [], [cart.html.text(cart.words.word(lang, .InWhere))]), lines_with_links(first.instructions)]
+    if first.label_url is .Some(label) {
+        how.push(link_button(label, cart.words.word(lang, .InLabel)))
+        // Each number and its link once, however many lines share them.
+        let numbers: Vec<str> = []
+        let links: Vec<str> = []
+        for i in group {
+            let k: cart.types.Intake = o.intakes[i].clone()
+            let said = told(k)
+            if !said.is_empty() && !numbers.contains(said) {
+                numbers.push(said.clone())
+                how.push(para(said.clone()))
+            }
+            if k.tracking_url is .Some(u) && !links.contains(u) {
+                links.push(u.clone())
+                how.push(cart.html.el("p", [], [cart.html.el("a", [cart.html.attr("href", u)], [cart.html.text(cart.words.word(lang, .Track))])]))
+            }
+        }
+        out.push(cart.html.el("section", [cart.html.attr("class", "need")], how))
+        return cart.html.join(out)
+    }
+    let section: cart.html.Html = cart.html.el("section", [cart.html.attr("class", "need")], how)
+    if tracked == 0u64 || (done && same) {
+        let apart: Vec<cart.html.Html> = [cart.html.el("summary", [], [cart.html.text(cart.words.word(lang, .OwnApart))])]
+        for i in group {
+            let k: cart.types.Intake = o.intakes[i].clone()
+            apart.push(cart.html.el("h3", [], [cart.html.text(need_about(lang, o.lines.clone(), .Some(k.line_id.clone())))]))
+            apart.push(tracking_form(lang, site, v, k, "${i + 1u64}-own", [k.line_id.clone()]))
+        }
+        let forms: Vec<cart.html.Html> = [tracking_form(lang, site, v, first, at, ids), cart.html.el("details", [], apart)]
+        if done {
+            out.push(para(told(first)))
+            out.push(cart.html.el("details", [], [cart.html.el("summary", [], [cart.html.text(cart.words.word(lang, .OwnChange))]), cart.html.join(forms)]))
+            out.push(section)
+        } else {
+            out.push(section)
+            let own: Vec<cart.html.Html> = [
+                cart.html.el("h3", [], [cart.html.text(cart.words.word(lang, .OwnH))]),
+                cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(cart.words.word(lang, .OwnWhy))]),
+            ]
+            for one in forms { own.push(one.clone()) }
+            out.push(cart.html.el("section", [], own))
+        }
+        return cart.html.join(out)
+    }
+    // Posted apart: each line says its own number, or asks for it.
+    out.push(section)
+    for i in group {
+        let k: cart.types.Intake = o.intakes[i].clone()
+        let own: Vec<cart.html.Html> = [cart.html.el("h3", [], [cart.html.text(need_about(lang, o.lines.clone(), .Some(k.line_id.clone())))])]
+        let input: cart.html.Html = tracking_form(lang, site, v, k, "${i + 1u64}", [k.line_id.clone()])
+        if told(k).is_empty() {
+            own.push(input)
+        } else {
+            own.push(para(told(k)))
+            own.push(cart.html.el("details", [], [cart.html.el("summary", [], [cart.html.text(cart.words.word(lang, .OwnChange))]), input]))
+        }
+        out.push(cart.html.el("section", [], own))
+    }
+    cart.html.join(out)
+}
+
+priv fn returned(lang: cart.words.Lang, site: Site, o: cart.types.Order) -> cart.html.Html {
     let out: Vec<cart.html.Html> = []
     for r in o.returns {
         let back: Vec<cart.html.Html> = []
@@ -225,12 +488,16 @@ priv fn returned(lang: cart.words.Lang, o: cart.types.Order) -> cart.html.Html {
         out.push(cart.html.el("ul", [], back))
         out.push(exchanged(lang, r.clone()))
         // The shop's own words, a paragraph for each line it wrote.
-        if r.message is .Some(m) {
+        if r.message is .Some(m) && (r.status == .Approved || r.status == .Rejected) {
             let said: Vec<cart.html.Html> = []
             for line in m.split("\n") { if !line.trim().is_empty() { said.push(para(line)) } }
             out.push(notice(.Neutral, .None, said))
+        // A shop's returns note says where goods go: no second address is given beside it.
+        } else if r.status == .Approved && !o.notes.any({ n => n.place == .Returns }) {
+            out.push(send_to(lang, site))
         }
     }
+    if return_waiting(o.clone()) { out.push(shop_notes(o.notes.clone(), cart.types.NotePlace.Returns)) }
     if out.is_empty() { return cart.html.none() }
     cart.html.join([cart.html.el("h2", [], [cart.html.text(cart.words.word(lang, .ReturnsH))]), cart.html.join(out)])
 }
@@ -279,6 +546,10 @@ priv fn refunds(lang: cart.words.Lang, o: cart.types.Order) -> cart.html.Html {
             let total: str = written(lang, o.totals.total.clone(), .OnRequest)
             out.push(notice(.Good, .None, [para(cart.words.filled(lang, .RefundPart, [("x", m.display.clone()), ("total", total)]))]))
         }
+    }
+    if o.delivery_refund is .Some(d) {
+        let key: cart.words.Key = if d.included { .DeliveryBack } else { .DeliveryKept }
+        out.push(para(cart.words.filled(lang, key, [("x", d.amount.display.clone())])))
     }
     cart.html.join(out)
 }
@@ -334,25 +605,46 @@ priv fn return_form(lang: cart.words.Lang, site: Site, v: OrderView) -> cart.htm
     let asked: bool = !v.refusal.said("reason_shown").is_empty()
     let inside: Vec<cart.html.Html> = []
     let lines: Vec<cart.types.Line> = o.lines.clone()
+    let choices: u64 = 0u64
+    let units: i64 = 0i64
+    for l in o.lines {
+        let room: i64 = returnable(o.clone(), l.clone())
+        if room > 0i64 {
+            choices += 1u64
+            units += room
+        }
+    }
+    let missing: Option<str> = v.refusal.of("lines")
     for l in lines {
         let room: i64 = returnable(o.clone(), l.clone())
         if room < 1i64 { continue }
         let name: str = "return.${l.id}"
-        let typed: str = v.refusal.said(name)
+        // The only unit there is to send back is chosen already.
+        let typed: str = if !asked && units == 1i64 { "1" } else { v.refusal.said(name) }
         let options: Vec<(str, str)> = []
         for n in 0i64..(room + 1i64) { options.push(("$n", "$n")) }
         let what: str = match l.variant_title { .Some(t) => "${l.title} – $t", .None => l.title.clone() }
-        inside.push(field(lang, Field { id: "return-${l.id}", name: name, label: cart.words.filled(lang, .ReturnUnits, [("t", what.clone())]), control: Control.Select { options }, value: typed, required: false }))
+        inside.push(field(lang, Field { id: "return-${l.id}", name: name, label: cart.words.filled(lang, .ReturnUnits, [("t", what.clone())]), control: Control.Select { options }, value: typed, required: choices == 1u64, error: missing.clone() }))
+        missing = .None
         inside.push(swap_choice(lang, v.clone(), l.clone(), what))
     }
     if inside.is_empty() { return cart.html.none() }
-    inside.push(field(lang, Field { id: "return-reason", name: "reason", label: cart.words.word(lang, .ReturnWhy), value: v.refusal.said("reason"), max_length: 1000i64 }))
+    // What the shopper should read before asking: the shop's notes, what happens next, its policy.
+    let before: Vec<cart.html.Html> = []
+    if !return_waiting(o.clone()) { before.push(shop_notes(o.notes.clone(), cart.types.NotePlace.Returns)) }
+    if site.mail { before.push(para(cart.words.word(lang, .ReturnNext))) }
+    for p in site.policies {
+        if p.code == cart.types.PolicyCode.Returns {
+            before.push(cart.html.el("p", [], [cart.html.el("a", [cart.html.attr("href", p.url)], [cart.html.text(p.title)])]))
+        }
+    }
+    inside.push(field(lang, Field { id: "return-reason", name: "reason", label: cart.words.word(lang, .ReturnWhy), value: v.refusal.said("reason"), error: v.refusal.of("reason"), max_length: 1000i64 }))
     inside.push(button(Button { label: cart.words.word(lang, .ReturnAsk), look: .Quiet }))
     let post = site.post(v.order_url, "orders.request_return")
     post.hidden.push(("reason_shown", "1"))
     let open: Vec<cart.html.Attr> = []
     if asked { open.push(cart.html.flag("open")) }
-    cart.html.el("details", open, [cart.html.el("summary", [], [cart.html.text(cart.words.word(lang, .ReturnStart))]), form(post, "", inside)])
+    cart.html.el("details", open, [cart.html.el("summary", [], [cart.html.text(cart.words.word(lang, .ReturnStart))]), cart.html.join(before), form(post, "", inside)])
 }
 
 /// When an order still to be sent should leave, and ways on: the order's own address, which
@@ -604,11 +896,17 @@ priv fn input_of(o: cart.types.Order, name: str) -> str {
         if name == "tracking_number" { return "tracking-$at" }
     }
     if name == "reason" { return "return-reason" }
+    if name == "lines" {
+        for l in o.lines {
+            if returnable(o.clone(), l.clone()) > 0i64 { return "return-${l.id}" }
+        }
+    }
     let index: u64 = 0u64
     let wanted: Vec<cart.types.Need> = o.needs.clone()
     for n in wanted {
         index += 1u64
         if n.status != .Open { continue }
+        if n.or_input is .Some(other) && other.id == name { return "need-$index-f" }
         match n.input {
             .None => { if name == "phone" { return "need-$index-phone" } },
             .Some(step) => {
@@ -685,10 +983,13 @@ pub fn order_page(lang: cart.words.Lang, site: Site, v: OrderView) -> str {
         }
         body.push(progress(lang, o.clone()))
         body.push(refunds(lang, o))
-        let at: u64 = 0u64
-        for k in o.intakes {
-            at += 1u64
-            body.push(intake(lang, site, v, k.clone(), at))
+        for group in parcel_groups(o.intakes.clone()) {
+            let first: u64 = group[0u64]
+            body.push(if group.len() == 1u64 {
+                intake(lang, site, v, o.intakes[first].clone(), first + 1u64)
+            } else {
+                parcel(lang, site, v, o.clone(), group)
+            })
         }
         let open: i64 = 0i64
         let list0: Vec<cart.types.Need> = o.needs.clone()
@@ -704,12 +1005,12 @@ pub fn order_page(lang: cart.words.Lang, site: Site, v: OrderView) -> str {
         for n in list1 {
             index += 1u64
             let lens: Option<(str, str)> = match v.parts { .Some((_, token)) => .Some((o.id.clone(), token.clone())), .None => .None }
-            body.push(need(lang, site.post(v.order_url, "orders.answer"), n.clone(), index, v.refusal.clone(), lens))
+            body.push(need(lang, site.post(v.order_url, "orders.answer"), n.clone(), need_about(lang, o.lines.clone(), n.line_id), index, v.refusal.clone(), lens))
         }
         body.push(order_notes(o.clone()))
         if o.intakes.is_empty() && o.payment_status != .Refunded { body.push(track(lang, o)) }
         body.push(parcels(lang, o.shipments.clone()))
-        body.push(returned(lang, o))
+        body.push(returned(lang, site, o.clone()))
         body.push(money_back(lang, o.refunds.clone()))
         body.push(papers(lang, v))
         body.push(return_form(lang, site, v))
@@ -733,7 +1034,7 @@ pub fn order_page(lang: cart.words.Lang, site: Site, v: OrderView) -> str {
             if wanted.status == .Open && wanted.input is .Some(_) { framed.parts = .Some((key.clone(), o.locale.clone())) }
         }
     }
-    page(lang, framed, PageView { title: title, body: body, aside: .Some(order_aside(lang, o.lines.clone(), order_sums(o), why)), top: .Some(peek(lang, s, n, "summary")), err: !v.refusal.fields.is_empty() })
+    page(lang, framed, PageView { title: title, body: body, aside: .Some(order_aside(lang, lines_now(lang, o.lines.clone(), o.needs.clone()), order_sums(o), why)), top: .Some(peek(lang, s, n, "summary")), err: !v.refusal.fields.is_empty() })
 }
 
 /// The shop's notes for the order page, after what the buyer has to do.

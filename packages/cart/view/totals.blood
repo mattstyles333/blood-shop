@@ -19,6 +19,10 @@ pub struct Sums {
     pub send: bool = true,
     /// Store credit used, if any.
     pub credit: Option<cart.types.Money> = .None,
+    /// What has gone back to the buyer.
+    pub refunded: Option<cart.types.Money> = .None,
+    /// What the order costs now, after refunds and changes.
+    pub kept: Option<cart.types.Money> = .None,
     /// What each gift card pays: the end of its code, and the amount.
     pub gifts: Vec<(str, cart.types.Money)> = [],
     pub why: Unpriced = Unpriced.OnRequest,
@@ -78,6 +82,12 @@ pub fn withheld(all: Vec<cart.types.WithheldMethod>) -> Vec<cart.html.Html> {
 /// The sum that matters now: its label and its words. Only `Due` reads as money to pay.
 pub fn sum(lang: cart.words.Lang, s: Sums) -> (str, str) {
     let credit_used: bool = used(s) > 0i64
+    // After a refund, "paid" is what the shop still holds, by card, store credit and gift cards together.
+    if given_back(s.clone()) is .Some(back) {
+        if s.totals.total is .Some(total) {
+            return (taxed(s, cart.words.word(lang, .PaidAfter)), engine.money_display(still_held(s.clone(), total.amount, back.amount), total.currency, s.locale))
+        }
+    }
     if s.settle == .Due {
         let key: cart.words.Key = if credit_used { .Due } else { total_key(s) }
         let amount: Option<cart.types.Money> = amount_said(s, if credit_used { s.totals.due.clone() } else { s.totals.total.clone() })
@@ -92,6 +102,19 @@ pub fn sum(lang: cart.words.Lang, s: Sums) -> (str, str) {
     }
     let key: cart.words.Key = if s.partial { .TotalKnown } else { .OrderTotal }
     (taxed(s, cart.words.word(lang, key)), written(lang, amount_said(s, s.totals.total.clone()), s.why))
+}
+
+priv fn still_held(s: Sums, total: i64, back: i64) -> i64 {
+    match s.kept {
+        .Some(k) => k.amount,
+        .None => std.num.max(total - back, 0i64),
+    }
+}
+
+/// The refunds of a paid order.
+priv fn given_back(s: Sums) -> Option<cart.types.Money> {
+    let .Some(m) = s.refunded else { return .None }
+    if s.settle == .Paid && m.amount > 0i64 { .Some(m.clone()) } else { .None }
 }
 
 /// What the tax line under the sum says.
@@ -217,14 +240,22 @@ pub fn totals(lang: cart.words.Lang, s: Sums) -> cart.html.Html {
     if !s.tax_included && !untaxed(s) {
         rows.push(row("", cart.words.word(lang, .Tax), "tax", written(lang, amount_said(s, s.totals.tax.clone()), s.why)))
     }
+    let back: Option<cart.types.Money> = given_back(s.clone())
     let paid_otherwise: bool = used(s) > 0i64 && s.settle != .Stated
-    if paid_otherwise {
+    // After a refund the two rows above the sum are drawn only where they add up to it: not after
+    // an order changed, or an exchange, or a payment taken twice. What paid is not listed then.
+    if back is .Some(m) {
+        if s.totals.total is .Some(total) && total.amount - m.amount == still_held(s.clone(), total.amount, m.amount) {
+            rows.push(row("", cart.words.word(lang, .OrderTotal), "total", written(lang, s.totals.total.clone(), s.why)))
+            rows.push(row("off", cart.words.word(lang, .SumRefunded), "refunded", "−${m.display}"))
+        }
+    } else if paid_otherwise {
         rows.push(row("", cart.words.word(lang, .OrderTotal), "total", written(lang, s.totals.total, s.why)))
         for (last4, m) in s.gifts { rows.push(row("off", cart.words.filled(lang, .GiftCard, [("n", last4.clone())]), "gift", "−${m.display}")) }
         if s.credit is .Some(credit) { rows.push(row("off", cart.words.word(lang, .Credit), "credit", "−${credit.display}")) }
     }
     let (label, value) = sum(lang, s)
-    rows.push(row("sum", label, if paid_otherwise { "due" } else { "total" }, value))
+    rows.push(row("sum", label, if back.is_some() || paid_otherwise { "due" } else { "total" }, value))
     let out: Vec<cart.html.Html> = [cart.html.el("dl", [cart.html.attr("class", "tot")], rows)]
     let hint: str = tax_hint(lang, s)
     if !hint.is_empty() { out.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(hint)])) }

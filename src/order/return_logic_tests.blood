@@ -35,3 +35,38 @@ test "a whole-order return whose refund failed can still be sent" {
     assert again
     assert most == 100i64
 }
+
+test "asking with nothing chosen and no reason says both at once" {
+    let faults = asking_faults(0u64, "  ")
+    assert faults.len() == 2u64
+    assert faults[0u64].path == "lines" && faults[0u64].code == "required"
+    assert faults[1u64].path == "reason" && faults[1u64].code == "required"
+    assert asking_faults(1u64, "Too big").is_empty()
+    let long = asking_faults(1u64, "x".repeat(1001u64))
+    assert long.len() == 1u64 && long[0u64].code == "invalid"
+}
+
+test "everything came back only once nothing is with the shopper or still to send" {
+    assert everything_back([(2i64, 2i64, 2i64), (0i64, 0i64, 0i64)])
+    assert !everything_back([(2i64, 2i64, 1i64)])
+    assert !everything_back([(1i64, 1i64, 1i64), (1i64, 0i64, 0i64)])
+    assert !everything_back([(0i64, 0i64, 0i64)])
+}
+
+test "delivery is given back once, and never above what is left of the charge" {
+    assert delivery_left(495i64, 0i64, 3895i64, 3400i64) == 495i64
+    assert delivery_left(495i64, 495i64, 3895i64, 0i64) == 0i64
+    // Money already given back by amount has taken some of it.
+    assert delivery_left(495i64, 0i64, 3600i64, 3400i64) == 200i64
+    assert delivery_left(495i64, 0i64, 1000i64, 3400i64) == 0i64
+}
+
+test "a refund says whether delivery is in it only where that is clear" {
+    assert delivery_included(495i64, 3895i64, 3895i64, .None) == .Some(true)
+    assert delivery_included(495i64, 3895i64, 3400i64, .None) == .Some(false)
+    assert delivery_included(495i64, 3895i64, 3600i64, .None) == .None
+    assert delivery_included(495i64, 3895i64, 2195i64, .Some(true)) == .Some(true)
+    // Recorded with a return not yet paid in full: it is not said to be left out.
+    assert delivery_included(495i64, 3895i64, 2000i64, .Some(false)) == .None
+    assert delivery_included(0i64, 3400i64, 3400i64, .None) == .None
+}
