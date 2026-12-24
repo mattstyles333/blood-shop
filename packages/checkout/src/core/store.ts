@@ -4,7 +4,7 @@
  * No amount is worked out here.
  */
 import { createShop, ShopProblem, type Shop, type TokenKind, type TokenStorage } from "../../../../sdk/src/index.ts";
-import type { CartLineInput, CartPatch, Order, SavedAddress } from "../../../../sdk/src/generated/types.ts";
+import type { CartLineInput, CartPatch, Line, Order, SavedAddress } from "../../../../sdk/src/generated/types.ts";
 import { forget, random, saved } from "../../../../sdk/src/cart/net.ts";
 import { shopSearch } from "./address.ts";
 import { arrived, type Campaign } from "./campaign.ts";
@@ -80,6 +80,9 @@ export type Write =
   | { kind: "edit"; key: string; line: string; change: { reference?: string; answers?: unknown }; done: (result: Result) => void; sent?: boolean; body?: object }
   | { kind: "patch"; key: string; patch: CartPatch; codes?: { add?: string; remove?: string }; gift?: string; done: ((result: Result) => void)[]; sent?: boolean; body?: CartPatch };
 
+/** What a price that moved was, and the server's sentence about it. */
+type Moved = { was: Line["was"]; problem: Line["problems"][number] };
+
 /** The kept keys are `cart.js`'s (`bs.<key>.id`, `.token`, `.customer`), so both see one basket. */
 const PATIENCE = 20000;
 const MOST = 9999;
@@ -133,6 +136,8 @@ export function createStore(options: Options) {
     /** Line ids of the server to the ids their rows were first shown under. */
     rows: new Map<string, string>(),
     values: {} as Partial<CheckoutValues>,
+    /** Prices that moved, by line, until the shopper keeps them: any save makes the server forget. */
+    moved: {} as Record<string, Moved>,
   };
   /** Rises when the person or the basket is changed: replies of an earlier time are dropped. */
   let time = 0;
@@ -168,17 +173,46 @@ export function createStore(options: Options) {
   }
   const note = (place: Notice["place"], code: string, ref: string | null = null, message: string | null = null) => say({ place, code, ref, message });
 
+  const priceMoved = (line: Line) => line.problems.find((each) => each.code === "price_changed");
+  const keepMoved = () => kept.set("moved", Object.keys(state.moved).length ? JSON.stringify(state.moved) : null);
+  /** Remembers each price that moved. One that is back where it was is forgotten, and so is a line that is gone. */
+  function hold(cart: Cart) {
+    const held: Record<string, Moved> = {};
+    for (const line of cart.lines) {
+      const before = state.moved[line.id];
+      const problem = priceMoved(line);
+      if (before && (problem || before.was?.unit?.amount !== line.unit?.amount)) held[line.id] = before;
+      else if (problem) held[line.id] = { was: line.was, problem };
+    }
+    state.moved = held;
+    keepMoved();
+  }
+  function letGo(line: string) {
+    delete state.moved[line];
+    keepMoved();
+  }
+
+  /** The order kept as placed when the basket was last read: a newer one was placed by another tab. */
+  let placedBefore: string | null | undefined = null;
+
   /** Takes the server's cart unless a newer one of the same basket is held. */
   function adopt(cart: Cart) {
     if (state.cart?.id === cart.id && cart.version < state.cart.version) return;
     state.cart = cart;
     state.stale = false;
+    placedBefore = kept.get("placed");
+    // The next basket is not the placed one.
+    if (cart.status === "open" && cart.lines.length) state.notices = state.notices.filter((each) => each.code !== "order_placed");
+    hold(cart);
     if (cart.email) delete state.values.email;
     if (cart.status === "completed" && !cart.open_order) {
       const placed = cart.placed;
       if (placed) {
         if (pay.waiting()) void pay.ordered(placed.order_id, placed.order_token);
-        else note("cart", "order_placed", placed.order_id);
+        else {
+          kept.set(`order.${placed.order_id}`, placed.order_token);
+          note("cart", "order_placed", placed.order_id);
+        }
       }
       leaveCart();
     } else if (cart.status === "expired") leaveCart();
@@ -204,6 +238,9 @@ export function createStore(options: Options) {
   async function read(): Promise<boolean> {
     const id = kept.get("id");
     if (!id) {
+      // Another tab placed it and let the basket go: its order is said here too.
+      const placed = kept.get("placed");
+      if (state.cart?.lines.length && placed && placed !== placedBefore && !pay.waiting()) note("cart", "order_placed", placed);
       state.cart = null;
       state.stale = false;
       return true;
@@ -508,6 +545,7 @@ export function createStore(options: Options) {
     state.notices = [];
     state.rows.clear();
     state.values = {};
+    state.moved = {};
     state.customer = null;
     state.savedAddresses = [];
     state.codeSentTo = null;
@@ -659,7 +697,44 @@ export function createStore(options: Options) {
         ...(change_.reference !== undefined && { reference: change_.reference }),
         ...(change_.configuration !== undefined && { answers: change_.configuration }),
       };
+      // Other answers have another price of their own.
+      if (change_.configuration !== undefined) letGo(lineOf(row));
       return new Promise((done) => push({ kind: "edit", key: key(), line: lineOf(row), change, done }));
+    },
+    /** The shopper takes the new price of a line. */
+    async keepPrice(row: string): Promise<void> {
+      const id = lineOf(row);
+      const line = state.cart?.lines.find((each) => each.id === id);
+      // A write makes the server take it as seen; where one already did, nothing is sent.
+      if (line && priceMoved(line) && !(await patch({}, { wait: true })).ok) return;
+      letGo(id);
+      emit();
+    },
+    /**
+     * Before the shop's own lens form changes a line: what is queued is saved and an unpaid order
+     * is ended. The id the form takes, or null when the line cannot be changed now.
+     */
+    async openLine(row: string): Promise<string | null> {
+      if (pay.blocksEdits()) {
+        note("cart", "busy_paying");
+        return null;
+      }
+      pay.reopenFirst();
+      await drain();
+      if (state.cart?.open_order && !(await pay.change())) {
+        // Paid meanwhile: its order is shown, and there is nothing to check.
+        if (state.cart?.open_order) note("cart", "check_orders");
+        return null;
+      }
+      const id = lineOf(row);
+      return state.cart?.lines.some((each) => each.id === id) ? id : null;
+    },
+    /** The lens form saved the line. */
+    async lineSaved(line: string): Promise<void> {
+      letGo(line);
+      state.stale = true;
+      emit();
+      await drain();
     },
     async lineAnswers(row: string): Promise<AnswersResult> {
       await drain();
@@ -865,10 +940,11 @@ export function createStore(options: Options) {
     for (const line of cart?.lines ?? []) {
       const quantity = sets.get(line.id) ?? line.quantity;
       if (!quantity) continue;
+      const held = state.moved[line.id];
       lines.push({
         id: state.rows.get(line.id) ?? line.id,
         quantity,
-        line,
+        line: held && !priceMoved(line) ? { ...line, was: held.was, problems: [...line.problems, held.problem] } : line,
         title: titleOf(line),
         image: line.image?.url ?? null,
         pending: sets.has(line.id) || edited.has(line.id),
@@ -942,6 +1018,11 @@ export function createStore(options: Options) {
     addEventListener("online", online);
     addEventListener("pageshow", shown);
     campaign = arrived(location.href, kept);
+    try {
+      state.moved = JSON.parse(kept.get("moved") ?? "{}");
+    } catch {
+      // Not ours to read.
+    }
     void (async () => {
       const query = locale ? { locale } : {};
       void shop.store

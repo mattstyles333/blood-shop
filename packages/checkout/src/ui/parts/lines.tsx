@@ -1,8 +1,9 @@
-import { useRef } from "react";
-import { useCart, useCheckout } from "../../react/index.ts";
+import { useEffect, useRef, useState } from "react";
+import { useCart } from "../../react/index.ts";
 import type { BasketLine, Line } from "../../core/types.ts";
 import { useParts } from "../context.ts";
 import { useWords } from "../words.ts";
+import { firstOpen, Lenses, unfinished } from "./lenses.tsx";
 
 /** The product photo, or the first letter of its name where the shop has none. */
 export function Picture({ src, srcset, sizes, alt, eager }: { src: string | null; srcset?: string | null | undefined; sizes?: string; alt: string; eager?: boolean }) {
@@ -32,15 +33,33 @@ export interface LinesProps {
 export function Lines({ lines, current, onRemove, faults = {}, edit = false }: LinesProps) {
   const say = useWords();
   const { Money } = useParts();
-  const { setQuantity, remove } = useCart();
-  const { set } = useCheckout();
+  const { setQuantity, remove, keepPrice, openLine, lineSaved } = useCart();
+  // Kept when the sheet is closed, so that what was typed is there when it opens again.
+  const [lenses, setLenses] = useState<{ line: string; at: string; open: boolean } | null>(null);
   const list = useRef<HTMLUListElement>(null);
   // The row and its button go: the list takes the focus, so that it is not lost.
   const take = (id: string) => {
     list.current?.focus();
     (onRemove ?? remove)(id);
   };
+  // Its button may go with the save: once the sheet is gone the list takes the focus.
+  const saved = useRef(false);
+  useEffect(() => {
+    if (lenses || !saved.current) return;
+    saved.current = false;
+    list.current?.focus();
+  }, [lenses]);
+  const finish = async (id: string, at: string) => {
+    const line = await openLine(id);
+    if (line) setLenses({ line, at, open: true });
+  };
+  const done = (line: string) => {
+    saved.current = true;
+    setLenses(null);
+    void lineSaved(line);
+  };
   return (
+    <>
     <ul className="bsc-lines" ref={list} tabIndex={-1}>
       {lines.map((row) => {
         const line = row.line;
@@ -65,8 +84,14 @@ export function Lines({ lines, current, onRemove, faults = {}, edit = false }: L
               {moved && !was && <p className="bsc-warn">{faults[line!.id] ?? problems[0]?.message}</p>}
               {fault && !moved && <p className="bsc-error">{fault}</p>}
               <div className="bsc-acts">
+                {unfinished(line) && (
+                  <button type="button" className="bsc-fix" onClick={() => void finish(row.id, firstOpen(line))}>
+                    {say("ck.finish.lenses")}
+                    {named}
+                  </button>
+                )}
                 {moved && (
-                  <button type="button" className="bsc-fix" onClick={() => void set({})}>
+                  <button type="button" className="bsc-fix" onClick={() => void keepPrice(row.id)}>
                     {say("ck.price.keep")}
                     {named}
                   </button>
@@ -101,5 +126,9 @@ export function Lines({ lines, current, onRemove, faults = {}, edit = false }: L
         );
       })}
     </ul>
+    {lenses && (
+      <Lenses key={lenses.line} line={lenses.line} at={lenses.at} open={lenses.open} title={say("ck.finish.lenses")} onClose={() => setLenses((was) => was && { ...was, open: false })} onSaved={() => done(lenses.line)} />
+    )}
+    </>
   );
 }

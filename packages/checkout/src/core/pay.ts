@@ -537,8 +537,12 @@ export function paying(store: StoreParts) {
     }
   }
 
+  /** The order a page asked for by its id, beside the basket's own. */
+  let wants: string | null = null;
+
   async function show(id?: string, token?: string) {
     if (!id) return;
+    wants = id;
     if (token) keepOrder(id, token);
     state.orderLoading = true;
     state.orderError = null;
@@ -554,12 +558,15 @@ export function paying(store: StoreParts) {
     emit();
   }
 
-  /** After a load: an order being paid is read; a placed one not yet left is shown. */
+  /**
+   * After a load: an order being paid is read; a placed one not yet left is shown. A page that
+   * asked for another order gets that one alone: the kept ones wait for the checkout page.
+   */
   async function resume() {
     const paid = kept.get("paying");
-    if (paid) return void confirm(paid);
+    if (paid && (!wants || wants === paid)) return void confirm(paid);
     const shown = kept.get("placed");
-    if (shown && !state.cart?.lines.length) await show(shown);
+    if (shown && !wants && !state.cart?.lines.length) await show(shown);
   }
 
   // Wallets.

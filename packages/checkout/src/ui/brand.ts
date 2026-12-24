@@ -40,6 +40,9 @@ export function variables(brand: Brand): Record<string, string> {
   return {
     "--bsc-paper": paper,
     "--bsc-ink": ink,
+    // The shop's own lens form keeps the brand's own ground.
+    "--bsc-form": brand.paper,
+    "--bsc-form-ink": brand.ink,
     "--bsc-top": top,
     "--bsc-top-ink": onTop,
     "--bsc-top-mark": readable(brand.accent, top, onTop),
