@@ -5656,12 +5656,16 @@ export interface Shop {
      * Plans a change. It is tried now and taken back: what the operation itself would refuse is
      * refused here with the operation's own problem. At `at` it is made as whoever planned it. A key
      * revoked by then, or a record that no longer allows it, leaves it `refused` with the reason.
+     * Changes of one record are made in the order of their times: a later one waits while an earlier
+     * one is still being tried.
      * Events: `planned_change.done` and `planned_change.refused`.
      *
      * `POST /v1/admin/planned_changes`. Needs the secret key.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `unknown_field` (422 Unknown field). Remove the field, or check its spelling in /openapi.json.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `payload_too_large` (413 Payload too large). Send a smaller body.
      */
     changes_create(body: PlannedChangeInput, options?: CallOptions): Promise<PlannedChange>;
     /**
@@ -5679,9 +5683,11 @@ export interface Shop {
      * `PUT /v1/admin/planned_changes/{id}`. Needs the secret key.
      * @param id its ID.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `unknown_field` (422 Unknown field). Remove the field, or check its spelling in /openapi.json.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
+     * Refuses: `payload_too_large` (413 Payload too large). Send a smaller body.
      */
     changes_put(id: string, body: PlannedChangeInput, options?: CallOptions): Promise<PlannedChange>;
     /**
