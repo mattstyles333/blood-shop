@@ -1,0 +1,176 @@
+/// Runs the export and bulk operations, and adds them to the server.
+namespace bulk
+
+priv fn answer(mut at: http.At<Api.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { Api.Live } { Api.handle(mut at) }
+}
+
+/// Adds the domain to the server. `src/app/wiring.blood` calls it.
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<Api.Routes>(mut w, { () -> http.ApiContract => Api.contract() }, { () -> Vec<kit.OpDoc> => Api.docs() }, []) { mut at => answer(mut at) }
+}
+
+priv fn some_json(text: Option<str>) -> Option<kit.Json> {
+    match text {
+        .Some(t) => .Some(kit.json(t)),
+        .None => .None,
+    }
+}
+
+priv fn record_of(r: ListedRow) -> BulkRecord {
+    BulkRecord { ref: r.ref.clone(), before: some_json(r.before), would_refuse: some_json(r.forecast), status: r.status.clone(), problem: some_json(r.problem) }
+}
+
+priv fn need_export(store: str, id: str) -> Export needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let found = try { find_export(store, id)? } catch { e => fail kit.db_error(e) }
+    let .Some(e) = found else { fail kit.not_found() }
+    let may: bool = !e.private || kit.Ctx.caller().scopes.contains("private")
+    let url: Option<str> = if e.status == "done" && may { .Some("/v1/export_files/${e.token}") } else { .None }
+    Export { id: e.id.clone(), resource: e.resource.clone(), format: e.format.clone(), private: e.private, status: e.status.clone(),
+        reason: e.reason.clone(), rows: e.rows, url, created_at: e.created_at.clone(), expires_at: e.expires_at.clone() }
+}
+
+priv fn need_change(store: str, id: str) -> BulkChange needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let found = try { find_change(store, id)? } catch { e => fail kit.db_error(e) }
+    let .Some(c) = found else { fail kit.not_found() }
+    let first = try { rows_after(store, id, "", 0, 10)? } catch { e => fail kit.db_error(e) }
+    let examples: Vec<BulkRecord> = []
+    for r in first { examples.push(record_of(r)) }
+    BulkChange { id: c.id.clone(), resource: c.resource.clone(), status: c.status.clone(), reason: c.reason.clone(), set: kit.json(c.changes),
+        undo_of: c.undo_of.clone(), total: c.total, checked: c.checked, would_be_refused: c.forecast_refused, done: c.done,
+        unchanged: c.unchanged, refused: c.refused, changed: c.changed, examples, created_at: c.created_at.clone(),
+        finished_at: c.finished_at.clone() }
+}
+
+priv fn bytes_of(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0u64..text.len() { out.push(text.byte(i)) }
+    out
+}
+
+pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn exports_create(input: ExportInput) -> Export fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        if input.private {
+            let _ = kit.need_scope("private")?
+            if input.resource != "orders" { fail kit.refuse("invalid_input", "`private` is for `orders`.") }
+        }
+        // The file list itself needs `private`, so its export's link does too.
+        let private: bool = input.private || input.resource == "files"
+        if private { let _ = kit.need_scope("private")? }
+        let format: str = input.format ?? "csv"
+        if format != "csv" && format != "jsonl" { fail kit.refuse("invalid_input", "`format` is `csv` or `jsonl`.") }
+        let filter: str = match input.filter {
+            .Some(f) => f.text.clone(),
+            .None => "{}",
+        }
+        if kit.replay() is .Some(done) { return need_export(store, done)? }
+        let made = try {
+            insert_export(store, kit.Ctx.caller().actor_id.clone(), input.resource, filter, format, private)?
+        } catch {
+            e => fail kit.db_error(e),
+        }
+        kit.Ctx.made(made)
+        need_export(store, made)?
+    }
+
+    fn exports_get(id: str) -> Export fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        need_export(store, id)?
+    }
+
+    fn exports_file(token: str) -> http.Response fails { http.Answered } {
+        let found = try { export_by_token(token)? } catch { e => fail kit.db_error(e) }
+        let .Some(e) = found else { fail kit.not_found() }
+        let lines = try { export_lines(e.store_id, e.id)? } catch { err => fail kit.db_error(err) }
+        let text: str = if e.format == "csv" { csv_of(lines) } else { lines }
+        let kind: str = if e.format == "csv" { "text/csv; charset=utf-8" } else { "application/x-ndjson" }
+        http.Response { status: 200u16, content_type: kind, headers: "", body: http.Body.Bytes(bytes_of(text)) }
+            .with_header("Content-Disposition", "attachment; filename=\"${e.resource}.${e.format}\"")
+            .with_header("Cache-Control", "no-store")
+    }
+
+    fn bulk_create(input: BulkInput) -> BulkChange fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let changes: str = input.set.text.clone()
+        if members(changes).len() == 0u64 { fail kit.refuse("invalid_input", "`set` is an object with the fields to change.") }
+        let ids: Vec<str> = match input.ids {
+            .Some(list) => list.clone(),
+            .None => [],
+        }
+        if input.ids.is_some() == input.filter.is_some() || (input.ids.is_some() && ids.len() == 0u64) {
+            fail kit.refuse("invalid_input", "Give `ids` or `filter`.")
+        }
+        if ids.len().to_i64() > MAX_ROWS { fail kit.refuse("invalid_input", "At most 10000 records.") }
+        let filter: str = match input.filter {
+            .Some(f) => f.text.clone(),
+            .None => "{}",
+        }
+        if kit.replay() is .Some(done) { return need_change(store, done)? }
+        let made = try {
+            let id = insert_change(store, kit.Ctx.caller().actor_id.clone(), input.resource, filter, changes)?
+            if ids.len() > 0u64 { insert_refs(store, id, ids)? }
+            id
+        } catch {
+            e => fail kit.db_error(e),
+        }
+        kit.Ctx.made(made)
+        need_change(store, made)?
+    }
+
+    fn bulk_get(id: str) -> BulkChange fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        need_change(store, id)?
+    }
+
+    fn bulk_records(id: str, status: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<BulkRecord> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let key = kit.cursor_key(cursor)?
+        let after: i64 = if key.len() == 0u64 {
+            0
+        } else {
+            try { std.text.parse_u64(key)?.to_i64() } catch { _ => fail kit.refuse("bad_request", "The cursor is not one this list gave.") }
+        }
+        let wanted: str = (status ?? "").clone()
+        let _ = need_change(store, id)?
+        let found = try { rows_after(store, id, wanted, after, size.to_i64() + 1)? } catch { e => fail kit.db_error(e) }
+        let page = kit.page(move found, size, |r: ListedRow| "${r.seq}")
+        let data: Vec<BulkRecord> = []
+        for r in page.data { data.push(record_of(r)) }
+        kit.List { data, page: page.page.clone() }
+    }
+
+    fn bulk_run(id: str) -> BulkChange fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let again = kit.replay()
+        let change = need_change(store, id)?
+        if again is .None {
+            if change.status != "ready" { fail kit.refuse("conflict", "Only a change that is `ready` runs.") }
+            try { set_status(store, id, "ready", "running", "")? } catch { e => fail kit.db_error(e) }
+        }
+        kit.Ctx.made(id)
+        need_change(store, id)?
+    }
+
+    fn bulk_cancel(id: str) -> BulkChange fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let _ = kit.replay()
+        let _ = need_change(store, id)?
+        try { cancel_change(store, id)? } catch { e => fail kit.db_error(e) }
+        kit.Ctx.made(id)
+        need_change(store, id)?
+    }
+
+    fn bulk_undo(id: str) -> BulkChange fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        if kit.replay() is .Some(done) { return need_change(store, done)? }
+        let change = need_change(store, id)?
+        if (change.status != "done" && change.status != "cancelled") || change.done == 0 || change.undo_of.is_some() {
+            fail kit.refuse("conflict", "Only a finished change that wrote records, and is not itself an undo, can be undone.")
+        }
+        let made = try { insert_undo(store, kit.Ctx.caller().actor_id.clone(), id)? } catch { e => fail kit.db_error(e) }
+        kit.Ctx.made(made)
+        need_change(store, made)?
+    }
+}

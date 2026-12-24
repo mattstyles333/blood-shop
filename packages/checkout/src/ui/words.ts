@@ -11,13 +11,15 @@ export interface Said {
   (key: string, values?: Record<string, string | number>): string;
   /** The language the words are in, for dates. */
   locale: string;
+  /** The shop's words are here; until then a page shows its skeleton, never an empty label. */
+  ready: boolean;
 }
 
-export const WordsContext = createContext<Said>(Object.assign(() => "", { locale: "en-GB" }));
+export const WordsContext = createContext<Said>(Object.assign(() => "", { locale: "en-GB", ready: true }));
 export const useWords = () => useContext(WordsContext);
 
-export const saying = (words: Words, locale: string): Said =>
-  Object.assign((key: string, values: Record<string, string | number> = {}) => (words[key] ?? "").replace(/\{(\w+)\}/g, (hole, name: string) => String(values[name] ?? hole)), { locale });
+export const saying = (words: Words, locale: string, ready = true): Said =>
+  Object.assign((key: string, values: Record<string, string | number> = {}) => (words[key] ?? "").replace(/\{(\w+)\}/g, (hole, name: string) => String(values[name] ?? hole)), { locale, ready });
 
 export interface WordsReply {
   locale: string;

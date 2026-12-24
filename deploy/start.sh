@@ -14,6 +14,10 @@ if [ -n "$(docker compose ps -q --status running app)" ]; then
     echo "already running; to update it use deploy/upgrade.sh" >&2
     exit 1
 fi
+# A demo may move its test shop's time on; kept in .env, so that upgrade.sh keeps it.
+if [ -n "$demo" ] && ! docker compose config --environment | grep -q '^TEST_CLOCK_ENABLED='; then
+    (umask 077; printf '\nTEST_CLOCK_ENABLED=true\n' >>.env)
+fi
 stack=ok
 docker compose up -d --build --wait || stack=failed
 app=$(docker compose ps -aq app)
