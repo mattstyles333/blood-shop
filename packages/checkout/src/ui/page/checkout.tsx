@@ -267,13 +267,13 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
               </button>
             </Notice>
           ))}
-          <ShopNotes place="checkout" />
           {stuck.length > 0 && <Lines lines={stuck} current={cart.amountsCurrent} faults={faults} onRemove={cart.remove} />}
           {/* Not to be paid by a wallet either while a saved address stands emptied on the page. */}
           <div inert={blocked} className={blocked ? "bsc-early" : undefined}>
             <Wallets />
           </div>
           <form ref={form} tabIndex={-1} onSubmit={submit} noValidate>
+            <ShopNotes place="checkout" />
             <Contact draft={draft} fault={fault} />
             {status.step !== "quote" && (
               <>
