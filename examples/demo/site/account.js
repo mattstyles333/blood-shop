@@ -43,6 +43,9 @@ if (loaded) {
   };
   loaded.then(() => {
     const token = window.shop?.cart.customer();
-    if (token) orders(token).catch(() => window.shop.cart.signed_out());
+    if (token) orders(token).catch((error) =>
+      // Only an ended session is forgotten; a dropped network keeps the sign-in.
+      error.status === 401 ? window.shop.cart.signed_out() : say(error.message),
+    );
   });
 }

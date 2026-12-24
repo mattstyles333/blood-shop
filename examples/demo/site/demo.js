@@ -33,7 +33,7 @@ export async function call(path, { body, headers = {} } = {}) {
     body: body && JSON.stringify(body),
   });
   const answer = await reply.json().catch(() => ({}));
-  if (!reply.ok) throw new Error(answer.detail ?? `The server answered ${reply.status}.`);
+  if (!reply.ok) throw Object.assign(new Error(answer.detail ?? `The server answered ${reply.status}.`), { status: reply.status });
   return answer;
 }
 
@@ -92,9 +92,13 @@ export async function list(query) {
       } else item.append(make("a", "Choose options", { href: address, class: "button", "aria-label": `Choose options: ${product.title}` }));
       return item;
     });
-    document.getElementById("products").replaceChildren(...items);
-    note.textContent = products.length ? "" : "Nothing matches.";
-    if (!query.q && !query.collection)
+    const found = document.getElementById("products");
+    found.replaceChildren(...items);
+    found.classList.remove("waiting");
+    again.hidden = true;
+    // A basket that failed to load has already said so.
+    if (!note.textContent.startsWith("The basket")) note.textContent = products.length ? "" : "Nothing matches.";
+    if (!query.q && !query.collection && !document.querySelector('script[type="application/ld+json"]'))
       describe(document.querySelector('meta[name="description"]').content, location.pathname, {
         "@context": "https://schema.org",
         "@type": "ItemList",
