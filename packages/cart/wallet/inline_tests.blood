@@ -1,0 +1,34 @@
+namespace cart.wallet
+
+priv fn read(text: str) -> std.json.Value fails { std.json.Bad } { std.json.Value.parse(text)? }
+
+priv fn setup(provider: str) -> cart.types.PaymentSetup {
+    cart.types.PaymentSetup { provider: provider.clone(), mode: "live", public_key: .Some("pk_1"), script: .Some("https://js.example/v3") }
+}
+
+priv fn due() -> cart.types.Money { cart.types.Money { amount: 1595, currency: "GBP", display: "£15.95" } }
+
+test "the card fields are drawn with the amount before an order exists" {
+    let stripe = inline_card(setup("stripe"), "en-GB", due(), Payer {}) ?? ""
+    assert stripe.contains("\"mode\":\"payment\",\"amount\":1595,\"currency\":\"gbp\"")
+    let revolut = inline_card(setup("revolut"), "de-AT", due(), Payer { email: "a@example.com" }) ?? ""
+    assert revolut.contains("\"mode\":\"prod\",\"locale\":\"de\",\"email\":\"a@example.com\"")
+    assert !revolut.contains("billing")
+    assert inline_card(setup("other"), "en", due(), Payer {}) is .None
+}
+
+test "a placed order's payment is confirmed where the shopper pressed" {
+    let action = cart.types.PaymentAction { kind: .Widget, provider: .Some("stripe"), token: .Some("pi_1_secret_2") }
+    let sent = inline_pay(action, "pay_1", "https://shop.example/order", "", 0) ?? ""
+    assert sent.contains("\"clientSecret\":\"pi_1_secret_2\"")
+    let tried = cart.types.PaymentAction { kind: .Widget, provider: .Some("test"), token: .Some("t") }
+    assert (inline_pay(tried, "pay_1", "", "declined", 0) ?? "").contains("\"payment\":\"pay_1\",\"outcome\":\"declined\"")
+    assert inline_pay(cart.types.PaymentAction { kind: .Redirect }, "pay_1", "", "", 0) is .None
+}
+
+test "only a clear answer says nothing was taken" {
+    assert inline_ending("test", read("{\"status\":\"declined\"}")?) == .Declined
+    assert inline_ending("revolut", read("{\"closed\":true}")?) == .Closed
+    assert inline_ending("revolut", read("{}")?) == .Waiting
+    assert inline_ending("stripe", read("{\"error\":{\"type\":\"card_error\"}}")?) == .Declined
+}

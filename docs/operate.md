@@ -402,8 +402,10 @@ a Revolut account.
 
 **Wallets and card fields.** Also set `REVOLUT_PUBLIC_KEY`. The cart and the order then list
 `apple_pay`, `google_pay`, `revolut_pay`, `card` (fields) and `page`, `payment_setup` says what the
-browser loads, and the browser part is `sdk/src/pay/revolut.ts`. **This server does not serve it at
-`/pay-revolut.js` yet:** until it does, leave the public key unset. A page of your own
+browser loads, and the browser part is `sdk/src/pay/revolut.ts`, served at `/pay-revolut.js`. On the hosted
+checkout the card is taken by Revolut's embedded checkout: their card field needs an order before it
+can be drawn, the embedded checkout does not. It has its own "Pay", which takes the place of ours. A
+page of your own
 that has a content policy must allow these origins (read from Revolut's script, which documents no
 list: try them with a report-only policy first; in sandbox the first is
 `sandbox-merchant.revolut.com`):
@@ -433,7 +435,14 @@ with a sandbox account before going live, and the last five with a live one:
 - [ ] A part refund, then the rest: both show as done here and in the account.
 - [ ] A refund that the card refuses shows as failed here.
 - [ ] A cancelled order cannot be paid from an old link.
-- [ ] Card fields: paid; then a declined card keeps what was typed and shows why; then 3-D Secure.
+- [ ] Hosted checkout, "Check and pay": the embedded checkout draws there, its amount equals the
+  total on the page (it is drawn before any order exists), and one press of its "Pay" places one
+  order and pays it.
+- [ ] The same: a declined card, then a good one without leaving the step; Back from 3-D Secure; a
+  discount or delivery changed before pressing charges the new total or asks again.
+- [ ] The same: which of its own wallets it shows there, and that each gives a paid order with the
+  address typed here.
+- [ ] An order paid later from its mail link: the embedded checkout draws and pays.
 - [ ] Revolut Pay, on a computer and on a phone that leaves the page and comes back.
 - [ ] Google Pay with a test card: the sheet's total follows the address and delivery chosen, a
   destination you do not ship to is refused in the sheet, and the paid order has the full address.
@@ -463,8 +472,8 @@ reach the smallest of your account's currency. Store credit leaves either nothin
 the same smallest charge of the currency, whoever takes the card.
 
 **Wallets and card fields.** `STRIPE_PUBLISHABLE_KEY` offers them. The server has Stripe's adapter
-at `/pay-stripe.js`, but **neither `cart.js` nor the hosted checkout loads it yet:** leave the key
-unset until they do.
+at `/pay-stripe.js`; the hosted checkout draws Stripe's Payment Element on "Check and pay" with the
+amount before any payment exists, and places the order when the shopper presses.
 
 **Apple Pay and Google Pay** need each site that shows the button registered with Stripe:
 `bloodshop payments register-domain <host>`. `bloodshop doctor <store>` says which sites Stripe
@@ -482,6 +491,12 @@ The adapter has been run only against a stand-in written from Stripe's documenta
 - [ ] A part refund, then the rest; then a test card whose refund fails afterwards.
 - [ ] A test card that opens a dispute marks the payment.
 - [ ] A payment in a zero-decimal currency (JPY) takes the right amount.
+- [ ] Hosted checkout, "Check and pay": the card fields show under the summary; one press of "Pay"
+  places one order and pays it; unfilled fields place none.
+- [ ] A declined card there, then a good one without leaving the step: one paid payment.
+- [ ] 3-D Secure there: passed, failed, and left with Back.
+- [ ] A test card that redirects: the shopper returns to the order, or to the pay step if refused.
+- [ ] With Stripe's script blocked, the same "Pay" leads to Stripe's page.
 - [ ] With a live key, a real phone: Apple Pay on a registered domain.
 ## Private data
 
