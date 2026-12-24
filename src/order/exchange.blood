@@ -127,7 +127,7 @@ pub fn approve_exchange(store: str, order: str, id: str, wanted: Vec<cart.CartLi
     ledger(store, order, "charge", value, o.currency)?
     let credited: i64 = exchange_credit(back, value, refund_now, charge_left(store, order, o.currency)?)
     ledger(store, order, "credit_note", credited, o.currency)?
-    send_back_on_terms(store, order, credited, o.currency)?
+    send_back_on_terms(store, order, credited - value, o.currency)?
     let kept = std.json.encode(Agreed { back, value, credited, lines: written })
     let shown = std.json.encode(items)
     let _ = sql"update return_request set exchange = ${kept}::jsonb, replace_with = ${shown}::jsonb,
@@ -143,14 +143,6 @@ pub fn approve_exchange(store: str, order: str, id: str, wanted: Vec<cart.CartLi
     let why: str = if note.is_empty() { "Exchange" } else { note.clone() }
     let _ = sql"insert into order_change (store_id, order_id, note, summary) values ($store, $order, $why, ${said}::jsonb)".exec()?
     after_ledger(store, order)?
-}
-
-/// On terms only `refund_unsent` raises the need `refund_due`: what a credit note here left paid
-/// beyond the charges is added to it.
-priv fn send_back_on_terms(store: str, order: str, noted: i64, currency: str) needs { sql.Db } fails { sql.Error } {
-    let excess: i64 = excess_in(store, order, currency)?
-    let _ = sql"update orders set refund_unsent = greatest(refund_unsent, least(refund_unsent + $noted, $excess))
-        where store_id = $store and id = $order and terms_due_at is not null and status <> 'cancelled'".exec()?
 }
 
 /// The item of an exchange is back: what it counts for beyond the replacement is credited now.
