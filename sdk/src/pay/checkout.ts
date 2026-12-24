@@ -73,8 +73,13 @@ export async function hosted(el: HTMLElement) {
       box.style.cssText = "display:flex;gap:8px;flex:1";
       row.append(box);
       let run: Run;
+      // From the press that asks to pay, an order may exist: whatever goes wrong after it, the
+      // page is read again as the server has it now.
+      let asked = false;
       const heard = async (told: any) => {
         if (told.is === "opened") return said.say("");
+        if (told.is === "authorise") asked = true;
+        if (told.is === "failed" && asked) return location.reload();
         if (told.is !== "quote" && told.is !== "authorise" && told.is !== "ended") return;
         try {
           const reply = await send("express.told", { provider: wallet.provider, kept: JSON.stringify(kept), told: JSON.stringify(told) });
@@ -82,10 +87,12 @@ export async function hosted(el: HTMLElement) {
           if (reply.said) said.say(reply.said);
           if (reply.declined === true) said.say(el.dataset["declined"] ?? "");
           if (reply.tell) run(reply.tell, heard, box);
+          if (reply.waiting) return location.reload();
           if (reply.go) location.assign(reply.go);
         } catch {
           // Nothing came back: a sheet that asked is refused.
           if (told.ask) run({ do: "answer", box: "express", ask: told.ask }, heard, box);
+          if (asked) location.reload();
         }
       };
       try {

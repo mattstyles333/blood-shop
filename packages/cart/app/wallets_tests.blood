@@ -54,3 +54,30 @@ test "a second press settles the lost purchase and never takes it for its own" {
     let (_, settle) = told(again, "{\"type\":\"pay\",\"name\":\"lock\",\"result\":{\"is\":\"claimed\",\"key\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"locked\":true,\"was\":false},\"now\":3,\"online\":true,\"seed\":\"33333333333333333333333333333333\",\"kept\":{\"express.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":\"{\\\"key\\\":\\\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\",\\\"body\\\":\\\"{}\\\",\\\"lines\\\":\\\"[{\\\\\\\"sku\\\\\\\":\\\\\\\"A\\\\\\\",\\\\\\\"quantity\\\\\\\":1}]\\\",\\\"id\\\":\\\"cart_a\\\",\\\"token\\\":\\\"ct_a\\\",\\\"sent\\\":true,\\\"at\\\":1}\"}}")
     assert settle.contains("/v1/carts/cart_a")
 }
+
+fn step(state: str, result: str) -> (str, str) {
+    told(state, "{\"type\":\"pay\",\"name\":\"test\",\"result\":$result,\"now\":3,\"online\":true,\"seed\":\"cccccccccccccccccccccccccccccccc\",\"kept\":{}}")
+}
+
+test "a provider that cannot be asked after the order ends the sheet" {
+    let (open, _) = step(drawn(), "{\"is\":\"opened\",\"box\":\"w1:1:test\"}")
+    let (asked, claim) = step(open, "{\"is\":\"authorise\",\"box\":\"w1:1:test\",\"ask\":1,\"wallet\":\"google_pay\",\"billing\":{\"email\":\"a@example.com\"},\"shipping\":{\"name\":\"Sam Jones\",\"lines\":[\"1 High Street\"],\"address\":{\"city\":\"Leeds\",\"postal_code\":\"LS1 1AA\",\"country\":\"GB\"}},\"rate\":\"uk-tracked\"}")
+    assert claim.contains("claim")
+    let key: str = "cccccccccccccccccccccccccccccccc"
+    let (making, create) = step_lock(asked, key.clone())
+    assert create.contains("/v1/carts")
+    let (reading, _) = replied(making, "x", 201, "{\"cart\":{\"id\":\"cart_a\",\"version\":1},\"token\":\"ct_a\"}")
+    let (checking, sent) = replied(reading, "x", 200, "{\"cart\":{\"id\":\"cart_a\",\"version\":1}}")
+    assert sent.contains("/checkout")
+    let (made, confirm) = replied(checking, "x", 201, "{\"order\":{\"id\":\"ord_1\"},\"order_token\":\"ot\",\"payment\":{\"id\":\"pay_1\",\"action\":{\"token\":\"tk\"}}}")
+    assert confirm.contains("answer")
+    // The page changed under the sheet: it is drawn again only once the sheet is over.
+    let (held, early) = told(made, "{\"type\":\"call\",\"name\":\"places\",\"args\":[[{\"id\":\"w1\",\"variant\":\"\",\"sku\":\"A\",\"quantity\":2,\"country\":\"\"}]],\"now\":3,\"online\":true,\"seed\":\"dddddddddddddddddddddddddddddddd\",\"kept\":{}}")
+    assert !early.contains("express_quote")
+    let (_, after) = step(held, "{\"is\":\"failed\",\"box\":\"w1:1:test\",\"do\":\"express\"}")
+    assert after.contains("express_quote")
+}
+
+fn step_lock(state: str, key: str) -> (str, str) {
+    told(state, "{\"type\":\"pay\",\"name\":\"lock\",\"result\":{\"is\":\"claimed\",\"key\":\"$key\",\"locked\":true,\"was\":false},\"now\":3,\"online\":true,\"seed\":\"33333333333333333333333333333333\",\"kept\":{}}")
+}

@@ -282,7 +282,8 @@ priv fn wallet_told(mut a: App, mut t: Turn, provider: str, told: std.json.Value
                 give_up(mut a, mut t, i, k)
             }
         },
-        "failed" => give_up(mut a, mut t, i, k),
+        // After the order, the provider could not be asked to pay: the sheet is over.
+        "failed" => if a.wallets.open && !a.wallets.places[i].order.is_empty() { ended(mut a, mut t, i, .Closed) } else { give_up(mut a, mut t, i, k) },
         "opened" => {
             a.wallets.open = true
             a.wallets.places[i].order = ""
@@ -299,7 +300,7 @@ priv fn wallet_told(mut a: App, mut t: Turn, provider: str, told: std.json.Value
             a.wallets.open = true
             authorise(mut a, mut t, i, k, told)
         },
-        "ended" => ended(mut a, mut t, i, provider, told),
+        "ended" => ended(mut a, mut t, i, cart.wallet.inline_ending(provider, told)),
         _ => {},
     }
 }
@@ -383,8 +384,8 @@ priv fn ordered(mut a: App, mut t: Turn, who: str, good: bool, body: str) {
 }
 
 /// The sheet is gone. What it says is no proof: the order is read.
-priv fn ended(mut a: App, mut t: Turn, i: u64, provider: str, told: std.json.Value) {
-    let ending = cart.wallet.inline_ending(provider, told)
+priv fn ended(mut a: App, mut t: Turn, i: u64, said: cart.wallet.Ending) {
+    let ending = said
     let id: str = a.wallets.places[i].id.clone()
     let order: str = a.wallets.places[i].order.clone()
     if ending == .Declined && !order.is_empty() && !a.wallets.places[i].payable { ending = .Waiting }
