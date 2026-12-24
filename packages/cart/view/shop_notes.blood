@@ -18,13 +18,13 @@ pub fn shop_notes(notes: Vec<cart.types.ShopNote>, place: cart.types.NotePlace, 
 /// The id of the notes read with the pay button.
 pub const PAY_NOTES: str = "pay-notes"
 
-/// The checkout notes, under the step's error box.
-pub fn after_errors(body: Vec<cart.html.Html>, notes: Vec<cart.types.ShopNote>) -> Vec<cart.html.Html> {
+/// The checkout notes, under the step's error box: in full where a visitor starts, then closed.
+pub fn after_errors(lang: cart.words.Lang, body: Vec<cart.html.Html>, notes: Vec<cart.types.ShopNote>, full: bool) -> Vec<cart.html.Html> {
     let out: Vec<cart.html.Html> = []
     let at: u64 = 0u64
     for part in body {
         out.push(part.clone())
-        if at == 0u64 { out.push(shop_notes(notes, cart.types.NotePlace.Checkout)) }
+        if at == 0u64 { out.push(if full { shop_notes(notes, cart.types.NotePlace.Checkout) } else { closed_notes(lang, notes, cart.types.NotePlace.Checkout) }) }
         at += 1u64
     }
     out
@@ -160,4 +160,52 @@ pub fn note_markup(text: str) -> cart.html.Html {
     close_paragraph(mut out, mut words)
     close_list(mut out, mut items)
     cart.html.join(out)
+}
+
+/// The notes of one place as closed lines, each opening from its title.
+pub fn closed_notes(lang: cart.words.Lang, notes: Vec<cart.types.ShopNote>, place: cart.types.NotePlace) -> cart.html.Html {
+    let out: Vec<cart.html.Html> = []
+    for n in notes {
+        if n.place != place { continue }
+        let title: str = n.title.clone() ?? cart.words.word(lang, .NoteClosed)
+        out.push(cart.html.el("details", [cart.html.attr("class", "shop-note")], [cart.html.el("summary", [], [cart.html.text(title)]), note_markup(n.text)]))
+    }
+    cart.html.join(out)
+}
+
+/// Text the shop wrote with line breaks: a paragraph for each line, each web address a link.
+pub fn lines_with_links(text: str) -> cart.html.Html {
+    let out: Vec<cart.html.Html> = []
+    for raw in std.text.split(text.clone(), "\n") {
+        let line: str = std.text.trim(raw.clone())
+        if line.is_empty() { continue }
+        let parts: Vec<cart.html.Html> = []
+        let held: str = ""
+        let first: bool = true
+        for word in std.text.split(line.clone(), " ") {
+            if !first { held.push(" ") }
+            first = false
+            let (url, after) = address_in(word.clone())
+            if url.is_empty() {
+                held.push(word.clone())
+            } else {
+                if !held.is_empty() { parts.push(cart.html.text(held.clone())) }
+                parts.push(cart.html.el("a", [cart.html.attr("href", url)], [cart.html.text(url)]))
+                held = after.clone()
+            }
+        }
+        if !held.is_empty() { parts.push(cart.html.text(held)) }
+        out.push(cart.html.el("p", [cart.html.attr("class", "step-line")], parts))
+    }
+    cart.html.join(out)
+}
+
+/// The `https` address a word is, and the punctuation after it; both empty when it is none.
+pub fn address_in(word: str) -> (str, str) {
+    if !word.starts_with("https://") { return ("", "") }
+    let bytes: [u8] = word
+    let end: u64 = bytes.len
+    while end > 8u64 && (bytes[end - 1u64] == '.' || bytes[end - 1u64] == ',' || bytes[end - 1u64] == ';' || bytes[end - 1u64] == ')') { end -= 1u64 }
+    if end <= 8u64 { return ("", "") }
+    (piece(word, 0u64, end).clone(), piece(word, end, bytes.len).clone())
 }

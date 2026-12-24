@@ -11,9 +11,14 @@ pub struct Step {
 pub fn run(input: str) -> str {
     try {
         let (line, m) = web.read(input)?
-        let step = update(State.read(line), m)
+        let (handle, found): (u64, Option<State>) = web.held(line)
+        // A mark that names nothing: this memory is not the one it was made in. Only a start begins.
+        if found.is_none() && !line.is_empty() && m.kind != "start" { return web.answer(line, [], .None) }
+        let state: State = match move found { .Some(x) => move x, .None => State.new() }
+        let step = update(move state, m)
         let html = view(step.state)
-        web.answer(step.state.write(), step.work, .Some(html))
+        let Step { state: next, work: work } = move step
+        web.answer(web.keep(handle, move next, 0i64), work, .Some(html))
     } catch {
         web.Unreadable => "",
     }
@@ -40,12 +45,14 @@ pub fn update(move state: State, m: web.Message) -> Step {
         "reply" => replied(mut out, m),
         _ => {},
     }
+    // Who is looking: hidden prices are answered by a sign-in only for someone not signed in.
+    if m.kept("customer") is .Some(_) { out.state.ui.values.insert("signed", "1") } else { let _ = out.state.ui.values.remove("signed") }
     out
 }
 
 priv fn attrs(mut s: State, given: std.json.Value) {
     let held: Map<str, str> = Map.new()
-    for name in ["product", "variant", "line", "order", "need", "layout", "quantity", "token"] {
+    for name in ["product", "variant", "line", "order", "need", "layout", "quantity", "token", "signin"] {
         let value = web.part(given, name)
         if !value.is_empty() { held.insert(name.clone(), value) }
     }
@@ -64,47 +71,43 @@ priv fn start(mut out: Step, m: web.Message) {
     let locale = web.part(config, "locale")
     out.state.ui.locale = if locale.is_empty() { web.part(m.body, "lang") } else { locale }
     attrs(mut out.state, get(config, "attrs"))
-    out.work.push(web.Effect.Style(css()))
+    out.work.push(web.Effect.Style("${css()}${brand_css(get(config, "brand"))}"))
     let drawn = web.part(m.body, "drawn")
     // A line or an order is not what a server's first view shows.
-    if drawn.is_empty() || !out.state.attr("line").is_empty() || !out.state.attr("order").is_empty() {
+    if drawn.is_empty() || m.kept("customer") is .Some(_) || !out.state.attr("line").is_empty() || !out.state.attr("order").is_empty() {
         load(mut out, m, false)
     } else {
         resume(mut out, m, drawn)
     }
 }
 
-/// Goes on from the picture the server drew: its document, product and price, what this page
-/// says of itself.
+/// Goes on from the picture the server drew: its document, then the product and the price.
 priv fn resume(mut out: Step, m: web.Message, drawn: str) {
-    let held = State.read(drawn)
-    if held.doc.is_empty() {
+    let doc: std.json.Value = parsed(drawn)
+    if !get(doc, "steps").is_array() {
         load(mut out, m, false)
         return
     }
-    held.ui.url = out.state.ui.url.clone()
-    held.ui.key = out.state.ui.key.clone()
-    if !out.state.ui.market.is_empty() { held.ui.market = out.state.ui.market.clone() }
-    if !out.state.ui.locale.is_empty() { held.ui.locale = out.state.ui.locale.clone() }
-    out.state.ui.attrs.for_each { name, value => held.ui.attrs.insert(name.clone(), value.clone()) }
-    if held.ui.attrs.lookup("quantity") is .Some(n) { held.ui.quantity = n }
-    out.state = held
+    if out.state.ui.market.is_empty() { out.state.ui.market = web.part(doc, "market") }
+    if out.state.ui.attrs.lookup("quantity") is .Some(n) { out.state.ui.quantity = n }
+    ready(mut out.state, move doc)
     info_of(mut out, m)
     price(mut out, m)
 }
 
 /// The first view of a product, as `GET /v1/products/{handle}/configurator` answers it to
 /// `Accept: text/html`: `doc` is that reply's JSON. The host keeps it until the app draws, and
-/// the app starts from `data-state`.
-pub fn first_view(doc: str, locale: str) -> str {
+/// the app starts from `data-state`, which holds that document.
+pub fn first_view(doc: str, locale: str, brand: str = "") -> str {
     let s = State.new()
     s.ui.locale = locale.clone()
-    s.ui.market = web.part(parsed(doc), "market")
-    ready(mut s, doc)
-    // The box is written around the view's own markup: its state is escaped as any attribute is.
-    let box: str = cart.html.el("div", [cart.html.attr("class", "app"), cart.html.attr("data-state", s.write())], []).render()
+    let read: std.json.Value = parsed(doc)
+    s.ui.market = web.part(read, "market")
+    ready(mut s, move read)
+    // The box is written around the view's own markup: the document is escaped as any attribute is.
+    let box: str = cart.html.el("div", [cart.html.attr("class", "app"), cart.html.attr("data-state", doc.clone())], []).render()
     let open: str = box[0u64..box.len() - "</div>".len()].clone()
-    "<template shadowrootmode=\"open\"><style>${css()}</style>$open${view(s)}</div></template>"
+    "<template shadowrootmode=\"open\"><style>${css()}${brand_css(parsed(brand))}</style>$open${view(s)}</div></template>"
 }
 
 priv fn headers(s: State, m: web.Message) -> Vec<(str, str)> {
@@ -213,7 +216,7 @@ priv fn info_of(mut out: Step, m: web.Message) {
 
 priv fn product_of(s: State) -> str {
     let handle: str = s.attr("product")
-    if handle.is_empty() { handle = web.of(parsed(s.target), "product", "handle") }
+    if handle.is_empty() { handle = web.of(s.target, "product", "handle") }
     encoded(handle)
 }
 
@@ -259,9 +262,9 @@ priv fn used(s: State, id: str) -> bool {
 }
 
 /// The document is here: the defaults, then the answers already given.
-priv fn ready(mut s: State, doc: str) {
-    s.doc = doc.clone()
-    let answers = get(parsed(s.target), "answers")
+priv fn ready(mut s: State, move doc: std.json.Value) {
+    s.doc = move doc
+    let answers = get(s.target, "answers")
     for step in steps(s) {
         let id = web.part(step, "id")
         let kind = web.part(step, "kind")
@@ -526,14 +529,19 @@ priv fn pressed(mut out: Step, m: web.Message) {
             price(mut out, m)
         },
         "again" => load(mut out, m, true),
+        "signin" => {
+            emit(mut out, "shop:signin", "{}")
+            let at = out.state.attr("signin")
+            if !at.is_empty() { out.work.push(.Go(at.clone())) }
+        },
         _ => {},
     }
 }
 
 priv fn variant(s: State) -> (str, str) {
     let named = s.attr("variant")
-    if named.is_empty() { named = web.part(parsed(s.target), "variant") }
-    let all = items(parsed(s.info), "variants")
+    if named.is_empty() { named = web.part(s.target, "variant") }
+    let all = items(s.info, "variants")
     if named.is_empty() && !all.is_empty() { named = web.part(all[0u64], "id") }
     if named.is_empty() { return ("", "") }
     for v in all {
@@ -549,7 +557,7 @@ priv fn member(name: str, value: str) -> str {
 /// The body of `configure` for the page as it is.
 priv fn asked_for(s: State) -> str {
     let named = s.attr("variant")
-    if named.is_empty() { named = web.part(parsed(s.target), "variant") }
+    if named.is_empty() { named = web.part(s.target, "variant") }
     "{${member("market", s.ui.market)}${member("variant", named)}\"quantity\":${quantity(s)},\"answers\":${answers(s, false)}}"
 }
 
@@ -562,7 +570,7 @@ priv fn price(mut out: Step, m: web.Message) {
         return
     }
     let body = asked_for(out.state)
-    if body == out.state.ui.asked && !out.state.reply.is_empty() {
+    if body == out.state.ui.asked && !out.state.reply.is_null() {
         out.state.ui.stale = false
         return
     }
@@ -570,7 +578,7 @@ priv fn price(mut out: Step, m: web.Message) {
     out.state.ui.round += 1i64
     out.state.ui.stale = true
     let handle: str = out.state.attr("product")
-    if handle.is_empty() { handle = web.of(parsed(out.state.target), "product", "handle") }
+    if handle.is_empty() { handle = web.of(out.state.target, "product", "handle") }
     let path = "/v1/products/${encoded(handle)}/configure${query([("locale", out.state.ui.locale.clone())])}"
     post(mut out, m, "price", "POST", path, body, "")
 }
@@ -627,9 +635,9 @@ fn answers_wrong(faults: Vec<str>) -> Vec<str> {
 
 /// The price is the page's: buy it, or say what is wrong with it.
 priv fn checked(mut out: Step, m: web.Message) {
-    let reply = parsed(out.state.reply)
+    let reply = out.state.reply
     let status = web.part(reply, "status")
-    if !web.yes(reply, "complete") || !web.yes(reply, "valid") || status == "unavailable" || status == "sign_in" {
+    if !web.yes(reply, "complete") || !web.yes(reply, "valid") || status == "unavailable" {
         out.state.ui.doing = ""
         let faults: Vec<str> = []
         for item in items(reply, "problems") {
@@ -642,7 +650,7 @@ priv fn checked(mut out: Step, m: web.Message) {
         } else if !apart.is_empty() {
             say(out.state, .Fix, [("n", "${apart.len()}")])
         } else {
-            say(out.state, if status == "sign_in" { .SignIn } else { .Unavailable }, [])
+            say(out.state, .Unavailable, [])
         }
         tell(mut out.state, words, true)
         to_fault(mut out)
@@ -653,7 +661,7 @@ priv fn checked(mut out: Step, m: web.Message) {
 
 priv fn read_cart(mut out: Step, m: web.Message) {
     // The line names a variant of the product.
-    if out.state.info.is_empty() && out.state.attr("line").is_empty() {
+    if out.state.info.is_null() && out.state.attr("line").is_empty() {
         out.state.ui.doing = "info"
         info_of(mut out, m)
         return
@@ -754,7 +762,7 @@ priv fn written(mut out: Step, m: web.Message, body: std.json.Value) {
     out.state.ui.emptied += 1i64
     out.state.ui.used = []
     out.state.ui.asked = ""
-    out.state.reply = ""
+    out.state.reply = parsed("null")
     price(mut out, m)
     out.work.push(.Focus("input[name=reference]"))
 }
@@ -767,7 +775,7 @@ priv fn answer_order(mut out: Step, m: web.Message) {
     }
     out.state.ui.doing = "write"
     out.state.ui.round += 1i64
-    let body = "{\"line\":${std.json.encode(web.part(parsed(out.state.target), "line_id"))},\"answers\":$given}"
+    let body = "{\"line\":${std.json.encode(web.part(out.state.target, "line_id"))},\"answers\":$given}"
     if out.state.ui.sent != body {
         out.state.ui.sent = body.clone()
         out.state.ui.sent_key = m.seed.clone()
@@ -805,7 +813,7 @@ priv fn priced_reply(mut out: Step, m: web.Message, status: i64, body: str) {
         tell(mut out.state, words, true)
         return
     }
-    out.state.reply = body.clone()
+    out.state.reply = kept(body)
     out.state.ui.asked = out.state.ui.asking.clone()
     drop_ruled(mut out.state)
     settle(mut out.state)
@@ -850,7 +858,7 @@ priv fn replied(mut out: Step, m: web.Message) {
             }
             return
         }
-        out.state.info = raw
+        out.state.info = kept(raw)
         // A press that waited for it goes on.
         if out.state.ui.doing == "info" { read_cart(mut out, m) }
         return
@@ -864,7 +872,7 @@ priv fn replied(mut out: Step, m: web.Message) {
     match kind {
         "doc" => {
             if !ok { out.state.ui.phase = "failed"; return }
-            ready(mut out.state, raw)
+            ready(mut out.state, parsed(raw))
             price(mut out, m)
         },
         "need" => {
@@ -875,8 +883,8 @@ priv fn replied(mut out: Step, m: web.Message) {
             for found in items(body, "needs") {
                 if web.part(found, "field") != need || get(found, "input").is_null() { continue }
                 if !line.is_empty() && web.part(found, "line_id") != line { continue }
-                out.state.target = std.json.encode(found)
-                ready(mut out.state, "{\"steps\":[${std.json.encode(get(found, "input"))}]}")
+                out.state.target = found.clone()
+                ready(mut out.state, parsed("{\"steps\":[${std.json.encode(get(found, "input"))}]}"))
                 break
             }
         },
@@ -885,7 +893,7 @@ priv fn replied(mut out: Step, m: web.Message) {
             let line = out.state.attr("line")
             let held = by_id(body, "lines", line)
             if held.is_null() { out.state.ui.phase = "gone"; return }
-            out.state.target = std.json.encode(held)
+            out.state.target = held.clone()
             if out.state.attr("product").is_empty() {
                 let handle = web.of(held, "product", "handle")
                 out.state.ui.attrs.insert("product", handle)
@@ -895,8 +903,8 @@ priv fn replied(mut out: Step, m: web.Message) {
             fetch(mut out, m, "private", "/v1/carts/${web.part(body, "id")}/lines/${encoded(line)}/answers")
         },
         "private" => {
-            let held = parsed(out.state.target)
-            out.state.target = with_answers(held, get(body, "answers"))
+            let line: std.json.Value = out.state.target.clone()
+            out.state.target = parsed(with_answers(line, get(body, "answers")))
             product(mut out, m)
         },
         "price" => priced_reply(mut out, m, status, raw),

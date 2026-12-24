@@ -118,10 +118,10 @@ pub fn available(store: str, who: kit.SignedIn, cart_customer: Option<str>, comp
 }
 
 /// The ledger's `owed` of an order in one currency: charges less credit notes and payments, plus
-/// refunds. Money captured in another currency never pays a charge.
+/// refunds, those still pending included (`order_owed`). Money captured in another currency never
+/// pays a charge.
 pub fn owed(store: str, order: str, currency: str) -> i64 needs { sql.Db } fails { sql.Error } {
-    sql"select coalesce(sum(case when kind in ('charge', 'refund') then amount else -amount end), 0)::bigint
-        from money_entry where store_id = $store and order_id = $order and currency = $currency".scalar<i64>()?
+    sql"select order_owed($store, $order, $currency)".scalar<i64>()?
 }
 
 priv fn read_order(store: str, order: str) -> Option<OrderRow> needs { sql.Db } fails { sql.Error } {
@@ -162,10 +162,7 @@ pub fn retake(held: LockedAccount, order: str) -> Option<str> needs { sql.Db } f
     let balance = balance_of(held)?
     let o = spendable(held, order, true)?
     if o.status != "confirmed" { fail refuse("conflict", "Revive the order first.") }
-    // A refund still pending is money that is already leaving.
-    let leaving = sql"select coalesce(sum(r.amount), 0)::bigint from refund r join payment p on p.store_id = r.store_id and p.id = r.payment_id
-        where r.store_id = ${held.store} and r.order_id = $order and r.status = 'pending' and p.captured_currency = ${held.currency}".scalar<i64>()?
-    let amount = owed(held.store, order, held.currency)? + leaving
+    let amount = owed(held.store, order, held.currency)?
     if amount == 0 { return .None }
     let late = sql"select count(*) from payment where store_id = ${held.store} and order_id = $order
         and provider <> 'store_credit' and status = 'paid'".scalar<i64>()?

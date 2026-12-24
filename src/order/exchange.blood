@@ -1,0 +1,212 @@
+/// An exchange: a return with `replace_with`, made as a change of the same order. The sums are
+/// worked out once, at approval: what comes back against the new lines at today's price. What the
+/// new lines cost beyond it is owed at once; what comes back beyond them is credited when the item
+/// is received, or at once when staff say so.
+namespace order
+
+/// One product that goes out instead, as the shop shows it.
+@derive(std.Json)
+priv struct Wished {
+    variant: str,
+    title: str,
+    quantity: i64,
+}
+
+/// What an approved exchange came to, in minor units. `credited`: taken off the charge for the
+/// item coming back. `lines`: the order lines written for it.
+@derive(std.Json)
+priv struct Agreed {
+    back: i64,
+    value: i64,
+    credited: i64,
+    lines: Vec<str>,
+}
+
+priv fn agreed_of(store: str, id: str) -> Option<Agreed> needs { sql.Db } fails { sql.Error } {
+    let found = sql"select exchange::text from return_request where store_id = $store and id = $id and exchange is not null".scalar_opt<str>()?
+    let .Some(text) = found else { return .None }
+    try { .Some(std.json.decode<Agreed>(text)?) } catch { _ => fail sql.Error.Decode }
+}
+
+priv fn swap_fault(code: str, message: str) -> http.Answered {
+    kit.invalid([kit.field_error("replace_with", code, message)])
+}
+
+@derive(sql.Row)
+priv struct Sibling {
+    title: str,
+}
+
+/// Records the shopper's wish on a return just asked for: other variants of the products coming
+/// back, no more of them than come back.
+pub fn wish_swaps(store: str, id: str, wanted: Vec<(str, i64)>) needs { sql.Db } fails { sql.Error, http.Answered } {
+    if wanted.len() == 0u64 { return }
+    let back = sql"select coalesce(sum(quantity), 0)::bigint from return_line where store_id = $store and return_id = $id".scalar<i64>()?
+    let out: Vec<Wished> = []
+    let units: i64 = 0
+    for (variant, quantity) in wanted {
+        if quantity < 1 || quantity > back { fail swap_fault("out_of_range", "Ask for no more than you send back.") }
+        units += quantity
+        let found = sql"select case when coalesce(v.title, '') in ('', p.title) then p.title else p.title || ', ' || v.title end as title
+            from variant v join product p on p.store_id = v.store_id and p.id = v.product_id
+            where v.store_id = $store and v.id = $variant and v.status = 'active' and exists (select 1 from return_line r
+                join order_line l on l.store_id = r.store_id and l.id = r.order_line_id
+                join variant had on had.store_id = l.store_id and had.id = l.variant_id
+                where r.store_id = $store and r.return_id = $id and had.product_id = v.product_id)".query_opt<Sibling>()?
+        let .Some(s) = found else { fail swap_fault("unknown", "Choose another size or colour of what you send back.") }
+        out.push(Wished { variant: variant.clone(), title: s.title.clone(), quantity })
+    }
+    if units > back { fail swap_fault("out_of_range", "Ask for no more than you send back.") }
+    let text = std.json.encode(out)
+    let _ = sql"update return_request set replace_with = ${text}::jsonb where store_id = $store and id = $id".exec()?
+}
+
+/// `returns.approve` with `replace_with`: the replacement goes on the order and holds stock, the
+/// sums are worked out and kept. The return is still `requested`; the caller approves it after.
+pub fn approve_exchange(store: str, order: str, id: str, wanted: Vec<cart.CartLineInput>, refund_now: bool, note: str) needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered, engine.BadMoneyInput, std.Overflow, files.MoveRefused } {
+    let o = lock_rows(store, order)?
+    if wanted.len() == 0u64 { fail swap_fault("required", "Name what goes out instead.") }
+    let asked = sql"select status from return_request where store_id = $store and id = $id".scalar<str>()?
+    if asked != "requested" { fail kit.refuse("conflict", "This return was already answered.") }
+    let paying = sql"select exists (select 1 from payment where store_id = $store and order_id = $order
+        and status in ('created', 'requires_action', 'authorised'))".scalar<bool>()?
+    // A sent order is opened again for what goes out.
+    let status: str = if o.status == "completed" { "confirmed" } else { o.status.clone() }
+    if change_refusal(status, o.hold != .None, paying) is .Some(why) { fail kit.refuse("invalid_state", why) }
+    let head = change_head(store, order)?
+    let lines = change_lines(store, order)?
+    let delivery: i64 = if head.inclusive { head.shipping } else { head.shipping + head.shipping_tax }
+    let before: i64 = worth(lines.clone(), delivery)
+
+    let back: i64 = 0
+    for sum in return_sums(store, order)? {
+        if sum.id == id { back = return_worth(sum, charge_left(store, order, o.currency)?) }
+    }
+
+    let found = order_cart(store, o, head.storefront_id.clone())?
+    let added = cart_lines_for(store, o, order, found.clone(), wanted)?
+    let at = found.clone()
+    at.status = "open"
+    at.shipping_address = head.address.clone()
+    at.shipping_rate_code = head.rate_code.clone()
+    let (view, totals) = priced_change(store, o, at, lines.clone(), [], added.clone())?
+    let new = added_lines(view, totals, added.clone(), head.inclusive)?
+
+    let value: i64 = 0
+    let subtotal: i64 = 0
+    let tax: i64 = 0
+    let items: Vec<Wished> = []
+    let summary_lines: Vec<str> = []
+    for n in new {
+        value += n.total
+        subtotal += (n.unit ?? 0) * n.quantity + n.charge
+        tax += n.tax
+        let variant: str = n.variant_title ?? ""
+        let name: str = if variant.is_empty() || variant == n.title { n.title.clone() } else { "${n.title}, $variant" }
+        items.push(Wished { variant: "", title: name.clone(), quantity: n.quantity })
+        summary_lines.push("Added: ${n.quantity} x $name")
+    }
+    let terms = check_company(store, order, o, head.on_terms, before, before - back + value)?
+    let had: Vec<str> = []
+    for l in lines { had.push(l.id.clone()) }
+    place_lines(store, order, o, new.clone(), added.clone())?
+    let written: Vec<str> = []
+    for l in change_lines(store, order)? {
+        if !had.contains(l.id) { written.push(l.id.clone()) }
+    }
+
+    let by_rate: Vec<(i64, i64)> = []
+    for l in change_lines(store, order)? { by_rate.push((l.rate, l.tax)) }
+    if head.shipping_tax > 0 { by_rate.push((delivery_rate_of(store, order, head.address, .None, head.shipping, head.shipping_tax, head.inclusive)?, head.shipping_tax)) }
+    let taxes = std.json.encode(tax_rows(head.taxes, by_rate, o.currency, head.locale)?)
+    let _ = sql"update orders set subtotal = subtotal + $subtotal, tax_total = tax_total + $tax, total = total + $value,
+            taxes = ${taxes}::jsonb, version = version + 1,
+            status = case when status = 'completed' then 'confirmed' else status end
+        where store_id = $store and id = $order".exec()?
+
+    ledger(store, order, "charge", value, o.currency)?
+    let credited: i64 = exchange_credit(back, value, refund_now, charge_left(store, order, o.currency)?)
+    ledger(store, order, "credit_note", credited, o.currency)?
+    send_back_on_terms(store, order, credited, o.currency)?
+    let kept = std.json.encode(Agreed { back, value, credited, lines: written })
+    let shown = std.json.encode(items)
+    let _ = sql"update return_request set exchange = ${kept}::jsonb, replace_with = ${shown}::jsonb,
+            noted_on_account = noted_on_account + $credited where store_id = $store and id = $id".exec()?
+
+    let summary = ChangeSummary {
+        before, after: before - back + value, delivery_before: 0, delivery_after: 0,
+        to_pay: if head.on_terms { 0 } else { std.num.max(credit.owed(store, order, o.currency)?, 0) },
+        to_refund: excess_in(store, order, o.currency)?,
+        lines: summary_lines, discounts: [], terms,
+    }
+    let said = std.json.encode(summary)
+    let why: str = if note.is_empty() { "Exchange" } else { note.clone() }
+    let _ = sql"insert into order_change (store_id, order_id, note, summary) values ($store, $order, $why, ${said}::jsonb)".exec()?
+    after_ledger(store, order)?
+}
+
+/// On terms only `refund_unsent` raises the need `refund_due`: what a credit note here left paid
+/// beyond the charges is added to it.
+priv fn send_back_on_terms(store: str, order: str, noted: i64, currency: str) needs { sql.Db } fails { sql.Error } {
+    let excess: i64 = excess_in(store, order, currency)?
+    let _ = sql"update orders set refund_unsent = greatest(refund_unsent, least(refund_unsent + $noted, $excess))
+        where store_id = $store and id = $order and terms_due_at is not null and status <> 'cancelled'".exec()?
+}
+
+/// The item of an exchange is back: what it counts for beyond the replacement is credited now.
+pub fn exchange_received(store: str, order: str, id: str) needs { sql.Db } fails { sql.Error } {
+    let .Some(a) = agreed_of(store, id)? else { return }
+    let o = sql"select currency from orders where store_id = $store and id = $order".scalar<str>()?
+    let rest: i64 = std.num.min(a.back - a.credited, std.num.max(charge_left(store, order, o)?, 0))
+    if rest <= 0 { return }
+    ledger(store, order, "credit_note", rest, o)?
+    send_back_on_terms(store, order, rest, o)?
+    let _ = sql"update return_request set noted_on_account = noted_on_account + $rest where store_id = $store and id = $id".exec()?
+    after_ledger(store, order)?
+}
+
+/// An approved exchange closed with nothing received: the replacement, not yet sent, comes off the
+/// order and the credit goes with it.
+pub fn exchange_dropped(store: str, order: str, id: str) needs { sql.Db } fails { sql.Error, http.Answered } {
+    let .Some(a) = agreed_of(store, id)? else { return }
+    let waiting = sql"select status = 'approved' from return_request where store_id = $store and id = $id".scalar<bool>()?
+    if !waiting { return }
+    let currency = sql"select currency from orders where store_id = $store and id = $order".scalar<str>()?
+    let sent: bool = change_lines(store, order)?.any({ l => a.lines.contains(l.id) && l.shipped > 0 })
+    if sent || a.credited > a.value {
+        fail kit.refuse("invalid_state", "The replacement or the money has already gone: receive the item before you close this.")
+    }
+    for l in change_lines(store, order)? {
+        if !a.lines.contains(l.id) { continue }
+        let units: i64 = l.quantity - l.cancelled
+        if units <= 0 { continue }
+        let line: str = l.id.clone()
+        let _ = sql"update order_line set cancelled_quantity = cancelled_quantity + $units::int
+            where store_id = $store and order_id = $order and id = $line".exec()?
+        stock.release_line(store, line, units)?
+        let _ = sql"delete from order_need where store_id = $store and order_id = $order and line_id = $line and status = 'open'".exec()?
+    }
+    let rest: i64 = std.num.min(a.value - a.credited, std.num.max(charge_left(store, order, currency)?, 0))
+    ledger(store, order, "credit_note", rest, currency)?
+    send_back_on_terms(store, order, rest, currency)?
+    let _ = sql"update return_request set noted_on_account = noted_on_account - ${a.credited} where store_id = $store and id = $id".exec()?
+    let _ = sql"update orders set version = version + 1 where store_id = $store and id = $order".exec()?
+    after_ledger(store, order)?
+}
+
+/// The sums of an order's exchanges, by return, for the order as it is read.
+@derive(sql.Row)
+pub struct ExchangeSums {
+    pub id: str,
+    pub back: i64,
+    pub value: i64,
+    pub owed: i64,
+    pub on_terms: bool,
+}
+
+pub fn exchange_sums(store: str, order: str) -> Vec<ExchangeSums> needs { sql.Db } fails { sql.Error } {
+    sql"select r.id, (r.exchange ->> 'back')::bigint as back, (r.exchange ->> 'value')::bigint as value,
+            order_owed(o.store_id, o.id, o.currency) as owed, o.terms_due_at is not null and o.status <> 'cancelled' as on_terms
+        from return_request r join orders o on o.store_id = r.store_id and o.id = r.order_id
+        where r.store_id = $store and r.order_id = $order and r.exchange is not null".query_as<ExchangeSums>()?
+}

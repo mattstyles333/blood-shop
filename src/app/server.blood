@@ -404,8 +404,12 @@ priv fn serve_as(plan: Plan, mut req: http.Request, move who: kit.Caller, api_ke
         if kit.dead_session(plan.path, session, who.session_id) {
             return Done { res: kit.problem_response(kit.problem("session_ended", "The customer session is not live.")), store }
         }
-        // `carts.reopen` takes no body at all: the cart knows its open order.
-        if plan.operation == "carts.reopen" && req.body_bytes().len == 0u64 {
+        // A body whose fields may all be left out may be left out itself, or be `null`.
+        let bare: bool = match plan.check {
+            .Some(check) => !plan.form && kit.bare_ok(check, method_name(req.head.method)) && (req.body_bytes().len == 0u64 || (std.bytes.to_str(req.body_bytes()) ?? "").trim() == "null"),
+            .None => false,
+        }
+        if bare {
             let off: u32 = req.rx.len().to_u32()
             req.rx.push_bytes(std.bytes.of_str("{}").view_of())
             req.body_span = std.bytes.Span { off: off, len: 2u32 }
@@ -417,7 +421,7 @@ priv fn serve_as(plan: Plan, mut req: http.Request, move who: kit.Caller, api_ke
         if kit.refused_nul(sent_path, sent_query, sent_form) is .Some(refused) {
             return Done { res: move refused, store }
         }
-        if kit.refused_query(sent_query, plan.query, plan.check, plan.see) is .Some(refused) {
+        if kit.refused_query(sent_query, plan.query, plan.check, plan.see, reads && !kit.admin_path(plan.path)) is .Some(refused) {
             return Done { res: move refused, store }
         }
         if plan.check is .Some(check) {

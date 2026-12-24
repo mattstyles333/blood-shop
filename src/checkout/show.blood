@@ -56,6 +56,41 @@ priv fn filled(typed: Vec<(str, str)>, name: str) -> Option<str> {
     if v.is_empty() { .None } else { .Some(v) }
 }
 
+/// The market that delivers to the cart's address, when the cart's own does not.
+pub fn serving(c: cart.types.Cart) -> Option<str> {
+    for b in c.blockers {
+        if b.code == "not_deliverable" && !b.markets.is_empty() { return .Some(b.markets[0u64].clone()) }
+    }
+    .None
+}
+
+/// What moving the cart to the market that serves its address would mean.
+pub fn moving(d: Desk, c: cart.types.Cart) -> Option<cart.view.MoveAsk> needs { kit.Operations } {
+    let .Some(market) = serving(c) else { return .None }
+    let .Some(address) = c.shipping_address else { return .None }
+    let lang = cart.words.Lang.of(c.locale)
+    let reply = send(d, "carts.get", [("id", d.v.cart_id.clone())], [("market", market.clone())], Vec.new(), .None)
+    let .Some(after) = read<cart.types.Cart>(reply) else { return .None }
+    .Some(cart.view.MoveAsk { market, country: cart.address.name(lang, address.country), losses: cart.view.move_losses(lang, c, after) })
+}
+
+/// Said once after a move: the new goods total and the one from before.
+priv fn moved_said(c: cart.types.Cart, was: str) -> str {
+    let parts = std.text.split(was.clone(), ".")
+    if parts.len() != 2u64 { return "" }
+    let .Some(amount) = number(parts[0u64].clone()) else { return "" }
+    let currency: str = parts[1u64].clone()
+    if currency.len() != 3u64 { return "" }
+    let .Some(address) = c.shipping_address else { return "" }
+    let .Some(now) = c.totals.subtotal else { return "" }
+    let lang = cart.words.Lang.of(c.locale)
+    cart.words.filled(lang, .MovedSaid, [
+        ("country", cart.address.name(lang, address.country)),
+        ("new", now.display.clone()),
+        ("old", engine.money_display(amount, currency, c.locale)),
+    ])
+}
+
 /// An address page with what was typed, or what the cart holds.
 pub fn address_view(d: Desk, c: cart.types.Cart, typed: Vec<(str, str)>, refused: cart.view.Refusal) -> cart.view.AddressView needs { kit.Operations } {
     let countries: Vec<str> = []
@@ -100,7 +135,9 @@ pub fn address_view(d: Desk, c: cart.types.Cart, typed: Vec<(str, str)>, refused
     } else {
         []
     }
-    cart.view.AddressView { cart: c.clone(), country, countries, address: held, saved, refusal: refused.clone() }
+    // Asked only of the address the cart holds, not of one being typed again.
+    let asked: Option<cart.view.MoveAsk> = if sent(typed, "shipping_address.first_name") && !sent(typed, "ask") { .None } else { moving(d, c) }
+    cart.view.AddressView { cart: c.clone(), country, countries, address: held, saved, refusal: refused.clone(), moving: asked }
 }
 
 @derive(std.Json)
@@ -153,30 +190,34 @@ pub fn checkout(d: Desk, asked: str, typed: Vec<(str, str)>, refused: cart.view.
     let .Some(c) = held else {
         return if d.v.order_id.len() > 0u64 { redirect("$base/order") } else { gone() }
     }
+    // The pay step stays for an order not yet paid: Back from a bank's page, or a card refused.
     if c.open_order is .Some(open) {
         keep_order(d.v, open.id)?
-        return redirect("$base/order")
+        if asked != "pay" && asked != "declined" { return redirect("$base/order") }
     }
     if c.placed is .Some(_) && d.v.order_id.len() > 0u64 { return redirect("$base/order") }
     if c.lines.is_empty() { return redirect("$base/cart") }
     let .Some(at) = site(d, c.locale)? else { return gone() }
     at.entered = entered(d, c)
+    at.said = moved_said(c, value(typed, "was"))
     let lang = cart.words.Lang.of(c.locale)
     let first: u64 = needed(c)
-    let want: u64 = step_of(asked)
+    let want: u64 = if asked == "declined" { 4u64 } else { step_of(asked) }
+    let failed: Option<cart.types.PaymentError> = if asked == "declined" { .Some(.Declined) } else { .None }
     let step: u64 = if want == 0u64 || want > first { first } else { want }
     let step: u64 = if step == 3u64 && first == 4u64 && c.shipping_options.is_empty() { 4u64 } else { step }
     // An address that was taken and still cannot be served says why.
-    let refused: cart.view.Refusal = if step == 2u64 && refused.detail.is_empty() && refused.fields.is_empty() && c.shipping_address is .Some(_) {
+    let refused: cart.view.Refusal = if step == 2u64 && refused.detail.is_empty() && refused.fields.is_empty() && c.shipping_address is .Some(_) && serving(c) is .None {
         unserved(c)
     } else {
         refused.clone()
     }
+    let refused: cart.view.Refusal = cart.view.shopper_words(lang, refused, value(typed, "shipping_address.country"))
     let html: str = match step {
         1u64 => cart.view.contact_page(lang, at, cart.view.ContactView { cart: c.clone(), email: value(typed, "email"), refusal: refused.clone() }),
         2u64 => cart.view.address_page(lang, at, address_view(d, c, typed, refused.clone())),
         3u64 => cart.view.delivery_page(lang, at, cart.view.DeliveryView { cart: c.clone(), refusal: refused.clone() }),
-        _ => cart.view.pay_page(lang, at, cart.view.PayView { cart: c.clone(), return_url: "", waiting: waiting(d, c), asked_it: asked_it(d, c.id)?, refusal: refused.clone() }),
+        _ => cart.view.pay_page(lang, at, cart.view.PayView { cart: c.clone(), return_url: "", waiting: waiting(d, c), asked_it: asked_it(d, c.id)?, refusal: refused.clone(), failed: failed }),
     }
     page_of(status, html)
 }
@@ -190,14 +231,43 @@ pub fn basket(d: Desk, typed: str, refused: cart.view.Refusal, status: u16) -> R
     page_of(status, cart.view.basket_page(cart.words.Lang.of(c.locale), at, view))
 }
 
+/// The card itself was refused: nothing was taken, and another may do.
+priv fn card_refused(error: Option<cart.types.PaymentError>) -> bool {
+    let .Some(e) = error else { return false }
+    match e {
+        .Declined | .InsufficientFunds | .AuthenticationFailed | .CardExpired => true,
+        _ => false,
+    }
+}
+
+/// Today where the shop is, going by the offset `at` is written with.
+priv fn shop_today(at: Option<str>) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let .Some(text) = at else { return .None }
+    sql"select to_char(now() at time zone right($text, 6)::interval, 'YYYY-MM-DD')".scalar_opt<str>()?
+}
+
 pub fn order(d: Desk, refused: cart.view.Refusal, status: u16) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
     let .Some(o) = order_now(d) else { return gone() }
     if refused.detail.is_empty() && cart.view.done_paying(o.status, o.payment.clone()) {
         if own_order_page(d.secret, d.v)? is .Some(url) { return redirect(url) }
     }
+    // A card the bank's page refused is tried again on the step it was tried on.
+    if refused.detail.is_empty() && o.status == .PendingPayment && d.cart_token.len() > 0u64 {
+        if o.payment is .Some(p) && card_refused(p.error_code) {
+            if cart_now(d) is .Some(c) && c.open_order is .Some(open) && open.id == o.id {
+                return redirect("${base_path(d.v.storefront_id)}?step=declined")
+            }
+        }
+    }
     let .Some(at) = site(d, o.locale)? else { return gone() }
+    let refused: cart.view.Refusal = cart.view.shopper_words(cart.words.Lang.of(o.locale), refused.clone(), "")
     let has: bool = o.status == .PendingPayment && d.cart_token.len() > 0u64
-    let view = cart.view.OrderView { order: o.clone(), has_cart: has, refusal: refused.clone(), order_url: "${base_path(d.v.storefront_id)}/order", read_back: read_back(d, o),
+    // The page offers paying itself: the need that says so would ask twice.
+    let shown: cart.types.Order = o.clone()
+    let asks: Vec<cart.types.Need> = []
+    for n in o.needs { if n.code != "payment_needed" { asks.push(n.clone()) } }
+    shown.needs = move asks
+    let view = cart.view.OrderView { order: move shown, has_cart: has, refusal: refused.clone(), order_url: "${base_path(d.v.storefront_id)}/order", read_back: read_back(d, o), today: shop_today(o.payment_due_at.clone())?,
         parts: if d.v.public_key.is_empty() || d.order_token.is_empty() { .None } else { .Some((d.v.public_key.clone(), d.order_token.clone())) } }
     page_of(status, cart.view.order_page(cart.words.Lang.of(o.locale), at, view))
 }

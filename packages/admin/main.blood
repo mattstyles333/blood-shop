@@ -64,6 +64,8 @@ fn move_to(mut a: App, route: str) {
     }
     a.notice = ""
     a.private_of = ""
+    a.preview = ""
+    a.preview_of = ""
     a.draft_form = ""
     a.draft = ""
     a.search = ""
@@ -101,6 +103,8 @@ fn press(mut a: App, mut turn: Turn, m: web.Message) {
         "open" => {
             a.typed_form = ""
             a.draft_form = ""
+            a.preview = ""
+            a.preview_of = ""
             a.dialog = web.of(m.body, "data", "dialog")
             a.refused_at = ""
             turn.work.push(.Show { at: "dialog", open: true })
@@ -120,7 +124,7 @@ fn submit(mut a: App, mut turn: Turn, m: web.Message) {
     let name = web.of(m.body, "data", "form")
     if sign_in_submit(mut a, mut turn, name, m) { return }
     // "Save" of the review dialog keeps what was typed in the form behind it.
-    if name != "s:save" {
+    if name != "s:save" && !name.starts_with("make:") {
         a.typed_form = name.clone()
         a.typed = fields_of(m)
     }
@@ -177,6 +181,19 @@ fn reply(mut a: App, mut turn: Turn, m: web.Message) {
         if sign_in_reply(mut a, mut turn, form, status, body) { return }
         if status == 401i64 {
             drop_key(mut a, mut turn)
+            return
+        }
+        // A dry run changes nothing: the dialog stays, with what was typed.
+        if form.starts_with("dry:") {
+            if ok {
+                a.preview = body.clone()
+                turn.work.push(.Say("The difference is shown below the form."))
+                turn.work.push(.Focus("dialog [role=status]"))
+            } else {
+                a.refused_at = form["dry:".len()..form.len()].clone()
+                a.refused_status = status
+                a.refused = body.clone()
+            }
             return
         }
         if ok {

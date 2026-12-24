@@ -1,0 +1,57 @@
+/// One press to pay: `pay.js` posts the form the shopper pressed and gets back, as JSON, what to
+/// do next: `tell` the provider's adapter, swap in a `page`, or `go` somewhere.
+namespace checkout
+
+priv fn answered(members: Vec<(str, str)>) -> Reply { Reply { status: 200u16, html: object(members) } }
+
+priv fn go(to: str) -> Reply { answered([("go", text(to))]) }
+
+/// The page a refused press would have drawn, or where it would have led.
+priv fn swapped(page: Reply) -> Reply {
+    if !page.location.is_empty() { return go(page.location) }
+    answered([("page", text(page.html))])
+}
+
+priv fn told_of(form: Vec<(str, str)>) -> std.json.Value {
+    try { std.json.Value.parse(value(form, "told"))? } catch { _ => std.json.Value.Null }
+}
+
+/// The order exists: the adapter confirms its payment here, or the provider's page takes over.
+priv fn next(d: Desk, done: cart.types.OrderReply, form: Vec<(str, str)>, public_url: str) -> Reply needs { sql.Db } fails { sql.Error } {
+    keep_order(d.v, done.order.id)?
+    let order_page: str = "${base_path(d.v.storefront_id)}/order"
+    let .Some(p) = done.payment else { return go(order_page) }
+    let .Some(a) = p.action else { return go(order_page) }
+    if a.url is .Some(url) { return go(url) }
+    let ask: i64 = match told_of(form).get_view("ask") { .Some(v) => v.as_i64() ?? 0, .None => 0 }
+    let message: Option<str> = cart.wallet.inline_pay(a, p.id, return_url(d, public_url), value(form, "test_outcome"), ask)
+    let .Some(m) = message else { return go(order_page) }
+    answered([("tell", m)])
+}
+
+pub fn inline_cart(d: Desk, form: Vec<(str, str)>, public_url: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let reply = place_cart(d, form, public_url)?
+    if read<cart.types.OrderReply>(reply) is .Some(done) { return next(d, done, form, public_url)? }
+    swapped(checkout(d, "pay", form, refusal(reply), reply.status)?)
+}
+
+pub fn inline_order(d: Desk, form: Vec<(str, str)>, public_url: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let reply = charge_order(d, form, public_url)
+    if read<cart.types.OrderReply>(reply) is .Some(done) { return next(d, done, form, public_url)? }
+    swapped(order(d, refusal(reply), reply.status)?)
+}
+
+/// The adapter says how the shopper left. After a decline or a closed window the basket is opened
+/// again, so that the same step pays, changes and takes a wallet as before. Only the pay step's
+/// form carries `version`: an order paid later keeps its order.
+pub fn inline_ended(d: Desk, form: Vec<(str, str)>) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let ending = cart.wallet.inline_ending(value(form, "provider"), told_of(form))
+    if ending == .Approved { return go("${base_path(d.v.storefront_id)}/order") }
+    if ending == .Waiting { return answered([("waiting", "true")]) }
+    let members: Vec<(str, str)> = [("declined", if ending == .Declined { "true" } else { "false" })]
+    if sent(form, "version") {
+        let _ = reopen_open(d)
+        if cart_now(d) is .Some(c) { members.push(("version", "${c.version}")) }
+    }
+    answered(members)
+}

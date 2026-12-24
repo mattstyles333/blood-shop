@@ -1,0 +1,182 @@
+/// Changing an order and exchanging goods. Both are asked twice: the first press is a dry run and
+/// says the difference, the second sends what was shown.
+namespace admin
+
+/// What the change of an order does to the money, in one sentence.
+pub fn difference(to_pay: i64, to_refund: i64, currency: str) -> str {
+    if to_pay > 0i64 { return "The buyer pays ${money(to_pay, currency)} more." }
+    if to_refund > 0i64 { return "${money(to_refund, currency)} is to be given back to the buyer." }
+    "The buyer has nothing more to pay and is owed nothing."
+}
+
+/// What an exchange does to the money, in one sentence. `back` is what comes back, `value` what
+/// goes out.
+pub fn exchange_difference(to_pay: i64, to_refund: i64, now: bool, currency: str) -> str {
+    if to_pay > 0i64 { return "The buyer pays ${money(to_pay, currency)} more." }
+    if to_refund > 0i64 {
+        let when_: str = if now { "now" } else { "once the items are back" }
+        return "${money(to_refund, currency)} is to be given back to the buyer $when_."
+    }
+    "The buyer has nothing more to pay and is owed nothing."
+}
+
+pub fn change_fields(s: StaffOrder) -> Vec<Field> {
+    let out: Vec<Field> = []
+    for i in 0u64..s.order.lines.len() {
+        let id: str = s.order.lines[i].id.clone()
+        if left(s, id) <= 0i64 { continue }
+        out.push(Field { name: "units:$id", label: "Units of ${title_of(s.order.lines[i])}", kind: "number", value: "${live(s, id)}" })
+    }
+    out.push(Field { name: "add_sku", label: "Add a product: its SKU" })
+    out.push(Field { name: "add_quantity", label: "How many to add", kind: "number", value: "1" })
+    if s.order.shipping_address is .Some(a) {
+        for (key, label, value) in address_parts(a) { out.push(Field { name: "address.$key", label: label.clone(), value: value.clone() }) }
+    }
+    out.push(Field { name: "shipping_option", label: "Delivery option code", hint: "Leave empty to keep it and its price." })
+    out.push(Field { name: "note", label: "Why, for the record", required: true })
+    out
+}
+
+/// Units of a line not taken off.
+fn live(s: StaffOrder, id: str) -> i64 {
+    for i in 0u64..s.lines.len() {
+        if s.lines[i].line_id == id { return s.lines[i].quantity - s.lines[i].cancelled }
+    }
+    0i64
+}
+
+fn address_parts(a: Address) -> Vec<(str, str, str)> {
+    [("first_name", "First name", a.first_name.clone()), ("last_name", "Last name", a.last_name.clone()),
+        ("company", "Company", given(a.company)), ("line1", "Address line 1", a.line1.clone()), ("line2", "Address line 2", given(a.line2)),
+        ("city", "Town or city", a.city.clone()), ("region", "State or county", given(a.r#region)), ("postcode", "Postcode", given(a.postcode)),
+        ("country", "Country code", a.country.clone()), ("phone", "Delivery phone", given(a.phone))]
+}
+
+fn given(value: Option<str>) -> str {
+    match value { .Some(x) => x.clone(), .None => "" }
+}
+
+fn count_of(text: str) -> i64 {
+    try { std.num.parse_i64(text)? } catch { std.Malformed { .. } => -1i64, std.Overflow { .. } => -1i64 }
+}
+
+/// The body of `orders.change`, without `dry_run`; `None` after saying at its field what is wrong.
+pub fn change_body(mut a: App, s: StaffOrder, m: web.Message) -> Option<str> {
+    let body: Vec<str> = ["\"expected_version\":${s.version}"]
+    let units_: Vec<str> = []
+    for i in 0u64..s.order.lines.len() {
+        let id: str = s.order.lines[i].id.clone()
+        if left(s, id) <= 0i64 { continue }
+        let count: i64 = count_of(field(m, "units:$id"))
+        if count < 0i64 {
+            complain(mut a, "change", "units:$id", "Write how many units to keep, from 0.")
+            return .None
+        }
+        if count != live(s, id) { units_.push("{\"line\":${std.json.encode(id)},\"quantity\":$count}") }
+    }
+    if !units_.is_empty() { body.push("\"quantity\":[${std.text.join(units_, ",")}]") }
+    let sku: str = field(m, "add_sku")
+    if !sku.is_empty() {
+        let count: i64 = count_of(field(m, "add_quantity"))
+        if count < 1i64 {
+            complain(mut a, "change", "add_quantity", "Add at least one.")
+            return .None
+        }
+        body.push("\"add\":[{\"sku\":${std.json.encode(sku)},\"quantity\":$count}]")
+    }
+    if s.order.shipping_address is .Some(x) {
+        let moved: bool = false
+        let parts_: Vec<str> = []
+        for (key, _, value) in address_parts(x) {
+            let typed: str = field(m, "address.$key")
+            if typed != value.trim() { moved = true }
+            member(mut parts_, key, typed)
+        }
+        if moved { body.push("\"shipping_address\":${object(parts_)}") }
+    }
+    member(mut body, "shipping_option", field(m, "shipping_option"))
+    let note: str = field(m, "note")
+    if note.is_empty() {
+        complain(mut a, "change", "note", "Say why.")
+        return .None
+    }
+    member(mut body, "note", note)
+    .Some(object(body))
+}
+
+/// The fields approving a return asks: what goes out instead, when it is an exchange.
+pub fn approve_fields(s: StaffOrder, r: ReturnCase) -> Vec<Field> {
+    let out: Vec<Field> = []
+    for i in 0u64..r.instead.len() {
+        out.push(Field { name: "wish:$i", label: "Send instead: ${r.instead[i].title}", kind: "number", value: "${r.instead[i].quantity}", hint: "The buyer asked for this. 0 sends none." })
+    }
+    out.push(Field { name: "add_sku", label: "Exchange for a product: its SKU", hint: "Leave empty for a plain return." })
+    out.push(Field { name: "add_quantity", label: "How many to send", kind: "number", value: "1" })
+    out.push(Field { name: "message", label: "Message to the buyer", kind: "textarea" })
+    out.push(Field { name: "note", label: "Note for staff" })
+    out.push(Field { name: "refund_now", label: "Credit the return now, without waiting for the items", kind: "checkbox" })
+    out
+}
+
+/// The body of `returns.approve`, without `dry_run`, and whether it is an exchange.
+pub fn approve_body(r: ReturnCase, m: web.Message) -> (str, bool) {
+    let out: Vec<str> = []
+    for i in 0u64..r.instead.len() {
+        let count: i64 = count_of(field(m, "wish:$i"))
+        if count > 0i64 { out.push("{\"variant\":${std.json.encode(r.instead[i].variant)},\"quantity\":$count}") }
+    }
+    let sku: str = field(m, "add_sku")
+    let count: i64 = count_of(field(m, "add_quantity"))
+    if !sku.is_empty() { out.push("{\"sku\":${std.json.encode(sku)},\"quantity\":${std.num.max(count, 0i64)}}") }
+    let body: Vec<str> = []
+    member(mut body, "note", field(m, "note"))
+    member(mut body, "message", field(m, "message"))
+    if !out.is_empty() { body.push("\"replace_with\":[${std.text.join(out, ",")}]") }
+    if !field(m, "refund_now").is_empty() { body.push("\"refund_now\":true") }
+    (object(body), !out.is_empty())
+}
+
+/// Sends the dry run of `body` to `path` and keeps what the second press will send.
+pub fn ask_dry(mut a: App, mut turn: Turn, form_: str, path: str, body: str) {
+    a.preview_of = form_.clone()
+    a.preview_send = "$path\t$body"
+    a.preview = ""
+    let inner: str = body[1u64..body.len()].clone()
+    let joined: str = if inner == "}" { "{\"dry_run\":true}" } else { "{\"dry_run\":true,$inner" }
+    write(mut a, mut turn, "dry:$form_", "POST", path, joined, "")
+}
+
+/// The second press: sends what the dry run was asked about.
+pub fn make_previewed(mut a: App, mut turn: Turn, form_: str, said: str) {
+    if a.preview_of != form_ || a.preview.is_empty() { return }
+    let halves = a.preview_send.split("\t")
+    if halves.len() != 2u64 { return }
+    write(mut a, mut turn, "make:$form_", "POST", halves[0u64].clone(), halves[1u64].clone(), said)
+}
+
+/// What the dry run answered, under the form, with the button that makes it so.
+pub fn previewed(a: App, s: StaffOrder, form_: str) -> cart.html.Html {
+    if a.preview_of != form_ || a.preview.is_empty() { return none() }
+    let v = parsed(a.preview)
+    let c: str = s.order.currency.clone()
+    let lines: Vec<str> = []
+    if form_ == "change" {
+        let change = member_of(v, "change")
+        for x in list_of(member_of(change, "lines")) { lines.push(x.as_str() ?? "") }
+        lines.push("The order goes from ${money(web.whole(change, "before"), c)} to ${money(web.whole(change, "after"), c)}.")
+        for x in list_of(member_of(change, "terms")) { lines.push(x.as_str() ?? "") }
+        lines.push(difference(web.whole(change, "to_pay"), web.whole(change, "to_refund"), c))
+    } else {
+        let id: str = form_["return:approve:".len()..form_.len()].clone()
+        for r in list_of(member_of(v, "returns")) {
+            if web.part(r, "id") != id { continue }
+            for x in list_of(member_of(r, "replace_with")) { lines.push("Goes out: ${web.whole(x, "quantity")} × ${web.part(x, "title")}") }
+            let x = member_of(r, "exchange")
+            let now: bool = a.preview_send.contains("\"refund_now\":true")
+            lines.push(exchange_difference(web.whole(member_of(x, "to_pay"), "amount"), web.whole(member_of(x, "to_refund"), "amount"), now, c))
+        }
+    }
+    let kids: Vec<cart.html.Html> = []
+    for line in lines { kids.push(tag("p", line)) }
+    el("div", [cls("private"), a_("role", "status"), a_("tabindex", "-1"), a_("data-scroll", "")], [cart.html.join(kids), form(a, "make:$form_", [], if form_ == "change" { "Make the change" } else { "Approve the exchange" }, false, [])])
+}

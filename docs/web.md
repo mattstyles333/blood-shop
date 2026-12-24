@@ -37,8 +37,24 @@ Views escape what they write: use `cart.html` or anything that does.
 
 ## State
 
-The host keeps one line of text between calls and never reads it. Encode what you need into it
-(no newline). Empty means: just started. Nothing else survives between calls.
+Between two calls the host keeps one line of text and never reads more of it than its first mark.
+Empty means: just started. An app keeps its state one of two ways.
+
+**In the line**, as the counter does: encode what you need into it (no newline). It survives a
+trap, and every message pays for writing and reading it.
+
+**In the file's memory**, as the drawer and the lens form do. `web.held(line)` takes the state out of its box (a
+`std.hot` handle, so no `unsafe` and no pointer), `web.keep(handle, state, lost)` puts it back and
+gives the line `@<box> <lost>`. Each app on a page has its own instance, so elements and tabs do
+not share a box. Nothing is written or parsed between two messages; only what must outlive the
+page goes to storage (`Keep`, `Stash`).
+
+A trap leaves nothing half done: the box is empty while the app runs, and the host throws the
+instance away. When the line starts with `@`, the host then sends `start` again with `reloaded`
+set to `<lost>`, the number the app would want to hear for what was in memory (the drawer: 3 when
+changes were not saved, 4 when a checkout may be out; the lens form: 0, it starts from the
+page's attributes, and what was typed is lost). It does so twice at most. A mark that
+names no box is answered with nothing until a `start`.
 
 ## Messages
 
@@ -103,7 +119,8 @@ none. `start` gets the element's attributes as `attrs`; a change of one in `obse
 `<template shadowrootmode="open"><style>…</style><div class="app" data-state="…">…` inside the
 element is shown by the browser before any script; `config.first(element)` can fetch the same text
 instead. The host leaves it until the app draws and gives `data-state` to `start` as `drawn`, so
-that the app starts where the server left off. A press made before the wasm is there is kept and
+that the app starts where the server left off. The lens form's `data-state` is the configurator
+document it was drawn from, and nothing else. A press made before the wasm is there is kept and
 told after `start`.
 
 ## Drawing
