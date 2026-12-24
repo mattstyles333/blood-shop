@@ -1,0 +1,388 @@
+/// Runs the prescription operations.
+namespace files
+
+priv fn answer_rx(mut at: http.At<PrescriptionsApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { PrescriptionsApi.Live } { PrescriptionsApi.handle(mut at) }
+}
+
+priv fn no_prescription(code: str, message: str) -> http.Answered {
+    kit.invalid([kit.field_error("prescription_id", code, message)])
+}
+
+priv fn rule_of(store: str) -> RxRule needs { sql.Db } fails { sql.Error } {
+    match rule_row(store)? {
+        .Some(r) => RxRule { max_age_months: r.max_age_months, refuse: r.refuse },
+        .None => RxRule {},
+    }
+}
+
+priv fn shown(row: RxRow, rule: RxRule) -> SavedPrescription {
+    let at = standing(rule, row.dated, row.too_old, row.expired)
+    SavedPrescription {
+        id: row.id.clone(), name: row.name.clone(), holds: row.holds.clone(), tested_on: row.tested_on.clone(),
+        expires_on: row.expires_on.clone(), usable: at.usable, notice: at.notice.clone(), created_at: row.created_at.clone(),
+    }
+}
+
+/// A person's list; `customer` is never empty.
+priv fn listed(store: str, customer: str) -> SavedPrescriptions needs { sql.Db } fails { sql.Error } {
+    let rule = rule_of(store)?
+    let items: Vec<SavedPrescription> = []
+    for row in rx_rows(store, customer, "", rule.max_age_months ?? 0)? { items.push(shown(row, rule)) }
+    SavedPrescriptions { items, rule_words: rule_words(rule) }
+}
+
+/// One, of this customer only unless `customer` is empty (staff).
+priv fn one(store: str, customer: str, id: str) -> (RxRow, RxRule) needs { sql.Db } fails { sql.Error, http.Answered } {
+    if !id_like(id, "rx_") { fail kit.not_found() }
+    let rule = rule_of(store)?
+    let rows = rx_rows(store, customer, id, rule.max_age_months ?? 0)?
+    if rows.len() == 0u64 { fail kit.not_found() }
+    (rows[0u64].clone(), rule)
+}
+
+priv fn with_values(store: str, row: RxRow, rule: RxRule, files_at: str) -> PrescriptionWithValues needs { sql.Db } fails { sql.Error } {
+    PrescriptionWithValues {
+        values: kit.json(rx_values(store, row.id)?),
+        file_url: if row.holds == "file" { .Some("$files_at/${row.id}/file") } else { .None },
+        prescription: shown(row, rule),
+    }
+}
+
+priv fn date_fault(path: str, given: Option<str>) -> Option<engine.ProblemField> {
+    let .Some(text) = given else { return .None }
+    if text.len() == 0u64 || day_ok(text) { return .None }
+    .Some(kit.field_error(path, "invalid", "Use a date as 2026-05-14."))
+}
+
+priv fn entry_faults(name: Option<str>, tested: Option<str>, expires: Option<str>) -> Vec<engine.ProblemField> {
+    let out: Vec<engine.ProblemField> = []
+    if name is .Some(n) && (n.trim().is_empty() || n.len() > 80u64) { out.push(kit.field_error("name", "invalid", "Give a name of at most 80 characters.")) }
+    if date_fault("tested_on", tested) is .Some(f) { out.push(f.clone()) }
+    if date_fault("expires_on", expires) is .Some(f) { out.push(f.clone()) }
+    out
+}
+
+priv fn given(text: Option<str>) -> Option<str> {
+    match text {
+        .Some(t) => if t.len() > 0u64 { .Some(t.clone()) } else { .None },
+        .None => .None,
+    }
+}
+
+/// Saves what was typed or what a line of the person's own holds, and returns the new id.
+priv fn keep(store: str, customer: str, input: PrescriptionEntry, lines: bool) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let faults = entry_faults(.Some(input.name.clone()), input.tested_on, input.expires_on)
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    let name: str = input.name.trim().clone()
+    let tested = given(input.tested_on)
+    let expires = given(input.expires_on)
+    let line: str = (input.line_id ?? "").clone()
+    let cart: str = (input.cart_id ?? "").clone()
+    let order: str = (input.order_id ?? "").clone()
+    let from_line: bool = line.len() > 0u64
+    let one_parent: bool = (cart.len() > 0u64) != (order.len() > 0u64)
+    if from_line != (input.values is .None) || (from_line && (!one_parent || !lines)) || (!from_line && (cart.len() > 0u64 || order.len() > 0u64)) {
+        fail kit.invalid([kit.field_error("values", "invalid", if lines { "Send `values`, or `line_id` with `cart_id` or `order_id`." } else { "Send `values`." })])
+    }
+    try {
+        kit.hold_person(store, customer)?
+        if count_saved(store, customer)? >= MAX_SAVED { fail kit.refuse("conflict", "Twenty prescriptions are saved. Delete one first.") }
+        let id: str = if from_line {
+            keep_line(store, customer, name, cart, order, line, tested, expires)?
+        } else {
+            let sent: str = match input.values {
+                .Some(v) => v.text.clone(),
+                .None => "",
+            }
+            let .Some(values) = typed_values(sent) else {
+                fail kit.invalid([kit.field_error("values", "invalid", "Send the lens form's own fields, for example right_sphere.")])
+            }
+            insert_values(store, customer, name, values, tested, expires)?
+        }
+        kit.emit("prescription.saved", "prescription", id, kit.empty_object())?
+        id
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+priv fn no_line_rx() -> http.Answered {
+    kit.invalid([kit.field_error("line_id", "invalid", "This line holds no prescription.")])
+}
+
+/// The `optical_rx` form of the line's own document says which answer is the prescription, and
+/// which file step may stand in for it.
+priv fn keep_line(store: str, customer: str, name: str, cart: str, order: str, line: str, tested: Option<str>, expires: Option<str>) -> str needs { sql.Db } fails { sql.Error, http.Answered } {
+    if !own_line_parent(store, customer, cart, order, line)? { fail kit.not_found() }
+    let in_cart: bool = cart.len() > 0u64
+    let owner_type: str = if in_cart { "cart_line" } else { "order_line" }
+    let .Some(found) = line_doc(store, in_cart, line)? else { fail no_line_rx() }
+    let doc: Option<engine.configure.Doc> = try { .Some(engine.configure.parse(found.doc)?) } catch { _ => .None }
+    let .Some(d) = doc else { fail no_line_rx() }
+    let public: Map<str, kit.Json> = try { std.json.decode<Map<str, kit.Json>>(found.answers)? } catch { _ => Map.new() }
+    for step in d.steps {
+        if !step.optical { continue }
+        let held: Option<str> = match line_private(store, owner_type, line, step.id)? {
+            .Some(v) => .Some(v.clone()),
+            .None => match public.get_view_str(step.id) {
+                .Some(v) => .Some(v.text.clone()),
+                .None => .None,
+            },
+        }
+        if held is .Some(text) && rx_part(text) is .Some(values) {
+            return insert_values(store, customer, name, values, tested, expires)?
+        }
+        if step.read_from.len() == 0u64 { continue }
+        let photo: Option<str> = match line_private(store, owner_type, line, step.read_from)? {
+            .Some(v) => .Some(v.clone()),
+            .None => match public.get_view_str(step.read_from) {
+                .Some(v) => .Some(v.text.clone()),
+                .None => .None,
+            },
+        }
+        if photo is .Some(quoted) {
+            let id: str = quoted.replace("\"", "")
+            let saved = insert_from_file(store, customer, name, id, tested, expires)?
+            if saved.len() > 0u64 { return saved }
+        }
+    }
+    fail no_line_rx()
+}
+
+priv fn read_saved(store: str, customer: str, id: str) -> SavedPrescription needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    try {
+        let (row, rule) = one(store, customer, id)?
+        shown(row, rule)
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+/// A saved prescription of the signed-in customer, for one of their lines.
+///
+/// Refuses: sign_in_required, invalid_input (on `prescription_id`).
+/// NEVER put `values` in a reply, a log, an event or an error.
+pub fn use_saved(id: str) -> SavedUse needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let store = kit.need_store()?
+    let customer = kit.need_customer()?
+    let rule = rule_of(store)?
+    let rows: Vec<RxRow> = if id_like(id, "rx_") { rx_rows(store, customer, id, rule.max_age_months ?? 0)? } else { [] }
+    if rows.len() == 0u64 { fail no_prescription("not_found", "No saved prescription with this ID.") }
+    let at = standing(rule, rows[0u64].dated, rows[0u64].too_old, rows[0u64].expired)
+    if !at.usable {
+        fail no_prescription("too_old", (at.notice ?? "This prescription is too old to use.").clone())
+    }
+    touch_saved(store, id)?
+    SavedUse { values: if rows[0u64].holds == "values" { rx_values(store, id)? } else { "" } }
+}
+
+/// The saved file as an upload of this cart: the answer of a file step. Call [[use_saved]] first.
+pub fn saved_file_on_cart(id: str, cart_id: str) -> str needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let store = kit.need_store()?
+    file_on_cart(store, id, cart_id)?
+}
+
+priv fn shown_rule(rule: RxRule) -> PrescriptionRule {
+    PrescriptionRule { max_age_months: rule.max_age_months, refuse: rule.refuse, words: rule_words(rule) }
+}
+
+priv fn saved_download(store: str, id: str) -> Fetched needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let .Some(found) = rx_file(store, id)? else { fail kit.not_found() }
+    need_room_to_send(found.content.len().to_i64())?
+    let RxFile { filename, content_type, content } = move found
+    Fetched { filename, content_type, content: move content }
+}
+
+/// Staff reads: the record first, in one transaction with the read.
+priv fn staff_list(tx: u64, store: str, customer: str) -> Result<SavedPrescriptions, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { sql.InTx(tx) } {
+        try {
+            if !(try { customer_is_there(store, customer)? } catch { e => fail kit.db_error(e) }) { fail kit.not_found() }
+            record(store, customer, "customers.prescriptions")?
+            try { .Ok(listed(store, customer)?) } catch { e => .Err(kit.db_error(e)) }
+        } catch {
+            http.Answered { answer } => .Err(http.Answered { answer }),
+        }
+    }
+}
+
+priv fn staff_read(tx: u64, store: str, id: str) -> Result<PrescriptionWithValues, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { sql.InTx(tx) } {
+        try {
+            record(store, id, "prescriptions.get")?
+            try {
+                let (row, rule) = one(store, "", id)?
+                .Ok(with_values(store, row, rule, "/v1/admin/prescriptions")?)
+            } catch {
+                http.Answered { answer } => .Err(http.Answered { answer }),
+                e => .Err(kit.db_error(e)),
+            }
+        } catch {
+            http.Answered { answer } => .Err(http.Answered { answer }),
+        }
+    }
+}
+
+priv fn staff_file(tx: u64, store: str, id: str) -> Result<Fetched, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { sql.InTx(tx) } {
+        try {
+            record(store, id, "prescriptions.file")?
+            try { .Ok(saved_download(store, id)?) } catch {
+                http.Answered { answer } => .Err(http.Answered { answer }),
+                e => .Err(kit.db_error(e)),
+            }
+        } catch {
+            http.Answered { answer } => .Err(http.Answered { answer }),
+        }
+    }
+}
+
+pub layer PrescriptionsApi.Live: PrescriptionsApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn me_prescriptions() -> SavedPrescriptions fails { http.Answered } {
+        let store = kit.need_store()?
+        let customer = kit.need_customer()?
+        try { listed(store, customer)? } catch { e => fail kit.db_error(e) }
+    }
+
+    fn me_save_prescription(input: PrescriptionEntry) -> SavedPrescription fails { http.Answered } {
+        let store = kit.need_store()?
+        let customer = kit.need_customer()?
+        if kit.replay() is .Some(id) {
+            kit.Ctx.made(id)
+            return read_saved(store, customer, id)?
+        }
+        let id = keep(store, customer, input, true)?
+        kit.Ctx.made(id)
+        read_saved(store, customer, id)?
+    }
+
+    fn me_prescription(id: str) -> PrescriptionWithValues fails { http.Answered } {
+        let store = kit.need_store()?
+        let customer = kit.need_customer()?
+        try {
+            let (row, rule) = one(store, customer, id)?
+            with_values(store, row, rule, "/v1/me/prescriptions")?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn me_change_prescription(id: str, input: PrescriptionChange) -> SavedPrescription fails { http.Answered } {
+        let store = kit.need_store()?
+        let customer = kit.need_customer()?
+        let faults = entry_faults(input.name, input.tested_on, input.expires_on)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        try {
+            kit.hold_person(store, customer)?
+            let _ = one(store, customer, id)?
+            let name: Option<str> = match input.name {
+                .Some(n) => .Some(n.trim().clone()),
+                .None => .None,
+            }
+            change_saved(store, id, name, input.tested_on, input.expires_on)?
+            kit.emit("prescription.saved", "prescription", id, kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+        read_saved(store, customer, id)?
+    }
+
+    fn me_remove_prescription(id: str) fails { http.Answered } {
+        let store = kit.need_store()?
+        let customer = kit.need_customer()?
+        try {
+            kit.hold_person(store, customer)?
+            let _ = one(store, customer, id)?
+            delete_saved(store, id)?
+            kit.emit("prescription.deleted", "prescription", id, kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn me_prescription_file(id: str) -> http.Response fails { http.Answered } {
+        let store = kit.need_store()?
+        let customer = kit.need_customer()?
+        let file: Fetched = try {
+            let _ = one(store, customer, id)?
+            saved_download(store, id)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+        download(move file)
+    }
+
+    fn prescription_rule() -> PrescriptionRule fails { http.Answered } {
+        let store = kit.need_store()?
+        try { shown_rule(rule_of(store)?) } catch { e => fail kit.db_error(e) }
+    }
+
+    fn customers_prescriptions(id: str) -> SavedPrescriptions fails { http.Answered } {
+        let store = kit.need_scope("private")?
+        kit.tx { tx => staff_list(tx, store, id) }?
+    }
+
+    fn customers_save_prescription(id: str, input: PrescriptionEntry) -> SavedPrescription fails { http.Answered } {
+        let store = kit.need_scope("private")?
+        let there = try { customer_is_there(store, id)? } catch { e => fail kit.db_error(e) }
+        if !there { fail kit.not_found() }
+        if kit.replay() is .Some(made) {
+            kit.Ctx.made(made)
+            return read_saved(store, id, made)?
+        }
+        record(store, id, "customers.save_prescription")?
+        let made = keep(store, id, input, false)?
+        kit.Ctx.made(made)
+        read_saved(store, id, made)?
+    }
+
+    fn prescriptions_get(id: str) -> PrescriptionWithValues fails { http.Answered } {
+        let store = kit.need_scope("private")?
+        kit.tx { tx => staff_read(tx, store, id) }?
+    }
+
+    fn prescriptions_file(id: str) -> http.Response fails { http.Answered } {
+        let store = kit.need_scope("private")?
+        let file = kit.tx { tx => staff_file(tx, store, id) }?
+        download(move file)
+    }
+
+    fn prescriptions_delete(id: str) fails { http.Answered } {
+        let store = kit.need_scope("private")?
+        record(store, id, "prescriptions.delete")?
+        try {
+            let _ = one(store, "", id)?
+            delete_saved(store, id)?
+            kit.emit("prescription.deleted", "prescription", id, kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn prescription_rules_get() -> PrescriptionRule fails { http.Answered } {
+        let store = kit.need_store()?
+        try { shown_rule(rule_of(store)?) } catch { e => fail kit.db_error(e) }
+    }
+
+    fn prescription_rules_set(input: PrescriptionRuleSet) -> PrescriptionRule fails { http.Answered } {
+        let store = kit.need_store()?
+        if input.max_age_months is .Some(m) && (m < 1 || m > 240) {
+            fail kit.invalid([kit.field_error("max_age_months", "invalid", "Use 1 to 240 months.")])
+        }
+        try {
+            put_rule(store, input.max_age_months, input.refuse)?
+            kit.emit("prescription_rule.changed", "store", store, kit.empty_object())?
+            shown_rule(rule_of(store)?)
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+}

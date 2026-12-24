@@ -2599,6 +2599,111 @@ export interface PriceListInput {
   configurator_prices?: ConfiguratorPriceInput[];
 }
 
+/** A saved prescription without what it holds. */
+export interface SavedPrescription {
+  /**
+   * Give it as `prescription_id` of a basket line.
+   * @example "rx_01j9z3k4m5n6p7q8r9s0t1v2w3"
+   */
+  id: string;
+  /** @example "Reading glasses, May" */
+  name: string;
+  /**
+   * `values` or `file`.
+   * @example "values"
+   */
+  holds: string;
+  /** @example "2026-05-14" */
+  tested_on: string | null;
+  /** @example "2028-05-14" */
+  expires_on: string | null;
+  /**
+   * False when the shop refuses one this old.
+   * @example true
+   */
+  usable: boolean;
+  /**
+   * Words to show beside it, if any.
+   * @example "This eye test is more than 2 years old."
+   */
+  notice: string | null;
+  /**
+   * Format: date-time.
+   * @example "2026-12-24T10:00:00Z"
+   */
+  created_at: DateTime;
+}
+
+export interface SavedPrescriptions {
+  items: SavedPrescription[];
+  /**
+   * The shop's rule in words, for the form.
+   * @example "Your eye test should be no more than 2 years old."
+   */
+  rule_words: string | null;
+}
+
+export interface PrescriptionEntry {
+  /**
+   * The person's own name for it.
+   * @example "Reading glasses, May"
+   */
+  name: string;
+  /**
+   * The day of the eye test.
+   * @example "2026-05-14"
+   */
+  tested_on?: string | null;
+  /** @example "2028-05-14" */
+  expires_on?: string | null;
+  /**
+   * The members of the lens form, as they are sent in a line's answers.
+   * @example {"right_sphere":-1.25,"left_sphere":-1,"pd":63}
+   */
+  values?: JsonValue;
+  /** With `line_id`: take what is on this basket line. */
+  cart_id?: string | null;
+  /** With `line_id`: take what is on this order line. */
+  order_id?: string | null;
+  line_id?: string | null;
+}
+
+export interface PrescriptionWithValues {
+  prescription: SavedPrescription;
+  /**
+   * `null` when it is a file.
+   * @example {"right_sphere":-1.25}
+   */
+  values: JsonValue;
+  /** Where to download the file; `null` when it is typed values. */
+  file_url: string | null;
+}
+
+export interface PrescriptionChange {
+  /** @example "Reading glasses, May" */
+  name?: string | null;
+  tested_on?: string | null;
+  expires_on?: string | null;
+}
+
+export interface PrescriptionRule {
+  /** @example 24 */
+  max_age_months: number | null;
+  /** @example false */
+  refuse: boolean;
+  /** @example "Your eye test should be no more than 2 years old." */
+  words: string | null;
+}
+
+export interface PrescriptionRuleSet {
+  /**
+   * 1 to 240; left out for no rule.
+   * @example 24
+   */
+  max_age_months?: number | null;
+  refuse?: boolean;
+}
+
 /** A file, without its content. */
 export interface FileInfo {
   /**
@@ -5929,12 +6034,26 @@ export interface ExportedFile {
   url: string | null;
 }
 
+/** A saved prescription in a person's export. */
+export interface ExportedPrescription {
+  prescription: SavedPrescription;
+  /**
+   * `null` when it is a file.
+   * @example {"right_sphere":-1.25}
+   */
+  values: JsonValue;
+  /** Where to download the file: `me.prescription_file`, or `prescriptions.file` in a staff export. */
+  file_url: string | null;
+}
+
 /** Every file and private answer of one person. */
 export interface CustomerData {
   /** Without their content. */
   files: ExportedFile[];
   /** Of cart and order lines. */
   answers: PrivateAnswer[];
+  /** The saved ones. */
+  prescriptions: ExportedPrescription[];
 }
 
 /** Everything the shop holds about a person. */
@@ -6267,6 +6386,8 @@ export interface CartLineInput {
   reference?: string | null;
   /** Only for a gift card product. */
   gift?: CartGift | null;
+  /** A saved prescription of the signed-in customer, for the lens form of this product. */
+  prescription_id?: string | null;
 }
 
 export interface ExpressQuoteInput {
@@ -6944,6 +7065,11 @@ export interface CartLinePatch {
   /** @example 2 */
   quantity?: number | null;
   answers?: JsonValue;
+  /**
+   * A saved prescription of the signed-in customer: fills the line's lens form, over what
+   * `answers` or the line held for it.
+   */
+  prescription_id?: string | null;
   /** Empty text clears it. */
   reference?: string | null;
   /** The version the cart was read at. */

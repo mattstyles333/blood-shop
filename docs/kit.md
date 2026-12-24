@@ -1107,6 +1107,15 @@ after the later of `quote.ended_at` and the cart's last write, never while `requ
 `offered`; an order's `private_retention_days` (store setting, 730) after `cancelled_at` or
 `completed_at`.
 
+### Saved prescriptions
+
+A signed-in customer keeps up to 20 (`saved_prescription`, `src/files/rx*.blood`): typed values or
+a file, private like an answer. Lists carry no values; a staff read needs `private` and is recorded.
+`prescription_id` on `carts.add_lines` or `carts.update_line` fills the lens form of the line, which
+is then checked like anything typed. `prescription_rules` says how old an eye test may be: words
+only, unless the shop set `refuse`. They go with the person, or after `private_retention_days`
+without use.
+
 ## Companies
 
 `src/company/` owns every company table (`company`, `company_member`, `company_invite`, company

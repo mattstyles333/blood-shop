@@ -1,0 +1,184 @@
+/// Saved prescriptions. Medical data: the values and the file are only in a single read by the
+/// person or by staff with `private`, never in a list, a log, an error or an event.
+namespace files
+
+/// Prescriptions a customer keeps to use again.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Prescriptions")
+pub service PrescriptionsApi {
+    /// The signed-in customer's saved prescriptions, newest first, without their values, and the
+    /// shop's rule in words. Put one on a basket line with `carts.update_line` or `carts.add_lines`
+    /// and `prescription_id`.
+    /// Refuses: sign_in_required.
+    @http.get(path: "/me/prescriptions")
+    fn me_prescriptions() -> SavedPrescriptions fails { http.Answered }
+
+    /// Saves one: typed `values`, or what was entered on a line of the person's own basket or order
+    /// (`line_id` with `cart_id` or `order_id`), typed or the photo sent for it.
+    /// Refuses: sign_in_required, invalid_input, not_found, conflict.
+    @http.post(path: "/me/prescriptions")
+    fn me_save_prescription(input: PrescriptionEntry) -> SavedPrescription fails { http.Answered }
+
+    /// One of them with its values.
+    /// Refuses: sign_in_required, not_found.
+    /// - `id`: the prescription ID.
+    @http.get(path: "/me/prescriptions/{id}")
+    fn me_prescription(id: str) -> PrescriptionWithValues fails { http.Answered }
+
+    /// Changes its name, test date or expiry date. Empty text clears a date.
+    /// Refuses: sign_in_required, invalid_input, not_found.
+    /// - `id`: the prescription ID.
+    @http.patch(path: "/me/prescriptions/{id}")
+    fn me_change_prescription(id: str, input: PrescriptionChange) -> SavedPrescription fails { http.Answered }
+
+    /// Deletes it. Lines it was put on keep what they hold.
+    /// Refuses: sign_in_required, not_found.
+    /// - `id`: the prescription ID.
+    @http.delete(path: "/me/prescriptions/{id}")
+    fn me_remove_prescription(id: str) fails { http.Answered }
+
+    /// Downloads the file of one of them.
+    /// Refuses: sign_in_required, not_found.
+    /// - `id`: the prescription ID.
+    @http.get(path: "/me/prescriptions/{id}/file")
+    fn me_prescription_file(id: str) -> http.Response fails { http.Answered }
+
+    /// How old an eye test may be in this shop, for a lens form.
+    @http.get(path: "/prescription_rule")
+    fn prescription_rule() -> PrescriptionRule fails { http.Answered }
+
+    /// A customer's saved prescriptions, without values. Needs `private`; recorded.
+    /// Refuses: not_found.
+    /// - `id`: the customer ID.
+    @http.get(path: "/admin/customers/{id}/prescriptions")
+    fn customers_prescriptions(id: str) -> SavedPrescriptions fails { http.Answered }
+
+    /// Saves typed values for a customer, as staff. Needs `private`; recorded.
+    /// Refuses: invalid_input, not_found, conflict.
+    /// - `id`: the customer ID.
+    @http.post(path: "/admin/customers/{id}/prescriptions")
+    fn customers_save_prescription(id: str, input: PrescriptionEntry) -> SavedPrescription fails { http.Answered }
+
+    /// One saved prescription with its values. Needs `private`; the read is recorded first.
+    /// Refuses: not_found.
+    /// - `id`: the prescription ID.
+    @http.get(path: "/admin/prescriptions/{id}")
+    fn prescriptions_get(id: str) -> PrescriptionWithValues fails { http.Answered }
+
+    /// Downloads its file. Needs `private`; the read is recorded first.
+    /// Refuses: not_found.
+    /// - `id`: the prescription ID.
+    @http.get(path: "/admin/prescriptions/{id}/file")
+    fn prescriptions_file(id: str) -> http.Response fails { http.Answered }
+
+    /// Deletes it. Needs `private`; recorded.
+    /// Refuses: not_found.
+    /// - `id`: the prescription ID.
+    @http.delete(path: "/admin/prescriptions/{id}")
+    fn prescriptions_delete(id: str) fails { http.Answered }
+
+    /// The shop's rule on the age of an eye test.
+    @http.get(path: "/admin/prescription_rules")
+    fn prescription_rules_get() -> PrescriptionRule fails { http.Answered }
+
+    /// Sets it. Without `max_age_months` there is no rule. With `refuse` an older, undated or
+    /// expired saved prescription cannot be put on a line; without it the words are shown only.
+    /// Refuses: invalid_input.
+    @http.put(path: "/admin/prescription_rules")
+    fn prescription_rules_set(input: PrescriptionRuleSet) -> PrescriptionRule fails { http.Answered }
+}
+
+@derive(std.Json, kit.Shape)
+pub struct PrescriptionEntry {
+    /// The person's own name for it.
+    @kit.Shape(example: "Reading glasses, May")
+    pub name: str,
+    /// The day of the eye test.
+    @kit.Shape(example: "2026-05-14")
+    pub tested_on: Option<str> = .None,
+    @kit.Shape(example: "2028-05-14")
+    pub expires_on: Option<str> = .None,
+    /// The members of the lens form, as they are sent in a line's answers.
+    @kit.Shape(example: "{\"right_sphere\":-1.25,\"left_sphere\":-1,\"pd\":63}")
+    pub values: Option<kit.Json> = .None,
+    /// With `line_id`: take what is on this basket line.
+    pub cart_id: Option<str> = .None,
+    /// With `line_id`: take what is on this order line.
+    pub order_id: Option<str> = .None,
+    pub line_id: Option<str> = .None,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct PrescriptionChange {
+    @kit.Shape(example: "Reading glasses, May")
+    pub name: Option<str> = .None,
+    pub tested_on: Option<str> = .None,
+    pub expires_on: Option<str> = .None,
+}
+
+/// A saved prescription without what it holds.
+@derive(std.Json, kit.Shape)
+pub struct SavedPrescription {
+    /// Give it as `prescription_id` of a basket line.
+    @kit.Shape(example: "rx_01j9z3k4m5n6p7q8r9s0t1v2w3")
+    pub id: str,
+    @kit.Shape(example: "Reading glasses, May")
+    pub name: str,
+    /// `values` or `file`.
+    @kit.Shape(example: "values")
+    pub holds: str,
+    @kit.Shape(example: "2026-05-14")
+    pub tested_on: Option<str>,
+    @kit.Shape(example: "2028-05-14")
+    pub expires_on: Option<str>,
+    /// False when the shop refuses one this old.
+    @kit.Shape(example: "true")
+    pub usable: bool,
+    /// Words to show beside it, if any.
+    @kit.Shape(example: "This eye test is more than 2 years old.")
+    pub notice: Option<str>,
+    @kit.Shape(example: "2026-12-24T10:00:00Z", format: "date-time")
+    pub created_at: str,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct SavedPrescriptions {
+    pub items: Vec<SavedPrescription>,
+    /// The shop's rule in words, for the form.
+    @kit.Shape(example: "Your eye test should be no more than 2 years old.")
+    pub rule_words: Option<str>,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct PrescriptionWithValues {
+    pub prescription: SavedPrescription,
+    /// `null` when it is a file.
+    @kit.Shape(example: "{\"right_sphere\":-1.25}")
+    pub values: kit.Json,
+    /// Where to download the file; `null` when it is typed values.
+    pub file_url: Option<str>,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct PrescriptionRule {
+    @kit.Shape(example: "24")
+    pub max_age_months: Option<i64>,
+    @kit.Shape(example: "false")
+    pub refuse: bool,
+    @kit.Shape(example: "Your eye test should be no more than 2 years old.")
+    pub words: Option<str>,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct PrescriptionRuleSet {
+    /// 1 to 240; left out for no rule.
+    @kit.Shape(example: "24")
+    pub max_age_months: Option<i64> = .None,
+    pub refuse: bool = false,
+}
+
+/// What a line takes from a saved prescription.
+pub struct SavedUse {
+    /// The typed members; empty when it is a file.
+    pub values: str,
+}
