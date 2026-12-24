@@ -533,6 +533,19 @@ export function start(config) {
       },
       true,
     );
+    // Tab goes round inside an open popover dialog.
+    at.addEventListener("keydown", (event) => {
+      const el = event.key === "Tab" && event.target.closest("[role=dialog]");
+      if (!el) return;
+      const all = [...el.querySelectorAll("a,button:enabled,input")].filter((x) => x.checkVisibility());
+      const i = all.indexOf(root.activeElement);
+      // The heading, which is no stop, counts as before the first.
+      const to = event.shiftKey ? i < 1 && all.at(-1) : i === all.length - 1 && all[0];
+      if (to) {
+        event.preventDefault();
+        to.focus();
+      }
+    });
     // A dialog closed by Escape, a form or `show`. `close` does not bubble.
     at.addEventListener(
       "close",
