@@ -95,12 +95,19 @@ priv fn rx_file(store: str, id: str) -> Option<RxFile> needs { sql.Db } fails { 
         where store_id = $store and id = $id and content is not null".query_opt<RxFile>()?
 }
 
-/// The cart's copy of a saved file: the one there is, else a new one. Empty when it has none.
-priv fn file_on_cart(store: str, id: str, cart: str) -> str needs { sql.Db } fails { sql.Error } {
-    let held = sql"select f.id from file f join saved_prescription p on p.store_id = f.store_id and p.id = $id
+/// The copy of a saved file this cart already holds, or empty.
+priv fn held_copy(store: str, id: str, cart: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select f.id from file f join saved_prescription p on p.store_id = f.store_id and p.id = $id
         where f.store_id = $store and f.cart_id = $cart and f.sha256 = sha256(p.content) and f.filename = p.filename
-            and f.content is not null limit 1".scalar_opt<str>()?
-    if held is .Some(found) { return found.clone() }
+            and f.content is not null limit 1".scalar_opt<str>()? ?? ""
+}
+
+/// The bytes of a saved file, 0 when it holds values.
+priv fn saved_size(store: str, id: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(length(content), 0)::bigint from saved_prescription where store_id = $store and id = $id".scalar_opt<i64>()? ?? 0i64
+}
+
+priv fn insert_copy(store: str, id: str, cart: str) -> str needs { sql.Db } fails { sql.Error } {
     sql"insert into file (store_id, cart_id, purpose, filename, content_type, size, sha256, content, purge_at)
         select store_id, ${cart}, 'prescription', filename, content_type, length(content), sha256(content), content,
             now() + interval '1 day'

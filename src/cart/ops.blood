@@ -245,6 +245,13 @@ pub fn answers_of_line(id: str, line_id: str) -> files.LineAnswers needs { sql.D
     fail kit.not_found()
 }
 
+priv fn kept_members(object: str) -> Vec<files.Answer> {
+    let held: Map<str, kit.Json> = try { std.json.decode<Map<str, kit.Json>>(object)? } catch { _ => Map.new() }
+    let out: Vec<files.Answer> = []
+    held.for_each { name, value => out.push(files.Answer { field: name.clone(), value: kit.json(value.text.clone()) }) }
+    out
+}
+
 /// The private answers already kept, then what was sent over them, as one object.
 priv fn merged_answers(public: str, kept: Vec<files.Answer>, sent: str) -> str fails { http.Answered } {
     let refused = kit.invalid([kit.field_error("answers", "invalid", "Send the answers as an object.")])
@@ -279,25 +286,30 @@ priv fn change_line(id: str, head: HeadRow, line_id: str, input: CartLinePatch) 
     if !quantity_ok(quantity) { fail kit.invalid([kit.field_error("quantity", "invalid", "Use a quantity from 1 to 9999.")]) }
     if (input.reference ?? "").len() > 200u64 { fail kit.invalid([kit.field_error("reference", "too_long", "Use at most 200 characters.")]) }
     if sent_answers(input.answers).len() > 20000u64 { fail kit.invalid([kit.field_error("answers", "too_long", "These answers are too long.")]) }
-    // A saved prescription fills the lens form before anything else looks at the answers.
-    let answers_in: Option<kit.Json> = match input.prescription_id {
+    // A saved prescription fills the lens form before anything else looks at the answers. `over` is
+    // what this request sets: only those count as confirmed by the shopper.
+    let over: Option<str> = match input.prescription_id {
         .Some(saved) => {
             let .Some(variant) = line.variant_id else { fail kit.refuse("conflict", "Only the shop can change this line.") }
-            // Without `answers`, the line's own public ones stand.
-            let sent: str = match input.answers {
-                .Some(given) => given.text.clone(),
-                .None => line.answers.clone(),
-            }
-            let filled: str = try { with_saved(id, .Some(variant.clone()), .None, sent, saved)? } catch {
+            let filled: str = try { with_saved(id, .Some(variant.clone()), .None, sent_answers(input.answers), saved)? } catch {
                 http.Answered { answer } => fail http.Answered { answer },
                 e => fail kit.db_error(e),
             }
-            .Some(kit.json(filled))
+            .Some(filled)
         },
         .None => match input.answers {
-            .Some(a) => .Some(kit.json(a.text.clone())),
+            .Some(a) => .Some(a.text.clone()),
             .None => .None,
         },
+    }
+    // Without `answers`, the line's own public ones stand under the saved prescription.
+    let answers_in: Option<kit.Json> = match over {
+        .Some(set) => if input.answers is .None && input.prescription_id is .Some(_) {
+            .Some(kit.json(merged_answers("", kept_members(line.answers), set)?))
+        } else {
+            .Some(kit.json(set.clone()))
+        },
+        .None => .None,
     }
     if line.variant_id is .None {
         if answers_in is .Some(_) { fail kit.refuse("conflict", "Only the shop can change this line.") }
@@ -388,7 +400,7 @@ priv fn change_line(id: str, head: HeadRow, line_id: str, input: CartLinePatch) 
                 set_answers(store, id, line_id, picked.public, picked.version_id.clone())?
                 files.write_cart_answers(store, line_id, picked.private.clone(), true)?
             }
-            if answers_in is .Some(sent) { clear_check(store, line_id, sent.text)? }
+            if over is .Some(set) { clear_check(store, line_id, set)? }
         }
         if quantity != line.quantity { set_quantity(store, id, line_id, quantity)? }
         if input.reference is .Some(reference) { set_reference(store, id, line_id, reference)? }

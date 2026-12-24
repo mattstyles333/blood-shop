@@ -179,10 +179,20 @@ pub fn use_saved(id: str) -> SavedUse needs { sql.Db, kit.Ctx } fails { sql.Erro
     SavedUse { values: if rows[0u64].holds == "values" { rx_values(store, id)? } else { "" } }
 }
 
-/// The saved file as an upload of this cart: the answer of a file step. Call [[use_saved]] first.
-pub fn saved_file_on_cart(id: str, cart_id: str) -> str needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
-    let store = kit.need_store()?
-    file_on_cart(store, id, cart_id)?
+/// The saved file as an upload of this cart, under the same limits as one: the answer of a file
+/// step. Call [[use_saved]] first.
+pub fn saved_file_on_cart(id: str, cart_id: str) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
+    let mine = kit.need_store()?
+    let held = held_copy(mine, id, cart_id)?
+    if held.len() > 0u64 { return held }
+    let size = saved_size(mine, id)?
+    if size == 0i64 { return "" }
+    let .Some(settings) = store.find_settings(mine)? else { fail kit.not_found() }
+    need_room(mine, cart_id, "", size, settings.uploads)?
+    let made = insert_copy(mine, id, cart_id)?
+    lock_uploads(mine)?
+    need_room(mine, cart_id, made, size, settings.uploads)?
+    made
 }
 
 priv fn shown_rule(rule: RxRule) -> PrescriptionRule {
@@ -190,8 +200,11 @@ priv fn shown_rule(rule: RxRule) -> PrescriptionRule {
 }
 
 priv fn saved_download(store: str, id: str) -> Fetched needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    // The room is asked for before the bytes are read into memory.
+    let size = saved_size(store, id)?
+    if size == 0i64 { fail kit.not_found() }
+    need_room_to_send(size)?
     let .Some(found) = rx_file(store, id)? else { fail kit.not_found() }
-    need_room_to_send(found.content.len().to_i64())?
     let RxFile { filename, content_type, content } = move found
     Fetched { filename, content_type, content: move content }
 }
