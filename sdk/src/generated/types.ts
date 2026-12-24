@@ -411,9 +411,6 @@ export interface NoteSettingInput {
   tone?: NoteTone;
 }
 
-/** Which pages the server's own checkout address serves. */
-export type CheckoutUi = "classic" | "react";
-
 /** What the storefront reads first: its own name, look and offer. */
 export interface Store {
   /**
@@ -477,10 +474,11 @@ export interface Store {
    */
   sends_mail: boolean;
   /**
-   * Which pages the server's own checkout serves.
-   * @example "classic"
+   * The countries `addresses.list` searches today, ISO 3166 alpha-2; empty where the shop has no
+   * address search, so a page draws the address fields.
+   * @example ["GB","IE"]
    */
-  checkout_ui: CheckoutUi;
+  address_search: string[];
 }
 
 export type StorefrontStatus = "active" | "disabled";
@@ -1449,11 +1447,6 @@ export interface Settings {
   /** The mails that are off until the shop turns them on. */
   mail: MailSettings;
   /**
-   * Which pages the server's own checkout serves.
-   * @example "classic"
-   */
-  checkout_ui: CheckoutUi;
-  /**
    * Colours of `brand` the pages shade until they read.
    * @example [{"path":"brand.accent","code":"contrast","message":"accent #ffee00 on paper #ffffff has a contrast of 1.2:1 and needs 4.5:1: the pages use #7a7100."}]
    */
@@ -1510,11 +1503,6 @@ export interface SettingsInput {
   invoices?: InvoiceSettingsInput | null;
   /** Left out, what was set stays. */
   mail?: MailSettingsInput | null;
-  /**
-   * Which pages the server's own checkout serves; left out, it stays as it is.
-   * @example "react"
-   */
-  checkout_ui?: CheckoutUi | null;
 }
 
 export type ProductKind = "goods" | "made_to_order" | "service" | "gift_card";
@@ -2443,6 +2431,83 @@ export interface CollectionInput {
    * @example "main"
    */
   storefronts?: string[] | null;
+}
+
+/** One part of a bundle. */
+export interface BundlePart {
+  /**
+   * The variants this part can be; more than one is the shopper's choice.
+   * @example ["AV-100-BLK"]
+   */
+  skus: string[];
+  /**
+   * Units in one bundle.
+   * @example 1
+   */
+  quantity: number;
+}
+
+/** One part of a bundle. */
+export interface BundlePartInput {
+  /**
+   * The variants this part can be; more than one is the shopper's choice.
+   * @example ["AV-100-BLK"]
+   */
+  skus: string[];
+  /**
+   * Units in one bundle.
+   * @example 1
+   */
+  quantity?: number;
+}
+
+/** What one bundle costs in a currency. */
+export interface BundlePrice {
+  /** @example "GBP" */
+  currency: string;
+  /**
+   * Minor units, with tax where the market shows prices with it.
+   * @example 9900
+   */
+  amount: number;
+}
+
+/** A bundle. */
+export interface Bundle {
+  /** @example "frame-and-case" */
+  key: string;
+  /** @example "Frame with case" */
+  title: string;
+  parts: BundlePart[];
+  prices: BundlePrice[];
+  percent_off_bp: number | null;
+  /**
+   * `active` or `archived`.
+   * @example "active"
+   */
+  status: string;
+}
+
+export interface BundleList {
+  data: Bundle[];
+  page: PageInfo;
+}
+
+/** A bundle as the request says it. */
+export interface BundleInput {
+  /** @example "Frame with case" */
+  title: string;
+  parts: BundlePartInput[];
+  prices?: BundlePrice[];
+  /** Basis points off the sum of the parts: 1000 is 10 percent. */
+  percent_off_bp?: number | null;
+}
+
+/** A bundle and whether it can be had. */
+export interface ShownBundle {
+  bundle: Bundle;
+  /** False when some part has no variant that can be had. */
+  available: boolean;
 }
 
 /** Who may use a list. */
@@ -6071,26 +6136,6 @@ export interface Rating {
 /** A review waits as `pending` until staff publish or hide it. */
 export type ReviewStatus = "pending" | "published" | "hidden";
 
-/** The shop's reply to a review. */
-export interface ReviewReply {
-  /**
-   * What the shop says.
-   * @example "Thank you, enjoy them."
-   */
-  text: string;
-  /**
-   * The name it is signed with.
-   * @example "Alex at the shop"
-   */
-  by: string;
-  /**
-   * When it was last written.
-   * Format: date-time.
-   * @example "2026-01-06T09:00:00Z"
-   */
-  at: DateTime;
-}
-
 /** A customer's review. It carries no email and no surname. */
 export interface Review {
   /**
@@ -6131,13 +6176,6 @@ export interface Review {
    * @example "2026-01-05T09:00:00Z"
    */
   created_at: DateTime;
-  /**
-   * Where an imported review comes from.
-   * @example "trustpilot"
-   */
-  source: string | null;
-  /** The shop's reply. */
-  reply: ReviewReply | null;
 }
 
 /** The list envelope with the product's score. */
@@ -6441,113 +6479,11 @@ export interface AdminReview {
    * @example "2026-01-05T09:00:00Z"
    */
   created_at: DateTime;
-  /**
-   * Where an imported review comes from.
-   * @example "trustpilot"
-   */
-  source: string | null;
-  /**
-   * Its ID where it comes from.
-   * @example "100004512"
-   */
-  source_id: string | null;
-  /** The shop's reply. */
-  reply: ReviewReply | null;
 }
 
 export interface AdminReviewList {
   data: AdminReview[];
   page: PageInfo;
-}
-
-/** A reply as staff write it. */
-export interface ReviewReplyInput {
-  /**
-   * 1 to 2000 characters.
-   * @example "Thank you, enjoy them."
-   */
-  text: string;
-  /**
-   * The name it is signed with, 1 to 60 characters; the shopper sees it.
-   * @example "Alex at the shop"
-   */
-  by: string;
-}
-
-/** A review from another system, without the two words that name it. */
-export interface ReviewRecord {
-  /**
-   * The product's handle.
-   * @example "aviator"
-   */
-  product: string;
-  /**
-   * The name shown with it, 1 to 60 characters.
-   * @example "Sam"
-   */
-  author: string;
-  /**
-   * 1 to 5.
-   * @example 5
-   */
-  rating: number;
-  /**
-   * A heading.
-   * @example "Very happy"
-   */
-  title?: string | null;
-  /**
-   * The text.
-   * @example "Arrived quickly and fits well."
-   */
-  body?: string;
-  /**
-   * Whether the other system saw a purchase.
-   * @example true
-   */
-  verified?: boolean;
-  /**
-   * When it was written there.
-   * Format: date-time.
-   * @example "2025-03-01T10:00:00Z"
-   */
-  written_at: DateTime;
-}
-
-/** One review of an import. */
-export interface ImportedReview {
-  /**
-   * Where it comes from, shown with it: 1 to 60 characters, no `/`.
-   * @example "trustpilot"
-   */
-  source: string;
-  /**
-   * Its ID there, 1 to 200 characters.
-   * @example "100004512"
-   */
-  source_id: string;
-  /** The review. */
-  review: ReviewRecord;
-}
-
-/** Up to 500 reviews from another system. */
-export interface ReviewImport {
-  /** The reviews. */
-  reviews: ImportedReview[];
-}
-
-/** What an import of reviews came to. */
-export interface ReviewImported {
-  /**
-   * Reviews made.
-   * @example 2
-   */
-  written: number;
-  /**
-   * Reviews the store already held.
-   * @example 0
-   */
-  unchanged: number;
 }
 
 /** One thing the browser can say. */
@@ -6774,6 +6710,97 @@ export interface TestInput {
 export interface TestResult {
   ok: boolean;
   /** @example "Handed over." */
+  detail: string;
+}
+
+/** One line of the list under the address box. */
+export interface AddressSuggestion {
+  /**
+   * What `addresses.get` takes.
+   * @example "test_gb_1"
+   */
+  id: string;
+  /**
+   * Show it as it is.
+   * @example "Flat 2, 14 Sample Crescent, Exampleton, ZZ1 1AA"
+   */
+  label: string;
+}
+
+/**
+ * A picked address in the fields of `countries.list`. Every field is null where there is nothing
+ * to fill in: show the fields and let the shopper type.
+ */
+export interface AddressFound {
+  /** @example "Flat 2" */
+  line1: string | null;
+  /** @example "14 Sample Crescent" */
+  line2: string | null;
+  /** @example "Exampleton" */
+  city: string | null;
+  /** @example "Sampleshire" */
+  region: string | null;
+  /** @example "ZZ1 1AA" */
+  postcode: string | null;
+  /**
+   * ISO 3166 alpha-2.
+   * @example "GB"
+   */
+  country: string | null;
+  /** @example "Sample Trading Ltd" */
+  company: string | null;
+}
+
+/** The store's address search as set. */
+export interface AddressProvider {
+  /** @example "test" */
+  provider: string;
+  /**
+   * The last four characters; empty when no key is set.
+   * @example "4f9a"
+   */
+  key_last4: string;
+  /** @example 500 */
+  daily_cap: number;
+  /**
+   * Where the search is offered.
+   * @example ["GB"]
+   */
+  countries: string[];
+  /**
+   * Addresses picked today (UTC).
+   * @example 12
+   */
+  picked_today: number;
+  set_at: string | null;
+}
+
+/** What a store sets for its address search. What is left out is kept. */
+export interface AddressProviderInput {
+  /**
+   * `ideal_postcodes`, `test` (invented addresses, for trying) or `none`.
+   * @example "test"
+   */
+  provider: string;
+  /** The provider's API key. Written and never read back. */
+  key?: string | null;
+  /**
+   * Addresses that may be picked in one day (UTC). 500 at first.
+   * @example 500
+   */
+  daily_cap?: number | null;
+  /**
+   * Where the search is offered, ISO 3166 alpha-2. Empty: `GB` for `ideal_postcodes`, all of
+   * `GB`, `IE`, `DE` and `FR` for `test`.
+   * @example ["GB","IE"]
+   */
+  countries?: string[] | null;
+}
+
+/** What the provider said to a harmless question. */
+export interface AddressProviderCheck {
+  ok: boolean;
+  /** @example "The provider accepts the key." */
   detail: string;
 }
 
@@ -8527,6 +8554,38 @@ export interface SavedListFromOrder {
 export interface SavedListSummaryList {
   data: SavedListSummary[];
   page: PageInfo;
+}
+
+/** What the shopper chose for one part. */
+export interface BundleChoice {
+  /**
+   * The part, counted from 0.
+   * @example 0
+   */
+  part: number;
+  /** One of the part's SKUs; not needed where it has one. */
+  sku?: string | null;
+  /** A configured part's answers, by step. */
+  answers?: JsonValue;
+}
+
+export interface CartBundleAdd {
+  /**
+   * The bundle's key.
+   * @example "frame-and-case"
+   */
+  bundle: string;
+  /** @example 1 */
+  quantity?: number;
+  choices?: BundleChoice[];
+  /** The version the cart was read at. */
+  version?: number | null;
+}
+
+export interface CartBundlePatch {
+  /** @example 2 */
+  quantity: number;
+  version?: number | null;
 }
 
 /** Where an order is (contract section 4). */
@@ -10655,113 +10714,6 @@ export interface ReturnReasonReport {
   /** @example "What this report counts, in words." */
   counts: string;
   rows: ReasonRow[];
-}
-
-export interface ExportInput {
-  /**
-   * The list, as its path names it: `orders` for `GET /v1/admin/orders`.
-   * @example "orders"
-   */
-  resource: string;
-  /** The list's own query parameters, such as `{"status":"confirmed"}`. */
-  filter?: JsonValue;
-  /**
-   * `csv` (default) or `jsonl`.
-   * @example "csv"
-   */
-  format?: string | null;
-  /** Adds the private answers of each order (prescriptions and the like). Needs `private`. */
-  private?: boolean;
-}
-
-export interface Export {
-  /** @example "exp_01" */
-  id: string;
-  /** @example "orders" */
-  resource: string;
-  /** @example "csv" */
-  format: string;
-  private: boolean;
-  /**
-   * `waiting`, `done` or `failed`.
-   * @example "done"
-   */
-  status: string;
-  /** Why it failed. */
-  reason: string | null;
-  rows: number;
-  /**
-   * Where to fetch the file, without a key, until `expires_at`. A private export shows it only
-   * to a key with `private`.
-   */
-  url: string | null;
-  /** @example "2026-12-23T09:00:00Z" */
-  created_at: string;
-  expires_at: string | null;
-}
-
-export interface BulkInput {
-  /**
-   * The records, as their path names them: `products`.
-   * @example "products"
-   */
-  resource: string;
-  /** The records by ID or natural key; or give `filter`. */
-  ids?: string[] | null;
-  /** The list's own query parameters; `{}` is every record. */
-  filter?: JsonValue;
-  /** The top-level fields to set, as the record's own `PATCH` or `PUT` takes them. */
-  set: JsonValue;
-}
-
-export interface BulkRecord {
-  /** @example "tee" */
-  ref: string;
-  /** The record as it read at the preview. */
-  before: JsonValue;
-  /** Why the preview found the change would be refused. */
-  would_refuse: JsonValue;
-  /**
-   * `done`, `unchanged`, `refused`, or `changed`: somebody changed the record after the
-   * preview, so it was left alone.
-   */
-  status: string | null;
-  problem: JsonValue;
-}
-
-export interface BulkChange {
-  /** @example "blk_01" */
-  id: string;
-  /** @example "products" */
-  resource: string;
-  /**
-   * `preparing` the preview, `ready` to run, `running`, `done`, `cancelled` or `failed`.
-   * @example "ready"
-   */
-  status: string;
-  reason: string | null;
-  set: JsonValue;
-  /** The change this one undoes. */
-  undo_of: string | null;
-  total: number;
-  /** Rows the preview has looked at. */
-  checked: number;
-  would_be_refused: number;
-  done: number;
-  unchanged: number;
-  refused: number;
-  /** Rows left alone because they changed after the preview. */
-  changed: number;
-  /** The first ten records. */
-  examples: BulkRecord[];
-  /** @example "2026-12-23T09:00:00Z" */
-  created_at: string;
-  finished_at: string | null;
-}
-
-export interface BulkRecordList {
-  data: BulkRecord[];
-  page: PageInfo;
 }
 
 /** One row of `baskets.list`. */
