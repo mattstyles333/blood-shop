@@ -213,8 +213,6 @@ export interface Shop {
       market?: string;
       /** one the market offers; its own when left out. Prices are in it. */
       currency?: string;
-      /** `system:id`: the record with this outside ID, whatever the path says. */
-      external?: string;
     }, options?: CallOptions): Promise<Product>;
     /**
      * Every product, drafts included, by handle.
@@ -382,10 +380,7 @@ export interface Shop {
      * @param handle the collection's handle.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
-    get(handle: string, query?: {
-      /** `system:id`: the record with this outside ID, whatever the path says. */
-      external?: string;
-    }, options?: CallOptions): Promise<Collection>;
+    get(handle: string, options?: CallOptions): Promise<Collection>;
     /**
      * Every collection, by handle.
      *
@@ -926,10 +921,7 @@ export interface Shop {
      * @param id the order.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
-    get(id: string, query?: {
-      /** `system:id`: the record with this outside ID, whatever the path says. */
-      external?: string;
-    }, options?: CallOptions): Promise<Order>;
+    get(id: string, options?: CallOptions): Promise<Order>;
     /**
      * Another attempt, or another way of paying, for an order that waits for money.
      *
@@ -2988,10 +2980,7 @@ export interface Shop {
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
      */
-    get(id: string, query?: {
-      /** `system:id`: the record with this outside ID, whatever the path says. */
-      external?: string;
-    }, options?: CallOptions): Promise<Quote>;
+    get(id: string, options?: CallOptions): Promise<Quote>;
     /**
      * The delivery address, delivery option and PO number of a quote that is still open. Nothing
      * else of a quote can be changed.
@@ -3851,7 +3840,7 @@ export const operations: Record<string, Record<string, Operation>> = {
   },
   collections: {
     list: {"method":"GET","path":"/v1/collections","query":true,"tokens":["customer"]},
-    get: {"method":"GET","path":"/v1/collections/{handle}","query":true,"tokens":["customer"]},
+    get: {"method":"GET","path":"/v1/collections/{handle}","tokens":["customer"]},
     admin_list: {"method":"GET","path":"/v1/admin/collections","query":true},
     admin_get: {"method":"GET","path":"/v1/admin/collections/{handle}","query":true},
     put: {"method":"PUT","path":"/v1/admin/collections/{handle}","body":"json"},
@@ -3907,7 +3896,7 @@ export const operations: Record<string, Record<string, Operation>> = {
   },
   orders: {
     private_answers: {"method":"GET","path":"/v1/admin/orders/{id}/private_answers"},
-    get: {"method":"GET","path":"/v1/orders/{id}","query":true,"tokens":["order","customer"],"needs":[["order"],["customer"]]},
+    get: {"method":"GET","path":"/v1/orders/{id}","tokens":["order","customer"],"needs":[["order"],["customer"]]},
     pay: {"method":"POST","path":"/v1/orders/{id}/pay","body":"json","tokens":["order","customer"],"needs":[["order"],["customer"]],"idempotent":true},
     cancel: {"method":"POST","path":"/v1/orders/{id}/cancel","body":"json","tokens":["order","customer"],"needs":[["order"],["customer"]],"idempotent":true},
     answer: {"method":"POST","path":"/v1/orders/{id}/answers","body":"json","tokens":["order","customer"],"needs":[["order"],["customer"]],"idempotent":true},
@@ -4128,7 +4117,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     records_get: {"method":"GET","path":"/v1/admin/payments/{id}"},
   },
   quotes: {
-    get: {"method":"GET","path":"/v1/quotes/{id}","query":true,"tokens":["quote","customer"],"needs":[["quote"],["customer"]]},
+    get: {"method":"GET","path":"/v1/quotes/{id}","tokens":["quote","customer"],"needs":[["quote"],["customer"]]},
     update: {"method":"PATCH","path":"/v1/quotes/{id}","body":"json","tokens":["quote","customer"],"needs":[["quote"],["customer"]]},
     accept: {"method":"POST","path":"/v1/quotes/{id}/accept","body":"json","tokens":["quote","customer"],"needs":[["quote"],["customer"]],"idempotent":true},
     decline: {"method":"POST","path":"/v1/quotes/{id}/decline","tokens":["quote","customer"],"needs":[["quote"],["customer"]],"idempotent":true},
