@@ -10,18 +10,22 @@ import type { Config } from "./app.tsx";
 /** Read when the element is put on the page. */
 export function named(config: Config): { id: string; token?: string } | null {
   const query = new URLSearchParams(location.search);
-  const id = config.order || query.get("order") || query.get("open") || /\/orders\/([^/]+)\/?$/.exec(location.pathname)?.[1];
+  // An order's id has nothing to decode.
+  const id = config.order || query.get("order") || query.get("open") || /\/orders\/([\w-]+)\/?$/.exec(location.pathname)?.[1];
   if (!id) return null;
   const token = config.orderToken || new URLSearchParams(location.hash.slice(1)).get("token");
-  return { id: decodeURIComponent(id), ...(token && { token }) };
+  return { id, ...(token && { token }) };
 }
 
 export function OrderElement({ config }: { config: Config }) {
   const say = useWords();
   const { Notice } = useParts();
-  const order = config.named;
   const kept = saved(config.key);
-  if (say.ready && !order && !kept.get("placed") && !kept.get("paying"))
+  const placed = kept.get("placed");
+  const paying = kept.get("paying");
+  // A basket filled since does not hide the order placed before it.
+  const order = config.named ?? (placed && !paying ? { id: placed } : null);
+  if (say.ready && !order && !paying)
     return (
       <div className="bsc-order">
         <Notice tone="bad" title={say("ck.nolink")}>
