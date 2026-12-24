@@ -246,16 +246,17 @@ pub fn settle(store: str, id: str, seq: i64, status: str, problem: str, after: s
 }
 
 /// The audit row of one record a bulk change wrote: a call from inside leaves none of its own.
-pub fn audit_row(job: ChangeRow, operation: str, ref: str, fields: Vec<str>) needs { sql.Db } fails { sql.Error } {
+/// `actor` is the key or member of staff, `request` what the row names as its request.
+pub fn audit_row(store: str, actor: str, operation: str, resource: str, ref: str, fields: Vec<str>, request: str) needs { sql.Db } fails { sql.Error } {
     let changed: str = std.json.encode(fields)
     let subject: str = if ref.contains("@") { "" } else { ref.clone() }
     let _ = sql"insert into audit_entry (store_id, actor_kind, actor_id, actor_name, operation, subject_type, subject_id, changed, request_id)
-        select ${job.store_id}, case when m.id is null then 'key' else 'staff' end, ${job.key_id},
-            coalesce(a.name, nullif(m.name, ''), m.email::text, ''), $operation, ${job.resource}, $subject,
-            array(select jsonb_array_elements_text(${changed}::jsonb)), ${job.id}
+        select $store, case when m.id is null then 'key' else 'staff' end, $actor,
+            coalesce(a.name, nullif(m.name, ''), m.email::text, ''), $operation, $resource, $subject,
+            array(select jsonb_array_elements_text(${changed}::jsonb)), $request
         from (select 1) one
-            left join api_key a on a.store_id = ${job.store_id} and a.id = ${job.key_id}
-            left join staff m on m.store_id = ${job.store_id} and m.id = ${job.key_id}".exec()?
+            left join api_key a on a.store_id = $store and a.id = $actor
+            left join staff m on m.store_id = $store and m.id = $actor".exec()?
 }
 
 @derive(sql.Row)

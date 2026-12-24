@@ -176,7 +176,7 @@ priv fn facet_views(store: str, counted: Vec<Counted>, locale: str) -> Vec<Facet
 }
 
 /// The page of products that `ask` names.
-pub fn product_page(store: str, storefront: str, at: price.Context, locale: str, ask: Ask, limit: u64) -> ProductList needs { sql.Db } fails { sql.Error } {
+pub fn product_page(store: str, storefront: str, hidden: Hidden, at: price.Context, locale: str, ask: Ask, limit: u64) -> ProductList needs { sql.Db } fails { sql.Error } {
     let scope = cursor_scope(ask.sort, at.market_id, at.currency, locale)
     let wants_facets = ask.facets
     let attributes = ask.attributes
@@ -188,7 +188,7 @@ pub fn product_page(store: str, storefront: str, at: price.Context, locale: str,
     let locales: Vec<str> = []
     let terms: Vec<str> = []
     if ask.q is .Some(q) {
-        let search = plan_search(store, storefront, q, ask.locales.clone())?
+        let search = plan_search(store, storefront, hidden, q, ask.locales.clone())?
         searched_for = search.searched_for
         if explaining {
             words = search.q.clone()
@@ -199,7 +199,7 @@ pub fn product_page(store: str, storefront: str, at: price.Context, locale: str,
         asked.wider = search.wider
         asked.terms = search.terms
     }
-    let found = list_products(store, storefront, at, asked)?
+    let found = list_products(store, storefront, hidden, at, asked)?
     let listed: Listed = try { std.json.decode<Listed>(found)? } catch { _ => fail sql.Error.Decode }
     let more = listed.rows.len() > limit
     let ids: Vec<str> = []
@@ -224,7 +224,7 @@ pub fn product_page(store: str, storefront: str, at: price.Context, locale: str,
         facets = .Some(facet_views(store, counted, locale)?)
     }
     let explain: Option<Vec<SearchExplained>> = .None
-    if explaining && words.len() > 0u64 { explain = .Some(explained(store, storefront, words, locales, terms, data)?) }
+    if explaining && words.len() > 0u64 { explain = .Some(explained(store, storefront, hidden, words, locales, terms, data)?) }
     ProductList { data, page: kit.PageInfo { next_cursor: next, has_more: more, total: .Some(listed.total) }, facets, searched_for, explain }
 }
 
@@ -240,13 +240,13 @@ pub fn cards_of(store: str, at: price.Context, locale: str, ids: Vec<str>) -> Ve
 }
 
 /// The linked products of `id` as this storefront sells them.
-priv fn links_of(store: str, storefront: str, at: price.Context, locale: str, id: str) -> Vec<ProductLink> needs { sql.Db } fails { sql.Error } {
-    let rows = linked_ids(store, storefront, id)?
+priv fn links_of(store: str, storefront: str, hidden: str, at: price.Context, locale: str, id: str) -> Vec<ProductLink> needs { sql.Db } fails { sql.Error } {
+    let rows = linked_ids(store, storefront, hidden, id)?
     let ids: Vec<str> = []
     for r in rows { if !ids.contains(r.id) { ids.push(r.id.clone()) } }
     let cards = cards_of(store, price.Context {
         store_id: at.store_id.clone(), market_id: at.market_id.clone(), currency: at.currency.clone(),
-        base_currency: at.base_currency.clone(), tax_inclusive: at.tax_inclusive, company: at.company.clone(),
+        base_currency: at.base_currency.clone(), tax_inclusive: at.tax_inclusive, company: at.company.clone(), customer: at.customer.clone(),
         sees: at.sees, locale: at.locale.clone(), now: at.now.clone(),
     }, locale, ids)?
     let out: Vec<ProductLink> = []
@@ -275,10 +275,10 @@ priv fn cursor_of(key: str) -> str {
 }
 
 /// The collections of the storefront, each with its texts and count.
-pub fn collection_views(store: str, storefront: str, locale: str) -> Vec<Collection> needs { sql.Db } fails { sql.Error } {
-    let held = shown_collections(store, storefront)?
+pub fn collection_views(store: str, storefront: str, hidden: Hidden, locale: str) -> Vec<Collection> needs { sql.Db } fails { sql.Error } {
+    let held = shown_collections(store, storefront, hidden.collections.clone())?
     let counts: Map<str, i64> = Map.new()
-    for row in collection_counts(store, storefront, held)? { counts.insert(row.id.clone(), row.products) }
+    for row in collection_counts(store, storefront, hidden.products.clone(), held)? { counts.insert(row.id.clone(), row.products) }
     let ids: Vec<str> = []
     for c in held { ids.push(c.id.clone()) }
     let words = text.overlay(store, text.Kind.Collection, ids, locale)?
@@ -313,12 +313,12 @@ pub fn collection_views(store: str, storefront: str, locale: str) -> Vec<Collect
 }
 
 /// One product of the storefront.
-pub fn product_of(store: str, storefront: str, at: price.Context, locale: str, id: str) -> Option<Product> needs { sql.Db } fails { sql.Error } {
+pub fn product_of(store: str, storefront: str, hidden: Hidden, at: price.Context, locale: str, id: str) -> Option<Product> needs { sql.Db } fails { sql.Error } {
     let ids: Vec<str> = [id.clone()]
     let products = product_docs(store, std.json.encode(ids))?
     if products.len() == 0u64 { return .None }
     let show = showing(store, at, locale, products, .None, true)?
-    let held = shown_collections(store, storefront)?
+    let held = shown_collections(store, storefront, hidden.collections.clone())?
     let holding: Map<str, bool> = Map.new()
     for row in collections_holding(store, id, held)? {
         if row.products > 0i64 { holding.insert(row.id.clone(), true) }
@@ -335,6 +335,6 @@ pub fn product_of(store: str, storefront: str, at: price.Context, locale: str, i
         }
     }
     let out = product_view(show, products[0u64], links)
-    out.links = links_of(store, storefront, at, locale, id)?
+    out.links = links_of(store, storefront, hidden.products.clone(), at, locale, id)?
     .Some(out)
 }

@@ -331,8 +331,9 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
         }
     }
     if out.status == .Confirmed || out.status == .Completed {
+        let hidden = catalog.hidden_to_caller(store)?
         for line in mut out.lines {
-            if (line.shipped ?? 0i64) > (line.returned ?? 0i64) { line.swaps = swaps_of(store, line.id)? }
+            if (line.shipped ?? 0i64) > (line.returned ?? 0i64) { line.swaps = swaps_of(store, line.id, hidden)? }
         }
     }
     out.documents = document.documents_of(store, out.id, zone, locale)?
@@ -536,13 +537,14 @@ pub fn my_order_list(sought: Sought, whole: bool, limit: Option<u64>, cursor: Op
     }
 }
 
-/// The other variants of a line's product, to ask for in exchange.
-priv fn swaps_of(store: str, line: str) -> Vec<cart.types.Swap> needs { sql.Db } fails { sql.Error } {
+/// The other variants of a line's product, to ask for in exchange; none of a product in `hidden`.
+priv fn swaps_of(store: str, line: str, hidden: str) -> Vec<cart.types.Swap> needs { sql.Db } fails { sql.Error } {
     let text = sql"select coalesce(jsonb_agg(jsonb_build_object('variant_id', v.id, 'title', coalesce(nullif(v.title, ''), p.title))
                 order by v.position, v.id), '[]')::text
         from order_line l join variant had on had.store_id = l.store_id and had.id = l.variant_id
             join variant v on v.store_id = had.store_id and v.product_id = had.product_id and v.id <> had.id and v.status = 'active'
             join product p on p.store_id = v.store_id and p.id = v.product_id and p.status = 'active'
+                and p.id not in (select jsonb_array_elements_text(${hidden}::jsonb))
         where l.store_id = $store and l.id = $line and l.configuration is null".scalar<str>()?
     try { std.json.decode<Vec<cart.types.Swap>>(text)? } catch { _ => fail sql.Error.Decode }
 }
