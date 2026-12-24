@@ -27,6 +27,11 @@ priv fn methods_of(text: str) -> Vec<str> {
     out
 }
 
+priv fn form_of(provider: str, own: str, base: Settings) -> Option<str> {
+    if provider != "revolut" { return .None }
+    .Some(if own.len() > 0u64 { own.clone() } else if base.revolut_card_field { "field" } else { "widget" })
+}
+
 priv fn shown(provider: str, base: Settings, accounts: Vec<Account>) -> ProviderAccount {
     for a in accounts {
         if a.provider == provider {
@@ -34,7 +39,7 @@ priv fn shown(provider: str, base: Settings, accounts: Vec<Account>) -> Provider
                 provider: provider.clone(), source: "store", public_key: a.public_key.clone(),
                 secret_key_last4: a.secret_last4.clone(), webhook_secret_last4: a.webhook_last4.clone(),
                 mode: if a.live { ProviderMode.Live } else { ProviderMode.Test }, capture: "automatic",
-                methods: methods_of(a.methods), set_at: .Some(a.set_at.clone()),
+                methods: methods_of(a.methods), card_form: form_of(provider, a.card_form, base), set_at: .Some(a.set_at.clone()),
             }
         }
     }
@@ -45,7 +50,7 @@ priv fn shown(provider: str, base: Settings, accounts: Vec<Account>) -> Provider
         public_key: if !has { "" } else if stripe { base.stripe_publishable_key.clone() } else { base.revolut_public_key.clone() },
         secret_key_last4: "", webhook_secret_last4: "",
         mode: if has && base.mode is Mode.Live { ProviderMode.Live } else { ProviderMode.Test },
-        capture: "automatic", methods: [], set_at: .None,
+        capture: "automatic", methods: [], card_form: if has { form_of(provider, "", base) } else { .None }, set_at: .None,
     }
 }
 
@@ -113,7 +118,11 @@ priv fn keep_account(store: str, provider: str, input: ProviderInput, base: Sett
     let was_live: bool = match old { .Some(a) => a.live, .None => false }
     if live || was_live || base.mode is Mode.Live { need_payments()? }
     let capture: str = input.capture ?? "automatic"
+    let card_form: str = input.card_form ?? (match old { .Some(a) => a.card_form.clone(), .None => "" })
     let faults = input_faults(provider, live, public_key, secret_key, hook, capture, methods, base)
+    if card_form.len() > 0u64 && (provider != "revolut" || (card_form != "widget" && card_form != "field")) {
+        faults.push(kit.field_error("card_form", "invalid", "Revolut only: widget or field."))
+    }
     if faults.len() > 0u64 { fail kit.invalid(faults) }
     let joined: str = ""
     for m in methods {
@@ -125,8 +134,8 @@ priv fn keep_account(store: str, provider: str, input: ProviderInput, base: Sett
     let tail: str = last4(secret_key)
     let hook_tail: str = last4(hook)
     let _ = sql"update payment_account set replaced_at = now() where store_id = $store and provider = $provider and replaced_at is null".exec()?
-    let id = sql"insert into payment_account (store_id, provider, public_key, secret_key, secret_last4, webhook_secret, webhook_last4, live, methods)
-        values ($store, $provider, $public_key, $sealed, $tail, $sealed_hook, $hook_tail, $live, $joined) returning id".scalar<str>()?
+    let id = sql"insert into payment_account (store_id, provider, public_key, secret_key, secret_last4, webhook_secret, webhook_last4, live, methods, card_form)
+        values ($store, $provider, $public_key, $sealed, $tail, $sealed_hook, $hook_tail, $live, $joined, $card_form) returning id".scalar<str>()?
     kit.emit("payment_provider.set", "payment_provider", id, kit.empty_object())?
     shown(provider, base, current_accounts(store)?)
 }

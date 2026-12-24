@@ -1,0 +1,63 @@
+/// Carriers: the ones the release brings, a shop's own, and the tracking link of a parcel.
+namespace order
+
+/// A carrier. `url_pattern` holds `{tracking_number}` where the number goes.
+pub struct CarrierDef {
+    pub code: str,
+    pub name: str,
+    pub url_pattern: str,
+}
+
+priv fn def(code: str, name: str, url_pattern: str) -> CarrierDef { CarrierDef { code: code.clone(), name: name.clone(), url_pattern: url_pattern.clone() } }
+
+/// What every shop knows without setting anything up.
+pub fn built_in_carriers() -> Vec<CarrierDef> {
+    [
+        def("an_post", "An Post", "https://www.anpost.com/Post-Parcels/Track/History?item={tracking_number}"),
+        def("dhl", "DHL", "https://www.dhl.com/gb-en/home/tracking.html?tracking-id={tracking_number}"),
+        def("dpd", "DPD", "https://track.dpd.co.uk/search?reference={tracking_number}"),
+        def("evri", "Evri", "https://www.evri.com/track/parcel/{tracking_number}"),
+        def("fedex", "FedEx", "https://www.fedex.com/fedextrack/?trknbr={tracking_number}"),
+        def("parcelforce", "Parcelforce", "https://www.parcelforce.com/track-trace?trackNumber={tracking_number}"),
+        def("royal_mail", "Royal Mail", "https://www.royalmail.com/track-your-item#/tracking-results/{tracking_number}"),
+        def("ups", "UPS", "https://www.ups.com/track?tracknum={tracking_number}"),
+    ]
+}
+
+/// The built-in carriers with the shop's own over them, by code.
+pub fn carriers_of(own: Vec<CarrierDef>) -> Vec<CarrierDef> {
+    let all: Vec<CarrierDef> = []
+    for c in own { all.push(CarrierDef { code: c.code.clone(), name: c.name.clone(), url_pattern: c.url_pattern.clone() }) }
+    for b in built_in_carriers() {
+        if !all.any({ c => c.code == b.code }) { all.push(CarrierDef { code: b.code.clone(), name: b.name.clone(), url_pattern: b.url_pattern.clone() }) }
+    }
+    all.sort_by_key(|c: CarrierDef| c.code.clone())
+    all
+}
+
+/// The carrier a parcel names by its code, or by its name in any case.
+pub fn find_carrier(all: Vec<CarrierDef>, given: str) -> Option<CarrierDef> {
+    let wanted: str = given.lower()
+    for c in all { if c.code == wanted { return .Some(CarrierDef { code: c.code.clone(), name: c.name.clone(), url_pattern: c.url_pattern.clone() }) } }
+    for c in all { if c.name.lower() == wanted { return .Some(CarrierDef { code: c.code.clone(), name: c.name.clone(), url_pattern: c.url_pattern.clone() }) } }
+    .None
+}
+
+/// The pattern with the number in it, encoded; nothing without both.
+pub fn tracking_link(pattern: str, number: str) -> Option<str> {
+    if number.len() == 0u64 || !pattern.contains("{tracking_number}") { return .None }
+    let out: str = ""
+    std.enc.push_percent(mut out, number, std.enc.PercentSet.Component)
+    .Some(pattern.replace("{tracking_number}", out))
+}
+
+/// Lower case letters, digits and `_`, 1 to 40 of them.
+pub fn is_carrier_code(code: str) -> bool {
+    let bytes: [u8] = code
+    if bytes.len == 0u64 || bytes.len > 40u64 { return false }
+    for i in 0u64..bytes.len {
+        let b = bytes[i]
+        if !((b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 95u8) { return false }
+    }
+    true
+}
