@@ -470,7 +470,7 @@ priv fn pressed(mut a: App, mut t: Turn, m: web.Message) {
         add(mut a, mut t, web.of(m.body, "data", "shopAdd"), "", quantity, configuration, "", web.of(m.body, "data", "shopTitle"), web.of(m.body, "data", "shopImage"))
         open(mut a, mut t)
     } else if has(m, "data", "signin") {
-        sign_in(a, mut t)
+        sign_in(a, mut t, web.of(m.body, "data", "signin") == "account")
     } else if has(m, "data", "checkout") {
         to_checkout(mut a, mut t)
     } else if has(m, "data", "answers") {
@@ -754,7 +754,9 @@ priv fn link_reply(mut a: App, mut t: Turn, id: str, status: i64, text: str) {
 
 priv fn cell(a: App, amount: cart.state.Amount, currency: str, locale: str) -> Cell {
     // Signed out on a shop that shows prices to buyers only, none is "on request".
-    let unsaid: str = if a.cart.contains("\"prices_hidden\":true") { "signin_price" } else { "on_request" }
+    let unsaid: str = if a.cart.contains("\"prices_hidden\":true") {
+        if a.cart.contains("\"account_not_approved\"") { "wait_price" } else { "signin_price" }
+    } else { "on_request" }
     match amount {
         .Is(n) => Cell.Is(engine.money_display(n, currency, locale)),
         .None => Cell.Is(word(a, unsaid)),
@@ -932,10 +934,11 @@ priv fn attribute(said: std.json.Value, name: str) -> str {
     match all.get_view(name) { .Some(x) => x.as_str() ?? "", .None => "" }
 }
 
-/// To the page's sign-in, or the shop's account page with the way back.
-priv fn sign_in(a: App, mut t: Turn) {
-    t.work.push(.Emit { name: "signin", detail: "{}" })
-    if !a.signin.is_empty() {
+/// To the page's sign-in, or the shop's account page with the way back. Who is signed in goes to
+/// the account page: there the company's invite or approval is.
+priv fn sign_in(a: App, mut t: Turn, known: bool) {
+    if !known { t.work.push(.Emit { name: "signin", detail: "{}" }) }
+    if !known && !a.signin.is_empty() {
         t.work.push(.Go(a.signin.clone()))
         return
     }

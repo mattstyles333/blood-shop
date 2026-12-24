@@ -31,7 +31,7 @@ pub fn cart_sums(c: cart.types.Cart) -> Sums {
             if m.amount > 0i64 { credit = .Some(m.clone()) }
         }
     }
-    let why: Unpriced = if c.prices_hidden { Unpriced.SignIn } else { Unpriced.OnRequest }
+    let why: Unpriced = why_unpriced(c)
     Sums {
         totals: c.totals.clone(),
         discounts: c.discounts.clone(),
@@ -75,7 +75,7 @@ priv fn beside_sign_in(c: cart.types.Cart) -> cart.types.Cart {
     let out: cart.types.Cart = c.clone()
     let kept: Vec<engine.Next> = []
     for b in c.blockers {
-        if b.code != "sign_in_required" { kept.push(b.clone()) }
+        if b.code != "sign_in_required" && b.code != "account_not_approved" { kept.push(b.clone()) }
     }
     out.blockers = kept
     out
@@ -151,7 +151,7 @@ priv fn sync_note(lang: cart.words.Lang, s: Sync) -> cart.html.Html {
 }
 
 fn lines(lang: cart.words.Lang, site: Site, c: cart.types.Cart, editable: bool) -> cart.html.Html {
-    let why: Unpriced = if c.prices_hidden { Unpriced.SignIn } else { Unpriced.OnRequest }
+    let why: Unpriced = why_unpriced(c)
     let out: Vec<cart.html.Html> = []
     for l in c.lines {
         let edit: Option<Post> = if editable { Option<Post>.Some(site.post(site.cart_url, "carts.update_line")) } else { .None }
@@ -232,7 +232,8 @@ pub fn basket_page(lang: cart.words.Lang, site: Site, v: BasketView) -> str {
     }
     let body: Vec<cart.html.Html> = []
     if v.closed { body.push(notice(.Bad, .Some(cart.words.word(lang, .ClosedH)), [para(cart.words.word(lang, .ClosedMsg))])) }
-    if c.prices_hidden { body.push(gate(lang, site)) }
+    // Waiting for approval is said by its blocker below: signing in once more changes nothing.
+    if why_unpriced(c) == Unpriced.SignIn { body.push(gate(lang, site)) }
     body.push(sync_note(lang, v.sync.clone()))
     if !v.waiting.is_empty() { body.push(waiting_list(lang, site, v.waiting.clone())) }
     body.push(blocked(lang, c))
@@ -391,8 +392,9 @@ pub fn drawer(lang: cart.words.Lang, site: Site, v: BasketView) -> cart.html.Htm
             }
         }
         if !v.closed && c.prices_hidden {
-            foot.push(para(cart.words.word(lang, .GateH)))
-            foot.push(cart.html.el("button", [cart.html.attr("type", "button"), cart.html.attr("class", "go"), cart.html.attr("part", "signin"), cart.html.flag("data-signin")], [cart.html.text(cart.words.word(lang, .LinkGo))]))
+            let waits: bool = why_unpriced(c) == Unpriced.Waiting
+            foot.push(para(cart.words.word(lang, if waits { .WaitH } else { .GateH })))
+            foot.push(cart.html.el("button", [cart.html.attr("type", "button"), cart.html.attr("class", "go"), cart.html.attr("part", "signin"), if waits { cart.html.attr("data-signin", "account") } else { cart.html.flag("data-signin") }], [cart.html.text(cart.words.word(lang, if waits { .SayAccount } else { .LinkGo }))]))
         }
     }
     parts.push(drawer_part("body", body))

@@ -5225,7 +5225,7 @@ export interface Customer {
 /** Something the person still has to do. */
 export interface PersonNeed {
   /**
-   * `profile_incomplete` or `choose_company`.
+   * `profile_incomplete`, `choose_company` or `accept_invite`.
    * @example "profile_incomplete"
    */
   code: string;
