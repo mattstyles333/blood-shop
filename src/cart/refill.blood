@@ -8,6 +8,12 @@ pub struct Unmet {
     pub message: str,
 }
 
+@derive(sql.Row)
+priv struct Held {
+    variant_id: str,
+    quantity: i64,
+}
+
 priv fn index_of(path: str) -> u64 {
     let bytes: [u8] = path
     let n: u64 = 0u64
@@ -58,6 +64,12 @@ pub fn refill(id: str, inputs: Vec<CartLineInput>, write: bool) -> Vec<Unmet> ne
         if sound.len() > 0u64 {
             let again = pick(head.company_id.clone(), head.currency.clone(), head.storefront_id.clone(), id, sound)?
             let taken: Map<str, i64> = Map.new()
+            // `add` counts the whole basket. A repeat does not write, and its basket holds these already.
+            if write {
+                let held = sql"select variant_id, sum(quantity)::bigint as quantity from cart_line
+                    where store_id = $store and cart_id = $id and variant_id is not null group by variant_id".query_as<Held>()?
+                for h in held { taken.insert(h.variant_id.clone(), h.quantity) }
+            }
             for i in 0u64..again.lines.len() {
                 let at = places[i]
                 let line = inputs[at].clone()

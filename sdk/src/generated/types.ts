@@ -8259,6 +8259,118 @@ export interface ApprovalSummaryList {
   page: PageInfo;
 }
 
+export interface SavedListSummary {
+  /** @example "olst_06c3w8kqjz0000000000000000" */
+  id: string;
+  /** @example "Weekly restock" */
+  name: string;
+  shared: boolean;
+  lines_count: number;
+  /** @example "2026-12-24T10:00:00+00:00" */
+  created_at: string;
+  /** @example "2026-12-24T10:00:00+00:00" */
+  updated_at: string;
+}
+
+/** A line of a list. The names are empty when its product is no longer on sale. */
+export interface SavedListLine {
+  /** @example "var_06c3w8kqjz0000000000000000" */
+  variant_id: string;
+  sku: string | null;
+  title: string | null;
+  quantity: number;
+  reference: string | null;
+}
+
+export interface SavedList {
+  /** @example "olst_06c3w8kqjz0000000000000000" */
+  id: string;
+  /** @example "Weekly restock" */
+  name: string;
+  shared: boolean;
+  lines: SavedListLine[];
+  /** @example "2026-12-24T10:00:00+00:00" */
+  created_at: string;
+  /** @example "2026-12-24T10:00:00+00:00" */
+  updated_at: string;
+}
+
+export interface SavedListLineInput {
+  /**
+   * The SKU; or give `variant_id`.
+   * @example "TEE-M"
+   */
+  sku?: string | null;
+  variant_id?: string | null;
+  /**
+   * 1 to 9999.
+   * @example 1
+   */
+  quantity?: number;
+  /** The buyer's own note on the line. */
+  reference?: string | null;
+}
+
+/** A list's name and lines, as sent. */
+export interface SavedListInput {
+  /** @example "Weekly restock" */
+  name: string;
+  /** Everyone in the company acted for sees it; its buyers and admins change it. */
+  shared?: boolean;
+  lines?: SavedListLineInput[];
+}
+
+export interface SavedListCartInput {
+  /**
+   * The basket to add to, with its `Cart-Token`; left out, a new one is made.
+   * @example "cart_06c3w8kqjz0000000000000000"
+   */
+  cart_id?: string | null;
+  /** For a new basket: the market's code. */
+  market?: string | null;
+  /** For a new basket. */
+  locale?: string | null;
+}
+
+/** A line that did not go in. */
+export interface SavedListSkipped {
+  /** @example "var_06c3w8kqjz0000000000000000" */
+  variant_id: string | null;
+  title: string | null;
+  quantity: number;
+  /** @example "out_of_stock" */
+  code: string;
+  /** @example "Not enough in stock." */
+  message: string;
+}
+
+export interface SavedListCart {
+  cart: Cart;
+  /**
+   * The `Cart-Token`.
+   * @example "ct_0123"
+   */
+  token: string;
+  unavailable: SavedListSkipped[];
+}
+
+export interface SavedListFromOrderInput {
+  /** @example "Weekly restock" */
+  name: string;
+  shared?: boolean;
+}
+
+/** The new list, and the lines of the order it cannot hold. */
+export interface SavedListFromOrder {
+  list: SavedList;
+  unavailable: SavedListSkipped[];
+}
+
+export interface SavedListSummaryList {
+  data: SavedListSummary[];
+  page: PageInfo;
+}
+
 /** Where an order is (contract section 4). */
 export type OrderStatus = "pending_payment" | "awaiting_confirmation" | "confirmed" | "completed" | "cancelled";
 
