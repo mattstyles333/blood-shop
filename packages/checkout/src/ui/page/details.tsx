@@ -42,7 +42,14 @@ function SignIn({ email }: { email: string }) {
     return (
       <div className="bsc-signin">
         <p role="status">{say("code.sent", { email: signIn.codeSentTo })}</p>
-        <Field label={say("otp")} name="one-time-code" autoFocus autoComplete="one-time-code" inputMode="numeric" value={code} onChange={(event) => void enter(event.target.value)} error={error || undefined} />
+        <Field label={say("otp")} name="one-time-code" autoFocus autoComplete="one-time-code" inputMode="numeric" value={code} onChange={(event) => void enter(event.target.value)}
+          // Enter here sends the code; it does not pay.
+          onKeyDown={(event) => {
+            if (event.key !== "Enter") return;
+            event.preventDefault();
+            void enter(code);
+          }}
+          error={error || undefined} />
         <button type="button" className="bsc-link" onClick={() => void ask()}>
           {say("otp.again")}
         </button>
@@ -62,8 +69,18 @@ function SignIn({ email }: { email: string }) {
 export function Contact({ draft, fault }: Said) {
   const say = useWords();
   const { Field } = useParts();
-  const { signIn } = useCheckout();
+  const { signIn, values } = useCheckout();
   const email = draft.value("email").trim();
+  // The shop knows the name of who signed in: filled, not asked.
+  const own = [signIn.customer?.first_name, signIn.customer?.last_name].filter(Boolean).join(" ");
+  const filled = useRef(false);
+  useEffect(() => {
+    if (!own || filled.current || draft.value("name") || values.shippingAddress?.name) return;
+    filled.current = true;
+    draft.fill({ name: own });
+  }, [own, values.shippingAddress, draft]);
+  // Said with the address below: not asked again.
+  const known = !!(signIn.customer && values.shippingAddress?.line1 && values.shippingAddress.name && !fault("name"));
   return (
     <>
       {!signIn.customer && (
@@ -83,16 +100,18 @@ export function Contact({ draft, fault }: Said) {
         />
       )}
       <SignIn email={email} />
-      <Field
-        label={say("ck.name")}
-        name="name"
-        autoComplete="name"
-        required
-        value={draft.value("name")}
-        onChange={(event) => draft.change("name", event.target.value)}
-        onBlur={() => void draft.flush()}
-        error={fault("name")}
-      />
+      {!known && (
+        <Field
+          label={say("ck.name")}
+          name="name"
+          autoComplete="name"
+          required
+          value={draft.value("name")}
+          onChange={(event) => draft.change("name", event.target.value)}
+          onBlur={() => void draft.flush()}
+          error={fault("name")}
+        />
+      )}
     </>
   );
 }

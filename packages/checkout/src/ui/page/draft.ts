@@ -18,7 +18,10 @@ export function useDraft() {
   const { values, countries } = checkout;
   const at = values.shippingAddress;
 
-  const marketCountry = store?.markets.find((each) => each.is_default)?.countries[0] ?? store?.markets[0]?.countries[0];
+  // The country of the market's own language where it sends there (en-GB: GB), else its first.
+  const market = store?.markets.find((each) => each.is_default) ?? store?.markets[0];
+  const home = market?.locale.split("-")[1];
+  const marketCountry = home && market.countries.includes(home) ? home : market?.countries[0];
   const value = (key: Key): string => {
     if (draft[key] !== undefined) return draft[key]!;
     if (key === "email") return values.email;
