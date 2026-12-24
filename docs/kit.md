@@ -1235,6 +1235,10 @@ buyer may, else their first by name where they are tied, else none. Choosing a b
 else the company's; the currency and the credit limit stay the company's, so the limit counts every
 branch together. A company without branches is as it was. Company admins do not manage branches.
 
+A tax ID of a company or branch is checked in the background with HMRC or VIES
+(`src/company/tax_check*`). A database trigger queues it whenever the number changes, so no caller
+has to. The answer is shown; it changes no tax and blocks nothing.
+
 Quantity rules (`/v1/admin/quantity_rules/{key}`) set a minimum, maximum and step for a variant or a
 product, for all or for the buyers of a price list. One rule counts per line: a list's before
 everyone's, the higher list first, then a variant's before its product's; a product's rule counts its

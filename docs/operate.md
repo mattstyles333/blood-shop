@@ -400,7 +400,7 @@ Anything else gets 403. List hosts in `deploy/.env`, separated by spaces, then
 `docker compose up -d`:
 
 ```sh
-EGRESS_HOSTS=api.stripe.com merchant.revolut.com sandbox-merchant.revolut.com hooks.example.com
+EGRESS_HOSTS=api.stripe.com merchant.revolut.com sandbox-merchant.revolut.com api.service.hmrc.gov.uk ec.europa.eu hooks.example.com
 ```
 
 Setting `EGRESS_HOSTS` replaces the default, so keep the payment hosts in it.
@@ -639,7 +639,7 @@ The stack:
 | `HTTP_PORT` | `8181` | published port that redirects to HTTPS (to port 443) |
 | `HTTPS_PORT` | `8443` | published HTTPS port |
 | `SITE_ADDRESS` | `localhost` | the name Caddy gets a certificate for |
-| `EGRESS_HOSTS` | `api.stripe.com merchant.revolut.com sandbox-merchant.revolut.com` | hosts `egress` may call |
+| `EGRESS_HOSTS` | `api.stripe.com merchant.revolut.com sandbox-merchant.revolut.com api.service.hmrc.gov.uk ec.europa.eu` | hosts `egress` may call |
 | `APP_MEMORY` | `512m` | memory limit of the server |
 | `DB_MEMORY` | `1g` | memory limit of Postgres |
 | `IMAGE` | `bloodshop:local` | name of the image built and run |
@@ -662,6 +662,9 @@ The server:
 | `IDLE_TX_TIMEOUT_MS` | `30000` | longest idle transaction |
 | `PUBLIC_URL` | `https://localhost:8443` | the address customers reach the server at |
 | `WEBHOOKS_ENABLED` | `false` | queue and send webhooks; each receiving host must be in `EGRESS_HOSTS` |
+| `TAX_CHECK_VIES_URL` | `https://ec.europa.eu/taxation_customs/vies/rest-api` | where EU and XI tax IDs are checked; its host must be in `EGRESS_HOSTS`, and the address passes the same check as a webhook's |
+| `TAX_CHECK_HMRC_URL` | `https://api.service.hmrc.gov.uk` | where GB tax IDs are checked, likewise |
+| `TAX_CHECK_HMRC_CLIENT_ID`, `TAX_CHECK_HMRC_CLIENT_SECRET` | | the application you registered on HMRC's developer hub for "Check a UK VAT number" 2.0; without them GB numbers stay `unknown`. Not yet tried with the real service, nor is VIES |
 | `PAYMENTS_LIVE` | `false` | read only to refuse the development mail server with live money; `PAYMENTS_MODE` decides what is offered |
 | `PAYMENTS_MODE` | `off` | `off` offers no real provider, `sandbox` or `live` does (see "Revolut" and "Stripe") |
 | `STRIPE_SECRET_KEY` | | your Stripe secret or restricted key; `sandbox` takes only a test key, `live` only a live one |

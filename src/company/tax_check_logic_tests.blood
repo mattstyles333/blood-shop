@@ -1,0 +1,59 @@
+namespace company
+
+priv fn kind(text: str) -> str {
+    match tax_number(text) {
+        .Ask(t) => "${t.source} ${t.country} ${t.number}",
+        .Wrong(_) => "wrong",
+        .Unchecked(_) => "unchecked",
+    }
+}
+
+test "a number goes to the register of its country prefix, tidied" {
+    assert kind("gb 123 4567-89") == "hmrc GB 123456789"
+    assert kind("XI123456789") == "vies XI 123456789"
+    assert kind("GR123456789") == "vies EL 123456789"
+}
+
+test "check digits that fit are asked about" {
+    assert kind("BE0123456749") == "vies BE 0123456749"
+    assert kind("LU12345613") == "vies LU 12345613"
+    assert kind("PL1111111111") == "vies PL 1111111111"
+    assert kind("PT123456789") == "vies PT 123456789"
+    assert kind("IT12345678903") == "vies IT 12345678903"
+    assert kind("DE123456788") == "vies DE 123456788"
+}
+
+test "a number that cannot be right is wrong without a call" {
+    assert kind("GB12345") == "wrong"
+    assert kind("NL123456789012") == "wrong"
+    assert kind("BE0123456748") == "wrong"
+    assert kind("LU12345614") == "wrong"
+    assert kind("PL1111111112") == "wrong"
+    assert kind("PT123456788") == "wrong"
+    assert kind("IT12345678904") == "wrong"
+    assert kind("DE123456789") == "wrong"
+}
+
+test "a number no register here takes is not called wrong" {
+    assert kind("US12-3456789") == "unchecked"
+    assert kind("123456789") == "unchecked"
+    assert kind("GBGD001") == "unchecked"
+}
+
+test "only an answer about the number settles it" {
+    assert read_vies(200u16, "{\"valid\":true,\"name\":\"---\",\"userError\":\"VALID\"}").result == "valid"
+    assert read_vies(200u16, "{\"valid\":true,\"name\":\"---\"}").name == .None
+    assert read_vies(200u16, "{\"valid\":false}").result == "invalid"
+    assert read_vies(200u16, "{\"valid\":false,\"userError\":\"MS_UNAVAILABLE\"}").retry
+    assert read_vies(200u16, "{\"actionSucceed\":false,\"errorWrappers\":[{\"error\":\"TIMEOUT\"}]}").result == "unknown"
+    assert read_vies(500u16, "oops").retry
+    assert read_hmrc(404u16, "{\"code\":\"NOT_FOUND\"}", false).result == "invalid"
+    assert read_hmrc(404u16, "{}", false).result == "unknown"
+    assert read_hmrc(403u16, "{\"code\":\"INVALID_REQUEST\"}", true).requester_refused
+}
+
+test "pauses grow" {
+    assert tax_pause_minutes(1) < tax_pause_minutes(2)
+    assert tax_pause_minutes(2) < tax_pause_minutes(3)
+    assert tax_pause_minutes(3) < tax_pause_minutes(4)
+}
