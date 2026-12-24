@@ -22,7 +22,7 @@ pub struct ChangeInput {
     pub shipping_address: Option<cart.types.Address> = .None,
     /// The code of another delivery option, such as `standard`. Delivery is priced again.
     pub shipping_option: Option<str> = .None,
-    /// Products to add, at today's price.
+    /// Products to add, at today's price. Each names `sku` or `variant_id`, not both.
     pub add: Option<Vec<cart.CartLineInput>> = .None,
     /// IDs of lines to take off altogether.
     pub remove: Option<Vec<str>> = .None,
@@ -176,20 +176,37 @@ priv fn asked_change(lines: Vec<ChangeLine>, input: ChangeInput) -> (Vec<Off>, V
 }
 
 /// Puts new lines on the order's cart, which `write_lines` copies from. No merging with the lines
-/// already sold.
-priv fn cart_lines_for(store: str, o: OrderNow, order: str, head: cart.HeadRow, more: Vec<cart.CartLineInput>) -> Vec<str> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
+/// already sold. `list` is the body's field they came in, after `old` lines of more units.
+priv fn cart_lines_for(store: str, o: OrderNow, order: str, head: cart.HeadRow, more: Vec<cart.CartLineInput>, list: str, old: u64) -> Vec<str> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
     let out: Vec<str> = []
     if more.len() == 0u64 { return out }
+    let misnamed: Vec<engine.ProblemField> = []
+    for i in 0u64..more.len() {
+        if naming_fault(sent_at(list, old, i), more[i].sku.clone(), more[i].variant_id.clone()) is .Some(f) { misnamed.push(f.clone()) }
+    }
+    if misnamed.len() > 0u64 { fail kit.invalid(misnamed) }
     let wishes: Vec<cart.Wish> = []
     for i in 0u64..more.len() {
         let line = more[i].clone()
         if line.quantity < 1 || line.quantity > 9999 { fail kit.refuse("invalid_input", "Use a quantity from 1 to 9999.") }
         if line.prescription_id is .Some(_) { fail refuse("A saved prescription is put on a cart's line, not on an order change: send `answers`.") }
         let answers: str = match line.answers { .Some(a) => a.text.clone(), .None => "" }
-        wishes.push(cart.Wish { variant_id: line.variant_id.clone(), sku: line.sku.clone(), quantity: line.quantity, answers, path: "add[$i]" })
+        wishes.push(cart.Wish { variant_id: line.variant_id.clone(), sku: line.sku.clone(), quantity: line.quantity, answers, path: sent_at(list, old, i) })
     }
     let picks = cart.pick(head, o.cart_id, wishes)?
-    if picks.faults.len() > 0u64 { fail kit.invalid(picks.faults.clone()) }
+    if picks.faults.len() > 0u64 {
+        let faults: Vec<engine.ProblemField> = []
+        for f in picks.faults {
+            let told = f.clone()
+            for i in 0u64..more.len() {
+                if f.code == "unknown" && f.path.starts_with("${sent_at(list, old, i)}.") {
+                    told.message = "Nothing with ${named_as(more[i].sku.clone(), more[i].variant_id.clone())} can be bought here."
+                }
+            }
+            faults.push(told)
+        }
+        fail kit.invalid(faults)
+    }
     for i in 0u64..more.len() {
         let sells_card = sql"select exists (select 1 from variant v join product p on p.store_id = v.store_id and p.id = v.product_id
             where v.store_id = $store and v.id = ${picks.lines[i].variant_id} and p.kind = 'gift_card')".scalar<bool>()?
@@ -374,7 +391,7 @@ pub fn change_order(store: str, order: str, input: ChangeInput) -> (str, ChangeS
     let lost_day: Option<str> = .None
     if moving || more.len() > 0u64 {
         let found = order_cart(store, o, head.storefront_id.clone())?
-        added = cart_lines_for(store, o, order, found.clone(), more)?
+        added = cart_lines_for(store, o, order, found.clone(), more.clone(), "add", more.len() - (input.add ?? []).len())?
         let at = found.clone()
         at.status = "open"
         if input.shipping_address is .Some(a) { address = cart.address_text(.Some(a.clone()), "shipping_address", head.locale)? }

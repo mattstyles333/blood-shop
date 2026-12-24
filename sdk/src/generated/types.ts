@@ -2750,9 +2750,15 @@ export interface PriceListDetail {
   /** @example 10 */
   priority: number;
   audience: Audience;
-  /** @example [] */
+  /**
+   * Company IDs.
+   * @example []
+   */
   companies: string[];
-  /** @example [] */
+  /**
+   * Codes of customer groups.
+   * @example ["opticians"]
+   */
   groups: string[];
   /**
    * Format: date-time.
@@ -2815,8 +2821,8 @@ export interface PriceListInput {
    */
   companies?: string[];
   /**
-   * Customer group IDs, for `companies`: every company and customer in them uses the list.
-   * @example []
+   * Codes of customer groups, for `companies`: every company and customer in them uses the list.
+   * @example ["opticians"]
    */
   groups?: string[];
   /**
@@ -3560,7 +3566,7 @@ export interface TaggedMembers {
 /** A customer group as stored. */
 export interface CustomerGroup {
   /**
-   * What price lists and ranges name it by; a discount takes its `code`.
+   * The ID events carry. Price lists, ranges and discounts take its `code`.
    * @example "cgrp_4f1a"
    */
   id: string;
@@ -3617,13 +3623,25 @@ export interface OwnRange {
   code: string;
   /** @example "Trade only" */
   name: string;
-  /** @example [] */
+  /**
+   * Handles as they are now: a renamed product stays in the range, a deleted one leaves it.
+   * @example ["trade-lamp"]
+   */
   products: string[];
-  /** @example [] */
+  /**
+   * Handles as they are now, as `products`.
+   * @example ["trade"]
+   */
   collections: string[];
-  /** @example [] */
+  /**
+   * Company IDs.
+   * @example []
+   */
   companies: string[];
-  /** @example [] */
+  /**
+   * Codes of customer groups.
+   * @example ["opticians"]
+   */
   groups: string[];
 }
 
@@ -3637,13 +3655,13 @@ export interface OwnRangeInput {
   /** @example "Trade only" */
   name: string;
   /**
-   * Product IDs.
-   * @example []
+   * Handles of products.
+   * @example ["trade-lamp"]
    */
   products?: string[];
   /**
-   * Collection IDs: the collection and every product in it.
-   * @example []
+   * Handles of collections: the collection and every product in it.
+   * @example ["trade"]
    */
   collections?: string[];
   /**
@@ -3652,8 +3670,8 @@ export interface OwnRangeInput {
    */
   companies?: string[];
   /**
-   * Customer group IDs that may see and buy the range.
-   * @example []
+   * Codes of the customer groups that may see and buy the range.
+   * @example ["opticians"]
    */
   groups?: string[];
 }
@@ -9903,8 +9921,13 @@ export interface LineUnits {
 
 /** Another size or colour the shopper would like. */
 export interface SwapWish {
-  /** @example "var_01" */
-  variant_id: string;
+  /**
+   * Its SKU; or give `variant_id`, not both.
+   * @example "TEE-M"
+   */
+  sku?: string | null;
+  /** Its variant ID. */
+  variant_id?: string | null;
   /** @example 1 */
   quantity: number;
 }
@@ -10109,7 +10132,7 @@ export interface ReturnApproveInput {
    * @example "Use the label in the parcel."
    */
   message?: string | null;
-  /** An exchange: what goes out instead. */
+  /** An exchange: what goes out instead. Each names `sku` or `variant_id`, not both. */
   replace_with?: CartLineInput[] | null;
   /** Credit all the return is worth now, without waiting for the item. */
   refund_now?: boolean;
@@ -10468,7 +10491,7 @@ export interface ChangeInput {
   shipping_address?: AddressInput | null;
   /** The code of another delivery option, such as `standard`. Delivery is priced again. */
   shipping_option?: string | null;
-  /** Products to add, at today's price. */
+  /** Products to add, at today's price. Each names `sku` or `variant_id`, not both. */
   add?: CartLineInput[] | null;
   /** IDs of lines to take off altogether. */
   remove?: string[] | null;

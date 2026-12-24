@@ -86,9 +86,9 @@ pub fn export_data(store: str, customer: str, own: bool = false) -> PersonalData
             'shipment_events', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id'), '[]') from shipment_event x where x.store_id = $store and x.order_id in (select id from o)),
             'shipment_lines', (select coalesce(jsonb_agg(to_jsonb(l) - 'store_id'), '[]') from shipment x join shipment_line l on l.store_id = x.store_id and l.shipment_id = x.id where x.store_id = $store and x.order_id in (select id from o)),
             'intakes', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id'), '[]') from intake x where x.store_id = $store and x.order_id in (select id from o)),
-            'jobs', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id'), '[]') from work_job x where x.store_id = $store and x.order_id in (select id from o)),
+            'jobs', (select coalesce(jsonb_agg(case when ${own} then to_jsonb(x) - 'store_id' - 'note' else to_jsonb(x) - 'store_id' end), '[]') from work_job x where x.store_id = $store and x.order_id in (select id from o)),
             'job_parts', (select coalesce(jsonb_agg(to_jsonb(p) - 'store_id'), '[]') from work_job x join work_part p on p.store_id = x.store_id and p.job_id = x.id where x.store_id = $store and x.order_id in (select id from o)),
-            'job_history', (select coalesce(jsonb_agg(to_jsonb(h) - 'store_id'), '[]') from work_job x join work_history h on h.store_id = x.store_id and h.job_id = x.id where x.store_id = $store and x.order_id in (select id from o)),
+            'job_history', (select coalesce(jsonb_agg(case when ${own} then to_jsonb(h) - 'store_id' - 'note' else to_jsonb(h) - 'store_id' end), '[]') from work_job x join work_history h on h.store_id = x.store_id and h.job_id = x.id where x.store_id = $store and x.order_id in (select id from o)),
             'order_staff_notes', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id'), '[]') from order_staff_note x where x.store_id = $store and x.order_id in (select id from o)),
             'order_changes', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id'), '[]') from order_change x where x.store_id = $store and x.order_id in (select id from o)),
             'claims', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id'), '[]') from claim x where x.store_id = $store and x.order_id in (select id from o)),
@@ -128,7 +128,7 @@ pub fn own_export(tx: u64, store: str, customer: str) -> PersonalData needs { sq
             e => fail kit.db_error(e),
         }
         if spent { fail kit.refuse("rate_limited", "Five exports an hour: try again later.") }
-        // The shop's own facts of a custom line are for staff and its secret key only.
+        // The shop's own facts of a custom line, and the notes of a workshop job, are for staff only.
         let data = export_data(store, customer, true)?
         try { kit.hold_person(store, customer)? } catch {
             http.Answered { answer } => fail http.Answered { answer },

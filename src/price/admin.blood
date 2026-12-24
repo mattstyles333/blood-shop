@@ -50,7 +50,8 @@ pub fn find_list(store: str, code: str) -> Option<PriceListDetail> needs { sql.D
             'ends_at', coalesce(regexp_replace(to_char(l.ends_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), $zeros, 'Z'), l.ends_at::text),
             'companies', (select coalesce(json_agg(c.company_id order by c.company_id), '[]') from price_list_company c
                 where c.store_id = l.store_id and c.price_list_id = l.id),
-            'groups', (select coalesce(json_agg(g.group_id order by g.group_id), '[]') from price_list_group g
+            'groups', (select coalesce(json_agg(k.code order by k.code), '[]') from price_list_group g
+                join customer_group k on k.store_id = g.store_id and k.id = g.group_id
                 where g.store_id = l.store_id and g.price_list_id = l.id),
             'prices', (select coalesce(json_agg(json_build_object('sku', v.sku, 'currency', p.currency, 'min_quantity', p.min_quantity,
                     'amount', p.amount, 'compare_at', p.compare_at, 'on_request', p.on_request) order by v.sku, p.currency, p.min_quantity), '[]')
@@ -89,9 +90,9 @@ pub fn unknown_names(store: str, input: PriceListInput) -> Vec<Unknown> needs { 
             select 'market' as path, 'No market has this code. `PUT /v1/admin/markets/{code}` creates one.' as message
                 where not exists (select 1 from market where store_id = $store and code = $market)
             union all
-            select 'groups[' || (t.n - 1) || ']', 'No customer group has this ID.'
-                from jsonb_array_elements_text(${groups}::jsonb) with ordinality t(id, n)
-                where not exists (select 1 from customer_group g where g.store_id = $store and g.id = t.id)
+            select 'groups[' || (t.n - 1) || ']', 'No customer group has the code `' || left(t.code, 100) || '`.'
+                from jsonb_array_elements_text(${groups}::jsonb) with ordinality t(code, n)
+                where not exists (select 1 from customer_group g where g.store_id = $store and g.code = t.code)
             union all
             select 'companies[' || (t.n - 1) || ']', 'No company has this ID.'
                 from jsonb_array_elements_text(${companies}::jsonb) with ordinality t(id, n)
@@ -140,9 +141,11 @@ pub fn write_list(store: str, code: str, input: PriceListInput) -> i64 needs { s
 
     let groups = std.json.encode(input.groups)
     changed += sql"delete from price_list_group where store_id = $store and price_list_id = $id
-        and group_id not in (select jsonb_array_elements_text(${groups}::jsonb))".exec()?
+        and group_id not in (select g.id from customer_group g where g.store_id = $store
+            and g.code in (select jsonb_array_elements_text(${groups}::jsonb)))".exec()?
     changed += sql"insert into price_list_group (store_id, price_list_id, group_id)
-        select distinct $store, $id, x from jsonb_array_elements_text(${groups}::jsonb) x
+        select $store, $id, g.id from customer_group g where g.store_id = $store
+            and g.code in (select jsonb_array_elements_text(${groups}::jsonb))
         on conflict do nothing".exec()?
 
     let prices = std.json.encode(input.prices)

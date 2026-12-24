@@ -34,27 +34,34 @@ priv fn swap_fault(code: str, message: str) -> http.Answered {
 
 @derive(sql.Row)
 priv struct Sibling {
+    id: str,
     title: str,
 }
 
 /// Records the shopper's wish on a return just asked for: other variants of the products coming
 /// back, no more of them than come back.
-pub fn wish_swaps(store: str, id: str, wanted: Vec<(str, i64)>) needs { sql.Db } fails { sql.Error, http.Answered } {
+pub fn wish_swaps(store: str, id: str, wanted: Vec<SwapWish>) needs { sql.Db } fails { sql.Error, http.Answered } {
     if wanted.len() == 0u64 { return }
+    let misnamed: Vec<engine.ProblemField> = []
+    for i in 0u64..wanted.len() {
+        if naming_fault("replace_with[$i]", wanted[i].sku.clone(), wanted[i].variant_id.clone()) is .Some(f) { misnamed.push(f.clone()) }
+    }
+    if misnamed.len() > 0u64 { fail kit.invalid(misnamed) }
     let back = sql"select coalesce(sum(quantity), 0)::bigint from return_line where store_id = $store and return_id = $id".scalar<i64>()?
     let out: Vec<Wished> = []
     let units: i64 = 0
-    for (variant, quantity) in wanted {
+    for w in wanted {
+        let SwapWish { sku, variant_id, quantity } = w.clone()
         if quantity < 1 || quantity > back { fail swap_fault("out_of_range", "Ask for no more than you send back.") }
         units += quantity
-        let found = sql"select case when coalesce(v.title, '') in ('', p.title) then p.title else p.title || ', ' || v.title end as title
+        let found = sql"select v.id, case when coalesce(v.title, '') in ('', p.title) then p.title else p.title || ', ' || v.title end as title
             from variant v join product p on p.store_id = v.store_id and p.id = v.product_id
-            where v.store_id = $store and v.id = $variant and v.status = 'active' and exists (select 1 from return_line r
+            where v.store_id = $store and (v.id = ${variant_id} or v.sku = ${sku}) and v.status = 'active' and exists (select 1 from return_line r
                 join order_line l on l.store_id = r.store_id and l.id = r.order_line_id
                 join variant had on had.store_id = l.store_id and had.id = l.variant_id
                 where r.store_id = $store and r.return_id = $id and had.product_id = v.product_id)".query_opt<Sibling>()?
-        let .Some(s) = found else { fail swap_fault("unknown", "Choose another size or colour of what you send back.") }
-        out.push(Wished { variant: variant.clone(), title: s.title.clone(), quantity })
+        let .Some(s) = found else { fail swap_fault("unknown", "Choose another size or colour of what you send back: ${named_as(sku.clone(), variant_id.clone())} is none.") }
+        out.push(Wished { variant: s.id.clone(), title: s.title.clone(), quantity })
     }
     if units > back { fail swap_fault("out_of_range", "Ask for no more than you send back.") }
     let text = std.json.encode(out)
@@ -84,7 +91,7 @@ pub fn approve_exchange(store: str, order: str, id: str, wanted: Vec<cart.CartLi
     }
 
     let found = order_cart(store, o, head.storefront_id.clone())?
-    let added = cart_lines_for(store, o, order, found.clone(), wanted)?
+    let added = cart_lines_for(store, o, order, found.clone(), wanted, "replace_with", 0u64)?
     let at = found.clone()
     at.status = "open"
     at.shipping_address = head.address.clone()

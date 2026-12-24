@@ -605,7 +605,7 @@ export interface Shop {
     /**
      * Creates or replaces a price list: the companies and rows in the body are all it has after.
      * Idempotent; the same body twice changes nothing.
-     * A row naming an unknown SKU, configurator or company, or two rows for one SKU, currency and
+     * A row naming an unknown SKU or configurator, an unknown company or customer group, or two rows for one SKU, currency and
      * quantity, is refused with its path.
      *
      * `PUT /v1/admin/price_lists/{code}`. Needs the secret key.
