@@ -302,6 +302,25 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         }
     }
 
+    fn products_alternatives(handle: str, input: ConfigureInput, limit: Option<u64>) -> Alternatives fails { http.Answered } {
+        let quantity: i64 = input.quantity ?? 1
+        if quantity < 1 || quantity > 1000000000 {
+            fail kit.invalid([kit.field_error("quantity", "out_of_range", "Use 1 to 1000000000.")])
+        }
+        let answers = answers_of(input.answers.clone())?
+        let most: u64 = limit ?? 3u64
+        let size: u64 = if most < 1u64 { 1u64 } else if most > 12u64 { 12u64 } else { most }
+        try {
+            let a = asked(handle, input.market.clone(), input.currency.clone(), input.variant.clone(), quantity)?
+            let front = kit.need_storefront()?
+            let ids = fitting(a.ctx, front.id, a.setup, quantity.to_u32(), answers, size)?
+            Alternatives { data: catalog.cards_of(a.ctx.store_id, a.ctx, a.ctx.locale, ids)? }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
     fn configurators_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<ConfiguratorSummary> fails { http.Answered } {
         let store = kit.need_scope("read")?
         let size = kit.page_limit(limit)

@@ -1,0 +1,91 @@
+/// Which other products take the prescription a shopper typed. The engine decides
+/// ([[engine.configure.takes]]); what was typed is neither written down, logged nor cached.
+namespace configurator
+
+/// Products whose setups and prices are read at a time.
+priv const AT_A_TIME: u64 = 40
+
+priv fn attributes_read(doc: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parsed: Option<engine.configure.Doc> = try { .Some(engine.configure.parse(doc)?) } catch { _ => .None }
+    let .Some(found) = parsed else { return out }
+    engine.configure.looked(found).attributes.for_each { code => out.push(code.clone()) }
+    out
+}
+
+/// The IDs of up to `most` products that can be bought with the prescription in `answers`, typed for
+/// `source`, nearest first. Candidates that share a configurator, limits and facts get one verdict.
+pub fn fitting(
+    ctx: price.Context, storefront: str, source: Setup, quantity: u32, answers: std.json.Value, most: u64,
+) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<str> = []
+    if source.configurator_id.len() == 0u64 { return out }
+    let parsed: Option<engine.configure.Doc> = try { .Some(engine.configure.parse(source.doc)?) } catch { _ => .None }
+    let .Some(doc) = parsed else { return out }
+    let typed: std.json.Value = engine.configure.normalize_answers(doc, answers)
+    let wanted = engine.configure.prescription(doc, typed)
+    if wanted.is_empty() { return out }
+    let store: str = ctx.store_id.clone()
+    let found = candidates(store, storefront, ctx, source.product_id)?
+    // What can be bought does not hang on who may read the price: the engine is given the prices,
+    // and only the IDs leave here.
+    let priced = price.Context {
+        store_id: ctx.store_id.clone(), market_id: ctx.market_id.clone(), currency: ctx.currency.clone(),
+        base_currency: ctx.base_currency.clone(), tax_inclusive: ctx.tax_inclusive, company: ctx.company.clone(),
+        sees: true, locale: ctx.locale.clone(), now: ctx.now.clone(),
+    }
+    let verdicts: Map<str, bool> = Map.new()
+    // The product attributes each configurator looks at: the others tell no two products apart.
+    let reads: Map<str, Vec<str>> = Map.new()
+    let at: u64 = 0u64
+    while at < found.len() && out.len() < most {
+        let ids: Vec<str> = []
+        let wanted_prices: Vec<price.Wanted> = []
+        for i in at..found.len() {
+            if ids.len() >= AT_A_TIME { break }
+            ids.push(found[i].variant_id.clone())
+            wanted_prices.push(price.Wanted { variant_id: found[i].variant_id.clone(), quantity: quantity.to_i64() })
+        }
+        let setups = product_setups(store, ids.clone())?
+        let rows = price.rows(priced, wanted_prices)?
+        let chunk: Vec<Setup> = []
+        for id in ids {
+            if setups.get_view(id) is .Some(setup) { chunk.push(setup.to_owned()) }
+        }
+        let held = shelf(priced, chunk)?
+        for i in 0u64..ids.len() {
+            if out.len() >= most { break }
+            if i >= rows.len() { break }
+            let .Some(view) = setups.get_view(ids[i]) else { continue }
+            let setup: Setup = view.to_owned()
+            let base = price.key_price(rows[i])
+            if !reads.contains(setup.configurator_id) {
+                reads.insert(setup.configurator_id.clone(), attributes_read(setup.doc))
+            }
+            // The configurator, what narrows it, what it reads of the product, and whether the
+            // product has a price of its own.
+            let facts: str = ""
+            if reads.get_view(setup.configurator_id) is .Some(codes) {
+                for code in codes.to_owned() {
+                    let values: str = match setup.attributes.get_view(code) { .Some(v) => std.json.encode(v.to_owned()), .None => "" }
+                    facts.push("$values;")
+                }
+            }
+            let key: str = "${setup.configurator_id}\n${setup.limits ?? ""}\n$facts\n${base.is_some()}"
+            let fits: bool = match verdicts.get_view_str(key) {
+                .Some(known) => known == true,
+                .None => {
+                    let verdict: bool = match ready_on(priced, held, setup, base, quantity, Map.new())? {
+                        .Some(r) => engine.configure.takes(r.doc, r.limits, r.facts, r.prices, wanted),
+                        .None => false,
+                    }
+                    verdicts.insert(key, verdict)
+                    verdict
+                },
+            }
+            if fits { out.push(found[at + i].product_id.clone()) }
+        }
+        at += ids.len()
+    }
+    out
+}

@@ -4351,6 +4351,12 @@ export interface Configuration {
   price: PriceReason | null;
 }
 
+/** Products that take a prescription. */
+export interface Alternatives {
+  /** As `products.list` shows them; `handle` links to each. */
+  data: ProductCard[];
+}
+
 /** A configurator in a list. */
 export interface ConfiguratorSummary {
   /** @example "single-vision" */
