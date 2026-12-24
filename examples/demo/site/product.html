@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Product – Demo shop</title>
+<meta name="description" content="A product of the demo shop.">
+<link rel="stylesheet" href="demo.css">
+<shop-cart></shop-cart>
+<nav><a id="back" href="./">All products</a></nav>
+<main>
+<p id="note" role="status">Loading…</p>
+<article id="product"></article>
+</main>
+<script type="module">
+  import { key, make, read, part, link, price, stock, describe, schema } from "./demo.js";
+  const note = document.getElementById("note");
+  const root = document.getElementById("product");
+  const handle = new URLSearchParams(location.search).get("p") ?? "";
+  document.getElementById("back").href = link("./");
+
+  const dispatch = (days) => {
+    if (!days) return "";
+    const range = days.min === days.max ? `${days.max}` : `${days.min} to ${days.max}`;
+    return `Sent in ${range} working day${days.max === 1 ? "" : "s"}.`;
+  };
+
+  function show(product) {
+    const variant = product.variants[0];
+    document.title = `${product.title} – Demo shop`;
+    const pictures = make("div");
+    for (const picture of product.media)
+      pictures.append(make("img", "", { src: picture.url, alt: picture.alt, width: picture.width ?? 200, height: picture.height ?? 200, style: "width:100%" }));
+    const about = make("div");
+    about.append(make("h1", product.title));
+    if (product.subtitle) about.append(make("p", product.subtitle));
+    about.append(make("p", price(product)), make("p", [stock[product.availability.status], dispatch(product.availability.lead_days)].filter(Boolean).join(". ")));
+    about.append(make("p", product.description));
+    // The shop's notes arrive escaped, as HTML.
+    for (const shown of product.notes) {
+      const box = make("aside");
+      box.innerHTML = shown.html;
+      if (shown.title) box.prepend(make("strong", shown.title));
+      about.append(box);
+    }
+    if (product.configurable) {
+      about.append(make("shop-configurator", "", { product: product.handle, variant: variant.sku }));
+    } else {
+      const add = make("button", "Add to basket", { type: "button" });
+      add.dataset.shopAdd = variant.sku;
+      about.append(add);
+    }
+    const top = make("div", "", { class: "product" });
+    // On a wide screen this sits under the pictures, so that the form drawing pushes nothing.
+    const more = make("div");
+    top.append(pictures, about, more);
+    root.replaceChildren(top);
+    if (product.attributes.length) {
+      const table = make("table");
+      for (const attribute of product.attributes) {
+        const row = make("tr");
+        // A choice comes as `{value, label}`, or a list of them.
+        const shown = [attribute.value].flat().map((v) => v?.label ?? v).join(", ");
+        row.append(make("th", attribute.label, { scope: "row" }), make("td", attribute.unit ? `${shown} ${attribute.unit}` : shown));
+        table.append(row);
+      }
+      more.append(make("h2", "Specifications"), table);
+    }
+    if (product.links.length) {
+      const list = make("ul");
+      for (const { product: other } of product.links) {
+        const item = make("li");
+        const title = make("h3");
+        title.append(make("a", other.title, { href: link("product.html", { p: other.handle }) }));
+        if (other.image) item.append(make("img", "", { src: other.image.url, alt: "", width: 200, height: 200 }));
+        item.append(title, make("p", price(other)));
+        list.append(item);
+      }
+      more.append(make("h2", "Goes well with"), list);
+    }
+    describe(product.seo?.description ?? product.description, `product.html?p=${encodeURIComponent(product.handle)}`, { "@context": "https://schema.org", ...schema(product) });
+    if (product.configurable) part("/configure.js", () => (note.textContent = "The options could not be loaded."));
+    note.textContent = "";
+  }
+
+  if (!key) note.textContent = "Open this page from the shop's list.";
+  else {
+    part("/cart.js", () => (note.textContent = "The basket could not be loaded."));
+    read(`/v1/products/${encodeURIComponent(handle)}`).then(show, (error) => {
+      note.textContent = error.status === 404 ? "There is no such product." : `The product could not be loaded. ${error.message}`;
+    });
+  }
+</script>
+</html>
