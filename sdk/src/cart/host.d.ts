@@ -10,6 +10,7 @@ export interface Part {
   /** The methods named in `calls`. */
   [call: string]: any;
 }
+export declare function face(family: string, url: string): void;
 export declare function start(config: {
   prefix: string;
   tag: string;

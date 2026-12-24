@@ -31,7 +31,7 @@ export interface Item {
   image?: string | undefined;
 }
 
-export type Event = "change" | "added" | "refused" | "checkout" | "paid";
+export type Event = "change" | "added" | "refused" | "checkout" | "paid" | "signin";
 
 /** A product bought from a wallet's sheet, the basket left alone. */
 export interface Purchase {
@@ -74,11 +74,12 @@ function make_(options: CartOptions) {
     offered: () => !!app.get("cart")?.payment_methods?.some((each: any) => each.express),
   });
   const prefix = `bs.${options.key.slice(-12)}.`;
+  const kept = saved(options.key);
 
   const app: ReturnType<typeof start> = start({
     tag: "shop-cart",
     adapters: places.adapters,
-    observed: ["base"],
+    observed: ["base", "signin"],
     prefix,
     start: { api, key: options.key, market: options.market, locale: options.locale },
     async file() {
@@ -91,12 +92,12 @@ function make_(options: CartOptions) {
       return [new URL(file.url, `${api}/`).href, file.hash];
     },
     css: ":host{display:inline-block;min-width:10em;min-height:48px}",
-    calls: ["add", "open", "close", "use", "token", "places", "buy", "settle", "done"],
+    calls: ["add", "open", "close", "use", "token", "reread", "signed_out", "places", "buy", "settle", "done"],
     slots: ["express"],
     // Wasm or the store cannot be had: what waits for an answer is told there is none.
     lost(more: any) {
       const n = more?.args?.at(-1);
-      if (more?.name === "token" || more?.name === "use") answer(n, null);
+      if (more?.name === "token" || more?.name === "use" || more?.name === "reread") answer(n, null);
       else if (more?.name === "buy") answer(n, { ok: false, body: { code: "unreached" } });
       else if (more?.name === "add" || more?.data?.shopAdd) console.warn("cart.js: the basket could not be loaded, so nothing was added");
       // The drawer's own checkout is the app's: without it, the hosted one of the kept basket.
@@ -106,7 +107,6 @@ function make_(options: CartOptions) {
   });
 
   async function hosted() {
-    const kept = saved(options.key);
     const id = kept.get("id");
     if (!id) return;
     const back = JSON.stringify({ return_url: location.href.split("#")[0] });
@@ -114,12 +114,13 @@ function make_(options: CartOptions) {
     if (body?.url) location.assign(body.url);
   }
 
-  let said: string | null = null;
+  let said = " ";
   new MutationObserver(() => {
-    const now = document.querySelector("shop-cart")?.getAttribute("base") ?? null;
+    const tag = document.querySelector("shop-cart");
+    const now = `${tag?.getAttribute("base") ?? ""} ${tag?.getAttribute("signin") ?? ""}`;
     if (now !== said) app.attrs();
     said = now;
-  }).observe(document.documentElement, { subtree: true, childList: true, attributeFilter: ["base"] });
+  }).observe(document.documentElement, { subtree: true, childList: true, attributeFilter: ["base", "signin"] });
 
   // The calls that answer: the app says the number back.
   let asked = 0;
@@ -128,6 +129,8 @@ function make_(options: CartOptions) {
     waiting.get(n)?.[0](value);
     waiting.delete(n);
   }
+  // The drawer's "Sign in", and a session that ended: told to the page as the lens form tells it.
+  app.on("signin", () => (document.querySelector("shop-cart") ?? document).dispatchEvent(new CustomEvent("shop:signin", { bubbles: true, composed: true })));
   app.on("warn", (said: string) => console.warn(said));
   app.on("answered", ({ n, value }: { n: number; value: unknown }) => answer(n, value));
   const ask = <T>(call: (n: number) => void) => new Promise<T>((done, fail) => (waiting.set(++asked, [done, fail]), call(asked)));
@@ -162,6 +165,14 @@ function make_(options: CartOptions) {
       },
     );
 
+  /** Lens forms on the page read again too. */
+  const tellParts = () => document.dispatchEvent(new Event("shop:refresh"));
+  function reread(basket: unknown) {
+    const done = ask<null>((n) => app.reread(basket, n));
+    tellParts();
+    return done.then(() => {});
+  }
+
   return {
     [WIRE]: () => app.outside("[data-shop-add]"),
     cart: {
@@ -180,6 +191,22 @@ function make_(options: CartOptions) {
         ask<{ shown: "given" | "present"; id: string } | null>((n) => app.use(basket, !!options?.replace, n)),
       /** The basket `<shop-cart>` has, made empty if there is none. */
       token: () => ask<{ id: string; token: string } | null>((n) => app.token(n)),
+      /** After the page's own sign-in: the reply of `POST /v1/auth/sessions`, or its token. */
+      signed_in(reply: string | { token: string; cart?: { id: string; token: string } | null }): Promise<void> {
+        const { token, cart } = typeof reply === "string" ? { token: reply, cart: null } : reply;
+        kept.set("customer", token);
+        return reread(cart ?? null);
+      },
+      /** Forgets who signed in and their basket. */
+      signed_out() {
+        kept.set("customer", null);
+        app.signed_out();
+        tellParts();
+      },
+      /** The kept customer token, for the page's own calls. */
+      customer: (): string | null => kept.get("customer") ?? null,
+      /** After a change of company or an approval: basket and forms are read again. */
+      refresh: () => reread(null),
       /** The cart as the API gave it last. */
       get state(): any {
         return app.get("cart") ?? null;

@@ -50,6 +50,10 @@ pub struct App {
     pub entered: str = "",
     /// The tag's `base` as written, after a `=`; "" without the attribute.
     pub base: str = "",
+    /// The tag's `signin`: where its "Sign in" leads; "" for the account page.
+    pub signin: str = "",
+    /// The calls that wait for the basket to be read again.
+    pub rereads: str = "",
     pub notice: str = "",
     pub refusal: str = "",
     pub announced: str = "",
@@ -270,6 +274,7 @@ priv fn carry(mut a: App, mut t: Turn, e: cart.state.Effect) {
         .ForgetSession => {
             t.customer = ""
             t.work.push(.Forget("customer"))
+            t.work.push(.Emit { name: "signin", detail: "{}" })
         },
         .Pay(order) => t.work.push(.Emit { name: "checkout", detail: "{\"order\":${std.json.encode(order.order.id)},\"order_token\":${std.json.encode(order.order_token)}}" }),
         .ShowOrder { order, token } => show_order(mut a, mut t, order, token),
@@ -467,6 +472,8 @@ priv fn pressed(mut a: App, mut t: Turn, m: web.Message) {
         if quantity < 1i64 { return }
         add(mut a, mut t, web.of(m.body, "data", "shopAdd"), "", quantity, configuration, "", web.of(m.body, "data", "shopTitle"), web.of(m.body, "data", "shopImage"))
         open(mut a, mut t)
+    } else if has(m, "data", "signin") {
+        sign_in(a, mut t, web.of(m.body, "data", "signin") == "account")
     } else if has(m, "data", "checkout") {
         to_checkout(mut a, mut t)
     } else if has(m, "data", "answers") {
@@ -606,6 +613,12 @@ priv fn drawer_reply(mut a: App, mut t: Turn, status: i64, body: str) {
             a.texts = listed(list)
             let css: str = web.part(got, "css")
             t.work.push(.Style("$css$HOST_CSS"))
+            if got.get_view("fonts") is .Some(fonts) {
+                for i in 0u64..fonts.len() {
+                    let .Some(font) = fonts.at_view(i) else { continue }
+                    t.work.push(.Font { family: web.part(font, "family"), url: web.part(font, "url") })
+                }
+            }
             t.work.push(.Expose { name: "texts", value: shown })
             t.work.push(.Expose { name: "broke", value: std.json.encode(cart.html.broke(word(a, "broke"), word(a, "reload"))) })
             if a.open { open(mut a, mut t) }
@@ -744,9 +757,13 @@ priv fn link_reply(mut a: App, mut t: Turn, id: str, status: i64, text: str) {
 // ---- drawing ----
 
 priv fn cell(a: App, amount: cart.state.Amount, currency: str, locale: str) -> Cell {
+    // Signed out on a shop that shows prices to buyers only, none is "on request".
+    let unsaid: str = if a.cart.contains("\"prices_hidden\":true") {
+        if a.cart.contains("\"account_not_approved\"") { "wait_price" } else { "signin_price" }
+    } else { "on_request" }
     match amount {
         .Is(n) => Cell.Is(engine.money_display(n, currency, locale)),
-        .None => Cell.Is(word(a, "on_request")),
+        .None => Cell.Is(word(a, unsaid)),
         .Checking => Cell.Checking,
     }
 }
@@ -916,6 +933,24 @@ priv fn written(said: std.json.Value) -> str {
     match all.get_view("base") { .Some(x) => "=${x.as_str() ?? ""}", .None => "" }
 }
 
+priv fn attribute(said: std.json.Value, name: str) -> str {
+    let .Some(all) = said.get_view("attrs") else { return "" }
+    match all.get_view(name) { .Some(x) => x.as_str() ?? "", .None => "" }
+}
+
+/// To the page's sign-in, or the shop's account page with the way back. Who is signed in goes to
+/// the account page: there the company's invite or approval is.
+priv fn sign_in(a: App, mut t: Turn, known: bool) {
+    if !known { t.work.push(.Emit { name: "signin", detail: "{}" }) }
+    if !known && !a.signin.is_empty() {
+        t.work.push(.Go(a.signin.clone()))
+        return
+    }
+    let to: str = "${based(a) ?? ""}/account?return_url="
+    std.enc.push_percent(mut to, a.url, std.enc.PercentSet.Component)
+    t.work.push(.Go(to))
+}
+
 /// The tag as it is now: a framework may change it at any time.
 priv fn look(mut a: App, mut t: Turn, m: web.Message) {
     // Said at the start, and again when they change.
@@ -923,6 +958,10 @@ priv fn look(mut a: App, mut t: Turn, m: web.Message) {
         "start" => match m.body.get_view("start") { .Some(x) => written(x), .None => { return } },
         "attrs" => written(m.body),
         _ => { return },
+    }
+    a.signin = match m.kind {
+        "start" => match m.body.get_view("start") { .Some(x) => attribute(x, "signin"), .None => "" },
+        _ => attribute(m.body, "signin"),
     }
     if given == a.base { return }
     a.base = unmarked(given)
@@ -1017,7 +1056,10 @@ pub fn update(state: str, m: web.Message) -> str {
             else if id == "new" { made(mut a, mut t, status, body) }
             else if id.starts_with("base ") { base_reply(mut a, mut t, id, status) }
             else if id.starts_with("link ") { link_reply(mut a, mut t, id, status, body) }
-            else if id.starts_with("m ") { machine_reply(mut a, mut t, id, status, body) }
+            else if id.starts_with("m ") {
+                machine_reply(mut a, mut t, id, status, body)
+                reread_done(mut a, mut t)
+            }
             else if id == "x" { attempt_reply(mut a, mut t, status, body) }
             else if id == "o" { order_read(mut a, mut t, status, body) }
             else if id.starts_with("q ") || id.starts_with("s ") {
@@ -1052,7 +1094,7 @@ pub fn update(state: str, m: web.Message) -> str {
             a.pressed = 0i64
             again(mut a, mut t)
         },
-        "tabs" => again(mut a, mut t),
+        "tabs" | "refresh" => again(mut a, mut t),
         "call" => called(mut a, mut t, m),
         "pay" => {
             if m.body.get_view("result") is .Some(told) { wallet_told(mut a, mut t, web.part(m.body, "name"), told) }
@@ -1086,6 +1128,12 @@ pub fn update(state: str, m: web.Message) -> str {
 }
 
 priv fn App.drawerless(a: App) -> bool { !a.key.is_empty() && a.empty.is_empty() }
+
+priv fn reread_done(mut a: App, mut t: Turn) {
+    if a.rereads.is_empty() { return }
+    for n in a.rereads.split(" ") { answered(mut t, n, "null") }
+    a.rereads = ""
+}
 
 /// Another tab changed something, or the page was shown again.
 priv fn again(mut a: App, mut t: Turn) {
@@ -1200,11 +1248,6 @@ priv fn called(mut a: App, mut t: Turn, m: web.Message) {
             a.open = false
             t.work.push(.Show { at: ".drawer", open: false })
         },
-        // An order the wallet buttons placed.
-        "paid" => {
-            let order: str = if args.at_view(0u64) is .Some(o) { o.encode() } else { "{}" }
-            t.work.push(.Emit { name: "paid", detail: order })
-        },
         "noreload" => a.broken = true,
         // Where the page's wallet places are now.
         "places" => places(mut a, mut t, args.encode()),
@@ -1214,7 +1257,22 @@ priv fn called(mut a: App, mut t: Turn, m: web.Message) {
             buy_call(mut a, mut t, wanted, number_at(args, 1u64))
         },
         "done" => forget_last(mut a, mut t),
-        "refresh" => press(mut a, mut t, .Refresh, false),
+        // Someone signed in, or the page says prices have changed: the sign-in's basket, if it
+        // names one, becomes this one. Answered when the basket has been read.
+        "reread" => {
+            a.rereads = "${a.rereads} ${number_at(args, 1u64)}".trim().clone()
+            let basket: str = if args.at_view(0u64) is .Some(x) { x.encode() } else { "" }
+            let given: Option<std.json.Value> = try { .Some(std.json.Value.parse(basket)?) } catch { std.json.Bad { .. } => .None }
+            if given is .Some(v) && !web.part(v, "id").is_empty() && !web.part(v, "token").is_empty() {
+                take(mut a, mut t, web.part(v, "id"), web.part(v, "token"))
+            }
+            if t.id.is_empty() { reread_done(mut a, mut t) }
+        },
+        "signed_out" => {
+            t.customer = ""
+            forget(mut a, mut t)
+            begin(mut a, mut t, 0i64)
+        },
         "use" => {
             let .Some(basket) = args.at_view(0u64) else { return }
             let replace: bool = yes_at(args, 1u64)

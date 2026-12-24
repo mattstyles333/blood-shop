@@ -43,6 +43,8 @@ pub fn update(move state: State, m: web.Message) -> Step {
         "press" => pressed(mut out, m),
         "submit" => submitted(mut out, m),
         "reply" => replied(mut out, m),
+        // Someone signed in or out: read again for them, keeping what was entered.
+        "refresh" | "timer" => if !out.state.ui.key.is_empty() { load(mut out, m, true) },
         _ => {},
     }
     // Who is looking: hidden prices are answered by a sign-in only for someone not signed in.
@@ -846,6 +848,13 @@ priv fn replied(mut out: Step, m: web.Message) {
     let status = web.whole(m.body, "status")
     let raw = web.part(m.body, "body")
     let body = parsed(raw)
+    // The session is over: forget it, say so, and read again as a guest once it is gone.
+    if status == 401i64 && web.part(body, "code") == "session_ended" {
+        out.work.push(.Forget("customer"))
+        emit(mut out, "shop:signin", "{}")
+        out.work.push(.Wait { name: "reread", ms: 0i64 })
+        return
+    }
     if id.starts_with("upload-") {
         uploaded(mut out, m, id, status, body)
         return
