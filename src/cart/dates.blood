@@ -17,6 +17,27 @@ pub struct Buying {
     pub company: Option<str>,
 }
 
+/// Whether `variant` can be bought at all, whatever is chosen with it.
+pub fn buyable(front: str, at: Buying, variant: str) -> bool needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let found = try { head_without_cart(store, at.market_id, front, at.currency, at.locale, at.now, kit.Ctx.zone())? } catch { e => fail kit.db_error(e) }
+    let .Some(head) = found else { return false }
+    head.company_id = at.company.clone()
+    let line = LineRow {
+        id: "line_0", source: "catalog", variant_id: .Some(variant.clone()), quantity: 1,
+        answers: "", reference: .None, seen_unit: .None, seen_charge: .None, fixed_unit: .None, fixed_charge: .None,
+        custom: .None, custom_unit: .None, custom_compare_at: .None, max_quantity: .None, lapsed: false,
+    }
+    let facts = gather("", head, [line], [], false, false)?
+    let .Some(held) = facts.goods.by_line.get_view_str("line_0") else { return false }
+    let good: Good = held.to_owned()
+    let gone: bool = match good.availability {
+        .Some(a) => a.status is cart.types.AvailabilityStatus.OutOfStock || a.status is cart.types.AvailabilityStatus.Unavailable,
+        .None => false,
+    }
+    good.sellable && !gone
+}
+
 /// What one unit of `variant` is promised to someone buying as `at` says; none where the cart would
 /// give no date, or the variant cannot be bought now.
 /// `answers` are a configured product's, as JSON; empty for none.
