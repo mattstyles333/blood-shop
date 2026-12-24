@@ -1,0 +1,50 @@
+/// The one sentence about when an order is ready, for the cart, the order, mail and the
+/// configurator's reply.
+namespace cart
+
+/// What the shop waits for from the shopper.
+pub const AFTER_ITEM: str = "item"
+pub const AFTER_PRESCRIPTION: str = "prescription"
+pub const AFTER_DETAILS: str = "details"
+
+/// What one line waits for: its own item first, then a prescription (a private answer or a PD left
+/// for later), then any other answer left for later.
+pub fn line_wait(sent_in: bool, private_later: bool, later: bool) -> Option<str> {
+    if sent_in { .Some(AFTER_ITEM) } else if private_later { .Some(AFTER_PRESCRIPTION) } else if later { .Some(AFTER_DETAILS) } else { .None }
+}
+
+/// The wait that is said for two lines.
+pub fn first_wait(a: Option<str>, b: Option<str>) -> Option<str> {
+    for wanted in [AFTER_ITEM, AFTER_PRESCRIPTION, AFTER_DETAILS] {
+        if a == .Some(wanted.clone()) || b == .Some(wanted.clone()) { return .Some(wanted.clone()) }
+    }
+    .None
+}
+
+/// None for what leaves at once, and where a lead time is not known. Dates are not said while the
+/// shop waits for something.
+pub fn estimate(locale: str, lead: Option<engine.LeadRange>, after: Option<str>, arrives: Option<cart.types.Arrives>) -> Option<cart.types.DeliveryEstimate> {
+    let .Some(days) = lead else { return .None }
+    if days.max == 0u32 { return .None }
+    let lang = cart.words.Lang.of(locale)
+    let (a, b) = ("${days.min}", "${days.max}")
+    let span: str = if days.min == days.max {
+        let key: cart.words.Key = cart.words.plural(lang, days.max.to_i64(), .DaysOne, .Days)
+        cart.words.filled(lang, key, [("a", b.clone()), ("b", b.clone())])
+    } else {
+        cart.words.filled(lang, .Days, [("a", a), ("b", b)])
+    }
+    let key: cart.words.Key = match after {
+        .Some(what) => if what == AFTER_ITEM { .ReadyItem } else if what == AFTER_PRESCRIPTION { .ReadyRx } else { .ReadyDetails },
+        .None => .ReadyIn,
+    }
+    let text: str = cart.words.filled(lang, key, [("d", span)])
+    let dates: Option<cart.types.Arrives> = if after is .Some(_) { .None } else { arrives }
+    if dates is .Some(found) {
+        let from: str = cart.words.date(lang, found.from.clone(), .None)
+        let to: str = cart.words.date(lang, found.to.clone(), .None)
+        let when: str = if from == to { from } else { "$from – $to" }
+        text = cart.words.filled(lang, .ReadyWith, [("r", text.clone()), ("d", when)])
+    }
+    .Some(cart.types.DeliveryEstimate { lead_days: days, after: after.clone(), arrives: dates, text: text })
+}

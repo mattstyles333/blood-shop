@@ -503,6 +503,9 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
     let partial = false
     let longest: Option<engine.LeadRange> = .Some(engine.LeadRange.new(0u32, 0u32))
     let noted: store.NoteFacts = store.NoteFacts {}
+    // The lead of what was chosen, whatever is still waited for, and what that is.
+    let work: Option<engine.LeadRange> = .Some(engine.LeadRange.new(0u32, 0u32))
+    let waits: Option<str> = .None
     for line in f.lines {
         let .Some(found) = f.goods.by_line.get_view_str(line.id) else { continue }
         let good: Good = found.to_owned()
@@ -545,6 +548,12 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
             .None => false,
         }
         longest = engine.longest_lead(longest, engine.line_lead(good.lead_days, made(good.availability), put_off))
+        work = engine.longest_lead(work, engine.line_lead(good.lead_days, made(good.availability), false))
+        let private_later: bool = match good.configuration {
+            .Some(c) => !c.confirm_pd.is_empty() || c.summary.any({ row => row.deferred && row.private }),
+            .None => false,
+        }
+        waits = first_wait(waits, line_wait(good.sent_in, private_later, put_off))
 
         // The rate whose tax is inside the price and not charged; 0 where the price is what is charged.
         let inside: i64 = if exempt && f.tax_inclusive {
@@ -873,6 +882,32 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
     } else {
         .None
     }
+    // The dates are those of the chosen delivery, else of the cheapest. A day the shopper chose,
+    // and a date to collect from, are already said.
+    let estimate_of: Option<cart.types.DeliveryEstimate> = if f.lines.len() == 0u64 || chosen_day is .Some(_) { .None } else {
+        let dates: Option<cart.types.Arrives> = .None
+        let least: Option<i64> = .None
+        let collected = false
+        for o in options {
+            if o.selected {
+                collected = o.kind is cart.types.ShippingKind.Collect
+                dates = o.arrives.clone()
+                break
+            }
+            if o.kind is cart.types.ShippingKind.Collect { continue }
+            if o.amount is .Some(m) && m.amount < (least ?? 9223372036854775807) {
+                least = .Some(m.amount)
+                dates = o.arrives.clone()
+            }
+        }
+        if delivery_from is .Some(from) && from.min_days is .None && f.dispatch is .Some(week) {
+            let cheap = cheapest_delivery(facts.clone(), f.rules, f.country.clone(), true, ink.currency.clone(), ink.locale.clone())
+            if cheap is .Some(c) && engine.arrives(week.clone(), f.today, f.time, longest, c.min_days, c.max_days) is .Some(a) {
+                dates = .Some(cart.types.Arrives { from: a.from.clone(), to: a.to.clone() })
+            }
+        }
+        if collected { .None } else { estimate(ink.locale.clone(), work, waits.clone(), dates) }
+    }
     let withheld: Vec<cart.types.WithheldMethod> = if f.hidden || f.lines.len() == 0u64 || totals is .None { [] } else {
         let due: i64 = if f.head.use_credit && f.credit_available is .Some(a) { total_minor - spent_of(a, total_minor) } else { total_minor }
         payment.cart_withheld(f.money, f.company.clone(), total_minor, due, currency, unsettled, locale)
@@ -946,6 +981,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         expires_at: head.expires_at.clone(),
         pricing,
         delivery_from,
+        delivery_estimate: move estimate_of,
         approval: f.approval.clone(),
         quote: f.quote.clone(),
         delivery_day: chosen_day,

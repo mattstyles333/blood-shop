@@ -1,0 +1,33 @@
+namespace cart
+
+test "working days are said from the order" {
+    let .Some(said) = estimate("en-GB", .Some(engine.LeadRange.new(10u32, 15u32)), .None, .None) else { assert false; return }
+    assert said.text == "Ready in 10 to 15 working days"
+    let .Some(one) = estimate("en", .Some(engine.LeadRange.new(1u32, 1u32)), .None, .None) else { assert false; return }
+    assert one.text == "Ready in 1 working day"
+}
+
+test "a wait says from when the days count, and no date" {
+    let dates = cart.types.Arrives { from: "2027-01-13", to: "2027-01-21" }
+    let .Some(item) = estimate("en", .Some(engine.LeadRange.new(1u32, 2u32)), .Some(AFTER_ITEM), .Some(dates)) else { assert false; return }
+    assert item.text == "Ready 1 to 2 working days after we have your glasses"
+    assert item.arrives is .None
+    let .Some(rx) = estimate("fr", .Some(engine.LeadRange.new(10u32, 15u32)), .Some(AFTER_PRESCRIPTION), .None) else { assert false; return }
+    assert rx.text == "Prêt 10 à 15 jours ouvrés après réception de votre ordonnance"
+}
+
+test "known dates are said after the days" {
+    let dates = cart.types.Arrives { from: "2027-01-13", to: "2027-01-21" }
+    let .Some(said) = estimate("en", .Some(engine.LeadRange.new(10u32, 15u32)), .None, .Some(dates)) else { assert false; return }
+    assert said.text.starts_with("Ready in 10 to 15 working days, with you ")
+}
+
+test "nothing for stock or an unknown lead time" {
+    assert estimate("en", .Some(engine.LeadRange.new(0u32, 0u32)), .None, .None) is .None
+    assert estimate("en", .None, .None, .None) is .None
+}
+
+test "the item is waited for before the prescription" {
+    assert first_wait(line_wait(false, true, true), line_wait(true, false, false)) == .Some(AFTER_ITEM)
+    assert line_wait(false, false, false) is .None
+}

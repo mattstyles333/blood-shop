@@ -103,6 +103,16 @@ fn price_line_in(v: std.json.Value, mut bad: Miss) -> cart.types.PriceLine {
     }
 }
 
+fn estimate_in(v: std.json.Value, mut bad: Miss) -> Option<cart.types.DeliveryEstimate> {
+    let .Some(e) = opt(v, "delivery_estimate") else { return .None }
+    let arrives: Option<cart.types.Arrives> = match opt(e, "arrives") {
+        .Some(a) => .Some(cart.types.Arrives { from: txt(a, "from", mut bad), to: txt(a, "to", mut bad) }),
+        .None => .None,
+    }
+    let days: engine.LeadRange = lead_days_in(e, mut bad) ?? engine.LeadRange.new(0u32, 0u32)
+    .Some(cart.types.DeliveryEstimate { lead_days: days, after: otxt(e, "after", mut bad), arrives: move arrives, text: txt(e, "text", mut bad) })
+}
+
 fn configuration_in(v: std.json.Value, mut bad: Miss) -> Option<cart.types.Configuration> {
     let .Some(c) = opt(v, "configuration") else { return .None }
     let status: engine.ConfigurationStatus = match txt(c, "status", mut bad) {
@@ -131,7 +141,7 @@ fn configuration_in(v: std.json.Value, mut bad: Miss) -> Option<cart.types.Confi
         visible_steps: txts(c, "visible_steps", mut bad), hidden_fields: txts(c, "hidden_fields", mut bad), problems: nexts_in(c, "problems", mut bad),
         summary: summary, price_lines: price_lines, unit: opt_money_in(c, "unit", mut bad),
         line_charge: opt_money_in(c, "line_charge", mut bad), line_total: opt_money_in(c, "line_total", mut bad),
-        lead_days: lead_days_in(c, mut bad),
+        lead_days: lead_days_in(c, mut bad), delivery_estimate: estimate_in(c, mut bad),
         tax_words: match opt(c, "tax_words") { .Some(_) => .Some(tax_words_in(c, mut bad)), .None => .None },
     })
 }
@@ -322,7 +332,7 @@ fn cart_in(v: std.json.Value, mut bad: Miss) -> cart.types.Cart {
         total_is_partial: bit(v, "total_is_partial", mut bad),
         needs_confirmation: bit(v, "needs_confirmation", mut bad), duties_unpaid: bit(v, "duties_unpaid", mut bad),
         use_credit: bit(v, "use_credit", mut bad), credit: move credit, discounts: discounts,
-        shipping_options: shipping_options, delivery_from: move delivery_from,
+        shipping_options: shipping_options, delivery_from: move delivery_from, delivery_estimate: estimate_in(v, mut bad),
         open_order: move open_order, placed: move placed, payment_methods: methods_in(v, mut bad),
         payment_setup: setups_in(v, mut bad), blockers: nexts_in(v, "blockers", mut bad), ready: bit(v, "ready", mut bad),
         expires_at: txt(v, "expires_at", mut bad), pricing: move priced,

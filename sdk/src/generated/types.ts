@@ -1569,7 +1569,7 @@ export interface ShownVariant {
   /**
    * When one would arrive by the market's cheapest delivery, as the cart says it. On
    * `products.get` only; absent where nothing can be promised or the product must be
-   * configured first.
+   * configured first: then `products.configure` says it, as `delivery_estimate`.
    */
   delivery: Delivery | null;
 }
@@ -4415,6 +4415,23 @@ export interface TaxWords {
   total: string;
 }
 
+/**
+ * When something made or worked on to order is ready, in one sentence in the shopper's language
+ * that every page and mail shows as it is.
+ */
+export interface DeliveryEstimate {
+  /** The longest lead time of what was chosen, in the shop's working days. */
+  lead_days: LeadRange;
+  /**
+   * What the shop waits for before the days count: `item`, `prescription` or `details`; null
+   * when they count from the order.
+   */
+  after: string | null;
+  /** The arrival dates, when they can be promised. */
+  arrives: Arrives | null;
+  text: string;
+}
+
 /** Why something has no price yet. */
 export interface PriceReason {
   /** A sentence for the shopper, in the reply's language. */
@@ -4455,6 +4472,11 @@ export interface Configuration {
   tax_words: TaxWords | null;
   /** Days. */
   lead_days: LeadRange | null;
+  /**
+   * With `products.configure`: when it is ready, with arrival dates if the cheapest delivery
+   * allows them.
+   */
+  delivery_estimate: DeliveryEstimate | null;
   /**
    * With `products.configure`: the sent answers without those of steps and fields that are not
    * shown. Send these to the cart.
@@ -6301,6 +6323,8 @@ export interface Cart {
   /** The chosen one has `selected`. */
   shipping_options: ShippingOption[];
   delivery_from: DeliveryFrom | null;
+  /** When what is made or worked on to order is ready; null for what leaves at once. */
+  delivery_estimate: DeliveryEstimate | null;
   open_order: OpenOrder | null;
   /** In the order to show. */
   payment_methods: PaymentMethod[];
@@ -6750,6 +6774,11 @@ export interface Order {
   shipping_address: Address | null;
   billing_address: Address | null;
   shipping_option: ChosenShipping | null;
+  /**
+   * When what is made or worked on to order is ready; null once it is sent, and for what leaves
+   * at once.
+   */
+  delivery_estimate: DeliveryEstimate | null;
   lines: Line[];
   totals: Totals;
   tax_included: boolean;
