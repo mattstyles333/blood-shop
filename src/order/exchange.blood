@@ -127,6 +127,7 @@ pub fn approve_exchange(store: str, order: str, id: str, wanted: Vec<cart.CartLi
     ledger(store, order, "charge", value, o.currency)?
     let credited: i64 = exchange_credit(back, value, refund_now, charge_left(store, order, o.currency)?)
     ledger(store, order, "credit_note", credited, o.currency)?
+    send_back_on_terms(store, order, credited - value, o.currency)?
     let kept = std.json.encode(Agreed { back, value, credited, lines: written })
     let shown = std.json.encode(items)
     let _ = sql"update return_request set exchange = ${kept}::jsonb, replace_with = ${shown}::jsonb,
@@ -151,6 +152,7 @@ pub fn exchange_received(store: str, order: str, id: str) needs { sql.Db } fails
     let rest: i64 = std.num.min(a.back - a.credited, std.num.max(charge_left(store, order, o)?, 0))
     if rest <= 0 { return }
     ledger(store, order, "credit_note", rest, o)?
+    send_back_on_terms(store, order, rest, o)?
     let _ = sql"update return_request set noted_on_account = noted_on_account + $rest where store_id = $store and id = $id".exec()?
     after_ledger(store, order)?
 }
@@ -178,6 +180,7 @@ pub fn exchange_dropped(store: str, order: str, id: str) needs { sql.Db } fails 
     }
     let rest: i64 = std.num.min(a.value - a.credited, std.num.max(charge_left(store, order, currency)?, 0))
     ledger(store, order, "credit_note", rest, currency)?
+    send_back_on_terms(store, order, rest, currency)?
     let _ = sql"update return_request set noted_on_account = noted_on_account - ${a.credited} where store_id = $store and id = $id".exec()?
     let _ = sql"update orders set version = version + 1 where store_id = $store and id = $order".exec()?
     after_ledger(store, order)?
@@ -189,9 +192,13 @@ pub struct ExchangeSums {
     pub id: str,
     pub back: i64,
     pub value: i64,
+    pub owed: i64,
+    pub on_terms: bool,
 }
 
 pub fn exchange_sums(store: str, order: str) -> Vec<ExchangeSums> needs { sql.Db } fails { sql.Error } {
-    sql"select id, (exchange ->> 'back')::bigint as back, (exchange ->> 'value')::bigint as value
-        from return_request where store_id = $store and order_id = $order and exchange is not null".query_as<ExchangeSums>()?
+    sql"select r.id, (r.exchange ->> 'back')::bigint as back, (r.exchange ->> 'value')::bigint as value,
+            order_owed(o.store_id, o.id, o.currency) as owed, o.terms_due_at is not null and o.status <> 'cancelled' as on_terms
+        from return_request r join orders o on o.store_id = r.store_id and o.id = r.order_id
+        where r.store_id = $store and r.order_id = $order and r.exchange is not null".query_as<ExchangeSums>()?
 }

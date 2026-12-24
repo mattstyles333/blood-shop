@@ -18,7 +18,7 @@ interface Lent {
 }
 
 export function wallets(lent: Lent) {
-  const ids = new WeakMap<Element, string>();
+  let ids = new WeakMap<Element, string>();
   const places = new Map<string, HTMLElement>();
   let made = 0;
   let told = false;
@@ -144,5 +144,24 @@ export function wallets(lent: Lent) {
     }
   };
 
-  return { adapters: { stripe: adapter("stripe"), revolut: adapter("revolut"), test: adapter("test"), lock }, update, place };
+  /**
+   * The app has forgotten everything: its buttons and sheets go, its locks are freed, and each place
+   * gets a new name, so that nothing an older sheet says is heard as a newer one's.
+   */
+  const reset = () => {
+    for (const el of places.values()) {
+      for (const box of el.querySelectorAll<HTMLElement>(":scope > .bs-wallets > [data-box]")) {
+        const name = box.dataset["box"]!;
+        run[name.split(":")[2]!]?.({ do: "remove", box: name }, () => {});
+      }
+      el.querySelectorAll(":scope > .bs-wallets, :scope > .bs-said").forEach((each) => each.remove());
+    }
+    places.clear();
+    ids = new WeakMap();
+    for (const release of mine.values()) release();
+    mine.clear();
+  };
+
+  const run: Record<string, ReturnType<typeof adapter>> = { stripe: adapter("stripe"), revolut: adapter("revolut"), test: adapter("test") };
+  return { adapters: { ...run, lock }, update, place, reset };
 }

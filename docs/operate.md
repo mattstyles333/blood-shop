@@ -578,6 +578,7 @@ The server:
 | Variable | Default | Meaning |
 |---|---|---|
 | `TOKEN_SECRET` | made on first start | signs cart, order and quote tokens; 32 characters or more, or the server does not start |
+| `CODE_MAILS_AN_HOUR` | `5` | sign-in codes one address may be sent in an hour; one client may have four times as many. Raise it on a demo server that many people try from one place |
 | `WORKERS` | `8` | request threads, each with up to 2 database connections; the job threads and webhook senders add up to 6 threads of the same |
 | `BEHIND_PROXY` | `0` | `1` when only the proxy reaches the port: its `X-Forwarded-For` names the client |
 | `STATEMENT_TIMEOUT_MS` | `10000` | longest database statement |

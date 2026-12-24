@@ -72,6 +72,8 @@ priv fn start(mut out: Step, m: web.Message) {
     out.state.ui.locale = if locale.is_empty() { web.part(m.body, "lang") } else { locale }
     attrs(mut out.state, get(config, "attrs"))
     out.work.push(web.Effect.Style("${css()}${brand_css(get(config, "brand"))}"))
+    let broke: str = cart.html.broke(said(out.state, .Broke), said(out.state, .Reload))
+    out.work.push(web.Effect.Expose { name: "broke", value: std.json.encode(broke) })
     let drawn = web.part(m.body, "drawn")
     // A line or an order is not what a server's first view shows.
     if drawn.is_empty() || m.kept("customer") is .Some(_) || !out.state.attr("line").is_empty() || !out.state.attr("order").is_empty() {
@@ -529,10 +531,11 @@ priv fn pressed(mut out: Step, m: web.Message) {
             price(mut out, m)
         },
         "again" => load(mut out, m, true),
+        "fix" => to_fault(mut out),
         "signin" => {
             emit(mut out, "shop:signin", "{}")
             let at = out.state.attr("signin")
-            if !at.is_empty() { out.work.push(.Go(at.clone())) }
+            if !at.is_empty() { out.work.push(.Go(if at.starts_with("/") || at.starts_with("http") || at.starts_with("#") { at.clone() } else { "/$at" })) }
         },
         _ => {},
     }
@@ -608,9 +611,13 @@ priv fn submitted(mut out: Step, m: web.Message) {
 }
 
 priv fn tell(mut s: State, words: str, bad: bool) {
+    let _ = s.ui.values.remove("fix")
     s.ui.status = words.clone()
     s.ui.bad = bad
 }
+
+/// The message counts what is wrong: a press to the first.
+priv fn counted(mut s: State) { s.ui.values.insert("fix", "1") }
 
 /// Takes the shopper to what needs them: the first wrong control, else the message.
 priv fn to_fault(mut out: Step) {
@@ -653,6 +660,7 @@ priv fn checked(mut out: Step, m: web.Message) {
             say(out.state, .Unavailable, [])
         }
         tell(mut out.state, words, true)
+        if !apart.is_empty() { counted(mut out.state) }
         to_fault(mut out)
         return
     }
@@ -771,6 +779,7 @@ priv fn answer_order(mut out: Step, m: web.Message) {
     let given = answers(out.state, false)
     if given == "{}" {
         tell(mut out.state, say(out.state, .FixOne, []), true)
+        counted(mut out.state)
         return
     }
     out.state.ui.doing = "write"
