@@ -82,7 +82,7 @@ pub fn run_importer(config: Config, money: payment.Settings, routes: Vec<kit.Rou
         down = events.note_ready(down, ok, "importer")
         let did: u64 = if ok {
             provide { sql.pg.Pooled(slots.pools[0u64]) } {
-                import_turn(config, money.clone(), routes, name, server)
+                import_turn(config, money.clone(), routes, name, server) + planned_turn(config, money.clone(), routes)
             }
         } else {
             0u64
@@ -103,6 +103,32 @@ priv fn import_turn(config: Config, money: payment.Settings, routes: Vec<kit.Rou
     } catch {
         e => {
             std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"job\",\"job\":\"import\",\"error\":\"$e\"}")
+            0u64
+        },
+    }
+}
+
+/// Applies one planned change that is due, as whoever planned it, in one transaction with the
+/// record of how it went.
+priv fn planned_turn(config: Config, money: payment.Settings, routes: Vec<kit.Route>) -> u64 needs { http.HostLookup, sql.Db, sql.pg.Pg, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    try {
+        let tx = sql.Db.begin(sql.TxMode.Immediate)?
+        let done = false
+        defer {
+            if !done { let _ = (try sql.Db.rollback(tx)).ok() }
+        }
+        let .Some(due) = (provide { sql.InTx(tx) } { planned.claim()? }) else { return 0u64 }
+        provide { mail.Sender(config.echo_codes, config.mail, 1u64, std.sync.Shared.new_mutex(0u64)), payment.Counter(money, payment.new_waiting(), 1u64) } {
+            provide { Operations.Live(routes.clone(), plans_of(routes.clone()), Acting.KeyId { id: due.planned_by.clone() }, "", config.token_secret.clone(), kit.new_counts(), kit.new_sending()) } {
+                if !planned.apply(due, tx)? { return 0u64 }
+            }
+        }
+        sql.Db.commit(tx)?
+        done = true
+        1u64
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"job\",\"job\":\"planned\",\"error\":\"$e\"}")
             0u64
         },
     }
