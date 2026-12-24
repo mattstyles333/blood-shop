@@ -35,8 +35,9 @@ export interface Config {
   cartToken: string | null;
 }
 
-/** What the elements add to the pages' styles. The button takes the ground and the ink of where it stands. */
-const OWN = `@layer bsc{.bsc-in-basket{background:none;color:inherit}.bsc-basket{position:relative;display:grid;place-items:center;width:48px;height:48px;padding:0;border:0;background:none}.bsc-basket>span{position:absolute;top:2px;right:0;min-width:20px;padding:0 5px;border-radius:10px;background:var(--bsc-accent);color:var(--bsc-on-accent);font-size:.8125rem;font-weight:700;line-height:20px;text-align:center}.bsc-keep{padding:0 16px 32px;text-align:center}}`;
+/** What the elements add to the pages' styles. The button takes the ground and the ink of where it stands;
+ * `cart.js` makes itself a button where a page has none, which would be a second one. */
+const OWN = `:root:has(bloodshop-basket) shop-cart{display:none}@layer bsc{.bsc-in-basket{background:none;color:inherit}.bsc-basket{position:relative;display:grid;place-items:center;width:48px;height:48px;padding:0;border:0;background:none}.bsc-basket>span{position:absolute;top:2px;right:0;min-width:20px;padding:0 5px;border-radius:10px;background:var(--bsc-accent);color:var(--bsc-on-accent);font-size:.8125rem;font-weight:700;line-height:20px;text-align:center}.bsc-in-order .bsc-order>.bsc-notice{max-width:640px;margin:24px auto}.bsc-keep{padding:0 16px 32px;text-align:center}}`;
 
 const PAGES: Record<Kind, (config: Config, first: boolean) => ReactNode> = {
   checkout: (config) => <CheckoutPage {...(config.continueUrl && { continueUrl: config.continueUrl })} />,

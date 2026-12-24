@@ -9,7 +9,7 @@ import { BasketDrawer, useWords } from "../ui/index.ts";
 /** Where `cart.js` keeps the page's one cart, also one made by npm (`sdk/src/cart/index.ts`). */
 const CART = Symbol.for("bloodshop.cart");
 interface CartJs {
-  cart: { on(event: "added", heard: () => void): () => void };
+  cart: { on(event: "added", heard: () => void): () => void; open(): Promise<void>; close(): void };
 }
 
 /** Every basket button of a page opens the same drawer, which the first of them draws. */
@@ -45,7 +45,18 @@ function Drawer({ checkoutUrl }: { checkoutUrl: string }) {
     // An order's question answered says `shop:added` too.
     const added = (event: Event) => !(event as CustomEvent).detail?.order && read.current();
     let off: (() => void) | undefined;
-    const wire = () => void (off ??= (window as unknown as Record<symbol, CartJs | undefined>)[CART]?.cart.on("added", opened));
+    // Its own drawer is not shown beside this one (`OWN` in `app.tsx`): its calls open and close this.
+    const wire = () => {
+      const cart = (window as unknown as Record<symbol, CartJs | undefined>)[CART]?.cart;
+      if (off || !cart) return;
+      const { open: before, close } = cart;
+      const unheard = cart.on("added", opened);
+      Object.assign(cart, { open: async () => opened(), close: () => setOpen(false) });
+      off = () => {
+        unheard();
+        Object.assign(cart, { open: before, close });
+      };
+    };
     wire();
     // `cart.js` may stand after this tag: `load` of a script does not bubble, so it is caught.
     document.addEventListener("load", wire, true);

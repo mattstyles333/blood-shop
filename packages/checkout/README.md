@@ -29,7 +29,7 @@ where each goes (`examples/checkout-html`; a whole shop: `examples/demo/site`):
 
 | Element | Shows | Attributes |
 | --- | --- | --- |
-| `<bloodshop-basket>` | A button with the count; it opens the drawer. So does an add by `cart.js` or the lens form on the same page, or the event `shop:open-cart` on `document`. It has no way to add goods of its own. | `checkout-url` (`/checkout`) |
+| `<bloodshop-basket>` | A button with the count; it opens the drawer. So does an add by `cart.js` or the lens form on the same page, or `shop.cart.open()`. It stands in for `<shop-cart>`, which is hidden beside it. It has no way to add goods of its own. | `checkout-url` (`/checkout`) |
 | `<bloodshop-checkout>` | The checkout, then the thank you. | `continue-url` (`/`) |
 | `<bloodshop-order>` | The order named by the page's address: `/orders/<id>#token=…` as the shop's mails link it, or `?order=<id>`. Without one, the order this browser placed last. | `continue-url`, `order`, `order-token` |
 
