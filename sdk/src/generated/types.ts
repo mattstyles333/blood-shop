@@ -1520,6 +1520,24 @@ export interface ProductList {
   searched_for: string | null;
 }
 
+/** The two dates between which goods arrive (contract section 19). */
+export interface Arrives {
+  /** A date, `2026-12-31`. */
+  from: string;
+  /** A date. */
+  to: string;
+}
+
+/** The dates of `shipping_options[].arrives` for one unit ordered now. */
+export interface Delivery {
+  arrives: Arrives;
+  /**
+   * The shop's local date and time until which ordering gives these dates.
+   * @example "2026-12-23T15:00"
+   */
+  order_by: string;
+}
+
 export interface ShownVariant {
   /**
    * Put this in a cart line.
@@ -1541,6 +1559,12 @@ export interface ShownVariant {
   weight_g: number | null;
   price: Price;
   availability: Availability;
+  /**
+   * When one would arrive by the market's cheapest delivery, as the cart says it. On
+   * `products.get` only; absent where nothing can be promised or the product must be
+   * configured first.
+   */
+  delivery: Delivery | null;
 }
 
 export interface CollectionLink {
@@ -4165,7 +4189,10 @@ export interface ResolvedDoc {
   market: string;
   /** ISO 4217 code of every amount. */
   currency: string;
-  /** `included` or `excluded`: whether every amount holds tax. The server says it. */
+  /**
+   * `included` or `excluded`: whether every amount holds tax. The server says it, and nothing
+   * where no tax applies.
+   */
   tax: string;
   /** Product attributes, which `product` conditions read. */
   attributes: Record<string, string[]>;
@@ -5630,14 +5657,6 @@ export type QuoteStatus = "ok" | "refused";
 /** Whether a delivery option has a price (contract section 7). */
 export type ShippingStatus = "priced" | "on_request";
 
-/** The two dates between which goods arrive (contract section 19). */
-export interface Arrives {
-  /** A date, `2026-12-31`. */
-  from: string;
-  /** A date. */
-  to: string;
-}
-
 /** A way of delivery (contract sections 7 and 19). */
 export interface ShippingOption {
   code: string;
@@ -5749,6 +5768,12 @@ export interface Was {
 /** Whether a thing can be had (contract section 2). */
 export type AvailabilityStatus = "in_stock" | "low_stock" | "made_to_order" | "backorder" | "out_of_stock" | "unavailable";
 
+/** Another variant of a product sent, to ask for in exchange. */
+export interface Swap {
+  variant: string;
+  title: string;
+}
+
 /**
  * A line of a cart, order or quote (contract sections 7 and 19).
  * One shape for all three, so one part draws them.
@@ -5805,6 +5830,8 @@ export interface Line {
   shipped: number | null;
   /** Units returned; set on an order only. */
   returned: number | null;
+  /** What could be asked for in exchange; set on a sent line of an order only. */
+  swaps: Swap[];
 }
 
 /** Why a way of paying is not offered (contract section 25). */
@@ -6365,6 +6392,26 @@ export interface Shipment {
 /** Where a return is (contract section 4). */
 export type ReturnStatus = "requested" | "approved" | "received" | "closed" | "rejected";
 
+/** What goes out instead of what comes back. */
+export interface Replacement {
+  title: string;
+  quantity: number;
+  /** Of a wish only. */
+  variant: string;
+}
+
+/** What an exchange came to, worked out once. */
+export interface Exchange {
+  /** What the items coming back count for. */
+  back: Money;
+  /** What the replacement costs. */
+  value: Money;
+  /** Left to pay for it, or nothing. */
+  to_pay: Money | null;
+  /** Paid back once the items are received, or nothing. */
+  to_refund: Money | null;
+}
+
 /** A return of goods (contract section 19). */
 export interface Return {
   id: string;
@@ -6376,6 +6423,10 @@ export interface Return {
   refunded: Money | null;
   /** What its units are worth of what was charged; for the shop only. */
   worth: Money | null;
+  /** An exchange: what the shopper asked for instead, and once approved what goes out. */
+  replace_with: Replacement[];
+  /** The sums of an approved exchange. */
+  exchange: Exchange | null;
 }
 
 /** An invoice or credit note of an order (contract section 23b). */
@@ -6822,11 +6873,21 @@ export interface LineUnits {
   quantity: number;
 }
 
+/** Another size or colour the shopper would like. */
+export interface SwapWish {
+  /** @example "var_01" */
+  variant: string;
+  /** @example 1 */
+  quantity: number;
+}
+
 /** What the shopper sends back. */
 export interface ReturnInput {
   lines: LineUnits[];
   /** @example "Does not fit." */
   reason: string;
+  /** To exchange: other variants of the products coming back. A wish; staff decide. */
+  replace_with?: SwapWish[] | null;
 }
 
 /** A line of the order that is not in the new cart. */
@@ -6940,6 +7001,26 @@ export interface ReturnSummary {
 export interface ReturnSummaryList {
   data: ReturnSummary[];
   page: PageInfo;
+}
+
+/** Agreeing to a return. */
+export interface ReturnApproveInput {
+  /**
+   * For staff only: the buyer never sees it.
+   * @example "Agreed by phone."
+   */
+  note?: string | null;
+  /**
+   * For the buyer: on their order page and in the mail. Plain text, at most 600 characters.
+   * @example "Use the label in the parcel."
+   */
+  message?: string | null;
+  /** An exchange: what goes out instead. */
+  replace_with?: CartLineInput[] | null;
+  /** Credit all the return is worth now, without waiting for the item. */
+  refund_now?: boolean;
+  /** Answer with what would happen and change nothing. */
+  dry_run?: boolean;
 }
 
 /** The answer to a return. */
