@@ -86,12 +86,14 @@ priv fn copied(ids: Vec<str>) -> Vec<str> {
 /// [[hidden_from]] for whoever this request is from; a guest where nobody is signed in. Nothing is
 /// asked where the read of the key found no range.
 pub fn hidden_here(store: str) -> Hidden needs { kit.Ctx, sql.Db } fails { sql.Error } {
-    let who = kit.Ctx.caller()
-    if !who.has_ranges { return nothing_kept() }
-    hidden_from_session(store, who)?
+    if !kit.Ctx.caller().has_ranges { return nothing_kept() }
+    hidden_here_now(store)?
 }
 
-priv fn hidden_from_session(store: str, who: kit.Caller) -> Hidden needs { sql.Db } fails { sql.Error } {
+/// [[hidden_here]] asked of the tables whatever the read of the key said, for a request that may
+/// have waited for a lock since.
+pub fn hidden_here_now(store: str) -> Hidden needs { kit.Ctx, sql.Db } fails { sql.Error } {
+    let who = kit.Ctx.caller()
     let company: Option<str> = match who.company {
         .Some(m) => .Some(m.company_id.clone()),
         .None => .None,
@@ -110,7 +112,6 @@ pub fn hidden_to_caller(store: str) -> str needs { kit.Ctx, sql.Db } fails { sql
 /// reported later), follow the basket's buyer instead. `has_ranges` is as read with the basket.
 pub fn hidden_for_basket(store: str, has_ranges: bool, company: Option<str>, customer: Option<str>) -> Hidden needs { kit.Ctx, sql.Db } fails { sql.Error } {
     if !has_ranges { return nothing_kept() }
-    let who = kit.Ctx.caller()
-    if who.kind == kit.Kind.Publishable { return hidden_from_session(store, who)? }
+    if kit.Ctx.caller().kind == kit.Kind.Publishable { return hidden_here_now(store)? }
     hidden_from(store, company, customer)?
 }
