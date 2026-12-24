@@ -5,7 +5,7 @@ namespace people
 /// address that have no account yet: the orders and quotes among them join the account here, as at
 /// a sign-in, so that `files` lists what they hold. What was made for a company is the company's:
 /// its orders and quotes are named by number and date only.
-pub fn export_data(store: str, customer: str) -> PersonalData needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+pub fn export_data(store: str, customer: str, own: bool = false) -> PersonalData needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let data = try {
         // The joins lock the guest quotes, then the guest orders.
         if find_customer(store, customer)? is .Some(person) && person.email is .Some(address) {
@@ -61,10 +61,10 @@ pub fn export_data(store: str, customer: str) -> PersonalData needs { sql.Db, sq
             'messages', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id' - 'leased_until'), '[]') from message x where x.store_id = $store and x.id in (select id from mine_m)),
             'stock_alerts', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id'), '[]') from stock_alert x where x.store_id = $store and x.email = (select email from me)),
             'carts', (select coalesce(jsonb_agg(to_jsonb(c) - 'store_id'), '[]') from c),
-            'cart_lines', (select coalesce(jsonb_agg(to_jsonb(cl) - 'store_id'), '[]') from cl),
+            'cart_lines', (select coalesce(jsonb_agg(case when ${own} then (to_jsonb(cl) - 'store_id' - 'item') #- '{custom,data}' else to_jsonb(cl) - 'store_id' end), '[]') from cl),
             'cart_discounts', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id'), '[]') from cart_discount x where x.store_id = $store and x.cart_id in (select id from c)),
             'orders', (select coalesce(jsonb_agg(to_jsonb(o) - 'store_id' - 'leased_until'), '[]') from o),
-            'order_lines', (select coalesce(jsonb_agg(to_jsonb(ol) - 'store_id'), '[]') from ol),
+            'order_lines', (select coalesce(jsonb_agg(case when ${own} then (to_jsonb(ol) - 'store_id' - 'item') #- '{custom,data}' else to_jsonb(ol) - 'store_id' end), '[]') from ol),
             'order_needs', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id'), '[]') from order_need x where x.store_id = $store and x.order_id in (select id from o)),
             'order_events', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id'), '[]') from order_event x where x.store_id = $store and x.order_id in (select id from o)),
             'payments', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id' - 'action'), '[]') from payment x where x.store_id = $store and x.order_id in (select id from o)),
@@ -109,7 +109,8 @@ pub fn own_export(tx: u64, store: str, customer: str) -> PersonalData needs { sq
             e => fail kit.db_error(e),
         }
         if spent { fail kit.refuse("rate_limited", "Five exports an hour: try again later.") }
-        let data = export_data(store, customer)?
+        // The shop's own facts of a custom line are for staff and its secret key only.
+        let data = export_data(store, customer, true)?
         try { kit.hold_person(store, customer)? } catch {
             http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),
