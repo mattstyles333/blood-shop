@@ -75,9 +75,9 @@ priv fn number(s: str) -> i64 { std.num.parse_i64(s) ?? 0i64 }
 /// The rows of a kept list, each `name\u{3}rest`.
 priv fn rows(list: str) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
-    for each in list.split("\u{2}") {
+    for each in web.split(list, "\u{2}") {
         if each.is_empty() { continue }
-        let halves: Vec<str> = each.split("\u{3}")
+        let halves: Vec<str> = web.split(each, "\u{3}")
         let rest: str = if halves.len() > 1u64 { halves[1u64].clone() } else { "" }
         out.push((halves[0u64].clone(), rest))
     }
@@ -90,7 +90,7 @@ priv fn listed(list: Vec<(str, str)>) -> str {
         let (name, rest) = list[i].clone()
         out.push("$name\u{3}$rest")
     }
-    std.text.join(out, "\u{2}")
+    web.join(out, "\u{2}")
 }
 
 priv fn found(list: str, name: str) -> Option<str> {
@@ -117,7 +117,7 @@ priv fn word(a: App, code: str) -> str { found(a.texts, code) ?? "" }
 
 /// A title and a picture's address, divided by a tab.
 priv fn title_of(a: App, key: str) -> (str, str) {
-    let both: Vec<str> = (found(a.names, key) ?? "").split("\t")
+    let both: Vec<str> = web.split(found(a.names, key) ?? "", "\t")
     let picture: str = if both.len() > 1u64 { both[1u64].clone() } else { "" }
     (both[0u64].clone(), picture)
 }
@@ -125,7 +125,7 @@ priv fn title_of(a: App, key: str) -> (str, str) {
 /// `text` without its `drawer` member: what a page is told a cart is.
 pub fn without_drawer(text: str) -> str {
     let key: str = "\"drawer\":\""
-    let at: u64 = try { text.find(key)? } catch { std.NotFound { .. } => return text.clone() }
+    let .Some(at) = web.find(text, key) else { return text.clone() }
     let bytes: [u8] = text
     let i: u64 = at + key.len()
     while i < bytes.len && bytes[i] != 34u8 {
@@ -507,9 +507,9 @@ priv fn ask_answers(a: App, mut t: Turn, line: str, steps: str) {
 
 /// The answers of the private steps, the right eye before the left.
 priv fn answers_reply(mut a: App, id: str, status: i64, text: str) {
-    let words: Vec<str> = id.split(" ")
+    let words: Vec<str> = web.split(id, " ")
     if words.len() < 3u64 { return }
-    let steps: Vec<str> = words[2u64].split(",")
+    let steps: Vec<str> = web.split(words[2u64], ",")
     let out: str = ""
     let v: Option<std.json.Value> = try { .Some(std.json.Value.parse(text)?) } catch { std.json.Bad { .. } => .None }
     if status == 200i64 && v is .Some(body) {
@@ -543,7 +543,7 @@ priv fn answers_reply(mut a: App, id: str, status: i64, text: str) {
 priv fn filled_in(a: App, html: str) -> str {
     let out: str = html.clone()
     for (line, said) in rows(a.entered) {
-        out = out.replace("data-entered=\"$line\"></div>", "data-entered=\"$line\">$said</div>")
+        out = web.replace(out, "data-entered=\"$line\"></div>", "data-entered=\"$line\">$said</div>")
     }
     out
 }
@@ -588,19 +588,19 @@ priv fn open_order(a: App) -> str {
 priv fn drawer_reply(mut a: App, mut t: Turn, status: i64, body: str) {
     let v: Option<std.json.Value> = try { .Some(std.json.Value.parse(body)?) } catch { std.json.Bad { .. } => .None }
     if status == 200i64 && v is .Some(got) {
-        let html: str = web.part(got, "drawer").replace("\n", " ")
+        let html: str = web.replace(web.part(got, "drawer"), "\n", " ")
         if !html.is_empty() {
             a.tries = 0i64
             if a.html.is_empty() || a.html == a.empty { a.html = html.clone() }
             a.empty = html
-            a.row = web.part(got, "adding").replace("\n", " ")
+            a.row = web.replace(web.part(got, "adding"), "\n", " ")
             let list: Vec<(str, str)> = []
             let shown: str = "{"
             if got.get_view("texts") is .Some(texts) {
                 for i in 0u64..texts.len() {
                     let .Some(each) = texts.at_view(i) else { continue }
                     let code: str = web.part(each, "code")
-                    let said: str = web.part(each, "text").replace("\n", " ")
+                    let said: str = web.replace(web.part(each, "text"), "\n", " ")
                     if i > 0u64 { shown.push(",") }
                     shown.push("${std.json.encode(code)}:${std.json.encode(said)}")
                     list.push((code, said))
@@ -632,7 +632,7 @@ priv fn drawer_reply(mut a: App, mut t: Turn, status: i64, body: str) {
 
 /// What a reply to the machine's request came to, as the machine reads it.
 priv fn machine_reply(mut a: App, mut t: Turn, id: str, status: i64, text: str) {
-    let words: Vec<str> = id.split(" ")
+    let words: Vec<str> = web.split(id, " ")
     if words.len() < 4u64 { return }
     let ticket: i64 = number(words[1u64])
     let kind: str = words[2u64].clone()
@@ -649,13 +649,13 @@ priv fn machine_reply(mut a: App, mut t: Turn, id: str, status: i64, text: str) 
     if good {
         name = "unreadable"
         if v is .Some(_) {
-            body = text.replace("\n", " ")
+            body = web.replace(text, "\n", " ")
             name = if kind == "o" { "ordered" } else if kind == "r" { "reopened" } else if kind == "c" { "created" } else { "cart" }
         }
     } else if status >= 400i64 && status < 500i64 {
         if v is .Some(_) {
             name = "refused"
-            body = text.replace("\n", " ")
+            body = web.replace(text, "\n", " ")
         } else if !text.is_empty() {
             name = "unreadable"
         } else if status != 408i64 && status != 429i64 {
@@ -679,7 +679,7 @@ priv fn machine_reply(mut a: App, mut t: Turn, id: str, status: i64, text: str) 
             if got is .Some(_) { json = without_drawer(inner.encode()) }
             html = web.part(inner, "drawer")
             if html.is_empty() { html = web.part(whole, "drawer") }
-            html = html.replace("\n", " ")
+            html = web.replace(html, "\n", " ")
         }
     }
     let stale: bool = false
@@ -690,7 +690,7 @@ priv fn machine_reply(mut a: App, mut t: Turn, id: str, status: i64, text: str) 
     a.heard = t.now
     // A wallet's sheet waits for the order, or for why there is none.
     if kind == "o" && !a.wallet.is_empty() && (good || (status >= 400i64 && status < 500i64)) {
-        let said: str = if v is .Some(_) { text.replace("\n", " ") } else { "{}" }
+        let said: str = if v is .Some(_) { web.replace(text, "\n", " ") } else { "{}" }
         answered(mut t, a.wallet.clone(), "{\"ok\":$good,\"body\":$said}")
         a.wallet = ""
     }
@@ -735,7 +735,7 @@ priv fn machine_reply(mut a: App, mut t: Turn, id: str, status: i64, text: str) 
 }
 
 priv fn link_reply(mut a: App, mut t: Turn, id: str, status: i64, text: str) {
-    let asked: str = id.split(" ")[1u64].clone()
+    let asked: str = web.split(id, " ")[1u64].clone()
     a.leaving = false
     // Refused meanwhile: the press is over. Changed meanwhile: asked for again once that is saved.
     if a.pressed == 0i64 || (!a.broken && (t.id != asked || !saved(a))) { return }
@@ -785,10 +785,10 @@ priv fn note_of(a: App, place: str, id: str, code: str, message: str) -> Option<
         let (title, _) = title_of(a, id)
         if !title.is_empty() && !said.starts_with(title) { said = "$title: $said" }
     } else if place != "line" {
-        let both: Vec<str> = a.refusal.split("\u{3}")
+        let both: Vec<str> = web.split(a.refusal, "\u{3}")
         if both.len() == 2u64 && both[0u64] == message { said = "${both[1u64]}: $said" }
     }
-    let line: str = if place == "line" && a.html.contains("data-line=\"$id\"") { id.clone() } else { "" }
+    let line: str = if place == "line" && web.has(a.html, "data-line=\"$id\"") { id.clone() } else { "" }
     let class: str = if !line.is_empty() { "said flag" } else if code == "order_placed" { "said box ok" } else { "said box warn" }
     let to: str = ""
     let words: str = ""
@@ -851,7 +851,7 @@ priv fn picture(a: App, t: Turn) -> (str, str) {
                 p.sums.push(("tax", cell(a, v.tax, currency, locale)))
                 p.sums.push(("total", cell(a, v.total, currency, locale)))
                 p.sums.push(("due", cell(a, v.due, currency, locale)))
-                p.sums.push(("recap", cell(a, if a.html.contains("data-amount=\"due\"") { v.due } else { v.total }, currency, locale)))
+                p.sums.push(("recap", cell(a, if web.has(a.html, "data-amount=\"due\"") { v.due } else { v.total }, currency, locale)))
             }
         }
         for n in s.notices {
@@ -872,7 +872,7 @@ priv fn picture(a: App, t: Turn) -> (str, str) {
     if !t.online { entries.push(("cart", "", "offline", "")) } else if a.pressed > 0i64 { entries.push(("cart", "", "sending", "")) }
     if a.ordered { entries.push(("cart", "", "order_placed", "")) }
     if !a.notice.is_empty() {
-        let both: Vec<str> = a.notice.split("\u{3}")
+        let both: Vec<str> = web.split(a.notice, "\u{3}")
         let message: str = if both.len() > 1u64 { both[1u64].clone() } else { "" }
         entries.push(("cart", "", both[0u64].clone(), message))
     }
@@ -897,10 +897,12 @@ priv fn picture(a: App, t: Turn) -> (str, str) {
 
 /// The sentence that says the new total.
 priv fn updated(a: App, drawn: str) -> str {
-    let after: str = try { drawn.split_once("data-amount=\"recap\"")?.after } catch { std.NotFound { .. } => "" }
-    if after.is_empty() { return "" }
-    let text: str = try { after.split_once(">")?.after.split_once("<")?.before } catch { std.NotFound { .. } => "" }
-    if text.is_empty() || text == "…" { "" } else { word(a, "updated").replace("{x}", text) }
+    let .Some(recap) = web.find(drawn, "data-amount=\"recap\"") else { return "" }
+    let parts: Vec<str> = web.split(drawn[recap..drawn.len()], ">")
+    if parts.len() < 2u64 { return "" }
+    let .Some(end) = web.find(parts[1u64], "<") else { return "" }
+    let text: str = parts[1u64][0u64..end].clone()
+    if text.is_empty() || text == "…" { "" } else { web.replace(word(a, "updated"), "{x}", text) }
 }
 
 // ---- where the shop's pages are ----
@@ -973,7 +975,7 @@ priv fn keep_base(a: App, mut t: Turn) {
 }
 
 priv fn ask_link(a: App, mut t: Turn) {
-    let back: str = a.url.split("#")[0u64].clone()
+    let back: str = web.split(a.url, "#")[0u64].clone()
     t.work.push(.Fetch(web.Request {
         id: "link ${t.id}",
         method: "POST",
@@ -985,7 +987,7 @@ priv fn ask_link(a: App, mut t: Turn) {
 
 /// Only a change is sent: it moves the cart's version on, which an approval asked for would see.
 priv fn base_reply(mut a: App, mut t: Turn, id: str, status: i64) {
-    let asked: str = id.split(" ")[1u64].clone()
+    let asked: str = web.split(id, " ")[1u64].clone()
     // Another basket meanwhile: the press is over, and the next one is heard.
     if t.id != asked {
         a.leaving = false
@@ -1130,7 +1132,7 @@ priv fn again(mut a: App, mut t: Turn) {
 
 priv fn sends_checkout(t: Turn) -> bool {
     for i in 0u64..t.work.len() {
-        if t.work[i] is .Fetch(r) && r.id.starts_with("m ") && r.id.contains(" o ") { return true }
+        if t.work[i] is .Fetch(r) && r.id.starts_with("m ") && web.has(r.id, " o ") { return true }
     }
     false
 }
@@ -1170,7 +1172,7 @@ priv fn hand_out(mut a: App, mut t: Turn) {
     if a.asked.is_empty() { return }
     if !t.id.is_empty() {
         let value: str = "{\"id\":${std.json.encode(t.id)},\"token\":${std.json.encode(t.token)}}"
-        for n in a.asked.split(" ") { answered(mut t, n, value) }
+        for n in web.split(a.asked, " ") { answered(mut t, n, value) }
         a.asked = ""
     } else if !a.making && a.adds.is_empty() {
         a.making = true
@@ -1198,11 +1200,11 @@ priv fn made(mut a: App, mut t: Turn, status: i64, text: str) {
             return
         }
     }
-    for n in a.asked.split(" ") { answered(mut t, n, "null") }
+    for n in web.split(a.asked, " ") { answered(mut t, n, "null") }
     a.asked = ""
 }
 
-priv fn unmarked(s: str) -> str { s.replace("\u{2}", "").replace("\u{3}", "") }
+priv fn unmarked(s: str) -> str { web.replace(web.replace(s, "\u{2}", ""), "\u{3}", "") }
 
 priv fn number_at(args: std.json.Value, i: u64) -> i64 {
     match args.at_view(i) { .Some(x) => x.as_i64() ?? 0i64, .None => 0i64 }
