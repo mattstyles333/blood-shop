@@ -8943,12 +8943,12 @@ export interface Checkup {
 /** One row of the sales report. Money is in minor units of `currency`. */
 export interface SalesRow {
   /**
-   * The day in the store's time zone, with `by=day`.
+   * With `by=day`, `week` or `month`: the first day of the period, in the store's time zone.
    * @example "2026-12-23"
    */
   day: string | null;
   /**
-   * The market's code, with `by=day` and `by=market`.
+   * The market's code; none with `by=product`.
    * @example "uk"
    */
   market: string | null;
@@ -8990,9 +8990,251 @@ export interface SalesReport {
   timezone: string;
   /** @example "day" */
   by: string;
+  /**
+   * What this report counts, in words.
+   * @example "What this report counts, in words."
+   */
+  counts: string;
   rows: SalesRow[];
   /** The rows added up, one for each currency. */
   totals: SalesRow[];
+}
+
+export interface TaxRow {
+  /**
+   * Where the goods went; empty when the order has no delivery or billing address.
+   * @example "GB"
+   */
+  country: string;
+  /** @example "GBP" */
+  currency: string;
+  /** @example "VAT" */
+  name: string;
+  /** Parts per million: 200000 is 20%. */
+  rate_ppm: number;
+  tax: number;
+}
+
+export interface TaxTotal {
+  /** @example "GBP" */
+  currency: string;
+  charged: number;
+  credited: number;
+  /** `charged` less `credited`, the same as `net` of the sales report. */
+  net: number;
+  tax: number;
+}
+
+export interface TaxReport {
+  /** @example "2026-12-01" */
+  from: string;
+  /** @example "2026-12-23" */
+  to: string;
+  /** @example "Europe/London" */
+  timezone: string;
+  /** @example "What this report counts, in words." */
+  counts: string;
+  rows: TaxRow[];
+  /** One for each currency. */
+  totals: TaxTotal[];
+}
+
+export interface RefundRow {
+  /**
+   * The first day of the period.
+   * @example "2026-12-01"
+   */
+  period: string;
+  /** @example "uk" */
+  market: string;
+  /** @example "GBP" */
+  currency: string;
+  /**
+   * The way of payment the money went back by; `store_credit` is credit and gift cards.
+   * @example "stripe"
+   */
+  provider: string;
+  refunds: number;
+  amount: number;
+}
+
+export interface MoneyTotal {
+  /** @example "GBP" */
+  currency: string;
+  count: number;
+  amount: number;
+}
+
+export interface RefundReport {
+  /** @example "2026-12-01" */
+  from: string;
+  /** @example "2026-12-23" */
+  to: string;
+  /** @example "Europe/London" */
+  timezone: string;
+  /** @example "What this report counts, in words." */
+  counts: string;
+  rows: RefundRow[];
+  totals: MoneyTotal[];
+}
+
+export interface DiscountRow {
+  /** The code entered; none for a discount that applied by itself. */
+  code: string | null;
+  /** @example "Round frame" */
+  title: string;
+  /** @example "GBP" */
+  currency: string;
+  orders: number;
+  /** What it took off: off the goods, or off delivery for free delivery. */
+  amount: number;
+}
+
+export interface DiscountReport {
+  /** @example "2026-12-01" */
+  from: string;
+  /** @example "2026-12-23" */
+  to: string;
+  /** @example "Europe/London" */
+  timezone: string;
+  /** @example "What this report counts, in words." */
+  counts: string;
+  rows: DiscountRow[];
+  totals: MoneyTotal[];
+}
+
+export interface BestSeller {
+  /** @example "prod_01" */
+  product_id: string | null;
+  /** @example "Round frame" */
+  title: string;
+  /** @example "GBP" */
+  currency: string;
+  units: number;
+  orders: number;
+  /** What the lines came to after discounts. */
+  sales: number;
+}
+
+export interface BestSellerReport {
+  /** @example "2026-12-01" */
+  from: string;
+  /** @example "2026-12-23" */
+  to: string;
+  /** @example "Europe/London" */
+  timezone: string;
+  /** @example "What this report counts, in words." */
+  counts: string;
+  rows: BestSeller[];
+}
+
+export interface UnsoldRow {
+  /** @example "prod_01" */
+  product_id: string;
+  /** @example "round-frame" */
+  handle: string;
+  /** @example "Round frame" */
+  title: string;
+  /** @example "2026-12-01T09:00:00Z" */
+  created_at: string;
+  /** Free units of its counted variants, all places. */
+  available: number;
+}
+
+export interface UnsoldReport {
+  /** @example "2026-12-01" */
+  from: string;
+  /** @example "2026-12-23" */
+  to: string;
+  /** @example "Europe/London" */
+  timezone: string;
+  /** @example "What this report counts, in words." */
+  counts: string;
+  rows: UnsoldRow[];
+}
+
+export interface LowStockRow {
+  /** @example "var_01" */
+  variant_id: string;
+  /** @example "FRAME-1" */
+  sku: string;
+  /** @example "Round frame" */
+  title: string;
+  on_hand: number;
+  reserved: number;
+  available: number;
+}
+
+export interface LowStockReport {
+  at_most: number;
+  /** @example "What this report counts, in words." */
+  counts: string;
+  rows: LowStockRow[];
+}
+
+export interface SearchRow {
+  /** @example "monocle" */
+  word: string;
+  /** @example "en-GB" */
+  locale: string;
+  times: number;
+  /** @example "2026-12-23" */
+  last_day: string;
+}
+
+export interface SearchReport {
+  /** @example "2026-12-01" */
+  from: string;
+  /** @example "2026-12-23" */
+  to: string;
+  /** @example "Europe/London" */
+  timezone: string;
+  /** @example "What this report counts, in words." */
+  counts: string;
+  rows: SearchRow[];
+}
+
+export interface LeftRow {
+  /** @example "2026-12-23" */
+  day: string;
+  /** @example "GBP" */
+  currency: string;
+  baskets: number;
+  units: number;
+  value: number;
+  /** Baskets that know an email address. */
+  with_email: number;
+}
+
+export interface LeftReport {
+  /** @example "2026-12-01" */
+  from: string;
+  /** @example "2026-12-23" */
+  to: string;
+  /** @example "Europe/London" */
+  timezone: string;
+  /** @example "What this report counts, in words." */
+  counts: string;
+  rows: LeftRow[];
+}
+
+export interface ReasonRow {
+  /** @example "Does not fit" */
+  reason: string;
+  requests: number;
+  units: number;
+}
+
+export interface ReturnReasonReport {
+  /** @example "2026-12-01" */
+  from: string;
+  /** @example "2026-12-23" */
+  to: string;
+  /** @example "Europe/London" */
+  timezone: string;
+  /** @example "What this report counts, in words." */
+  counts: string;
+  rows: ReasonRow[];
 }
 
 /** One row of `baskets.list`. */
