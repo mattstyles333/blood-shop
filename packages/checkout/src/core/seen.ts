@@ -9,6 +9,8 @@ export interface Unsaved {
   adds: CartLineInput[];
   /** Line id to the number it should come to; 0 for a removal. */
   sets: Record<string, number>;
+  /** Line id to what was changed of it. */
+  edits: Record<string, { reference?: string | null; answers?: unknown }>;
   /** A patch of the cart, as sent. */
   patch: Record<string, unknown>;
 }
@@ -80,7 +82,10 @@ export function asPressed(seen: Cart, unsaved: Unsaved, now: Cart, express: bool
   const before = new Map(seen.lines.map((line) => [line.id, line]));
   for (const line of now.lines) {
     const old = before.get(line.id);
-    if (old && asSeen(old) !== asSeen(line)) return false;
+    const edit = unsaved.edits[line.id];
+    // New answers make a new configuration: the total still has to be the one pressed.
+    if (!old || edit?.answers !== undefined) continue;
+    if (asSeen(edit?.reference === undefined ? old : { ...old, reference: edit.reference || null }) !== asSeen(line)) return false;
   }
   const units = new Map(seen.lines.map((line) => [line.id, unsaved.sets[line.id] ?? line.quantity]));
   const adds = unsaved.adds.map((item) => ({ item, left: item.quantity ?? 1 }));

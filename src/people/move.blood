@@ -8,6 +8,9 @@ pub struct ConsentGiven {
     pub given: bool,
     @kit.Shape(example: "2025-03-01T10:00:00Z", format: "date-time")
     pub at: str,
+    /// Where it was chosen. Staff must say; an import may.
+    @kit.Shape(example: "trade show 2025")
+    pub source: Option<str> = .None,
 }
 
 /// A company and what the customer may do for it.
@@ -27,6 +30,9 @@ pub struct CustomerPut {
     pub first_name: Option<str> = .None,
     pub last_name: Option<str> = .None,
     pub phone: Option<str> = .None,
+    /// BCP 47; fills an empty one.
+    @kit.Shape(example: "en-GB")
+    pub locale: Option<str> = .None,
     /// Added when the customer does not have them; none is removed, and no default they have moves.
     pub addresses: Vec<AddressBookEntry> = [],
     /// Left alone when the shopper has chosen since `at`.
@@ -54,6 +60,15 @@ pub struct CustomerRecord {
     /// When that was last chosen.
     @kit.Shape(example: "2025-03-01T10:00:00+00:00", format: "date-time")
     pub consented_at: Option<str>,
+    /// Where it was chosen, as staff or an import said; null for the person's own choice.
+    @kit.Shape(example: "trade show 2025")
+    pub consent_source: Option<str>,
+    /// BCP 47.
+    @kit.Shape(example: "en-GB")
+    pub locale: Option<str>,
+    /// Customers merged into this one: their IDs answer with this record.
+    @kit.Shape(example: "[\"cus_06c3w8kqjz0000000000000000\"]")
+    pub merged_ids: Vec<str>,
     /// Answers to `profile_fields`, by field name.
     @kit.Shape(example: "{}")
     pub profile: kit.Json,
@@ -217,15 +232,15 @@ priv fn put_past(store: str, source: str, number: str, input: PastOrderPut) -> P
 }
 
 /// Whether the text is a time that has come.
-priv fn moment(text: str) -> bool needs { sql.Db } fails { sql.Error } {
+pub fn moment(text: str) -> bool needs { sql.Db } fails { sql.Error } {
     if !sql"select pg_input_is_valid($text, 'timestamptz')".scalar<bool>()? { return false }
     sql"select ${text}::timestamptz <= now() + interval '1 day'".scalar<bool>()?
 }
 
 /// The customer with this ID or address.
-priv fn record(store: str, id: str) -> CustomerRecord needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
-    let (found, companies, past, consented) = try {
-        let real: str = sql"select id from customer where store_id = $store and (id = $id or email = ${id}::citext)".scalar_opt<str>()? ?? ""
+pub fn record(store: str, id: str) -> CustomerRecord needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let (found, companies, past, consented, source, locale, merged) = try {
+        let real: str = sql"select coalesce(merged_into, id) from customer where store_id = $store and (id = $id or email = ${id}::citext)".scalar_opt<str>()? ?? ""
         let found = find_customer(store, real)?
         let email: str = match found {
             .Some(c) => (c.email ?? "").clone(),
@@ -235,7 +250,14 @@ priv fn record(store: str, id: str) -> CustomerRecord needs { sql.Db, sql.pg.Pg,
             where m.store_id = $store and m.customer_id = $real order by co.name, co.id".query_as<CompanyPlace>()?
         let past = past_orders_of(store, email, "", "", "", "UTC", "", 100u64)?
         let consented = sql"select to_jsonb(consented_at) #>> '{}' from customer where store_id = $store and id = $real and consented_at is not null".scalar_opt<str>()?
-        (found, move companies, move past, consented)
+        let source = sql"select consent_source from customer where store_id = $store and id = $real and consent_source is not null".scalar_opt<str>()?
+        let locale = sql"select locale from customer where store_id = $store and id = $real and locale is not null".scalar_opt<str>()?
+        let merged: Vec<str> = []
+        let joined = sql"select coalesce(string_agg(id, ',' order by id), '') from customer where store_id = $store and merged_into = $real".scalar<str>()?
+        for one in joined.split(",") {
+            if one.len() > 0u64 { merged.push(one.clone()) }
+        }
+        (found, move companies, move past, consented, source, locale, move merged)
     } catch {
         e => fail kit.db_error(e),
     }
@@ -243,7 +265,7 @@ priv fn record(store: str, id: str) -> CustomerRecord needs { sql.Db, sql.pg.Pg,
     let addresses = owned_addresses_of(store, c.id)?
     CustomerRecord {
         id: c.id.clone(), email: c.email.clone(), first_name: c.first_name.clone(), last_name: c.last_name.clone(), phone: c.phone.clone(),
-        marketing_consent: c.marketing_consent, consented_at: consented, profile: c.profile.clone(), status: c.status.clone(),
+        marketing_consent: c.marketing_consent, consented_at: consented, consent_source: source, locale, merged_ids: merged, profile: c.profile.clone(), status: c.status.clone(),
         created_at: c.created_at.clone(), addresses, companies, past_orders: past,
     }
 }
@@ -296,10 +318,10 @@ priv fn put_customer(store: str, address: str, input: CustomerPut) -> CustomerRe
             taken = firm.len() == 0u64 && sql"select exists (select 1 from company where store_id = $store and lower(name) = lower($name))".scalar<bool>()?
         }
         if taken { fail kit.refuse("conflict", "A company of this name is not approved: approve it, or reject it and give this one another name.") }
-        sql"insert into customer (store_id, email, first_name, last_name, phone)
-            values ($store, $email, ${input.first_name}, ${input.last_name}, ${input.phone})
+        sql"insert into customer (store_id, email, first_name, last_name, phone, locale)
+            values ($store, $email, ${input.first_name}, ${input.last_name}, ${input.phone}, ${input.locale})
             on conflict on constraint customer_email_key do update set first_name = coalesce(nullif(customer.first_name, ''), excluded.first_name),
-                last_name = coalesce(nullif(customer.last_name, ''), excluded.last_name), phone = coalesce(nullif(customer.phone, ''), excluded.phone), updated_at = now()
+                last_name = coalesce(nullif(customer.last_name, ''), excluded.last_name), phone = coalesce(nullif(customer.phone, ''), excluded.phone), locale = coalesce(customer.locale, excluded.locale), updated_at = now()
             returning id".scalar<str>()?
     } catch {
         http.Answered { answer } => fail http.Answered { answer },
@@ -324,7 +346,7 @@ priv fn put_customer(store: str, address: str, input: CustomerPut) -> CustomerRe
     try {
         // A yes older than a press of unsubscribe stays a no.
         if input.marketing_consent is .Some(consent) {
-            let _ = sql"update customer set marketing_consent = ${consent.given}, consented_at = ${consent.at}::timestamptz
+            let _ = sql"update customer set marketing_consent = ${consent.given}, consented_at = ${consent.at}::timestamptz, consent_source = ${consent.source}
                 where store_id = $store and id = $id and (consented_at is null or consented_at < ${consent.at}::timestamptz)
                     and not (${consent.given} and exists (select 1 from mail_stop x where x.store_id = $store
                         and x.email_hash = digest(lower(customer.email::text), 'sha256') and x.created_at > ${consent.at}::timestamptz))".exec()?

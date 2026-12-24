@@ -86,6 +86,32 @@ pub service FulfilAdminApi {
     @http.post(path: "/orders/{id}/shipments/{shipment_id}/deliver")
     fn orders_deliver(id: str, shipment_id: str) -> cart.types.Order fails { http.Answered }
 
+    /// Corrects a parcel that is not said to have arrived: carrier, number, link, or what is in
+    /// it. No mail is sent; one still waiting to go says the new facts.
+    /// - `id`: the order.
+    /// - `shipment_id`: the parcel, `shipments[].id`.
+    /// Refuses: not_found, invalid_input, conflict.
+    @http.patch(path: "/orders/{id}/shipments/{shipment_id}")
+    fn orders_edit_shipment(id: str, shipment_id: str, input: ShipmentEdit) -> cart.types.Order fails { http.Answered }
+
+    /// Cancels a parcel that is not said to have arrived: its goods are to be sent again and their
+    /// stock is held again. The buyer is told only if they were told of the parcel. Not possible
+    /// once an invoice names it. Saying it again changes nothing.
+    /// - `id`: the order.
+    /// - `shipment_id`: the parcel, `shipments[].id`.
+    /// Refuses: not_found, conflict.
+    @http.post(path: "/orders/{id}/shipments/{shipment_id}/cancel")
+    fn orders_cancel_shipment(id: str, shipment_id: str) -> cart.types.Order fails { http.Answered }
+
+    /// Records what a carrier, or an adapter in front of one, said about a parcel. Send
+    /// `external_id` to make a repeat harmless. `delivered` closes the parcel as
+    /// `orders.deliver` does.
+    /// - `id`: the order.
+    /// - `shipment_id`: the parcel, `shipments[].id`.
+    /// Refuses: not_found, invalid_input, conflict.
+    @http.post(path: "/orders/{id}/shipments/{shipment_id}/events")
+    fn orders_track_shipment(id: str, shipment_id: str, input: TrackingInput) -> cart.types.Order fails { http.Answered }
+
     /// Moves the service job of a line on: `received`, `in_work`, `ready`, `returned`.
     /// - `id`: the order.
     /// Refuses: not_found, invalid_input, conflict.
@@ -233,6 +259,40 @@ pub struct ShipInput {
     pub tracking_number: Option<str> = .None,
     @kit.Shape(example: "https://track.example.com/AB123456789GB")
     pub tracking_url: Option<str> = .None,
+}
+
+/// What to put right on a parcel. Left out, a field stays.
+@derive(std.Json, kit.Shape)
+pub struct ShipmentEdit {
+    /// What is in it now, in place of what was; units taken out are to be sent again.
+    pub lines: Option<Vec<LineUnits>> = .None,
+    /// A carrier's code or name (`/v1/admin/carriers`), or any words.
+    @kit.Shape(example: "royal_mail")
+    pub carrier: Option<str> = .None,
+    @kit.Shape(example: "AB123456789GB")
+    pub tracking_number: Option<str> = .None,
+    /// Left out after the carrier or number changed, the carrier's own link is made.
+    @kit.Shape(example: "https://track.example.com/AB123456789GB")
+    pub tracking_url: Option<str> = .None,
+}
+
+/// What was heard of a parcel.
+@derive(std.Json, kit.Shape)
+pub struct TrackingInput {
+    /// `in_transit`, `out_for_delivery`, `delivered`, `failed` or `returned`.
+    @kit.Shape(example: "out_for_delivery")
+    pub state: str,
+    /// The sender's own ID for this event: sent again, nothing is added.
+    @kit.Shape(example: "rm-9912-3")
+    pub external_id: Option<str> = .None,
+    /// When it happened, RFC 3339; left out, now.
+    @kit.Shape(example: "2026-01-05T09:00:00Z")
+    pub at: Option<str> = .None,
+    /// Shown to the shopper.
+    @kit.Shape(example: "Out with the driver")
+    pub words: Option<str> = .None,
+    @kit.Shape(example: "Leeds depot")
+    pub place: Option<str> = .None,
 }
 
 /// A step of a service job.

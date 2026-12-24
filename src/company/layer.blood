@@ -8,6 +8,7 @@ priv fn answer(mut at: http.At<Accounts.Routes>) -> http.Response needs { sql.Db
 /// Adds the domain to the server. `src/app/wiring.blood` calls it.
 pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     kit.serve<Accounts.Routes>(mut w, { () -> http.ApiContract => Accounts.contract() }, { () -> Vec<kit.OpDoc> => Accounts.docs() }, []) { mut at => answer(mut at) }
+    mount_locations(mut w)
 }
 
 /// The customer's membership of one company, or 404.
@@ -207,7 +208,10 @@ pub layer Accounts.Live: Accounts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
                 kit.hold_person(store, customer)?
                 let _ = sql"update customer_session set company_id = nullif($target, '') where store_id = $store and id = $session and customer_id = $customer".exec()?
                 if held.len() > 0u64 && target.len() > 0u64 { moved = take_cart(store, held, customer, target)? }
-                if moved { cart.take_contact(store, held)? }
+                if moved {
+                    cart.take_contact(store, held)?
+                    let _ = cart.apply_location(store, held, "")?
+                }
             } catch {
                 http.Answered { answer } => fail http.Answered { answer },
                 e => fail kit.db_error(e),

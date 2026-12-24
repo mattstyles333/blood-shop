@@ -10,4 +10,4 @@ CREATE TABLE store_sending (
     webhooks boolean,
     updated_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX store_sending_from ON store_sending (lower(from_address)) WHERE from_address <> '';
+CREATE UNIQUE INDEX store_sending_from ON store_sending (lower(from_address)) WHERE from_address <> '';
