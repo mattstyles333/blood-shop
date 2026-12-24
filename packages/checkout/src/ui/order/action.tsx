@@ -8,7 +8,7 @@ import { useWords } from "../words.ts";
 export type NextStep = NonNullable<Order["next_steps"]>[number];
 
 export function Action({ step, order, use }: { step: NextStep; order: Order; use: UseOrder }) {
-  if (step.code === "pay") return <Pay id={order.id} />;
+  if (step.code === "pay") return <Pay id={order.id} partial={order.total_is_partial} />;
   if (step.code === "details") {
     const needs = order.needs.filter((each) => each.operation === "orders.answer" && each.status === "open" && each.line_id);
     return (
@@ -25,16 +25,20 @@ export function Action({ step, order, use }: { step: NextStep; order: Order; use
 /** Where to post it and what to put in the parcel, as the shop wrote it. */
 function Post({ step, order }: { step: NextStep; order: Order }) {
   const say = useWords();
-  const label = order.intakes.find((each) => each.label_url)?.label_url;
+  // A label was made for one parcel: it is not offered once that has arrived, nor for a return.
+  const waited = (each: Order["intakes"][number]) => each.status === "awaiting_item" || each.status === "on_its_way";
+  const labels = step.code === "send_item" ? new Set(order.intakes.filter(waited).flatMap((each) => each.label_url ?? [])) : [];
+  const told = step.code === "return" ? order.returns.find((each) => each.status === "approved")?.message : null;
   return (
     <div className="bsc-o-act">
       <h2>{step.title}</h2>
       <Said text={step.detail} />
-      {label && (
-        <a className="bsc-button" href={label} target="_blank" rel="noreferrer">
+      {told && <Said text={told} />}
+      {[...labels].map((label) => (
+        <a key={label} className="bsc-button" href={label} target="_blank" rel="noreferrer">
           {say("ck.label")}
         </a>
-      )}
+      ))}
     </div>
   );
 }
@@ -86,7 +90,7 @@ function Answer({ need, order, use }: { need: Need; order: Order; use: UseOrder 
     });
   return (
     <>
-      <h2>{(typing ? form : file)?.label ?? need.message}</h2>
+      <h2>{(need.missing.length ? null : (typing ? form : file)?.label) ?? need.message}</h2>
       {order.lines.length > 1 && line && <p>{line.title}</p>}
       {file && (
         <>
@@ -102,7 +106,7 @@ function Answer({ need, order, use }: { need: Need; order: Order; use: UseOrder 
           {say("ck.rx.type")}
         </button>
       )}
-      {form && typing && <Typed step={form} busy={busy} quiet={!!file} send={(value) => void send(async () => ({ [form.id]: value }))} />}
+      {form && typing && <Typed step={form} only={need.missing} busy={busy} quiet={!!file} send={(value) => void send(async () => ({ [form.id]: value }))} />}
       <p className="bsc-error" role="alert">
         {error}
       </p>
@@ -113,7 +117,7 @@ function Answer({ need, order, use }: { need: Need; order: Order; use: UseOrder 
 type Step = NonNullable<Need["input"]>;
 type Input = Step["fields"][number];
 
-function Typed({ step, busy, quiet, send }: { step: Step; busy: boolean; quiet: boolean; send: (value: Record<string, string | number>) => void }) {
+function Typed({ step, only, busy, quiet, send }: { step: Step; only: string[]; busy: boolean; quiet: boolean; send: (value: Record<string, string | number>) => void }) {
   const say = useWords();
   const { Field, Select } = useParts();
   const [more, setMore] = useState(false);
@@ -124,8 +128,10 @@ function Typed({ step, busy, quiet, send }: { step: Step; busy: boolean; quiet: 
     const numbers = new Set(step.fields.filter((each) => each.kind === "number").map((each) => each.id));
     send(Object.fromEntries(typed.filter(([, value]) => value).map(([key, value]) => [key, numbers.has(key) && Number.isFinite(Number(value)) ? Number(value) : value])));
   };
-  const late = (each: Input) => each.folded || !!each.asked_by;
-  const shown = step.fields.filter((each) => more || !late(each));
+  // With parts of an answer missing, those alone are asked for; the rest is kept.
+  const asked = only.length ? step.fields.filter((each) => only.includes(each.id)) : step.fields;
+  const late = (each: Input) => !only.length && (each.folded || !!each.asked_by);
+  const shown = asked.filter((each) => more || !late(each));
   const field = (each: Input) =>
     each.options.length ? (
       <Select key={each.id} name={each.id} label={each.label} options={[{ value: "", label: "–" }, ...each.options.map((option) => ({ value: option.id, label: option.label }))]} />
@@ -144,7 +150,7 @@ function Typed({ step, busy, quiet, send }: { step: Step; busy: boolean; quiet: 
           </fieldset>
         );
       })}
-      {!more && step.fields.some(late) && (
+      {!more && asked.some(late) && (
         <button type="button" className="bsc-link" onClick={() => setMore(true)}>
           {say("rx.more")}
         </button>
@@ -157,7 +163,7 @@ function Typed({ step, busy, quiet, send }: { step: Step; busy: boolean; quiet: 
 }
 
 /** An unpaid order, paid here. Drawn only when the order waits for money: it takes the page's payment. */
-function Pay({ id }: { id: string }) {
+function Pay({ id, partial }: { id: string; partial: boolean }) {
   const say = useWords();
   const { Choice, Notice } = useParts();
   const payment = usePayment({ id });
@@ -183,7 +189,7 @@ function Pay({ id }: { id: string }) {
       ))}
       {!payment.ownButton && (
         <button type="button" className="bsc-button" aria-busy={busy} aria-disabled={busy} onClick={busy ? undefined : payment.pay}>
-          {busy ? say("ck.sending") : payment.amount ? say("pay.go", { x: payment.amount.display }) : say("ck.pay")}
+          {busy ? say("ck.sending") : payment.amount && !partial ? say("pay.go", { x: payment.amount.display }) : say("ck.pay")}
         </button>
       )}
     </div>

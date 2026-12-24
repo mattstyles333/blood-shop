@@ -22,6 +22,40 @@ pub fn date(lang: Lang, text: str, today: Option<str>) -> str {
     }
 }
 
+/// The day of `text`, with its year only when that is not the year of `today`: "1 July". Without
+/// `today` the year is said.
+pub fn day(lang: Lang, text: str, today: Option<str>) -> str {
+    let .Some(d) = read_day(text) else { return text.clone() }
+    let now: u64 = match today { .Some(t) => match read_day(t) { .Some(n) => n.0, .None => 0u64 }, .None => 0u64 }
+    day_named(lang, d, true, d.0 != now)
+}
+
+/// Two days as one span: "29 to 30 December". A month or a year both share is said once, and a
+/// year only when it is not that of `today`; without `today`, not that of `from`.
+pub fn days(lang: Lang, from: str, to: str, today: Option<str>) -> str {
+    let a: Option<(u64, u64, u64)> = read_day(from)
+    let b: Option<(u64, u64, u64)> = read_day(to)
+    let .Some(first) = a else { return if from == to { from.clone() } else { filled(lang, .CkDays, [("a", from.clone()), ("b", to.clone())]) } }
+    let .Some(last) = b else { return filled(lang, .CkDays, [("a", from.clone()), ("b", to.clone())]) }
+    let now: u64 = match today { .Some(t) => match read_day(t) { .Some(n) => n.0, .None => first.0 }, .None => first.0 }
+    if first == last { return day_named(lang, last, true, last.0 != now) }
+    let one_year: bool = first.0 == last.0
+    let start: str = day_named(lang, first, !one_year || first.1 != last.1, !one_year && first.0 != now)
+    filled(lang, .CkDays, [("a", start), ("b", day_named(lang, last, true, last.0 != now))])
+}
+
+priv fn day_named(lang: Lang, d: (u64, u64, u64), with_month: bool, with_year: bool) -> str {
+    let (year, month, day) = d
+    let out: str = match lang {
+        .En => "$day",
+        .Fr => if day == 1u64 { "1er" } else { "$day" },
+        .De => "$day.",
+    }
+    if with_month { out = "$out ${month_name(lang, month)}" }
+    if with_year { out = "$out $year" }
+    out
+}
+
 /// The date and the time of `text`: "1 July 2026 at 15:04".
 pub fn date_time(lang: Lang, text: str, today: Option<str>) -> str {
     let d: str = date(lang, text, today)
