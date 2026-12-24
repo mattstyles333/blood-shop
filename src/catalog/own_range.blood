@@ -1,0 +1,66 @@
+/// The one answer to "which products may this buyer not see": everything a range holds, less what a
+/// range that names them holds. Every read that shows or sells a product takes it through
+/// [[visible_condition]], which cannot be built without it.
+namespace catalog
+
+@derive(sql.Row)
+priv struct RangeRow {
+    named: bool,
+    products: str,
+    collections: str,
+}
+
+/// The IDs of the products hidden from this buyer, as a JSON list; `[]` where the store has no range.
+pub fn hidden_products(store: str, company: Option<str>, customer: Option<str>) -> str needs { sql.Db } fails { sql.Error } {
+    let ranges = sql"select range_names(store_id, companies, groups, ${company}, ${customer}) as named,
+            array_to_json(products)::text as products, array_to_json(collections)::text as collections
+        from own_range where store_id = $store".query_as<RangeRow>()?
+    if ranges.len() == 0u64 { return "[]" }
+    let held: Vec<str> = []
+    let open: Vec<str> = []
+    let held_in: Vec<str> = []
+    let open_in: Vec<str> = []
+    for r in ranges {
+        for id in range_ids(r.products)? {
+            held.push(id.clone())
+            if r.named { open.push(id.clone()) }
+        }
+        for id in range_ids(r.collections)? {
+            held_in.push(id.clone())
+            if r.named { open_in.push(id.clone()) }
+        }
+    }
+    let every = range_members(store, held_in)?
+    let named = range_members(store, open_in)?
+    let held_list = std.json.encode(held)
+    let open_list = std.json.encode(open)
+    sql"select coalesce(json_agg(p.id), '[]')::text from product p where p.store_id = $store
+            and (p.id in (select jsonb_array_elements_text(${held_list}::jsonb)) or $every)
+            and not (p.id in (select jsonb_array_elements_text(${open_list}::jsonb)) or $named)".scalar<str>()?
+}
+
+priv fn range_ids(text: str) -> Vec<str> fails { sql.Error } {
+    try { std.json.decode<Vec<str>>(text)? } catch { _ => fail sql.Error.Decode }
+}
+
+/// `product p` is in one of these collections.
+priv fn range_members(store: str, ids: Vec<str>) -> sql.Query needs { sql.Db } fails { sql.Error } {
+    if ids.len() == 0u64 { return sql"false" }
+    let wanted = std.json.encode(ids)
+    let cond = sql"c.id in (select jsonb_array_elements_text(${wanted}::jsonb))"
+    let rows = collection_select(store, cond).query_as<DocRow>()?
+    let parts: Vec<sql.Query> = []
+    for c in decode_docs<AdminCollection>(rows)? { parts.push(member_condition(store, c)) }
+    if parts.len() == 0u64 { return sql"false" }
+    sql.join_queries(parts.view_of(), " or ")
+}
+
+/// [[hidden_products]] for whoever this request is from; a guest where nobody is signed in.
+pub fn hidden_here(store: str) -> str needs { kit.Ctx, sql.Db } fails { sql.Error } {
+    let who = kit.Ctx.caller()
+    let company: Option<str> = match who.company {
+        .Some(m) => .Some(m.company_id.clone()),
+        .None => .None,
+    }
+    hidden_products(store, company, who.customer_id.clone())?
+}
