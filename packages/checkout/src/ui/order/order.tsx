@@ -47,7 +47,7 @@ export function OrderPage({ order: asked, fresh }: OrderPageProps) {
     ) : (
       <Skeleton />
     );
-  const thank = fresh ?? (order.status !== "cancelled" && Date.now() - Date.parse(order.created_at) < 86_400_000);
+  const thank = order.status !== "pending_payment" && (fresh ?? (order.status !== "cancelled" && Date.now() - Date.parse(order.created_at) < 86_400_000));
   const name = order.shipping_address?.first_name || order.billing_address?.first_name;
   const needs = order.needs_you;
   return (

@@ -85,7 +85,7 @@ export function OrderDue({ link, continueUrl, placed }: { link: { id: string; to
         </dl>
       )}
       {!due && <p className="bsc-hint">{say("total.partial")}</p>}
-      {due && due.amount > 0 && payment.methods.length > 1 && (
+      {(!due || due.amount > 0) && payment.methods.length > 1 && (
         <Choice legend={say("ck.payment")} value={payment.method} onChange={(code) => payment.choose(code as PaymentCode)} options={payment.methods.map((each) => ({ value: each.code, label: each.label }))} />
       )}
       <div className="bsc-card" ref={payment.fieldsRef} />
