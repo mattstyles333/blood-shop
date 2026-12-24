@@ -65,17 +65,21 @@ export function useDraft() {
   const { values, countries } = checkout;
   const at = values.shippingAddress;
 
-  // The country of the market's own language where it sends there (en-GB: GB), else its first.
-  const market = store?.markets.find((each) => each.is_default) ?? store?.markets[0];
-  const home = market?.locale.split("-")[1];
-  const marketCountry = home && market.countries.includes(home) ? home : market?.countries[0];
+  // The country of a market's own language where it sends there (en-GB: GB), else its first.
+  const countryOf = (market = store?.markets.find((each) => each.is_default) ?? store?.markets[0]) => {
+    const home = market?.locale.split("-")[1];
+    return home && market.countries.includes(home) ? home : market?.countries[0];
+  };
+  // The form starts in the market the basket is bought in, which need not be the shop's own.
+  const bought = useCart().cart?.market;
+  const start = countryOf(store?.markets.find((each) => each.code === bought));
   const value = (key: Key): string => {
     if (draft[key] !== undefined) return draft[key]!;
     if (key === "email") return values.email;
     if (key === "name") return at?.name || values.name;
     if (key === "poNumber") return values.poNumber;
     if (key === "note") return values.note;
-    if (key === "country") return at?.country ?? marketCountry ?? countries[0]?.code ?? "";
+    if (key === "country") return at?.country ?? start ?? countries[0]?.code ?? "";
     return (at as Partial<Record<Key, string | null>> | null)?.[key] ?? (key === "phone" ? values.phone : "") ?? "";
   };
   const country: Country | null = countries.find((each) => each.code === value("country")) ?? countries[0] ?? null;
@@ -223,7 +227,7 @@ export function useDraft() {
     /** Whether the goods need an address; else none is asked for. */
     posted,
     /** The shop's own country: the address search is offered there. */
-    home: marketCountry,
+    home: countryOf(),
     /** The server's refusal of what was sent, by field. */
     refused: (key: string): string | undefined => refused[key]?.split("\n")[1],
   };
