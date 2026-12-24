@@ -36,21 +36,17 @@ priv fn drop_endpoint(tx: u64, store: str, id: str) -> bool needs { sql.Db, sql.
 }
 
 pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
-    fn events_list(after: Option<u64>, limit: Option<u64>, cursor: Option<str>) -> kit.List<Event> fails { http.Answered } {
+    fn events_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<Event> fails { http.Answered } {
         let store = kit.need_scope("read")?
-        let size = kit.page_limit(limit)
-        let key = kit.cursor_key(cursor)?
-        let from: i64 = if key.len() == 0u64 {
-            let asked = after ?? 0u64
-            std.num.min(asked, 9223372036854775807u64).to_i64()
-        } else {
-            try { std.text.parse_u64(key)?.to_i64() } catch { _ => fail kit.refuse("bad_request", "The cursor is not one this list gave.") }
-        }
+        let given = kit.need_list("events", req, cursor)?
         try {
             // Outside a transaction, so it commits, and lets go of its lock, on its own.
             let _ = number_events()?
-            let rows = events_after(store, from, size + 1u64)?
-            kit.page(move rows, size, |e: Event| "${e.seq}")
+            let parts: Vec<sql.Query> = [sql"e.store_id = $store", sql"e.seq is not null"]
+            if kit.given_value(given, "after") is .Some(n) { parts.push(sql"e.seq > ${n}::bigint") }
+            if kit.given_value(given, "type") is .Some(t) { parts.push(sql"e.type = any(string_to_array($t, ','))") }
+            let found = kit.list_page(given, "event e", move parts, limit)?
+            kit.List { data: events_by_id(store, found.ids, kit.list_order(given))?, page: found.page.clone() }
         } catch {
             e => fail kit.db_error(e),
         }

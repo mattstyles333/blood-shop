@@ -208,24 +208,17 @@ pub layer Api.Live: Api needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.M
         if !known { fail kit.not_found() }
     }
 
-    fn audit_list(actor: Option<str>, subject: Option<str>, since: Option<str>, until: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<AuditEntry> fails { http.Answered } {
+    fn audit_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<AuditEntry> fails { http.Answered } {
         let store = kit.need_scope("read")?
-        let size = kit.page_limit(limit)
-        let after = kit.cursor_key(cursor)?
-        let from: str = (since ?? "").clone()
-        let to: str = (until ?? "").clone()
+        let given = kit.need_list("audit", req, cursor)?
         try {
-            let faults: Vec<engine.ProblemField> = []
-            if from.len() > 0u64 && !is_time(from)? { faults.push(kit.field_error("since", "invalid", "A time, such as 2026-01-31T00:00:00Z.")) }
-            if to.len() > 0u64 && !is_time(to)? { faults.push(kit.field_error("until", "invalid", "A time, such as 2026-01-31T00:00:00Z.")) }
-            if faults.len() > 0u64 { fail kit.invalid(faults) }
-            let rows = audit_before(store, (actor ?? "").clone(), (subject ?? "").clone(), from, to, after, size + 1u64)?
-            let page = kit.page(move rows, size, |r: AuditRow| r.sort.clone())
+            let parts: Vec<sql.Query> = [sql"a.store_id = $store"]
+            if kit.given_value(given, "until") is .Some(t) { parts.push(sql"a.at < ${t}::timestamptz") }
+            let found = kit.list_page(given, "audit_entry a", move parts, limit)?
             let out: Vec<AuditEntry> = []
-            for r in page.data { out.push(entry_of(r)) }
-            kit.List { data: out, page: page.page.clone() }
+            for r in audit_by_id(store, found.ids, kit.list_order(given))? { out.push(entry_of(r)) }
+            kit.List { data: out, page: found.page.clone() }
         } catch {
-            http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),
         }
     }

@@ -184,21 +184,9 @@ pub struct AuditRow {
     pub sort: str,
 }
 
-pub fn is_time(value: str) -> bool needs { sql.Db } fails { sql.Error } {
-    sql"select pg_input_is_valid($value, 'timestamptz')".scalar<bool>()?
-}
-
-/// Newest first, before the sort key `after` (`<time> <id>`). An empty filter takes everything.
-pub fn audit_before(store: str, actor: str, subject: str, since: str, until: str, after: str, limit: u64) -> Vec<AuditRow> needs { sql.Db } fails { sql.Error } {
-    let most: i64 = limit.to_i64()
-    sql"select id, actor_kind, actor_id, actor_name, operation, subject_type, subject_id, array_to_json(changed)::text as changed,
-            request_id, to_jsonb(at) #>> '{}' as at, (to_jsonb(at) #>> '{}') || ' ' || id as sort
-        from audit_entry
-        where store_id = $store
-            and ($actor = '' or actor_id = $actor)
-            and ($subject = '' or subject_id = $subject)
-            and at >= coalesce(nullif($since, '')::timestamptz, '-infinity')
-            and at < coalesce(nullif($until, '')::timestamptz, 'infinity')
-            and ($after = '' or (at, id) < (nullif(split_part($after, ' ', 1), '')::timestamptz, split_part($after, ' ', 2)))
-        order by audit_entry.at desc, id desc limit $most".query_as<AuditRow>()?
+/// The entries of these IDs.
+pub fn audit_by_id(store: str, ids: str, order: sql.Query) -> Vec<AuditRow> needs { sql.Db } fails { sql.Error } {
+    sql"select a.id, a.actor_kind, a.actor_id, a.actor_name, a.operation, a.subject_type, a.subject_id,
+            array_to_json(a.changed)::text as changed, a.request_id, to_jsonb(a.at) #>> '{}' as at, '' as sort
+        from audit_entry a where a.store_id = $store and a.id = any(string_to_array($ids, ',')) order by ${order}".query_as<AuditRow>()?
 }
