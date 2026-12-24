@@ -116,6 +116,8 @@ DIR` writes `cart.js`) from your own origin or the shop's:
 - **Your own sign-in tells the shop's parts who it is:** `shop.cart.signed_in(reply)` with the reply of
   `POST /v1/auth/sessions` (or the token), `signed_out()`, `customer()` for your own calls, and
   `refresh()` after `POST /v1/me/company/select` or an approval.
+- **"Goes well with"** shows under the lines when products are linked to what is in the basket;
+  `<shop-cart goes-with="off">` hides it.
 - The brand's own font files are loaded by the drawer; a family the page already declares is left alone.
 - Colours and type are CSS variables on `shop-cart`; parts: `button`, `drawer`, `head`, `body`,
   `foot`, `checkout`.

@@ -710,14 +710,28 @@ pub fn suggested(mut view: cart.types.Cart, shelf: Shelf, include: Option<str>) 
             base_currency: shelf.base_currency.clone(), tax_inclusive: shelf.tax_inclusive, company: shelf.company_id.clone(),
             sees: !view.prices_hidden, locale: view.locale.clone(), now,
         }
+        // One variant and nothing to choose: it can be added where it is named.
+        let one: Map<str, str> = Map.new()
+        for product in catalog.product_docs(store, std.json.encode(ids))? {
+            let live: Vec<str> = []
+            for v in product.variants {
+                if v.status is .Active { live.push(v.sku.clone()) }
+            }
+            if !product.requires_configuration && live.len() == 1u64 { one.insert(product.id.clone(), live[0u64].clone()) }
+        }
         for card in catalog.cards_of(store, at, view.locale, ids)? {
+            let buyable: bool = card.availability.status != "out_of_stock" && card.availability.status != "unavailable"
+            let sku: Option<str> = match one.get_view(card.id) {
+                .Some(found) => if buyable { .Some(found.to_owned()) } else { .None },
+                .None => .None,
+            }
             let image: Option<str> = match card.image {
                 .Some(media) => .Some(media.url.clone()),
                 .None => .None,
             }
             view.goes_with.push(cart.types.Suggestion {
                 handle: card.handle.clone(), title: card.title.clone(), image, price: card.price.unit.clone(),
-                from: card.price.status == kit.PriceStatus.From,
+                from: card.price.status == kit.PriceStatus.From, sku,
             })
         }
     } catch {
