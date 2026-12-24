@@ -381,7 +381,10 @@ export async function inline(box: HTMLElement): Promise<void> {
     const reply = await post({ op: "payment.ended", provider, told: JSON.stringify(ending) }).catch(() => ({ waiting: true }));
     if (reply.go) return location.assign(reply.go);
     // Not known yet: nothing more can be pressed.
-    if (reply.waiting) return said.say(waiting ?? "");
+    if (reply.waiting) {
+      for (const each of [main, other]) if (each) each.hidden = true;
+      return said.say(waiting ?? "");
+    }
     const version = form.querySelector<HTMLInputElement>("[name=version]");
     if (version && reply.version) version.value = reply.version;
     const template = block?.nextElementSibling as HTMLTemplateElement | undefined;
