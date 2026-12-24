@@ -1,0 +1,196 @@
+/// Suppliers and what each sells.
+namespace supply
+
+/// Who goods are bought from.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Suppliers")
+pub service Suppliers {
+    /// Suppliers, newest first. Publishable keys reach none of this: costs need a secret key.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    /// List: suppliers.
+    /// Refuses: bad_request, invalid_input.
+    @http.get(path: "/admin/suppliers")
+    @http.request(req)
+    fn suppliers_list(req: http.Request, limit: Option<u64>, cursor: Option<str>) -> kit.List<Supplier> fails { http.Answered }
+
+    /// Adds a supplier.
+    /// Refuses: invalid_input, conflict.
+    @http.post(path: "/admin/suppliers")
+    fn suppliers_create(input: SupplierInput) -> Supplier fails { http.Answered }
+
+    /// One supplier.
+    /// - `id`: the supplier's ID.
+    /// Refuses: not_found.
+    @http.get(path: "/admin/suppliers/{id}")
+    fn suppliers_get(id: str) -> Supplier fails { http.Answered }
+
+    /// Replaces a supplier's details. What it sells stays.
+    /// - `id`: the supplier's ID.
+    /// Refuses: not_found, invalid_input, conflict.
+    @http.put(path: "/admin/suppliers/{id}")
+    fn suppliers_put(id: str, input: SupplierInput) -> Supplier fails { http.Answered }
+
+    /// Removes a supplier. One that has purchase orders is archived instead, and the reply says so.
+    /// - `id`: the supplier's ID.
+    /// Refuses: not_found.
+    @http.delete(path: "/admin/suppliers/{id}")
+    fn suppliers_delete(id: str) -> SupplierRemoved fails { http.Answered }
+
+    /// What a supplier sells, by SKU.
+    /// - `id`: the supplier's ID.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    /// Refuses: not_found.
+    @http.get(path: "/admin/suppliers/{id}/items")
+    fn suppliers_items_list(id: str, limit: Option<u64>, cursor: Option<str>) -> kit.List<SupplierItem> fails { http.Answered }
+
+    /// Says that a supplier sells a variant, or changes on what terms. Idempotent. With
+    /// `preferred`, no other supplier of the variant stays preferred.
+    /// - `id`: the supplier's ID.
+    /// - `sku`: the variant's SKU.
+    /// Refuses: not_found, invalid_input.
+    @http.put(path: "/admin/suppliers/{id}/items/{sku}")
+    fn suppliers_items_put(id: str, sku: str, input: SupplierItemInput) -> SupplierItem fails { http.Answered }
+
+    /// Says that a supplier no longer sells a variant.
+    /// - `id`: the supplier's ID.
+    /// - `sku`: the variant's SKU.
+    /// Refuses: not_found.
+    @http.delete(path: "/admin/suppliers/{id}/items/{sku}")
+    fn suppliers_items_delete(id: str, sku: str) fails { http.Answered }
+}
+
+/// A person to write to at a supplier.
+@derive(std.Json, kit.Shape)
+pub struct SupplierContact {
+    @kit.Shape(example: "Sam Field")
+    pub name: str,
+    @kit.Shape(example: "orders@example.com")
+    pub email: str = "",
+    @kit.Shape(example: "+44 20 7946 0000")
+    pub phone: str = "",
+}
+
+/// Where a supplier is.
+@derive(std.Json, kit.Shape)
+pub struct SupplierAddress {
+    @kit.Shape(example: "1 Mill Lane")
+    pub line1: str,
+    @kit.Shape(example: "Unit 4")
+    pub line2: str = "",
+    @kit.Shape(example: "Leeds")
+    pub city: str,
+    @kit.Shape(example: "LS1 1AA")
+    pub postcode: str = "",
+    /// ISO 3166 alpha-2.
+    @kit.Shape(example: "GB")
+    pub country: str,
+}
+
+/// Days from ordering to arrival.
+@derive(std.Json, kit.Shape)
+pub struct SupplierLeadDays {
+    @kit.Shape(example: "5")
+    pub min: i64,
+    @kit.Shape(example: "10")
+    pub max: i64,
+}
+
+/// The body that adds or replaces a supplier.
+@derive(std.Json, kit.Shape)
+pub struct SupplierInput {
+    @kit.Shape(example: "Northern Cases Ltd")
+    pub name: str,
+    /// The store's own short name for it, once per store.
+    @kit.Shape(example: "northern")
+    pub code: str,
+    pub contacts: Vec<SupplierContact> = [],
+    pub address: Option<SupplierAddress> = .None,
+    /// ISO 4217. Every cost of this supplier is in it.
+    @kit.Shape(example: "GBP")
+    pub currency: str,
+    /// Payment terms in words.
+    @kit.Shape(example: "30 days from invoice")
+    pub payment_terms: str = "",
+    pub lead_days: Option<SupplierLeadDays> = .None,
+    /// Smallest order it takes, in minor units of its currency.
+    @kit.Shape(example: "10000")
+    pub min_order_amount: Option<i64> = .None,
+    @kit.Shape(example: "Closed in August")
+    pub notes: str = "",
+    /// `active` or `archived`.
+    @kit.Shape(example: "active")
+    pub status: str = "active",
+}
+
+/// A supplier.
+@derive(std.Json, kit.Shape)
+pub struct Supplier {
+    @kit.Shape(example: "supp_01")
+    pub id: str,
+    @kit.Shape(example: "Northern Cases Ltd")
+    pub name: str,
+    @kit.Shape(example: "northern")
+    pub code: str,
+    pub contacts: Vec<SupplierContact>,
+    pub address: Option<SupplierAddress>,
+    @kit.Shape(example: "GBP")
+    pub currency: str,
+    @kit.Shape(example: "30 days from invoice")
+    pub payment_terms: str,
+    pub lead_days: Option<SupplierLeadDays>,
+    @kit.Shape(example: "10000")
+    pub min_order_amount: Option<i64>,
+    @kit.Shape(example: "Closed in August")
+    pub notes: str,
+    /// `active` or `archived`.
+    @kit.Shape(example: "active")
+    pub status: str,
+}
+
+/// What became of a removed supplier.
+@derive(std.Json, kit.Shape)
+pub struct SupplierRemoved {
+    /// True when history needs it: it was archived, not deleted.
+    @kit.Shape(example: "false")
+    pub archived: bool,
+}
+
+/// The terms on which a supplier sells one variant.
+@derive(std.Json, kit.Shape)
+pub struct SupplierItemInput {
+    /// The supplier's own code for it.
+    @kit.Shape(example: "NC-100")
+    pub supplier_sku: str = "",
+    /// Cost of one unit in minor units of the supplier's currency, up to four decimals.
+    @kit.Shape(example: "212.5")
+    pub unit_cost_decimal: str,
+    /// Units in a pack.
+    @kit.Shape(example: "10")
+    pub pack_size: i64 = 1,
+    /// Fewest units it takes in one order.
+    @kit.Shape(example: "50")
+    pub min_quantity: i64 = 1,
+    /// Whether this is the supplier to order the variant from.
+    @kit.Shape(example: "true")
+    pub preferred: bool = false,
+}
+
+/// A variant a supplier sells.
+@derive(std.Json, kit.Shape)
+pub struct SupplierItem {
+    @kit.Shape(example: "CASE-BLACK")
+    pub sku: str,
+    @kit.Shape(example: "NC-100")
+    pub supplier_sku: str,
+    /// Minor units of the supplier's currency, up to four decimals.
+    @kit.Shape(example: "212.5")
+    pub unit_cost_decimal: str,
+    @kit.Shape(example: "10")
+    pub pack_size: i64,
+    @kit.Shape(example: "50")
+    pub min_quantity: i64,
+    @kit.Shape(example: "true")
+    pub preferred: bool,
+}

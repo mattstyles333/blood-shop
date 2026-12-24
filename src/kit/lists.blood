@@ -14,6 +14,8 @@ pub fn list_of(name: str) -> Option<ListDesc> {
         "reviews" => .Some(reviews_list_desc()),
         "audit" => .Some(audit_list_desc()),
         "stock" => .Some(stock_list_desc()),
+        "stock_movements" => .Some(stock_movements_list_desc()),
+        "transfers" => .Some(transfers_list_desc()),
         "baskets" => .Some(baskets_list_desc()),
         "payments" => .Some(payments_list_desc()),
         "refunds" => .Some(refunds_list_desc()),
@@ -31,7 +33,11 @@ pub fn list_of(name: str) -> Option<ListDesc> {
         "messages" => .Some(messages_list_desc()),
         "stores" => .Some(stores_list_desc()),
         "company_locations" => .Some(company_locations_list_desc()),
+        "order_lists" => .Some(order_lists_list_desc()),
         "quantity_rules" => .Some(quantity_rules_list_desc()),
+        "suppliers" => .Some(suppliers_list_desc()),
+        "purchase_orders" => .Some(purchase_orders_list_desc()),
+        "search_pins" => .Some(search_pins_list_desc()),
         _ => .None,
     }
 }
@@ -49,7 +55,7 @@ priv fn jobs_list_desc() -> ListDesc {
         typed_field("due_to", Value.Day, Test.DayUntil("j.due_on"), "Due on or before this day."),
         typed_field("waiting", Value.Flag, Test.Holds("exists (select 1 from work_part p where p.store_id = j.store_id and p.job_id = j.id and p.arrived_at is null)"), "Waiting for a part."),
         typed_field("late", Value.Flag, Test.Holds("exists (select 1 from work_part p where p.store_id = j.store_id and p.job_id = j.id and p.arrived_at is null and p.expected_on < current_date)"), "A part is past its expected day."),
-        typed_field("ready", Value.Flag, Test.Holds("j.stage_id in (select id from work_stage where ready)"), "At a ready stage."),
+        typed_field("ready", Value.Flag, Test.Holds("j.stage_id in (select id from work_stage where store_id = j.store_id and ready)"), "At a ready stage."),
         typed_field("open", Value.Flag, Test.Holds("exists (select 1 from order_line l join orders o on o.store_id = l.store_id and o.id = l.order_id where l.store_id = j.store_id and l.id = j.line_id and o.status <> 'cancelled' and l.quantity > l.shipped_quantity + l.cancelled_quantity)"), "Units of the line are still to be sent."),
     ]
     date_fields(mut fields, "j.created_at", "j.updated_at")
@@ -193,6 +199,9 @@ priv fn reviews_list_desc() -> ListDesc {
         choice_field("status", "r.status", "pending,published,hidden", "Only these."),
         words_field("product", Test.Own, "A product's handle."),
         typed_field("rating", Value.Count, Test.Own, "Only this many stars."),
+        words_field("product_id", Test.Equals("r.product_id"), "A product's ID."),
+        words_field("source", Test.Equals("r.source"), "Where an imported review comes from."),
+        typed_field("has_reply", Value.Flag, Test.Own, "True for reviews the shop has replied to."),
     ]
     date_fields(mut fields, "r.created_at", "")
     ListDesc { fields, sorts: [oldest("r.created_at"), newest("r.created_at")], id: "r.id" }
@@ -218,6 +227,32 @@ priv fn stock_list_desc() -> ListDesc {
         typed_field("updated_since", Value.Time, Test.Since("s.updated_at"), "Changed at or after this moment."),
     ]
     ListDesc { fields, sorts: [], id: "v.sku" }
+}
+
+/// `stock_movement m`, joined to `location l` and `variant v`.
+priv fn stock_movements_list_desc() -> ListDesc {
+    let fields: Vec<Field> = [
+        words_field("sku", Test.Own, "Only this SKU."),
+        words_field("location", Test.Equals("l.code"), "Only this location's code."),
+        choice_field("kind", "m.kind", "receive,adjust,reserve,release,ship,return,unship,transfer_out,transfer_in,write_off", "Only these."),
+        choice_field("reason_code", "m.reason_code", "count,damaged,lost,found,other", "Only corrections for these."),
+        words_field("order_id", Test.Equals("m.order_id"), "Only this order's ID."),
+        words_field("document_id", Test.Equals("m.document_id"), "Only this document's ID, such as a transfer's."),
+        words_field("actor", Test.Equals("m.actor_id"), "Who did it: a member of staff's or a key's ID."),
+    ]
+    dated(move fields, "m.created_at", "m.id")
+}
+
+/// `transfer t`, joined to `location f` (from) and `location d` (to).
+priv fn transfers_list_desc() -> ListDesc {
+    let fields: Vec<Field> = [
+        choice_field("status", "t.status", "draft,on_the_way,part_arrived,arrived,cancelled", "Only these."),
+        words_field("from", Test.Equals("f.code"), "The code of the location the goods leave."),
+        words_field("to", Test.Equals("d.code"), "The code of the location the goods go to."),
+        words_field("q", Test.Own, "Transfers whose reference has this in it."),
+    ]
+    date_fields(mut fields, "t.created_at", "t.updated_at")
+    ListDesc { fields, sorts: [newest("t.created_at"), oldest("t.created_at")], id: "t.id" }
 }
 
 /// `cart c`.
@@ -507,6 +542,13 @@ priv fn company_locations_list_desc() -> ListDesc {
     ListDesc { fields, sorts: [newest("l.created_at"), oldest("l.created_at")], id: "l.id" }
 }
 
+/// `order_list l`.
+priv fn order_lists_list_desc() -> ListDesc {
+    let fields: Vec<Field> = [words_field("q", Test.Own, "Lists whose name holds this.")]
+    date_fields(mut fields, "l.created_at", "l.updated_at")
+    ListDesc { fields, sorts: [newest("l.created_at"), oldest("l.created_at")], id: "l.id" }
+}
+
 /// `quantity_rule r` with its variant `v`, product `p` and price list `l`.
 priv fn quantity_rules_list_desc() -> ListDesc {
     let fields: Vec<Field> = [
@@ -516,4 +558,11 @@ priv fn quantity_rules_list_desc() -> ListDesc {
     ]
     date_fields(mut fields, "r.created_at", "r.updated_at")
     ListDesc { fields, sorts: [newest("r.created_at"), oldest("r.created_at")], id: "r.key" }
+}
+
+/// `search_pin s`.
+priv fn search_pins_list_desc() -> ListDesc {
+    let fields: Vec<Field> = [words_field("q", Test.Own, "Terms that start with this.")]
+    date_fields(mut fields, "s.created_at", "s.updated_at")
+    ListDesc { fields, sorts: [newest("s.created_at"), oldest("s.created_at")], id: "s.term" }
 }

@@ -1,0 +1,113 @@
+/// Files in and out of MCP tool calls, and the resources. Whether the key may is asked where the
+/// operation runs; only fetching an address for a caller is kept to secret keys.
+namespace app
+
+priv const MCP_BODY: u64 = 7340032u64
+priv const MCP_TOO_LARGE: str = "The body is over 7 MB. A file over 5 MB goes over HTTP, as the raw body of POST /v1/files or POST /v1/admin/imports."
+
+priv struct FileIn {
+    filename: str,
+    data: Vec<u8>,
+}
+
+priv fn too_large(op: agent.ToolOp) -> str {
+    "The file is over 5 MB: send it over HTTP, ${op.method} ${op.path} with the file as the raw body and Authorization: Bearer."
+}
+
+/// The bytes of `{filename, mime, base64}` or `{url}`.
+priv fn file_in(given: std.json.Value, staff: bool, op: agent.ToolOp) -> Result<FileIn, str> needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let filename = agent.text_of(given, "filename")
+    let packed = agent.text_of(given, "base64")
+    let url = agent.text_of(given, "url")
+    if packed.len() > 0u64 && url.len() == 0u64 {
+        if packed.len() > (agent.MCP_FILE_BYTES + 2u64) / 3u64 * 4u64 { return .Err(too_large(op)) }
+        let data: Vec<u8> = try { std.enc.base64_decode_vec(packed, .Standard)? } catch { _ => return .Err("`file.base64` is not base64.") }
+        if data.len() > agent.MCP_FILE_BYTES { return .Err(too_large(op)) }
+        return .Ok(FileIn { filename, data })
+    }
+    if url.len() == 0u64 || packed.len() > 0u64 { return .Err("Give `file.base64` or `file.url`, one of the two.") }
+    if !staff { return .Err("`file.url` needs a secret key: send `file.base64`.") }
+    if events.address_fault(url, false) is .Some(why) { return .Err("`file.url`: $why") }
+    let policy = http.ClientFetchConfig { allow_http: false, allow_private_ips: false }
+    provide { http.ClientFetch(policy) } {
+        try {
+            let request = http.ClientRequest.get(url)
+                .with_timeout(http.ClientTimeout { connect_ms: 5000u64, headers_ms: 10000u64, total_ms: 15000u64, idle_ms: 5000u64 })
+                .with_max_response_bytes(agent.MCP_FILE_BYTES)
+            let reply = http.Client.execute(request)?
+            if reply.status != 200u16 { return .Err("`file.url` answered ${reply.status}, not 200.") }
+            let last: str = url.split("?")[0u64].clone()
+            let parts = last.split("/")
+            let name: str = if filename.len() > 0u64 { filename } else { parts[parts.len() - 1u64].clone() }
+            .Ok(FileIn { filename: name, data: reply.body.clone() })
+        } catch {
+            _ => .Err("`file.url` could not be fetched: it must be a public https address answering with at most 5 MB."),
+        }
+    }
+}
+
+/// The file's name goes where the operation takes one and the call gave none.
+priv fn named(mut call: kit.Call, op: agent.ToolOp, filename: str) {
+    if filename.len() == 0u64 { return }
+    for wanted in ["filename", "name"] {
+        if !op.query.contains(wanted.clone()) { continue }
+        for given in call.query {
+            if given.name == wanted { return }
+        }
+        call.query.push(kit.Arg { name: wanted.clone(), value: filename.clone() })
+        return
+    }
+}
+
+/// The tool result of a reply: a PDF, a CSV or a download as an embedded resource.
+priv fn file_out(op: agent.ToolOp, reply: kit.Reply) -> str {
+    let csv = reply.content_type.starts_with("text/csv")
+    let file = reply.status == 200u16 && (csv || reply.data.len() > 0u64 || reply.content_type.starts_with("application/pdf") || is_download(op.id))
+    if !file { return agent.tool_result_tagged(reply.status, reply.body, reply.etag) }
+    let size: u64 = if reply.data.len() > 0u64 { reply.data.len() } else { reply.body.len() }
+    if size > agent.MCP_FILE_BYTES {
+        return refused_tool("payload_too_large", "The file is $size bytes, over 5 MB: read it over HTTP, ${op.method} ${op.path} with Authorization: Bearer.")
+    }
+    let content: str = if reply.data.len() > 0u64 {
+        "\"blob\":\"${std.enc.base64_str(reply.data.view_of(), std.enc.Base64.Standard)}\""
+    } else if csv {
+        "\"text\":${std.json.encode(reply.body)}"
+    } else {
+        "\"blob\":\"${std.enc.base64_str(std.bytes.of_str(reply.body).view_of(), std.enc.Base64.Standard)}\""
+    }
+    "{\"resultType\":\"complete\",\"content\":[{\"type\":\"resource\",\"resource\":{\"uri\":\"bloodshop://result/${op.id}\",\"mimeType\":${std.json.encode(reply.content_type)},$content}}],\"isError\":false}"
+}
+
+priv const GUIDE_URI: str = "bloodshop://store/llms.txt"
+priv const BLUEPRINT_URI: str = "bloodshop://store/blueprint"
+priv const SETTINGS_URI: str = "bloodshop://store/settings"
+
+priv fn may_read_settings(who: kit.Caller) -> bool needs { kit.Operations } {
+    for op in tools_for(kit.Operations.list(), who) {
+        if op.id == "settings.get" { return true }
+    }
+    false
+}
+
+priv fn resources_json(who: kit.Caller) -> str needs { kit.Operations } {
+    let out: str = "{\"uri\":\"$GUIDE_URI\",\"name\":\"llms.txt\",\"title\":\"The guide of this shop\",\"mimeType\":\"text/markdown\"},{\"uri\":\"$BLUEPRINT_URI\",\"name\":\"blueprint\",\"title\":\"The pages to build\",\"mimeType\":\"application/json\"}"
+    if may_read_settings(who) { out.push(",{\"uri\":\"$SETTINGS_URI\",\"name\":\"settings\",\"title\":\"The store's settings\",\"mimeType\":\"application/json\"}") }
+    out
+}
+
+priv fn resource_read(uri: str, who: kit.Caller, asked: McpAsk) -> Option<str> needs { kit.Operations, payment.Desk, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let (status, mime, text) = if uri == GUIDE_URI || uri == BLUEPRINT_URI {
+        let operation: str = if uri == GUIDE_URI { "store.llms" } else { "store.blueprint" }
+        let res = agent_reply(operation, true, .None, asked.origin.clone(), asked.key.clone())
+        let status: u16 = res.status
+        let mime: str = if uri == GUIDE_URI { "text/markdown" } else { "application/json" }
+        (status, mime, reply_body(move res))
+    } else if uri == SETTINGS_URI && may_read_settings(who) {
+        let reply = kit.Operations.run(kit.Call { operation: "settings.get" }, kit.Txn.Own)
+        (reply.status, "application/json", reply.body.clone())
+    } else {
+        return .None
+    }
+    if status >= 300u16 { return .None }
+    .Some("{\"uri\":\"$uri\",\"mimeType\":\"$mime\",\"text\":${std.json.encode(text)}}")
+}

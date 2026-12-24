@@ -1,0 +1,45 @@
+/// The hosted checkout as the React page: one small HTML shell in the brand's colours, which the
+/// script of `packages/checkout` fills (setting `checkout_ui`).
+namespace checkout
+
+/// The shell for this visit, or `None` for the classic pages: the setting says so, this build
+/// carries no script, the key's text is not kept, or the shop handed over a signed-in shopper,
+/// whose session the browser cannot be given.
+pub fn react_page(d: Desk) -> Option<Reply> needs { sql.Db, kit.Operations } fails { sql.Error } {
+    if store.checkout_ui(d.v.store_id)? != store.CheckoutUi.React { return .None }
+    if !built.carried(built.checkout_ui_file()) || d.v.public_key.is_empty() || d.v.session_id.len() > 0u64 { return .None }
+    let .Some(c) = cart_now(d) else { return .None }
+    // A basket that has become an order goes on at the order's page.
+    if c.placed is .Some(placed) {
+        keep_order(d.v, placed.order_id)?
+        return .Some(redirect("${base_path(d.v.storefront_id)}/order"))
+    }
+    let .Some(at) = site(d, c.locale)? else { return .None }
+    let .Some(brand) = at.brand else { return .None }
+    .Some(Reply { status: 200u16, html: shell(d, c.locale, at.name, brand, at.shop_url) })
+}
+
+priv fn esc(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+/// A colour as it may stand in a style; anything else is left to the page's own.
+priv fn colour(value: str, other: str) -> str {
+    if store.luminance(value) is .Some(_) { value.clone() } else { other.clone() }
+}
+
+priv fn shell(d: Desk, locale: str, name: str, brand: cart.types.Brand, shop_url: str) -> str needs { sql.Db } {
+    // A dark paper is the top's ground, and the ink what is typed on (`ui/brand.ts`).
+    let dark: bool = (store.luminance(brand.paper) ?? 1.0) < 0.2
+    let paper = colour(if dark { brand.ink } else { brand.paper }, "#ffffff")
+    let top = colour(brand.head_bg, "#f1f1ef")
+    let script = "/checkout-ui.js"
+    let app = built.checkout_app_path("${built.checkout_app_file().hash}.js")
+    let look = esc(std.json.encode(brand))
+    let html: str = "<!doctype html><html lang=\"${esc(locale)}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>${esc(name)}</title>"
+    html.push("<style>body{margin:0;background:$paper}bloodshop-checkout{display:block;min-height:100vh}.wait{height:14rem;background:$top}</style>")
+    html.push("<link rel=\"modulepreload\" href=\"$app\"><script type=\"module\" src=\"$script\" data-key=\"${esc(d.v.public_key)}\"></script></head><body>")
+    html.push("<bloodshop-checkout locale=\"${esc(locale)}\" cart=\"${esc(d.v.cart_id)}\" cart-token=\"${esc(d.cart_token)}\" continue-url=\"${esc(shop_url)}\" brand=\"$look\"><div class=\"wait\"></div></bloodshop-checkout>")
+    html.push("<noscript><p>This page needs JavaScript.</p></noscript></body></html>")
+    html
+}

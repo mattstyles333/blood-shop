@@ -1,0 +1,191 @@
+/// Bundles in a cart. Each part is a line of its own, so stock, tax, discounts and returns are
+/// those of any line; the lines of one bundle share a group and are changed together.
+namespace cart
+
+/// Bundles in a cart.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Bundles in a cart")
+pub service CartBundles {
+    /// Adds a bundle in one call. Each part becomes a line named by the bundle in its `reference`;
+    /// their amounts add up to the bundle's price.
+    /// - `id`: the cart.
+    /// - `include`: as for `carts.add_lines`.
+    /// Refuses: not_found, sign_in_required, forbidden, invalid_input, version, conflict, cart_completed.
+    @http.post(path: "/carts/{id}/bundles")
+    @http.query_params(include)
+    fn carts_add_bundle(id: str, input: CartBundleAdd, include: Option<str>) -> cart.types.Cart fails { http.Answered }
+
+    /// Changes how many of a bundle the cart holds.
+    /// - `id`: the cart.
+    /// - `line_id`: any line of the bundle.
+    /// Refuses: not_found, sign_in_required, forbidden, invalid_input, version, conflict, cart_completed.
+    @http.patch(path: "/carts/{id}/bundles/{line_id}")
+    @http.query_params(include)
+    fn carts_update_bundle(id: str, line_id: str, input: CartBundlePatch, include: Option<str>) -> cart.types.Cart fails { http.Answered }
+
+    /// Takes a bundle out: all its lines.
+    /// - `id`: the cart.
+    /// - `line_id`: any line of the bundle.
+    /// Refuses: not_found, sign_in_required, forbidden, version, conflict, cart_completed.
+    @http.delete(path: "/carts/{id}/bundles/{line_id}")
+    @http.query_params(version, include)
+    fn carts_remove_bundle(id: str, line_id: str, version: Option<i64>, include: Option<str>) -> cart.types.Cart fails { http.Answered }
+}
+
+/// What the shopper chose for one part.
+@derive(std.Json, kit.Shape)
+pub struct BundleChoice {
+    /// The part, counted from 0.
+    @kit.Shape(example: "0")
+    pub part: i64,
+    /// One of the part's SKUs; not needed where it has one.
+    pub sku: Option<str> = .None,
+    /// A configured part's answers, by step.
+    pub answers: Option<kit.Json> = .None,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct CartBundleAdd {
+    /// The bundle's key.
+    @kit.Shape(example: "frame-and-case")
+    pub bundle: str,
+    @kit.Shape(example: "1")
+    pub quantity: i64 = 1,
+    pub choices: Vec<BundleChoice> = [],
+    /// The version the cart was read at.
+    pub version: Option<i64> = .None,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct CartBundlePatch {
+    @kit.Shape(example: "2")
+    pub quantity: i64,
+    pub version: Option<i64> = .None,
+}
+
+/// The bundle a line being added is part of.
+pub struct BundleTag {
+    pub key: str,
+    pub group: str,
+    /// Units of each part in one bundle, in the order of the lines added.
+    pub per: Vec<i64>,
+}
+
+pub fn tag_line(store: str, line: str, tag: BundleTag, i: u64) needs { sql.Db } fails { sql.Error } {
+    let per: i64 = tag.per[i]
+    let _ = sql"update cart_line set bundle_key = ${tag.key}, bundle_group = ${tag.group}, bundle_per = ${per}::bigint::int
+        where store_id = $store and id = $line".exec()?
+}
+
+/// Refuses a change to one line of a bundle.
+pub fn need_no_bundle(cart_id: str, line: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    try {
+        let found = sql"select bundle_group from cart_line where store_id = $store and cart_id = $cart_id and id = $line and bundle_group is not null".scalar_opt<str>()?
+        if found is .Some(_) { fail kit.refuse("invalid_state", "This line is part of a bundle: change or remove the bundle (`carts.update_bundle`, `carts.remove_bundle`).") }
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+priv fn group_of(cart_id: str, line: str) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    try {
+        let found = sql"select bundle_group from cart_line where store_id = $store and cart_id = $cart_id and id = $line and bundle_group is not null".scalar_opt<str>()?
+        let .Some(group) = found else { fail kit.refuse("not_found", "The cart has no bundle line with this ID.") }
+        group
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+/// The lines a bundle and the shopper's choices make.
+priv fn add_bundle(id: str, head: HeadRow, input: CartBundleAdd) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    if input.quantity < 1 || input.quantity > 99 { fail kit.invalid([kit.field_error("quantity", "invalid", "Use 1 to 99.")]) }
+    let lines: Vec<CartLineInput> = []
+    let per: Vec<i64> = []
+    let group: str = ""
+    try {
+        let .Some(found) = bundle_for_sale(store, input.bundle)? else { fail kit.invalid([kit.field_error("bundle", "unknown", "No bundle on sale has this key.")]) }
+        for i in 0u64..input.choices.len() {
+            if input.choices[i].part < 0 || input.choices[i].part >= found.parts.len().to_i64() {
+                fail kit.invalid([kit.field_error("choices[$i].part", "unknown", "The bundle has no such part.")])
+            }
+        }
+        for p in 0u64..found.parts.len() {
+            let part = found.parts[p].clone()
+            let sku: str = if part.skus.len() == 1u64 { part.skus[0u64].clone() } else { "" }
+            let answers: Option<kit.Json> = .None
+            for choice in input.choices {
+                if choice.part != p.to_i64() { continue }
+                if choice.sku is .Some(chosen) {
+                    if !part.skus.contains(chosen) { fail kit.invalid([kit.field_error("choices", "not_offered", "Part $p does not offer this SKU.")]) }
+                    sku = chosen.clone()
+                }
+                if choice.answers is .Some(a) { answers = .Some(kit.json(a.text.clone())) }
+            }
+            if sku.len() == 0u64 { fail kit.invalid([kit.field_error("choices", "required", "Choose a SKU for part $p.")]) }
+            lines.push(CartLineInput { sku: .Some(sku), quantity: part.quantity * input.quantity, answers, reference: .Some(found.title.clone()) })
+            per.push(part.quantity)
+        }
+        group = sql"select 'bg_' || replace(gen_random_uuid()::text, '-', '')".scalar<str>()?
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+    add(id, head, lines, .Some(BundleTag { key: input.bundle.clone(), group, per }))?
+}
+
+priv fn answer_cart_bundles(mut at: http.At<CartBundles.Routes>) -> http.Response needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { CartBundles.Live } { CartBundles.handle(mut at) }
+}
+
+pub fn mount_cart_bundles(mut w: kit.Walk) needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<CartBundles.Routes>(mut w, { () -> http.ApiContract => CartBundles.contract() }, { () -> Vec<kit.OpDoc> => CartBundles.docs() }, []) { mut at => answer_cart_bundles(mut at) }
+}
+
+pub layer CartBundles.Live: CartBundles needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn carts_add_bundle(id: str, input: CartBundleAdd, include: Option<str>) -> cart.types.Cart fails { http.Answered } {
+        let repeat = kit.replay()
+        let head = open_cart(id, true)?
+        if repeat is .Some(_) { return view_of(id, include)? }
+        need_writable(head, input.version)?
+        add_bundle(id, head, input)?
+        written(id, include)?
+    }
+
+    fn carts_update_bundle(id: str, line_id: str, input: CartBundlePatch, include: Option<str>) -> cart.types.Cart fails { http.Answered } {
+        let repeat = kit.replay()
+        let head = open_cart(id, true)?
+        if repeat is .Some(_) { return view_of(id, include)? }
+        need_writable(head, input.version)?
+        if input.quantity < 1 || input.quantity > 99 { fail kit.invalid([kit.field_error("quantity", "invalid", "Use 1 to 99.")]) }
+        let store = kit.need_store()?
+        let group = group_of(id, line_id)?
+        try {
+            let _ = sql"update cart_line set quantity = bundle_per * ${input.quantity}::int, updated_at = now()
+                where store_id = $store and cart_id = $id and bundle_group = $group".exec()?
+        } catch {
+            e => fail kit.db_error(e),
+        }
+        written(id, include)?
+    }
+
+    fn carts_remove_bundle(id: str, line_id: str, version: Option<i64>, include: Option<str>) -> cart.types.Cart fails { http.Answered } {
+        let repeat = kit.replay()
+        let head = open_cart(id, true)?
+        if repeat is .Some(_) { return view_of(id, include)? }
+        need_writable(head, version)?
+        let store = kit.need_store()?
+        let group = group_of(id, line_id)?
+        try {
+            let _ = sql"delete from cart_line where store_id = $store and cart_id = $id and bundle_group = $group".exec()?
+        } catch {
+            e => fail kit.db_error(e),
+        }
+        written(id, include)?
+    }
+}

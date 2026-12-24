@@ -460,6 +460,27 @@ sets its own, by API or in the console:
 - A release from before these settings uses the installation's keys for every payment. Rolling
   back to one leaves payments begun on a store's own keys to be settled at the provider.
 
+## Address search in the checkout
+
+Off until a store chooses a provider. Each store sets its own, by API or in the console:
+
+| Call | What it does |
+|---|---|
+| `PUT /v1/admin/address_provider` | `provider` (`ideal_postcodes`, `test` or `none`), `key`, `daily_cap` (500 at first), `countries`. What is left out is kept. |
+| `GET /v1/admin/address_provider` | The setting, the last four characters of the key and the addresses picked today. |
+| `POST /v1/admin/address_provider/check` | Asks the provider whether the key can be used. Costs no lookup. |
+
+- The page calls `GET /v1/addresses?q=&country=` and `GET /v1/addresses/{id}` with a publishable
+  key, and a `Customer-Token` or `cart_id` with that basket's `Cart-Token`. `GET /v1/store` names
+  the countries in `address_search`.
+- A picked address is what the provider charges for. The daily cap (UTC day) bounds it; after it,
+  or when the provider does not answer within 2 s, the answers are empty and the shopper types.
+- `ideal_postcodes` has not been tried with a real key yet. `test` answers invented addresses in
+  GB, IE, DE and FR: never set it on a shop that sells.
+- The stack reaches the provider through `egress`. If you set `EGRESS_HOSTS` yourself, add
+  `api.ideal-postcodes.co.uk`.
+- What a shopper types is not stored or logged by this server; it is sent to the provider.
+
 ## Revolut
 
 Cards on Revolut's own checkout page and, with a public key, Apple Pay, Google Pay, Revolut Pay and
@@ -665,7 +686,7 @@ The stack:
 | `HTTP_PORT` | `8181` | published port that redirects to HTTPS (to port 443) |
 | `HTTPS_PORT` | `8443` | published HTTPS port |
 | `SITE_ADDRESS` | `localhost` | the name Caddy gets a certificate for |
-| `EGRESS_HOSTS` | `api.stripe.com merchant.revolut.com sandbox-merchant.revolut.com` | hosts `egress` may call |
+| `EGRESS_HOSTS` | `api.stripe.com merchant.revolut.com sandbox-merchant.revolut.com api.ideal-postcodes.co.uk` | hosts `egress` may call |
 | `APP_MEMORY` | `512m` | memory limit of the server |
 | `DB_MEMORY` | `1g` | memory limit of Postgres |
 | `IMAGE` | `bloodshop:local` | name of the image built and run |
@@ -688,6 +709,7 @@ The server:
 | `IDLE_TX_TIMEOUT_MS` | `30000` | longest idle transaction |
 | `PUBLIC_URL` | `https://localhost:8443` | the address customers reach the server at |
 | `WEBHOOKS_ENABLED` | `false` | queue and send webhooks; each receiving host must be in `EGRESS_HOSTS` |
+| `TEST_CLOCK_ENABLED` | `false` | for demos and local use (`start.sh --demo` puts `true` in `deploy/.env`): a test shop's time may be moved on (`POST /v1/admin/test_clock/advance`); never with live payments; the database role needs to be a superuser or hold `SET` on `session_replication_role` |
 | `PAYMENTS_LIVE` | `false` | read only to refuse the development mail server with live money; `PAYMENTS_MODE` decides what is offered |
 | `PAYMENTS_MODE` | `off` | `off` offers no real provider, `sandbox` or `live` does (see "Revolut" and "Stripe") |
 | `STRIPE_SECRET_KEY` | | your Stripe secret or restricted key; `sandbox` takes only a test key, `live` only a live one |

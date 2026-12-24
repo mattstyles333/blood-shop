@@ -1,0 +1,106 @@
+/// Every query of purchase orders. Each one filters by the store.
+namespace supply
+
+@derive(sql.Row)
+pub struct OrderRow {
+    pub id: str,
+    pub number: i64,
+    pub supplier_id: str,
+    pub supplier_name: str,
+    pub min_order_amount: Option<i64>,
+    pub location: str,
+    pub location_id: str,
+    pub status: str,
+    pub currency: str,
+    pub delivery_cost: i64,
+    pub expected_on: Option<str>,
+    pub reference: str,
+    pub notes: str,
+    pub arrivals: str,
+    pub sort_key: str,
+}
+
+@derive(sql.Row)
+pub struct PurchaseLineRow {
+    pub id: str,
+    pub variant_id: Option<str>,
+    pub sku: str,
+    pub description: str,
+    pub supplier_sku: str,
+    pub quantity: i64,
+    pub unit_cost_e4: i64,
+    pub received: i64,
+    pub damaged: i64,
+}
+
+pub fn purchase_rows(store: str, mut parts: Vec<sql.Query>, key: sql.Query, order: sql.Query, limit: u64) -> Vec<OrderRow> needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    parts.push(sql"p.store_id = $store")
+    let wanted = sql.and_all(parts)
+    sql"select p.id, p.number, p.supplier_id, s.name as supplier_name, s.min_order_amount, l.code as location, p.location_id,
+            p.status, p.currency, p.delivery_cost, to_char(p.expected_on, 'YYYY-MM-DD') as expected_on, p.reference, p.notes,
+            p.arrivals::text as arrivals, ${key} as sort_key
+        from purchase_order p
+        join supplier s on s.store_id = p.store_id and s.id = p.supplier_id
+        join location l on l.store_id = p.store_id and l.id = p.location_id
+        where ${wanted} order by ${order} limit $take".query_as<OrderRow>()?
+}
+
+pub fn purchase_row(store: str, id: str) -> Option<OrderRow> needs { sql.Db } fails { sql.Error } {
+    let parts: Vec<sql.Query> = [sql"p.id = $id"]
+    let rows = purchase_rows(store, mut parts, sql"''", sql"p.id", 1u64)?
+    if rows.len() == 0u64 { return .None }
+    .Some(rows[0u64].clone())
+}
+
+/// Writers of one order take turns. Its status, or none when there is no such order.
+pub fn lock_purchase(store: str, id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select status from purchase_order where store_id = $store and id = $id for no key update".scalar_opt<str>()?
+}
+
+pub fn purchase_line_rows(store: str, order: str) -> Vec<PurchaseLineRow> needs { sql.Db } fails { sql.Error } {
+    sql"select id, variant_id, sku, description, supplier_sku, quantity::bigint as quantity, unit_cost_e4,
+            received::bigint as received, damaged::bigint as damaged
+        from purchase_order_line where store_id = $store and purchase_order_id = $order order by position, id".query_as<PurchaseLineRow>()?
+}
+
+/// Takes the store's next number. Last of all, so that a refused order leaves no gap.
+pub fn next_purchase_number(store: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    let first = FIRST_NUMBER
+    sql"insert into counter as c (store_id, name, value) values ($store, 'purchase_order', $first)
+        on conflict (store_id, name) do update set value = c.value + 1 returning value".scalar<i64>()?
+}
+
+@derive(sql.Row)
+pub struct Offered {
+    pub variant_id: str,
+    pub sku: str,
+    pub title: str,
+    pub supplier_sku: Option<str>,
+    pub unit_cost_e4: Option<i64>,
+}
+
+/// A variant by SKU, with what this supplier says of it.
+pub fn offered(store: str, supplier: str, sku: str) -> Option<Offered> needs { sql.Db } fails { sql.Error } {
+    sql"select v.id as variant_id, v.sku::text as sku,
+            case when coalesce(v.title, '') = '' then p.title else p.title || ', ' || v.title end as title,
+            i.supplier_sku, i.unit_cost_e4
+        from variant v join product p on p.store_id = v.store_id and p.id = v.product_id
+        left join supplier_item i on i.store_id = v.store_id and i.variant_id = v.id and i.supplier_id = $supplier
+        where v.store_id = $store and v.sku = ${sku}::citext".query_opt<Offered>()?
+}
+
+pub fn incoming_rows(store: str, sku: Option<str>, location: Option<str>, after: str, limit: u64) -> Vec<IncomingStock> needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    sql"select v.sku::text as sku, sum(n.quantity - n.received)::bigint as quantity,
+            to_char(min(p.expected_on), 'YYYY-MM-DD') as expected
+        from purchase_order p
+        join purchase_order_line n on n.store_id = p.store_id and n.purchase_order_id = p.id and n.quantity > n.received
+        join variant v on v.store_id = n.store_id and v.id = n.variant_id
+        join location l on l.store_id = p.store_id and l.id = p.location_id
+        where p.store_id = $store and p.status in ('ordered', 'part_received')
+            and (${sku}::text is null or v.sku = ${sku}::citext)
+            and (${location}::text is null or l.code = ${location}::text)
+            and v.sku::text > $after
+        group by v.sku::text order by v.sku::text limit $take".query_as<IncomingStock>()?
+}

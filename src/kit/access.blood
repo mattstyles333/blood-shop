@@ -2,7 +2,7 @@
 namespace kit
 
 /// The holder token headers, `Idempotency-Key` and the rest a browser may send.
-pub const ALLOWED_HEADERS: str = "Authorization, Content-Type, Cart-Token, Order-Token, Quote-Token, Customer-Token, Idempotency-Key, MCP-Protocol-Version, Mcp-Method, Mcp-Name"
+pub const ALLOWED_HEADERS: str = "Authorization, Content-Type, Cart-Token, Order-Token, Quote-Token, Customer-Token, Idempotency-Key, If-Match, MCP-Protocol-Version, Mcp-Method, Mcp-Name"
 
 pub fn admin_path(path: str) -> bool {
     path == "/v1/admin" || path.starts_with("/v1/admin/")
@@ -11,21 +11,22 @@ pub fn admin_path(path: str) -> bool {
 /// THE list of operations reached without a key: staff sign in to get one, a provider cannot send
 /// one, a payment page is opened by a browser, and the guide has a generic form. A key sent anyway must be good.
 pub fn keyless(path: str) -> bool {
-    path == "/v1/admin/sign_in" || path == "/v1/admin/sign_in/code" || path.starts_with("/v1/webhooks/") || path.starts_with("/v1/test_payments/") || path == "/v1/guide" || path == "/llms.txt" || path.starts_with("/media/")
+    path == "/v1/admin/sign_in" || path == "/v1/admin/sign_in/code" || path.starts_with("/v1/webhooks/") || path.starts_with("/v1/test_payments/") || path == "/v1/guide" || path == "/llms.txt" || path.starts_with("/media/") || path.starts_with("/v1/export_files/")
 }
 
 /// Admin resources (the part after `/v1/admin/`) that `read` reads and `manage` changes.
-pub const MANAGED: [str; 9] = ["settings", "keys", "staff", "webhooks", "storefronts", "markets", "payment_providers", "wallet_domains", "sending"]
+pub const MANAGED: [str; 11] = ["settings", "keys", "staff", "webhooks", "storefronts", "markets", "payment_providers", "wallet_domains", "sending", "address_provider", "test_clock"]
 
 /// Admin resources that `read` reads and `write` changes.
-pub const WRITTEN: [str; 58] = [
-    "assets", "attributes", "audit", "baskets", "carriers", "carts", "checkup", "collections", "companies",
-    "configurators", "customers", "discount_uses", "discounts", "documents", "events", "fields", "files",
-    "gift_cards", "imports", "jobs", "labels", "locations", "mail_previews", "mail_stops", "mail_wordings", "menus",
-    "messages", "money_entries", "orders", "pages", "past_orders", "payment_sessions", "payments",
-    "prescription_rules", "prescriptions", "price_history", "price_lists", "price_problems", "price_status",
-    "private_access", "products", "quantity_rules", "quotes", "redirects", "refunds", "reports", "returns",
-    "reviews", "shipments", "shipping_zones", "stock", "stock_alerts", "stock_movements", "tags", "tax_rates",
+pub const WRITTEN: [str; 66] = [
+    "assets", "attributes", "audit", "baskets", "bulk_changes", "bundles", "carriers", "carts", "checkup",
+    "collections", "companies", "configurators", "customers", "discount_uses", "discounts", "documents", "events",
+    "exports", "fields", "files", "gift_cards", "imported_reviews", "imports", "jobs", "labels", "locations",
+    "mail_previews", "mail_stops", "mail_wordings", "menus", "messages", "money_entries", "orders", "pages",
+    "past_orders", "payment_sessions", "payments", "prescription_rules", "prescriptions", "price_history",
+    "price_lists", "price_problems", "price_status", "private_access", "products", "purchase_orders",
+    "quantity_rules", "quotes", "redirects", "refunds", "reports", "returns", "reviews", "search_pins", "shipments",
+    "shipping_zones", "stock", "stock_alerts", "stock_movements", "suppliers", "tags", "tax_rates", "transfers",
     "translations", "uploads", "work_stages",
 ]
 
@@ -56,7 +57,7 @@ pub fn resource_of(path: str) -> str {
 /// it. None for a resource nobody has placed: the server does not start with one.
 pub fn admin_scope(path: str, reads: bool) -> Option<str> {
     let resource = resource_of(path)
-    if resource == "session" { return .Some("read") }
+    if resource == "session" || resource == "me" { return .Some("read") }
     if installation_path(path) { return .Some("installation") }
     for one in MANAGED {
         if one == resource { return .Some(if reads { "read" } else { "manage" }) }
@@ -81,6 +82,8 @@ pub fn role_scopes(role: str) -> Vec<str> {
 /// The code that refuses a caller on this route, before the handler runs. `reads` is whether the
 /// method is GET or HEAD.
 pub fn route_refusal(path: str, reads: bool, kind: Kind, scopes: Vec<str>) -> Option<str> {
+    // Every key may ask what it is.
+    if path == "/v1/admin/me" && kind != Kind.Anonymous { return .None }
     // An installation key has no store: it reaches the installation's operations only.
     if scopes.contains("installation") && !installation_path(path) && !keyless(path) { return .Some("forbidden") }
     if admin_path(path) && !keyless(path) {

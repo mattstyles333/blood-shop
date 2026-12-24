@@ -175,9 +175,12 @@ priv fn basics(mut out: str, served: Vec<Served>) {
     if has(served, "auth.sign_in") { tokens.push(", `Customer-Token` (from sign-in)") }
     if has(served, "carts.create") {
         line(mut out, "- Further headers, kept in the browser: $tokens.")
-        line(mut out, "- On a writing POST send `Idempotency-Key: <random, 16+ chars>`, the same one on a retry: nothing happens twice.")
+        line(mut out, "- On a write send `Idempotency-Key: <random, 16+ chars>`, the same one on a retry: nothing happens twice.")
     } else if has(served, "auth.sign_in") {
         line(mut out, "- Signed-in calls also send `Customer-Token`.")
+    }
+    if has(served, "products.put") {
+        line(mut out, "- Staff writes: send `If-Match: <the ETag of your read>` and a change made meanwhile is 412, not overwritten; `?dry_run=true` on catalogue, price, discount and stock writes and on deletes answers what would happen and writes nothing.")
     }
     line(mut out, "- **Money**: `{amount, currency, display}`, amount in minor units. Show `display`; never add, convert or round. `null` is unknown or hidden, never 0.")
     line(mut out, "- **Names**: a field that takes only an ID ends in `_id` (`line_id`); a bare name (`variant`) also takes a handle, code or SKU.")
@@ -244,6 +247,10 @@ priv fn ready(mut out: str, parts: Parts, served: Vec<Served>) {
         line(mut out, "\n### ${i + 1u64}. `${part.name}`\n\n${part.does}${if part.html.starts_with("(") { "" } else { "\n\n```\n${part.html}\n```" }}")
         if part.name == "<shop-cart>" { cart_part(mut out, parts, served) }
         if part.name == "<shop-configurator>" { configurator_part(mut out) }
+    }
+    if parts.react {
+        let origin: str = if parts.origin.len() > 0u64 { parts.origin.clone() } else { "SHOP" }
+        line(mut out, "\n### Which checkout\n\nTake the first that fits. 1. The hosted one: nothing to build. 2. The React page on your own site: without React, `<bloodshop-checkout></bloodshop-checkout>` and `<script type=\"module\" src=\"$origin/checkout-ui.js\" data-key=\"pk_…\"></script>`; in React, npm `@bloodshop/checkout`: `<BloodShop url publishableKey><CheckoutPage /></BloodShop>`. 3. Your own drawing over `@bloodshop/checkout/core`, only when neither can show the journey. The React page reads the basket `<shop-cart>` keeps.")
     }
     if parts.cart && has(served, "carts.create") && has(served, "auth.sign_in") {
         let select: str = if has(served, "me.company") { "; `shop.cart.refresh()` after `me.select_company`" } else { "" }
