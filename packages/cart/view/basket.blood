@@ -70,6 +70,17 @@ priv fn holding(c: cart.types.Cart) -> Vec<engine.Next> {
     out
 }
 
+/// The cart without the blocker that the sign-in button answers.
+priv fn beside_sign_in(c: cart.types.Cart) -> cart.types.Cart {
+    let out: cart.types.Cart = c.clone()
+    let kept: Vec<engine.Next> = []
+    for b in c.blockers {
+        if b.code != "sign_in_required" { kept.push(b.clone()) }
+    }
+    out.blockers = kept
+    out
+}
+
 /// The wallets this cart can be paid with straight away.
 pub fn express_slot(c: cart.types.Cart) -> Slot {
     let codes: Vec<cart.types.PaymentCode> = []
@@ -345,15 +356,15 @@ pub fn drawer(lang: cart.words.Lang, site: Site, v: BasketView) -> cart.html.Htm
         for part in unpaid(lang, site, open_order.clone(), c) { body.push(part.clone()) }
     } else {
         if v.closed { body.push(notice(.Bad, .Some(cart.words.word(lang, .ClosedH)), [para(cart.words.word(lang, .ClosedMsg))])) }
-        // With a note above the wallets the two scroll with the lines: a long one fixed at the top
-        // would leave the lines a strip.
-        if !v.closed && wallet_slot(lang, c) is .Some(pay) {
-            if noted(c) { body.push(pay.clone()) } else { parts.push(pay.clone()) }
-        }
+        // A note goes above the wallets, and the two come under the lines and scroll with them: a
+        // shopper sees what they are buying first. Without one the wallets stand fixed at the top.
+        if !v.closed && !noted(c) && wallet_slot(lang, c) is .Some(pay) { parts.push(pay.clone()) }
         body.push(sync_note(lang, v.sync.clone()))
-        body.push(blocked(lang, c))
+        // Signed out, the footer says so and has the button: no box says it again.
+        body.push(blocked(lang, if c.prices_hidden { beside_sign_in(c) } else { c.clone() }))
         body.push(shop_notes(c.notes.clone(), cart.types.NotePlace.Basket))
         body.push(lines(lang, site, c, !v.closed))
+        if !v.closed && noted(c) && wallet_slot(lang, c) is .Some(pay) { body.push(pay.clone()) }
         if !v.closed && !c.prices_hidden {
             body.push(free_delivery(lang, c))
             body.push(code_box(lang, site, v, "$DRAWER-code"))
@@ -364,6 +375,10 @@ pub fn drawer(lang: cart.words.Lang, site: Site, v: BasketView) -> cart.html.Htm
             if holding(c).is_empty() {
                 foot.push(cart.html.el("a", [cart.html.attr("class", "go"), cart.html.attr("href", site.checkout_url), cart.html.flag("data-checkout")], [cart.html.text(cart.words.word(lang, .Checkout))]))
             }
+        }
+        if !v.closed && c.prices_hidden {
+            foot.push(para(cart.words.word(lang, .GateH)))
+            foot.push(cart.html.el("button", [cart.html.attr("type", "button"), cart.html.attr("class", "go"), cart.html.attr("part", "signin"), cart.html.flag("data-signin")], [cart.html.text(cart.words.word(lang, .LinkGo))]))
         }
     }
     parts.push(drawer_part("body", body))

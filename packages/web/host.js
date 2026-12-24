@@ -192,6 +192,13 @@ async function engine(url, hash) {
  * in the page's own HTML or from `first`. It stays as it is until the app draws, and `start` gets
  * its `data-state` as `drawn`.
  */
+/** Loads a brand's font file for the page, once; a family the page has a face of is left alone. */
+export function face(family, url) {
+  const name = (text) => text.split(",")[0].replace(/["']/g, "").trim();
+  const wanted = name(family);
+  if (wanted && ![...D.fonts].some((each) => name(each.family) === wanted)) D.fonts.add(new FontFace(wanted, `url(${JSON.stringify(url)})`, { display: "swap" }));
+}
+
 export function start(config) {
   const kept = store("localStorage", config.prefix);
   const stashed = store("sessionStorage", config.prefix);
@@ -357,6 +364,7 @@ export function start(config) {
       if (a) setTimeout(() => (live.textContent = a), 100);
     } else if (kind === "tell") channel?.postMessage(a);
     else if (kind === "style") style(a);
+    else if (kind === "font") face(a, b);
     else if (kind === "pay") {
       const at = b?.box ? box.querySelector(`[data-pay-box="${CSS.escape(b.box)}"]`) : null;
       config.adapters?.[a]?.(b, (result) => send("pay", { name: a, result }), at);
@@ -574,6 +582,10 @@ export function start(config) {
   addEventListener("offline", () => run && send("offline"));
   addEventListener("pageshow", (event) => event.persisted && run && send("back"));
   addEventListener("hashchange", () => run && send("url"));
+  // Who is looking changed, or the page says to read again: here, or in another tab.
+  const refresh = () => run && send("refresh");
+  D.addEventListener("shop:refresh", refresh);
+  addEventListener("storage", (event) => event.key === `${config.prefix}customer` && refresh());
   addEventListener("keydown", () => (keyed = true), true);
   addEventListener("pointerdown", () => (keyed = false), true);
 
