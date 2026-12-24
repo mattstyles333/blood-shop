@@ -67,7 +67,8 @@ What the host does around a restart:
 - It restarts twice at most. At the third trap the element shows what the app exposed as `broke`
   (a sentence and a link that reloads the page, in the shop's language; the lens form words it at
   `start`, the drawer from the texts its first reply brings), and presses
-  behave as where wasm cannot run: the drawer's links to the hosted basket still work.
+  behave as where wasm cannot run: the drawer's Checkout then asks for the hosted checkout of the
+  kept basket itself (`cart.js`).
 
 ## Messages
 

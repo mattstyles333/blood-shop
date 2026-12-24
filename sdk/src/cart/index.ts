@@ -11,7 +11,7 @@
  */
 import { express } from "./express.ts";
 import { start } from "./host.js";
-import { asker, saved } from "./net.ts";
+import { asker, saved, random } from "./net.ts";
 
 export interface CartOptions {
   url: string;
@@ -72,9 +72,19 @@ function make_(options: CartOptions) {
       if (more?.name === "token" || more?.name === "use") answer(n, null);
       else if (more?.name === "pay") answer(n, { ok: false, body: {} });
       else if (more?.name === "add" || more?.data?.shopAdd) console.warn("cart.js: the basket could not be loaded, so nothing was added");
+      // The drawer's own checkout is the app's: without it, the hosted one of the kept basket.
+      if (more?.href === "#checkout") return void hosted();
       return more?.href;
     },
   });
+
+  async function hosted() {
+    const id = kept.get("id");
+    if (!id) return;
+    const back = JSON.stringify({ return_url: location.href.split("#")[0] });
+    const { body } = await asker(api, options.key, kept, locale)("POST", `/v1/carts/${id}/checkout_link`, back, random());
+    if (body?.url) location.assign(body.url);
+  }
 
   let said: string | null = null;
   new MutationObserver(() => {
