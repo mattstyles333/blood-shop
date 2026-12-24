@@ -68,14 +68,14 @@ priv fn parts_of(store: str, head: HeadRow) -> Parts needs { sql.Db } fails { sq
 
 /// The steps the open needs of an order ask for, each as its line was sold. No market is given: a
 /// step that may be left for later is never a priced one.
-priv fn sold_steps(store: str, head: HeadRow, sees: bool) -> Vec<SoldStep> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error } {
+priv fn sold_steps(store: str, head: HeadRow) -> Vec<SoldStep> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error } {
     let out: Vec<SoldStep> = []
     for row in setup_rows(store, head.id)? {
         let found = configurator.sold_setup(store, row.product_id, row.version_id.clone(), row.limits.clone(), row.facts.clone())?
         let .Some(setup) = found else { continue }
         let ctx = price.Context {
             store_id: store.clone(), market_id: "", currency: head.currency.clone(), base_currency: head.currency.clone(),
-            tax_inclusive: head.tax_inclusive, sees, company: .None, locale: head.locale.clone(),
+            tax_inclusive: head.tax_inclusive, sees: true, company: .None, locale: head.locale.clone(),
             now: kit.Ctx.caller().now.clone(),
         }
         let none: Map<str, str> = Map.new()
@@ -224,8 +224,6 @@ pub fn read_for_staff(id: str) -> cart.types.Order needs { payment.Desk, sql.Db,
 /// The view of an order the caller may see.
 pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error } {
     let who = kit.Ctx.caller()
-    let access = price_access_of(store, head.market_code)?
-    let sees = staff || price.may_see(access, who.customer_id is .Some(_), who.company is .Some(_))
     let balance: Option<i64> = match kit.signed_in() {
         .Some(signed) => if head.company_id is .None && (head.customer_id ?? "") == signed.id() {
             .Some(credit.available(store, signed, head.customer_id.clone(), head.company_id.clone(), head.currency)?)
@@ -237,22 +235,22 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
     let sums = sums_of(store, head.id, head.currency)?
     let parts = parts_of(store, head)?
     let locale: str = head.locale.clone()
-    let steps = sold_steps(store, head, sees)?
-    let out = order_view(head, parts, Ledger { owed: sums.owed, credit_applied: sums.credit_applied }, Reader { sees, credit_balance: balance })
+    let steps = sold_steps(store, head)?
+    let out = order_view(head, parts, Ledger { owed: sums.owed, credit_applied: sums.credit_applied }, Reader { credit_balance: balance })
     let refunds: Vec<cart.types.Refund> = []
     for r in refund_rows(store, out.id, zone)? {
-        refunds.push(refund_view(r.amount, r.currency, locale, r.to_credit, r.done, r.created_at, sees, r.gift_card))
+        refunds.push(refund_view(r.amount, r.currency, locale, r.to_credit, r.done, r.created_at, r.gift_card))
     }
     out.refunds = move refunds
     let paid: Vec<cart.types.OrderGiftCard> = []
     for g in gift_rows(store, out.id, head.currency)? {
-        paid.push(cart.types.OrderGiftCard { last4: g.last4.clone(), applied: if sees { .Some(kit.money(g.applied, head.currency, locale)) } else { .None } })
+        paid.push(cart.types.OrderGiftCard { last4: g.last4.clone(), applied: .Some(kit.money(g.applied, head.currency, locale)) })
     }
     out.gift_cards = move paid
     let hanging = hanging_of(store, out.id, zone)?
     out.shipments = decoded<Vec<cart.types.Shipment>>(hanging.shipments)?
     out.returns = decoded<Vec<cart.types.Return>>(hanging.returns)?
-    if sees && out.returns.len() > 0u64 {
+    if out.returns.len() > 0u64 {
         let left = charge_left(store, out.id, head.currency)?
         let figures = return_sums(store, out.id)?
         for r in mut out.returns {
@@ -264,7 +262,7 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
             }
         }
     }
-    if sees && out.returns.len() > 0u64 {
+    if out.returns.len() > 0u64 {
         let swapped = exchange_sums(store, out.id)?
         for r in mut out.returns {
             for x in swapped {
@@ -286,7 +284,7 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
             if (line.shipped ?? 0i64) > (line.returned ?? 0i64) { line.swaps = swaps_of(store, line.id)? }
         }
     }
-    out.documents = document.documents_of(store, out.id, zone, locale, sees)?
+    out.documents = document.documents_of(store, out.id, zone, locale)?
     out.intakes = decoded<Vec<cart.types.Intake>>(hanging.intakes)?
     if hanging.payment is .Some(text) {
         out.payment = .Some(told(decoded<cart.types.Payment>(text)?, locale))
@@ -310,7 +308,7 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
     out.needs = move needs
     out.notes = notes_shown(store, head.id, out)?
     // After the notes: an unpaid order is not a question about what was bought.
-    if !staff && sees && out.status is cart.types.OrderStatus.PendingPayment {
+    if !staff && out.status is cart.types.OrderStatus.PendingPayment {
         let unpaid: Option<str> = match out.payment {
             .Some(p) => if p.next == .Some(cart.types.PaymentNext.PayAgain) { .Some((p.message ?? "").clone()) } else { .None },
             .None => .None,
@@ -335,7 +333,7 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
         }
     }
     // An order that waits for money says how it may be paid (`orders.pay`).
-    if (out.status is cart.types.OrderStatus.PendingPayment || unpaid_rest) && sees {
+    if (out.status is cart.types.OrderStatus.PendingPayment || unpaid_rest) {
         let methods: Vec<cart.types.PaymentMethod> = []
         let settings = payment.Desk.settings()
         let currency: str = out.currency.clone()

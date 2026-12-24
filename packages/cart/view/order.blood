@@ -38,12 +38,17 @@ priv fn order_sums(o: cart.types.Order) -> Sums {
             if m.amount > 0i64 { used = .Some(m.clone()) }
         }
     }
-    let why: Unpriced = if o.prices_hidden { Unpriced.SignIn } else { Unpriced.OnRequest }
+    let why: Unpriced = Unpriced.OnRequest
+    // A placed order has its delivery: a price still missing is on request, not to be chosen.
+    let delivery: Option<cart.types.DeliveryFrom> = match o.totals.shipping {
+        .Some(_) => .None,
+        .None => .Some(cart.types.DeliveryFrom { amount: .None, country: "" }),
+    }
     let gifts: Vec<(str, cart.types.Money)> = []
     for g in o.gift_cards {
         if g.applied is .Some(m) { gifts.push((g.last4.clone(), m.clone())) }
     }
-    Sums { send: !nothing_to_send(o.clone()), gifts: gifts, totals: o.totals.clone(), discounts: o.discounts.clone(), tax_included: o.tax_included, words: o.tax_words.clone(), tax_estimated: o.tax_estimated, duties_unpaid: o.duties_unpaid, partial: o.total_is_partial, credit: used, why: why, settle: settle_of(o.clone()), locale: o.locale.clone() }
+    Sums { delivery_from: move delivery, send: !nothing_to_send(o.clone()), gifts: gifts, totals: o.totals.clone(), discounts: o.discounts.clone(), tax_included: o.tax_included, words: o.tax_words.clone(), tax_estimated: o.tax_estimated, duties_unpaid: o.duties_unpaid, partial: o.total_is_partial, credit: used, why: why, settle: settle_of(o.clone()), locale: o.locale.clone() }
 }
 
 priv fn fixed_lines(lang: cart.words.Lang, list: Vec<cart.types.Line>, why: Unpriced) -> cart.html.Html {
@@ -443,8 +448,6 @@ priv fn waiting_body(lang: cart.words.Lang, site: Site, v: OrderView) -> Vec<car
         }
         failed = p.error_code
     }
-    // Nobody pays a sum the page does not show.
-    if o.prices_hidden { return out }
     if failed is .Some(e) { out.push(asked(notice(.Bad, .Some(cart.words.word(lang, .FailH)), [para(pay_error(lang, e))]))) }
     if o.payment_due_at is .Some(at) {
         out.push(para(held_until(lang, at, v.today.clone())))
@@ -612,10 +615,10 @@ priv fn order_errors(lang: cart.words.Lang, o: cart.types.Order, r: Refusal) -> 
 /// The order page, whatever state the order is in.
 pub fn order_page(lang: cart.words.Lang, site: Site, v: OrderView) -> str {
     let o: cart.types.Order = v.order.clone()
-    let why: Unpriced = if o.prices_hidden { Unpriced.SignIn } else { Unpriced.OnRequest }
+    let why: Unpriced = Unpriced.OnRequest
     let title: str = cart.words.filled(lang, .OrderH, [("n", o.number.clone() ?? "")])
     let body: Vec<cart.html.Html> = [order_errors(lang, o.clone(), v.refusal.clone())]
-    if o.prices_hidden { body.push(gate(lang, site)) }
+    if o.po_number is .Some(po) { body.push(para("${cart.words.word(lang, .Po)}: $po")) }
     if o.being_checked {
         body.push(notice(.Warn, .Some(cart.words.word(lang, .CheckPayH)), [para(cart.words.word(lang, .CheckMsg)), para(cart.words.word(lang, .CheckDont))]))
         body.push(delivery_to(lang, v))
