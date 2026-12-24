@@ -8855,6 +8855,8 @@ export interface StaffUnordered {
   provider_ref: string;
   /**
    * `captured`: to be refunded, or taken by the basket's next checkout. `refunding`, `refunded`.
+   * `unreadable`: its key was replaced and is refused, so whether money was taken is unknown:
+   * look at the provider. `amount` is the session's and `captured_at` when it was given up.
    * @example "captured"
    */
   state: string;

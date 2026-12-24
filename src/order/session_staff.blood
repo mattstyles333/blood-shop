@@ -2,11 +2,11 @@
 namespace order
 
 priv fn unordered(store: str, id: str) -> Vec<StaffUnordered> needs { sql.Db } fails { sql.Error } {
-    sql"select id, cart_id, provider, coalesce(provider_ref, '') as provider_ref, state, captured_amount as amount, currency,
-            to_char(captured_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"+00:00\"') as captured_at
-        from payment_session where store_id = $store and captured_at is not null and state in ('captured', 'refunding', 'refunded')
+    sql"select id, cart_id, provider, coalesce(provider_ref, '') as provider_ref, state, coalesce(captured_amount, amount) as amount, currency,
+            to_char(coalesce(captured_at, updated_at) at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"+00:00\"') as captured_at
+        from payment_session where store_id = $store and (captured_at is not null and state in ('captured', 'refunding', 'refunded') or state = 'unreadable')
             and ($id = '' or id = $id)
-        order by captured_at desc, id desc limit 100".query_as<StaffUnordered>()?
+        order by coalesce(captured_at, updated_at) desc, id desc limit 100".query_as<StaffUnordered>()?
 }
 
 pub fn list_unordered() -> Vec<StaffUnordered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
