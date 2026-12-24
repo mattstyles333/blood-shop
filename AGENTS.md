@@ -60,6 +60,9 @@ is never edited by hand.
 
 ## Checks
 
-The push hook runs `blood check .` and `blood test`, and checks that `sdk/` matches the code (`tools/generate.sh` rewrites it; needs
+While you work: `blood check .` after a batch of edits, `blood test <changed file or package>` where logic
+changed. The whole `blood test` runs once, in the push hook or before the merge (`docs/setup.md`).
+
+The push hook runs `blood check .` and checks that `sdk/` matches the code (`tools/generate.sh` rewrites it; needs
 Node) and that `cart.words` matches its `text.tsv`; install it with `prek install -t pre-push` and never skip
 it. Blood 0.0.19 has no formatter.

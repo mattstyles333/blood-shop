@@ -1,0 +1,109 @@
+/// The prescription a custom line waits for after the order (contract section 17). The shopper
+/// uploads it, which leaves it with the shop; staff type the values in, or waive the need.
+namespace order
+
+/// The one step such a line is asked, shaped as a product's file step.
+pub const PRESCRIPTION: str = "prescription"
+
+/// The private answer the shopper's upload is kept as, until staff type the values in.
+const PRESCRIPTION_FILE: str = "prescription_file"
+
+priv fn file_step(label: str) -> engine.configure.ResolvedStep {
+    engine.configure.ResolvedStep {
+        id: PRESCRIPTION.clone(),
+        label: label.clone(),
+        help: "",
+        kind: engine.configure.StepKind.File,
+        required: true,
+        private: true,
+        may_defer: true,
+        read_from: .None,
+        available: true,
+        unavailable_reason: .None,
+        when: std.json.Value.Null,
+        price: .None,
+        options: [],
+        min: 0u64,
+        max: 0u64,
+        max_length: 0u64,
+        fields: [],
+        rules: [],
+        accept: ["image/jpeg", "image/png", "image/webp", "image/heic", "application/pdf"],
+        max_bytes: .None,
+        lead_days: .None,
+        sph_cyl: .None,
+    }
+}
+
+@derive(sql.Row)
+priv struct CustomAsked {
+    line_id: str,
+    label: str,
+    uploaded: bool,
+}
+
+/// The steps the open needs of an order's custom lines ask for.
+pub fn custom_steps(store: str, order: str) -> Vec<SoldStep> needs { sql.Db, kit.Ctx } fails { sql.Error } {
+    let out: Vec<SoldStep> = []
+    for row in sql"select n.line_id, n.label, exists (select 1 from private_answer a where a.store_id = n.store_id
+                and a.order_line_id = n.line_id and a.field = ${PRESCRIPTION_FILE} and a.value is not null) as uploaded
+            from order_need n join order_line l on l.store_id = n.store_id and l.id = n.line_id
+            where n.store_id = $store and n.order_id = $order and n.field = ${PRESCRIPTION} and l.variant_id is null".query_as<CustomAsked>()? {
+        out.push(SoldStep { line_id: row.line_id.clone(), step: kit.sent_step(file_step(row.label), kit.Ctx.locale()), read_there: row.uploaded })
+    }
+    out
+}
+
+/// The ID of a file of the order with one of the types asked for, as `value` names it.
+priv fn uploaded_file(order: str, value: str) -> Option<str> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let id: str = try { std.json.decode<str>(value)? } catch { _ => return .None }
+    let accept = file_step("").accept
+    for f in files.attached(files.Parent.Order(order.clone()))? {
+        if f.id == id && accept.contains(f.content_type) { return .Some(id.clone()) }
+    }
+    .None
+}
+
+/// `answer_line` for a custom line. False when the line is not one, so a product's line goes on.
+pub fn answer_custom(order: str, line: str, sent: str, who: Answerer) -> bool needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    let store = kit.need_store()?
+    let custom = sql"select exists (select 1 from order_line where store_id = $store and order_id = $order and id = $line
+        and variant_id is null and source = 'custom')".scalar<bool>()?
+    if !custom { return false }
+    let given: Map<str, kit.Json> = try { std.json.decode<Map<str, kit.Json>>(sent)? } catch {
+        _ => fail kit.invalid([kit.field_error("answers", "invalid_type", "Send the answers as an object: step ID to answer.")])
+    }
+    let .Some(value) = given.get_view_str(PRESCRIPTION) else {
+        fail kit.invalid([kit.field_error("answers.prescription", "required", "Give the answer itself.")])
+    }
+    let text: str = value.to_owned().text.clone()
+    let open = sql"select exists (select 1 from order_need where store_id = $store and order_id = $order and line_id = $line
+        and field = ${PRESCRIPTION} and status = 'open')".scalar<bool>()?
+    if !open || given.len() != 1u64 {
+        fail kit.invalid([kit.field_error("answers", "not_asked", "Nothing is asked here: it was answered already or never needed.")])
+    }
+    if uploaded_file(order, text)? is .Some(file) {
+        let kept = std.json.encode(file)
+        files.put_answers(files.Line.Order(line.clone()), [files.Answer { field: PRESCRIPTION_FILE.clone(), value: kit.json(kept) }])?
+        // The shopper's photo is the shop's to read; a file staff add needs no second step.
+        if who == Answerer.Staff { settle_prescription(store, order, line)? }
+        return true
+    }
+    if who == Answerer.Shopper {
+        fail kit.invalid([kit.field_error("answers.prescription", "invalid", "Upload the prescription and send the file's ID.")])
+    }
+    let typed: Vec<cart.CustomOption> = try { std.json.decode<Vec<cart.CustomOption>>(text)? } catch {
+        _ => fail kit.invalid([kit.field_error("answers.prescription", "invalid", "Send a file's ID, or a list of label and value.")])
+    }
+    if typed.len() == 0u64 || typed.len() > 30u64 || typed.any({ o => o.label.len() == 0u64 || o.label.len() > 100u64 || o.value.len() > 500u64 }) {
+        fail kit.invalid([kit.field_error("answers.prescription", "invalid", "Give 1 to 30 entries, each with a label and a value.")])
+    }
+    files.put_answers(files.Line.Order(line.clone()), [files.Answer { field: PRESCRIPTION.clone(), value: kit.json(std.json.encode(typed)) }])?
+    settle_prescription(store, order, line)?
+    true
+}
+
+priv fn settle_prescription(store: str, order: str, line: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update order_need set status = 'answered', answered_at = now(), updated_at = now()
+        where store_id = $store and order_id = $order and line_id = $line and field = ${PRESCRIPTION} and status = 'open'".exec()?
+}
