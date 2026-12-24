@@ -1,6 +1,5 @@
 #!/bin/sh
-# Builds `cart.wasm`, `configure.wasm`, `drawer.wasm` (the drop-in cart) and `form.wasm`
-# (`<shop-configurator>`) into a folder, with a brotli and a gzip copy of each,
+# Builds `drawer.wasm` (the drop-in cart) and `form.wasm` (`<shop-configurator>`) into a folder, with a brotli and a gzip copy of each,
 # and fails when a brotli copy is over its budget.
 #   BLOOD=blood BLOOD_CC=clang-23 BLOOD_WASM_LD=wasm-ld-23 tools/engine-build.sh DIR
 # Needs Clang and LLD 23 for wasm32, brotli (or node) and gzip. Without the two variables it takes
@@ -15,8 +14,7 @@ if [ -z "${BLOOD_CC:-}" ]; then
 fi
 # Compressed bytes each file may take (contract section 17).
 over=0
-for entry in cart:browser.cart_file.bs_totals:70000 configure:browser.configure_file.bs_configure:132000 \
-    drawer:browser.app_file.bk_app:229000 form:lens.bk_app:137000; do
+for entry in drawer:browser.app_file.bk_app:229000 form:lens.bk_app:137000; do
     name=${entry%%:*}
     budget=${entry##*:}
     entry=${entry#*:}
