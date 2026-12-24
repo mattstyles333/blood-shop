@@ -1,0 +1,34 @@
+/// What to do with the provider's order a basket already has. Pure.
+namespace payment
+
+@derive(Copy, Eq)
+pub enum Reuse {
+    /// Hand the page the same token again.
+    Keep,
+    /// It can still be paid and no longer fits: close it, then make another.
+    Replace,
+    /// It can never be paid: make another.
+    Over,
+    /// Money was taken in it.
+    Taken,
+    /// The provider is working on a payment, or says nothing we understand: change nothing.
+    Busy,
+}
+
+/// A session this close to its end is not handed out: the shopper still has to type a card.
+pub const SPARE_S: i64 = 300i64
+
+pub fn reuse(said: Said, same_sum: bool, seconds_left: i64) -> Reuse {
+    match said {
+        Said.Captured { .. } => .Taken,
+        Said.NeedsAction => if same_sum && seconds_left > SPARE_S { .Keep } else { .Replace },
+        Said.Closed | Said.Expired | Said.Declined { .. } => .Over,
+        Said.Waits | Said.Authorised | Said.Unknown => .Busy,
+    }
+}
+
+/// The token a session is handed out with: only one still to be paid has one. A session whose
+/// money is taken must never come back as something that can be paid.
+pub fn payable_token(state: str, token: str) -> Option<str> {
+    if state == "open" && token.len() > 0u64 { .Some(token.clone()) } else { .None }
+}

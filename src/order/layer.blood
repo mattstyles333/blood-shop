@@ -2,7 +2,7 @@ namespace order
 
 /// Adds the domain to the server. `src/app/wiring.blood` calls it.
 pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
-    kit.serve<OrderApi.Routes>(mut w, { () -> http.ApiContract => OrderApi.contract() }, { () -> Vec<kit.OpDoc> => OrderApi.docs() }, ["carts_checkout", "payments_get", "orders_get", "orders_pay", "orders_cancel", "carts_reopen", "payments_webhook"]) { mut at => answer(mut at) }
+    kit.serve<OrderApi.Routes>(mut w, { () -> http.ApiContract => OrderApi.contract() }, { () -> Vec<kit.OpDoc> => OrderApi.docs() }, ["carts_checkout", "payment_sessions_create", "payments_get", "orders_get", "orders_pay", "orders_cancel", "carts_reopen", "payments_webhook"]) { mut at => answer(mut at) }
     kit.serve<AdminCartApi.Routes>(mut w, { () -> http.ApiContract => AdminCartApi.contract() }, { () -> Vec<kit.OpDoc> => AdminCartApi.docs() }, []) { mut at => admin_answer(mut at) }
 }
 
@@ -31,6 +31,10 @@ pub layer OrderApi.Live: OrderApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.De
         my_order_list(Sought { q: q.clone(), status: status.clone(), from: from.clone(), to: to.clone() }, whole, limit, cursor)?
     }
 
+    fn payment_sessions_create(id: str, input: PaymentSessionInput) -> PaymentSession fails { http.Answered } {
+        start_session(id, input)?
+    }
+
     fn carts_checkout(id: str, input: CheckoutInput) -> cart.types.OrderReply fails { http.Answered } {
         if input.return_url is .Some(url) {
             let local: bool = !(payment.Desk.settings().mode is payment.Mode.Live)
@@ -41,7 +45,7 @@ pub layer OrderApi.Live: OrderApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.De
         place(Checkout {
             cart_id: id.clone(), version: .Some(input.version), payment_method: input.payment_method,
             expected_total: input.expected_total, use_credit: input.use_credit, expected_due: input.expected_due,
-            return_url: input.return_url.clone(), test_outcome: input.test_outcome.clone(), express: input.express.clone(),
+            return_url: input.return_url.clone(), payment_session: input.payment_session.clone(), test_outcome: input.test_outcome.clone(), express: input.express.clone(),
         })?
     }
 

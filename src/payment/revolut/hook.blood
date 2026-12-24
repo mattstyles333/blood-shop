@@ -6,6 +6,8 @@ namespace payment
 pub enum Heard {
     Payment(str, str),
     Refund(str, str),
+    /// A payment session no order was bound to: store and ID.
+    Session(str, str),
     /// Signed, and about nothing of ours.
     Nothing,
 }
@@ -82,6 +84,8 @@ pub fn revolut_heard(ref: str) -> Heard needs { sql.Db, Desk, std.sys.Clock } fa
     if !is_ref(ref) { return .Nothing }
     if payment_of(ref)? is .Some(found) { return found }
     if refund_of(ref)? is .Some(found) { return found }
+    let session = sql"select store_id, id from payment_session where provider = 'revolut' and provider_ref = $ref limit 1".query_opt<Named>()?
+    if session is .Some(r) { return .Session(r.store_id.clone(), r.id.clone()) }
     let .Some(ours) = reference_at_revolut(ref)? else { return .Nothing }
     let paid = sql"select store_id, id from payment where provider = 'revolut' and id = $ours limit 1".query_opt<Named>()?
     if paid is .Some(r) { return .Payment(r.store_id.clone(), r.id.clone()) }
