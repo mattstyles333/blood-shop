@@ -4,13 +4,13 @@
  */
 import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createStore, type Checkout, type Snapshot } from "../core/index.ts";
-import type { ExpressProduct, ExpressState } from "../core/types.ts";
+import type { AddressSearch, ExpressProduct, ExpressState } from "../core/types.ts";
 import type { CheckoutProviderProps, UseCart, UseCheckout, UseExpress, UseOrder, UsePayment } from "./types.ts";
 
 export type * from "./types.ts";
 export type * from "../core/types.ts";
 
-const Context = createContext<{ store: Checkout; search: CheckoutProviderProps["searchAddress"] } | null>(null);
+const Context = createContext<{ store: Checkout; search: AddressSearch | null } | null>(null);
 
 export function CheckoutProvider(props: CheckoutProviderProps) {
   const latest = useRef(props);
@@ -27,7 +27,7 @@ export function CheckoutProvider(props: CheckoutProviderProps) {
     }),
   );
   useEffect(() => store.start(), [store]);
-  const value = useMemo(() => ({ store, search: props.searchAddress }), [store, props.searchAddress]);
+  const value = useMemo(() => ({ store, search: props.searchAddress === undefined ? store.addressSearch : props.searchAddress }), [store, props.searchAddress]);
   return createElement(Context.Provider, { value }, props.children);
 }
 
@@ -64,7 +64,8 @@ export function useCheckout(): UseCheckout {
     values: snapshot.values,
     set,
     countries: snapshot.countries,
-    searchAddress: search ?? null,
+    searchAddress: search && ((text, country, signal) => search.suggest(text, country, signal)),
+    pickAddress: async (id, signal) => (search ? search.pick(id, signal) : {}),
     shippingOptions: snapshot.cart?.shipping_options ?? [],
     chooseShipping,
     chooseDeliveryDay,

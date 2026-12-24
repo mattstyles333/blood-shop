@@ -112,11 +112,11 @@ function Details() {
 
       <h2>Address</h2>
       {checkout.searchAddress && (
-        <label>Find address <input onChange={(event) => void checkout.searchAddress!.suggest(event.target.value, country, new AbortController().signal).then(find)} /></label>
+        <label>Find address <input onChange={(event) => void checkout.searchAddress!(event.target.value, country, new AbortController().signal).then(find)} /></label>
       )}
       {found.map((each) => <button key={each.id} onClick={async () => {
         find([]);
-        const address = await checkout.searchAddress!.pick(each.id, new AbortController().signal);
+        const address = await checkout.pickAddress(each.id, new AbortController().signal);
         await checkout.set({ shippingAddress: { name: values.name || "Ada Lovelace", country, ...address } as never });
       }}>{each.label}</button>)}
       {signIn.savedAddresses.map((each) => <button key={each.id} onClick={() => {

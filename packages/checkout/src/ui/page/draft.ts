@@ -117,9 +117,13 @@ export function useDraft() {
   /** Puts a whole address in, as a saved one or a looked-up one is. */
   const fill = (address: Partial<Record<Key, string | null | undefined>>) => {
     setDraft((was) => ({ ...was, ...Object.fromEntries(Object.entries(address).map(([key, text]) => [key, text ?? ""])) }));
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => void flush(), 0);
+    setFilled((was) => was + 1);
   };
+  // Saved once it is drawn: a timer may run before that and would send what stood there before.
+  const [filled, setFilled] = useState(0);
+  useEffect(() => {
+    if (filled) void flush();
+  }, [filled, flush]);
 
   return {
     value,
@@ -131,6 +135,8 @@ export function useDraft() {
     /** How many saves the server has refused: a press compares it before and after. */
     refusals: () => bad.current,
     country,
+    /** The shop's own country: the address search is offered there. */
+    home: marketCountry,
     /** The server's refusal of what was sent, by field. */
     refused: (key: string): string | undefined => refused[key]?.split("\n")[1],
   };

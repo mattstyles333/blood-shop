@@ -143,7 +143,7 @@ export type CheckoutFields = Partial<
   }
 >;
 
-/** A lookup service of the site's own. Without one the page shows the address fields at once. */
+/** An address lookup: the shop's own search, or a service the site brings. */
 export interface AddressSearch {
   suggest(text: string, country: string, signal: AbortSignal): Promise<{ id: string; label: string }[]>;
   pick(id: string, signal: AbortSignal): Promise<Partial<AddressInput>>;

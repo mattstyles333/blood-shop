@@ -1,8 +1,10 @@
 /** Who and where: email (with the sign-in code in place), one name field and the address. */
 import { useEffect, useRef, useState } from "react";
 import { useCheckout } from "../../react/index.ts";
+import type { AddressInput } from "../../core/types.ts";
 import type { CountryField } from "../../../../../sdk/src/generated/types.ts";
 import { useParts } from "../context.ts";
+import { AddressBox, AddressShown } from "../parts/address.tsx";
 import { useWords } from "../words.ts";
 import type { Draft, Key } from "./draft.ts";
 
@@ -128,50 +130,13 @@ export function Contact({ draft, fault }: Said) {
   );
 }
 
-/** The site's lookup: type, press a line. "Enter it by hand" is always there. */
-function Search({ draft, onPicked, manual, error }: { draft: Draft; onPicked: () => void; manual: () => void; error: string | undefined }) {
-  const say = useWords();
-  const { Field } = useParts();
-  const { searchAddress } = useCheckout();
-  const [text, setText] = useState("");
-  const [found, setFound] = useState<{ id: string; label: string }[]>([]);
-  const asking = useRef<AbortController>(undefined);
-  const country = draft.country?.code ?? "";
-  const look = (typed: string) => {
-    setText(typed);
-    asking.current?.abort();
-    const stop = (asking.current = new AbortController());
-    searchAddress!.suggest(typed, country, stop.signal).then(setFound, () => {});
-  };
-  const pick = async (id: string) => {
-    const address = await searchAddress!.pick(id, new AbortController().signal).catch(() => null);
-    // The lookup failed: the fields are filled in by hand.
-    if (!address) return manual();
-    draft.fill(address as Partial<Record<Key, string>>);
-    onPicked();
-  };
-  return (
-    <div className="bsc-search">
-      <Field label={say("ck.address")} name="address-search" autoComplete="off" placeholder={say("ck.address.hint")} value={text} error={error} onChange={(event) => look(event.target.value)} />
-      {found.length > 0 && (
-        <ul className="bsc-found">
-          {found.map((each) => (
-            <li key={each.id}>
-              <button type="button" onClick={() => void pick(each.id)}>
-                {each.label}
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      <button type="button" className="bsc-link" onClick={manual}>
-        {say("ck.address.manual")}
-      </button>
-    </div>
-  );
-}
-
 const FOLDED: Record<string, string> = { company: "ck.company.add", line2: "ck.line2.add", phone: "ck.phone.add" };
+
+/** The order an address is read in; its fields are asked in another. */
+const WRITTEN: Key[] = ["company", "line1", "line2", "city", "region", "postcode"];
+
+/** The start of a postcode, which many type first ("SW1A 1"). */
+const POSTCODE = /^[a-z]{1,2}\d[a-z\d]?(\s?\d[a-z]{0,2})?$/i;
 
 export function Address({ draft, fault }: Said) {
   const say = useWords();
@@ -190,24 +155,80 @@ export function Address({ draft, fault }: Said) {
     draft.fill({ ...a, name: `${a.first_name} ${a.last_name}`.trim() } as Partial<Record<Key, string>>);
   }, [saved, values.shippingAddress, draft]);
 
-  if (!land) return <div className="bsc-bone" />;
-  const at = values.shippingAddress;
-  const searching = searchAddress && !manual && !at?.line1 && !draft.value("line1");
-  const shown = signIn.customer && at?.line1 && !manual;
-  if (shown)
-    return (
-      <div className="bsc-known">
-        <p>
-          <strong>{say("ck.address")}</strong>
-          <span>{[at.name, at.company, at.line1, at.line2, at.city, at.postcode].filter(Boolean).join(", ")}</span>
-        </p>
-        <button type="button" className="bsc-link" onClick={() => setManual(true)}>
-          {say("change")}
-        </button>
-      </div>
-    );
+  // Where the focus goes when the box and the fields change places.
+  const [wanted, setWanted] = useState("");
+  const [picked, setPicked] = useState(false);
+  /** The search had no answer: said at the field that took what was typed. */
+  const [unfound, setUnfound] = useState("");
+  const [works, setWorks] = useState<boolean>();
+  /** Searching for another address. The one there stays, and is shown, until the new one is chosen. */
+  const [looking, setLooking] = useState(false);
+  const byHand = (focus: string) => {
+    setWanted(focus);
+    setPicked(false);
+    setLooking(false);
+    setUnfound("");
+    setManual(true);
+  };
+  /** An answer can come late: somebody typing elsewhere by then is left there. */
+  const here = () => {
+    const at = document.activeElement;
+    return !at || at === document.body || at.getAttribute("name") === "address-search";
+  };
+  const noAnswer = (typed: string) => {
+    const into = !looking && POSTCODE.test(typed.trim()) ? "postcode" : "line1";
+    // Never put into another address: half of each would be sent.
+    if (!looking) draft.change(into, typed);
+    byHand(here() ? into : "");
+    setWorks((was) => was ?? false);
+    setUnfound(into);
+  };
+  const again = () => {
+    setWanted("search");
+    setPicked(false);
+    setLooking(whole);
+    setManual(false);
+  };
+  const take = (address: Partial<AddressInput>) => {
+    const { company, line1, line2, city, region, postcode, country } = address;
+    // Where the shop does not send to: not taken as an address of the country shown.
+    if (country && !countries.some((each) => each.code === country)) return noAnswer(line1!);
+    // Every field of the address is set, so that nothing of an earlier one is left.
+    draft.fill({ company, line1, line2, city, region, postcode, ...(country && { country }) });
+    setPicked(here());
+    setLooking(false);
+  };
 
+  if (!land) return <div className="bsc-bone" />;
   const rest = land.fields.filter((each) => each.name !== "first_name" && each.name !== "last_name");
+  const whole = !!draft.value("line1") && rest.every((each) => (!each.required || draft.value(each.name as Key)) && !fault(each.name));
+  const abroad = !!draft.home && land.code !== draft.home;
+  const box = (
+    <AddressBox
+      country={land.code}
+      error={looking ? undefined : fault("line1") && say("ck.address.pick")}
+      required={!looking}
+      autoFocus={wanted === "search"}
+      onFound={() => setWorks(true)}
+      onPicked={take}
+      onManual={(typed) => (typed ? noAnswer(typed) : byHand("line1"))}
+    />
+  );
+  if (whole && !manual)
+    return (
+      <>
+        <AddressShown
+          parts={[signIn.customer && draft.value("name"), ...WRITTEN.map((key) => draft.value(key)), abroad && land.name]}
+          focus={picked}
+          onChange={() => byHand("line1")}
+        />
+        {looking && box}
+      </>
+    );
+  const searching = !!searchAddress && !manual && !abroad && !draft.value("line1");
+
+  // Not offered where it has never answered: it may be switched off.
+  const back = !!searchAddress && !abroad && works !== false && (whole || !draft.value("line1"));
   const folded = rest.filter((each) => FOLDED[each.name] && !each.required && !draft.value(each.name as Key) && !opened[each.name]);
   // On a phone, company and second line are one link, so that the form ends higher.
   const both = ["company", "line2"].every((name) => folded.some((each) => each.name === name));
@@ -223,23 +244,30 @@ export function Address({ draft, fault }: Said) {
       value: draft.value(key),
       error: fault(key),
       onBlur: () => void draft.flush(),
+      autoFocus: wanted === key,
+      ...(unfound === key && { hint: say("ck.address.none") }),
+    };
+    const type = (text: string) => {
+      // Being typed: it does not fold into a block under the fingers.
+      setManual(true);
+      draft.change(key, text);
     };
     if (each.options)
-      return <Select {...common} options={[{ value: "", label: "" }, ...each.options]} onChange={(event) => draft.change(key, event.target.value)} />;
+      return <Select {...common} options={[{ value: "", label: "" }, ...each.options]} onChange={(event) => type(event.target.value)} />;
     return (
       <Field
         {...common}
         {...(each.inputmode && { inputMode: each.inputmode as "numeric" })}
         {...(key === "postcode" && { autoCapitalize: "characters", spellCheck: false, placeholder: "" })}
         {...(key === "phone" && { type: "tel", hint: say("phone.why") })}
-        onChange={(event) => draft.change(key, event.target.value)}
+        onChange={(event) => type(event.target.value)}
       />
     );
   };
   return (
     <>
       {searching ? (
-        <Search error={fault("line1")} draft={draft} manual={() => setManual(true)} onPicked={() => setManual(true)} />
+        box
       ) : (
         rest.filter((each) => !folded.includes(each)).map(field)
       )}
@@ -253,8 +281,13 @@ export function Address({ draft, fault }: Said) {
           onChange={(event) => draft.change("country", event.target.value)}
         />
       )}
-      {!searching && folded.length > 0 && (
+      {!searching && (folded.length > 0 || back) && (
         <p className="bsc-more">
+          {back && (
+            <button type="button" className="bsc-link" onClick={again}>
+              {say("ck.address.search")}
+            </button>
+          )}
           {both && (
             <button type="button" className="bsc-link bsc-both" onClick={() => setOpened({ ...opened, company: true, line2: true })}>
               {say("ck.more.add")}

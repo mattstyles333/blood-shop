@@ -38,7 +38,8 @@ export interface CheckoutProviderProps {
   locale?: string;
   /** Where a bank's page or a wallet sends the shopper back. Default: the page's own address. */
   returnUrl?: string;
-  searchAddress?: AddressSearch;
+  /** A lookup of the site's own. Left out, the shop's search is used; null shows the address fields at once. */
+  searchAddress?: AddressSearch | null;
   /** How the `test` provider's payment should end (`paid`, `declined`, …). Others ignore it. */
   testOutcome?: () => string | undefined;
   /** For the shop's own measuring, behind its own consent. */
@@ -89,7 +90,10 @@ export interface UseCheckout {
   set(fields: CheckoutFields): Promise<Result>;
   /** The countries of this shop with the address fields of each, in the order to show. */
   countries: Country[];
-  searchAddress: AddressSearch | null;
+  /** Lines that match what is typed; an empty list means show the address fields. Null: there is no search. */
+  searchAddress: AddressSearch["suggest"] | null;
+  /** The address of a line of `searchAddress`; without a `line1` it could not be had. */
+  pickAddress: AddressSearch["pick"];
   shippingOptions: ShippingOption[];
   chooseShipping(code: string): void;
   chooseDeliveryDay(day: string): void;
