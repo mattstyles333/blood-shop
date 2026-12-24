@@ -372,8 +372,13 @@ priv fn for_mcp(req: http.Request, spec: str, routes: Vec<kit.Route>, plans: Vec
     let headers: [str; 3] = [sent_header(req, "mcp-protocol-version") ?? "", sent_header(req, "mcp-method") ?? "", sent_header(req, "mcp-name") ?? ""]
     let client: str = if behind_proxy { kit.client_address(req.header("x-forwarded-for") ?? "") } else { "" }
     let store: str = (who.store_id ?? "").clone()
+    let asked = McpAsk {
+        key: key.clone(),
+        areas: query_value(std.bytes.to_str(req.query()) ?? "", "areas"),
+        origin: agent.reached_at(sent_header(req, "host") ?? "", behind_proxy, sent_header(req, "x-forwarded-proto") ?? ""),
+    }
     let res: http.Response = provide { Operations.Live(routes.clone(), plans_of(routes), Acting.Key { key: key.clone() }, client, secret.clone(), std.sync.Shared.share(counts), std.sync.Shared.share(sending)) } {
-        mcp_reply(message, headers, spec, who)
+        mcp_reply(message, headers, spec, who, asked)
     }
     Done { res, store }
 }
@@ -630,8 +635,8 @@ priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<
             log_request(id, method, operation, res.status, started, "")
             return answer(move res, id, cors)
         }
-        if at == plans.len() + MCP_ROUTE && req.body_bytes().len > kit.MAX_BODY {
-            let res = kit.problem_response(kit.problem("payload_too_large", "The body is over ${kit.MAX_BODY} bytes."))
+        if at == plans.len() + MCP_ROUTE && req.body_bytes().len > MCP_BODY {
+            let res = kit.problem_response(kit.problem("payload_too_large", MCP_TOO_LARGE))
             log_request(id, method, operation, res.status, started, "")
             return answer(move res, id, cors)
         }
@@ -668,6 +673,8 @@ priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<
             http.Body.Bytes(data) => data.len() > BIG,
             _ => false,
         }
+        // So does a file sent out through MCP.
+        if operation == "mcp" { if res.body is http.Body.Text(sent) && sent.len() > BIG { recycle_slot(slots, slot) } }
         if operation == "feed" { if res.body is http.Body.Text(sent) && sent.len() > BIG { recycle_slot(slots, slot) } }
         if big_body || read || heavy { recycle_slot(slots, slot) }
         let res = if operation == "orders.private_answers" || operation == "orders.line_answers" || operation == "carts.line_answers" || operation == "mcp" { res.with_header("Cache-Control", "no-store") } else { move res }
@@ -752,7 +759,7 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
         b.add_with_plan(http.Method.Get, "/readyz", i, http.BodyPlan.Worker { max_bytes: .Some(0u64) })?
         b.add_with_plan(http.Method.Get, "/healthz", i + 1u32, http.BodyPlan.Discard)?
         b.add_with_plan(http.Method.Get, "/openapi.json", i + 2u32, http.BodyPlan.Discard)?
-        b.add_with_plan(http.Method.Post, "/mcp", routes.len().to_u32() + MCP_ROUTE.to_u32(), http.BodyPlan.Worker { max_bytes: .Some(transport_cap(kit.MAX_BODY)) })?
+        b.add_with_plan(http.Method.Post, "/mcp", routes.len().to_u32() + MCP_ROUTE.to_u32(), http.BodyPlan.Worker { max_bytes: .Some(transport_cap(MCP_BODY)) })?
         let first: u32 = routes.len().to_u32() + CHECKOUT_ROUTE.to_u32()
         let form = http.BodyPlan.Worker { max_bytes: .Some(transport_cap(CHECKOUT_BODY)) }
         let n: u32 = 0u32
@@ -830,8 +837,8 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
             return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
         }
         if meta.match_status == 200u16 && at == routes.len() + MCP_ROUTE {
-            if !chunked && declared > kit.MAX_BODY {
-                let res = kit.problem_response(kit.problem("payload_too_large", "The body is over ${kit.MAX_BODY} bytes."))
+            if !chunked && declared > MCP_BODY {
+                let res = kit.problem_response(kit.problem("payload_too_large", MCP_TOO_LARGE))
                 return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
             }
             if req.header("authorization") == .None {
@@ -839,7 +846,7 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
                 return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
             }
             // Counted with the other large bodies.
-            let bytes: u64 = if chunked { transport_cap(kit.MAX_BODY) } else { declared }
+            let bytes: u64 = if chunked { transport_cap(MCP_BODY) } else { declared }
             if bytes <= UNCOUNTED { return http.ExchangeHeadVerdict.Proceed }
             let now: u64 = std.sys.Clock.now() / 1000000u64
             let new = Hold { slot: meta.conn_id.slot, request: meta.request_id, bytes, until_ms: now + REQUEST_MS + 5000u64, upload: false, client, import: false }
