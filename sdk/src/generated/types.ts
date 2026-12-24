@@ -9404,6 +9404,16 @@ export interface Order {
   headline?: string;
   /** The most urgent thing the shopper has to do, or null. */
   needs_you: NextStep | null;
+  /**
+   * A mail about this order has gone to `email`, or is about to: only then say so. False on a
+   * server that sends no mail, and always false in staff reads.
+   */
+  emailed: boolean;
+  /**
+   * This caller may still cancel it (`orders.cancel`): nothing of it is being made or was sent.
+   * Always false in staff reads.
+   */
+  can_cancel: boolean;
 }
 
 export interface OrderList {

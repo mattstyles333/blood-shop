@@ -1,0 +1,44 @@
+/// What an order's own page may say and offer: that a mail went out, and that it can be cancelled.
+namespace order
+
+/// Whether mail given to `t` leaves for the shopper: not in `log` mode, nor without a sender.
+pub fn mail_leaves(t: mail.Transport) -> bool { t.mode != mail.Mode.Log && t.from.len() > 0u64 }
+
+/// A mail about the order went to the address it shows, or waits to go and will.
+priv fn was_emailed(store: str, order: str) -> bool needs { sql.Db, mail.Mailer } fails { sql.Error } {
+    let leaves: bool = mail_leaves(mail.Mailer.current())
+    sql"select exists (select 1 from message m join orders o on o.store_id = m.store_id and o.id = m.subject_id
+        where m.store_id = $store and m.subject_type = 'order' and m.subject_id = $order and m.to_email = o.email
+            and (m.status = 'sent' or (m.status = 'queued' and $leaves)))".scalar<bool>()?
+}
+
+/// What a shopper's cancel is offered on.
+pub struct CancelFacts {
+    pub status: cart.types.OrderStatus,
+    pub fulfilment: cart.types.FulfilmentStatus,
+    /// Staff decide about it first.
+    pub held: bool = false,
+    /// Any of its jobs has left the workshop's first stage.
+    pub begun: bool = false,
+    /// Some of the money came by hand (`orders.mark_paid`): only staff can send that back, and a
+    /// refund of it is noted as sent the moment it is made.
+    pub by_hand: bool = false,
+    /// The caller only looks at the company's orders.
+    pub viewer: bool = false,
+}
+
+/// Narrower than what `orders.cancel` takes: that goes on until something is sent, but once work has
+/// begun the shopper talks to the shop.
+pub fn cancel_is_offered(f: CancelFacts) -> bool {
+    if f.held || f.begun || f.by_hand || f.viewer { return false }
+    (f.status == .PendingPayment || f.status == .Confirmed) && f.fulfilment == .Unfulfilled
+}
+
+priv fn cancel_offered(store: str, o: cart.types.Order) -> bool needs { sql.Db, kit.Ctx } fails { sql.Error } {
+    let begun = sql"select exists (select 1 from work_job j join work_history h on h.store_id = j.store_id and h.job_id = j.id
+        where j.store_id = $store and j.order_id = ${o.id} group by j.id having count(*) > 1)".scalar<bool>()?
+    let by_hand = sql"select exists (select 1 from payment where store_id = $store and order_id = ${o.id}
+        and provider = 'manual' and status = 'paid')".scalar<bool>()?
+    let viewer: bool = match kit.Ctx.caller().company { .Some(m) => o.company.is_some() && m.role is kit.Role.Viewer, .None => false }
+    cancel_is_offered(CancelFacts { status: o.status, fulfilment: o.fulfilment_status, held: o.being_checked, begun, by_hand, viewer })
+}

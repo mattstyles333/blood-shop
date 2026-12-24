@@ -2,17 +2,17 @@
 namespace order
 
 /// Adds what happens after checkout to the server. `src/app/wiring.blood` calls it.
-pub fn mount_fulfil(mut w: kit.Walk) needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+pub fn mount_fulfil(mut w: kit.Walk) needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, mail.Mailer } {
     kit.serve<FulfilApi.Routes>(mut w, { () -> http.ApiContract => FulfilApi.contract() }, { () -> Vec<kit.OpDoc> => FulfilApi.docs() }, []) { mut at => fulfil_answer(mut at) }
     kit.serve<FulfilAdminApi.Routes>(mut w, { () -> http.ApiContract => FulfilAdminApi.contract() }, { () -> Vec<kit.OpDoc> => FulfilAdminApi.docs() }, []) { mut at => fulfil_staff(mut at) }
     kit.serve<ReturnsApi.Routes>(mut w, { () -> http.ApiContract => ReturnsApi.contract() }, { () -> Vec<kit.OpDoc> => ReturnsApi.docs() }, []) { mut at => fulfil_returns(mut at) }
 }
 
-priv fn fulfil_answer(mut at: http.At<FulfilApi.Routes>) -> http.Response needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+priv fn fulfil_answer(mut at: http.At<FulfilApi.Routes>) -> http.Response needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, mail.Mailer } {
     provide { FulfilApi.Live } { FulfilApi.handle(mut at) }
 }
 
-priv fn fulfil_returns(mut at: http.At<ReturnsApi.Routes>) -> http.Response needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+priv fn fulfil_returns(mut at: http.At<ReturnsApi.Routes>) -> http.Response needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, mail.Mailer } {
     provide { ReturnsApi.Live } { ReturnsApi.handle(mut at) }
 }
 
@@ -64,7 +64,7 @@ priv fn take_phone(store: str, order: str, answers: Option<kit.Json>) needs { sq
     let _ = sql"update orders set phone = $typed, updated_at = now() where store_id = $store and id = $order".exec()?
 }
 
-pub layer FulfilApi.Live: FulfilApi needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+pub layer FulfilApi.Live: FulfilApi needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, mail.Mailer } {
     fn orders_reorder(id: str) -> Reordered fails { http.Answered } {
         if id.starts_with("past_") { return reorder_past(id)? }
         let order = own_order(id)?
@@ -155,7 +155,7 @@ pub layer FulfilApi.Live: FulfilApi needs { payment.Desk, sql.Db, sql.pg.Pg, kit
     }
 }
 
-priv fn fulfil_staff(mut at: http.At<FulfilAdminApi.Routes>) -> http.Response needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+priv fn fulfil_staff(mut at: http.At<FulfilAdminApi.Routes>) -> http.Response needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, mail.Mailer } {
     provide { FulfilAdminApi.Live } { FulfilAdminApi.handle(mut at) }
 }
 
@@ -174,7 +174,7 @@ priv fn lock_for_staff(store: str, id: str) -> Option<LockedOrder> needs { sql.D
 }
 
 /// Ends a staff write and reads the order.
-priv fn staff_done(store: str, id: str, changed: bool) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+priv fn staff_done(store: str, id: str, changed: bool) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, mail.Mailer } fails { http.Answered } {
     if changed {
         try { after_change(store, id)? } catch { e => fail kit.db_error(e) }
     }
@@ -182,7 +182,7 @@ priv fn staff_done(store: str, id: str, changed: bool) -> cart.types.Order needs
     read_for_staff(id)?
 }
 
-pub layer FulfilAdminApi.Live: FulfilAdminApi needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+pub layer FulfilAdminApi.Live: FulfilAdminApi needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, mail.Mailer } {
     fn orders_ship(id: str, input: ShipInput) -> cart.types.Order fails { http.Answered } {
         let store = kit.need_store()?
         let order = lock_for_staff(store, id)?
@@ -331,7 +331,7 @@ priv fn buyer_message(given: Option<str>) -> Option<str> fails { http.Answered }
     .Some(words)
 }
 
-priv fn return_step(id: str, from: str, to: str, restock: Vec<str>, conditions: Vec<LineCondition>, note: Option<str>, message: Option<str>) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+priv fn return_step(id: str, from: str, to: str, restock: Vec<str>, conditions: Vec<LineCondition>, note: Option<str>, message: Option<str>) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, mail.Mailer } fails { http.Answered } {
     let store = kit.need_store()?
     kit.need_scope("write")?
     try {
@@ -355,7 +355,7 @@ priv fn return_step(id: str, from: str, to: str, restock: Vec<str>, conditions: 
 }
 
 /// `returns.approve`, also of an exchange: made under a savepoint, which a dry run takes back.
-priv fn approved(id: str, input: ReturnApproveInput) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+priv fn approved(id: str, input: ReturnApproveInput) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, mail.Mailer } fails { http.Answered } {
     let store = kit.need_store()?
     kit.need_scope("write")?
     let message = buyer_message(input.message.clone())?
@@ -392,7 +392,7 @@ priv fn approved(id: str, input: ReturnApproveInput) -> cart.types.Order needs {
     }
 }
 
-pub layer ReturnsApi.Live: ReturnsApi needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+pub layer ReturnsApi.Live: ReturnsApi needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, mail.Mailer } {
     fn returns_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<ReturnSummary> fails { http.Answered } {
         let store = kit.need_store()?
         kit.need_scope("read")?

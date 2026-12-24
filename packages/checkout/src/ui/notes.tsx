@@ -6,16 +6,17 @@ import { useCart } from "../react/index.ts";
 import type { Order } from "../core/types.ts";
 
 export interface ShopNotesProps {
-  place: "basket" | "checkout" | "pay" | "order";
-  /** The order whose notes are drawn; left out, the basket's are. `order` has none without it. */
+  place: "basket" | "checkout" | "pay" | "order" | "returns";
+  /** The order whose notes are drawn; left out, the basket's are. `order` and `returns` need it. */
   order?: Order;
 }
 
 export function ShopNotes({ place, order }: ShopNotesProps) {
   const { cart } = useCart();
   const all = (order ?? cart)?.notes ?? [];
-  // Words written for the checkout and for the pay button stand on one page: said once.
-  const twice = (note: (typeof all)[number]) => place === "pay" && !order && all.some((each) => each.place === "checkout" && each.text === note.text && each.title === note.title);
+  // The pay button's words stand on one page with the checkout's, later with the order's: said once.
+  const beside = order ? "order" : "checkout";
+  const twice = (note: (typeof all)[number]) => place === "pay" && all.some((each) => each.place === beside && each.text === note.text && each.title === note.title);
   const here = all.filter((each) => each.place === place && !twice(each));
   if (!here.length) return null;
   return (
