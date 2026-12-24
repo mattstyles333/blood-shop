@@ -37,6 +37,7 @@ function SignIn({ email }: { email: string }) {
     );
   const ask = async () => {
     const result = await requestCode(email);
+    if (result.ok) setCode("");
     setError(result.ok ? "" : result.message);
   };
   const enter = async (typed: string) => {
@@ -44,7 +45,7 @@ function SignIn({ email }: { email: string }) {
     // A code filled in by the phone goes by itself.
     if (typed.replace(/\D/g, "").length !== 6 || signIn.busy) return;
     const result = await enterCode(typed);
-    setError(result.ok ? "" : result.message);
+    setError(result.ok ? "" : result.code === "code_expired" ? say("ck.code.old") : result.code === "code_refused" ? say("e.otp") : result.message);
   };
   if (signIn.codeSentTo)
     return (

@@ -21,16 +21,18 @@ interface Typed {
   value(key: Key): string;
   country: Country | null;
   who: string | null;
+  /** False for goods that need no address, as a gift card sent by mail. */
+  posted: boolean;
 }
 
 /** What is typed, in the parts it is saved in, and whether some of it cannot be saved as it stands. */
-function parts({ draft: typed, value: read, country: land, who }: Typed): { ready: Part[]; email: boolean; address: boolean } {
+function parts({ draft: typed, value: read, country: land, who, posted }: Typed): { ready: Part[]; email: boolean; address: boolean } {
   const ready: Part[] = [];
   const email = read("email").trim();
   // Who signed in has the address of the account; the box is not on the page.
   const mail = typed.email !== undefined && !who;
   if (mail && EMAIL.test(email)) ready.push({ name: "email", fields: { email } });
-  const about = ADDRESS.some((key) => typed[key] !== undefined);
+  const about = posted && ADDRESS.some((key) => typed[key] !== undefined);
   let whole = !about;
   if (about && land) {
     const address: Record<string, string> = { country: land.code, name: read("name").trim() };
@@ -43,6 +45,7 @@ function parts({ draft: typed, value: read, country: land, who }: Typed): { read
     if (whole) ready.push({ name: "address", fields: { name: address.name!, shippingAddress: address as AddressFields }, prefix: "shipping_address." });
     else if (typed.name !== undefined && address.name) ready.push({ name: "name", fields: { name: address.name } });
   }
+  if (!about && typed.name !== undefined && read("name").trim()) ready.push({ name: "name", fields: { name: read("name").trim() } });
   if (typed.poNumber !== undefined) ready.push({ name: "po", fields: { poNumber: typed.poNumber } });
   if (typed.note !== undefined) ready.push({ name: "note", fields: { note: typed.note } });
   return { ready, email: !mail || EMAIL.test(email), address: whole };
@@ -77,8 +80,9 @@ export function useDraft() {
 
   // The newest of everything, for a save that runs after a timer.
   const who = checkout.signIn.customer?.id ?? null;
-  const live = useRef({ draft, value, country, checkout, who });
-  live.current = { draft, value, country, checkout, who };
+  const posted = !!at || checkout.status.missing.some((each) => each.step === "address");
+  const live = useRef({ draft, value, country, checkout, who, posted });
+  live.current = { draft, value, country, checkout, who, posted };
   const sent = useRef<Record<string, string>>({});
   const bad = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -127,6 +131,24 @@ export function useDraft() {
       if (basket) void flush();
     }
   }, [who, basket]);
+
+  // Changed elsewhere: the form shows the basket as it is now, not what was typed here before.
+  const { changed } = useCart();
+  const known = useRef(0);
+  useEffect(() => {
+    if (!changed || changed.at === known.current) return;
+    known.current = changed.at;
+    const gone: Key[] = [...(changed.what.includes("address") ? ADDRESS : []), ...(changed.what.includes("email") ? (["email"] as const) : [])];
+    if (!gone.length) return;
+    const without = <T,>(all: Record<string, T>, names: string[]) => Object.fromEntries(Object.entries(all).filter(([name]) => !names.includes(name)));
+    const sections = [...(changed.what.includes("address") ? ["address", "name"] : []), ...(changed.what.includes("email") ? ["email"] : [])];
+    live.current.draft = without(live.current.draft as Record<string, string>, gone);
+    sent.current = without(sent.current, sections);
+    setTaken((was) => without(was, sections));
+    setDraft((was) => without(was as Record<string, string>, gone));
+    setRefused((was) => without(was, gone));
+    if (changed.what.includes("address")) setManual(false);
+  }, [changed]);
 
   /** Sends what is complete enough to send. Resolves when the server has answered it all. */
   const flush = useCallback(async () => {
@@ -182,6 +204,8 @@ export function useDraft() {
     /** How many saves the server has refused: a press compares it before and after. */
     refusals: () => bad.current,
     country,
+    /** Whether the goods need an address; else none is asked for. */
+    posted,
     /** The shop's own country: the address search is offered there. */
     home: marketCountry,
     /** The server's refusal of what was sent, by field. */

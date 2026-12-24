@@ -102,6 +102,26 @@ pub fn save_owned_address(store: str, owner: AddressOwner, id: str, input: Addre
     owned_address(store, owner, saved)?
 }
 
+/// Keeps the delivery address of an order its own customer has just placed, so that the next one
+/// has it. One that is there already, however it is written, is not added again, and a full book
+/// stays as it is. Runs in checkout's transaction.
+pub fn keep_used_address(store: str, customer: str, order: str) needs { sql.Db } fails { sql.Error } {
+    // Two orders at once are one address.
+    let _ = sql"select id from customer where store_id = $store and id = $customer for no key update".scalar_opt<str>()?
+    let _ = sql"insert into address (store_id, customer_id, first_name, last_name, company, line1, line2, city, region, postcode, country, phone, is_default_shipping)
+        select o.store_id, o.customer_id, n.first_name, n.last_name, nullif(n.company, ''), n.line1, nullif(n.line2, ''), n.city,
+            nullif(n.region, ''), nullif(n.postcode, ''), n.country, nullif(n.phone, ''),
+            not exists (select 1 from address a where a.store_id = $store and a.customer_id = $customer and a.is_default_shipping)
+        from orders o cross join jsonb_to_record(o.shipping_address) n(first_name text, last_name text, company text, line1 text,
+            line2 text, city text, region text, postcode text, country text, phone text)
+        where o.store_id = $store and o.id = $order and o.customer_id = $customer and o.company_id is null and not o.express
+            and n.first_name is not null and n.last_name is not null and n.line1 is not null and n.city is not null and n.country is not null
+            and (select count(*) from address a where a.store_id = $store and a.customer_id = $customer) < 50
+            and not exists (select 1 from address a where a.store_id = $store and a.customer_id = $customer
+                and lower(regexp_replace(concat(a.first_name, a.last_name, '|', a.company, '|', a.line1, a.line2, '|', a.city, '|', a.region, '|', a.postcode, '|', a.country), '[^[:alnum:]|]', '', 'g'))
+                    = lower(regexp_replace(concat(n.first_name, n.last_name, '|', n.company, '|', n.line1, n.line2, '|', n.city, '|', n.region, '|', n.postcode, '|', n.country), '[^[:alnum:]|]', '', 'g')))".exec()?
+}
+
 /// Removes an address; a default it held passes to another one (`default_heir`). The caller holds
 /// the owner's row lock.
 pub fn remove_owned_address(store: str, owner: AddressOwner, id: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {

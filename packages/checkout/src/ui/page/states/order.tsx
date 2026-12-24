@@ -3,6 +3,7 @@ import { useCart, useCheckout, useOrder, usePayment, useStore } from "../../../r
 import type { PaymentCode } from "../../../core/types.ts";
 import { useParts } from "../../context.ts";
 import { useWords } from "../../words.ts";
+import { TestPayment } from "../payment.tsx";
 import { Screen } from "./screen.tsx";
 import { Cancelled, Confirming, Held, Unheard } from "./waiting.tsx";
 
@@ -89,7 +90,7 @@ export function OrderDue({ link, continueUrl, placed }: { link: { id: string; to
         <Choice legend={say("ck.payment")} value={payment.method} onChange={(code) => payment.choose(code as PaymentCode)} options={payment.methods.map((each) => ({ value: each.code, label: each.label }))} />
       )}
       <div className="bsc-card" ref={payment.fieldsRef} />
-      {payment.methods.find((each) => each.code === payment.method)?.provider === "test" && <p className="bsc-hint">{say("test.note")}</p>}
+      {(!due || due.amount > 0) && <TestPayment />}
       {payment.busy ? null : payment.declined || order.payment?.error_code ? (
         <Notice tone="bad" role="alert" title={say("declined.h")}>
           <p>{payment.message ?? order.payment?.message ?? say("pay.e.declined")}</p>

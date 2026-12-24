@@ -16,7 +16,7 @@ export interface Unsaved {
 }
 
 /** A line as compared: what moves with the quantity or is not on screen is set aside. */
-function asSeen(line: Line): string {
+export function asSeen(line: Line): string {
   const { quantity: _q, unit: _u, total: _t, tax: _x, subtotal: _s, discount: _d, compare_at: _c, was: _w, ...rest } = line as Line & Record<string, unknown>;
   const out: any = rest;
   delete out.max_quantity;

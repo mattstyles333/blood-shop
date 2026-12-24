@@ -10,9 +10,11 @@ import { shopSearch } from "./address.ts";
 import { arrived, type Campaign } from "./campaign.ts";
 import { fullName, namePath, splitName } from "./name.ts";
 import { paying } from "./pay.ts";
+import { asSeen, stable } from "./seen.ts";
 import { statusOf, titleOf } from "./status.ts";
 import type {
   AnswersResult,
+  BasketChange,
   BasketLine,
   Cart,
   CheckoutFields,
@@ -63,6 +65,8 @@ export interface Snapshot {
   saving: boolean;
   offline: boolean;
   notices: Notice[];
+  /** Changed elsewhere and not yet agreed to by a press. */
+  changed: BasketChange | null;
   status: CheckoutStatus;
   values: CheckoutValues;
   countries: Country[];
@@ -138,6 +142,7 @@ export function createStore(options: Options) {
     values: {} as Partial<CheckoutValues>,
     /** Prices that moved, by line, until the shopper keeps them: any save makes the server forget. */
     moved: {} as Record<string, Moved>,
+    changed: null as BasketChange | null,
   };
   /** Rises when the person or the basket is changed: replies of an earlier time are dropped. */
   let time = 0;
@@ -195,6 +200,30 @@ export function createStore(options: Options) {
   /** The order kept as placed when the basket was last read: a newer one was placed by another tab. */
   let placedBefore: string | null | undefined = null;
 
+  /** The next read answers a change made on this page beside the queue. */
+  let mine = false;
+  /** Notes what in the cart as read is not as this page last had it: nothing is paid before it is seen. */
+  function compare(is: Cart, own: boolean) {
+    const was = state.cart;
+    if (own || !was || was.id !== is.id || is.version < was.version || was.status !== "open" || is.status !== "open" || was.open_order || is.open_order) return;
+    // What this page is about to save itself is said by the page, not by the server.
+    const saving = new Set(state.queue.flatMap((write) => (write.kind === "patch" ? Object.keys(write.patch) : [])));
+    const chosen = (cart: Cart) => cart.shipping_options.find((each) => each.selected)?.code;
+    const goods = (cart: Cart) => stable(cart.lines.map((line) => [line.id, line.quantity, asSeen({ ...line, problems: [] })]));
+    const due = (cart: Cart) => (cart.total_is_partial ? null : ((cart.totals.due ?? cart.totals.total)?.display ?? null));
+    const what: BasketChange["what"] = [];
+    if (!saving.has("email") && was.email && (was.email ?? "").toLowerCase() !== (is.email ?? "").toLowerCase()) what.push("email");
+    if (!saving.has("shipping_address") && was.shipping_address && stable(was.shipping_address) !== stable(is.shipping_address)) what.push("address");
+    if (goods(was) !== goods(is)) what.push("goods");
+    if (!saving.has("shipping_option") && chosen(was) && chosen(was) !== chosen(is)) what.push("delivery");
+    const before = state.changed?.was ?? due(was);
+    if (before && due(is) !== before) what.push("total");
+    if (!what.length) return;
+    const all = new Set([...(state.changed?.what ?? []), ...what]);
+    if (!what.includes("total")) all.delete("total");
+    state.changed = { what: (["email", "address", "goods", "delivery", "total"] as const).filter((each) => all.has(each)), was: before, at: Date.now() };
+  }
+
   /** Takes the server's cart unless a newer one of the same basket is held. */
   function adopt(cart: Cart) {
     if (state.cart?.id === cart.id && cart.version < state.cart.version) return;
@@ -223,6 +252,7 @@ export function createStore(options: Options) {
     kept.set("id", null);
     kept.set("token", null);
     state.cart = null;
+    state.changed = null;
     state.rows.clear();
     drop(state.queue.filter((write) => write.kind === "edit"), "gone");
     state.queue = state.queue.filter((write) => write.kind === "add" || write.kind === "patch");
@@ -246,9 +276,14 @@ export function createStore(options: Options) {
       return true;
     }
     const at = time;
+    const own = mine;
+    mine = false;
     try {
       const cart = await shop.carts.get(id, { include: "pricing" });
-      if (at === time && kept.get("id") === id) adopt(cart);
+      if (at === time && kept.get("id") === id) {
+        compare(cart, own);
+        adopt(cart);
+      }
       state.offline = false;
       return true;
     } catch (problem) {
@@ -546,6 +581,7 @@ export function createStore(options: Options) {
     state.rows.clear();
     state.values = {};
     state.moved = {};
+    state.changed = null;
     state.customer = null;
     state.savedAddresses = [];
     state.codeSentTo = null;
@@ -572,6 +608,7 @@ export function createStore(options: Options) {
   }
 
   async function refresh() {
+    mine = true;
     await read();
     await drain();
     emit();
@@ -585,6 +622,7 @@ export function createStore(options: Options) {
       kept.set("id", reply.cart.id);
       kept.set("token", reply.cart.token);
       state.cart = null;
+      state.changed = null;
     }
     state.customer = reply.customer;
     state.codeSentTo = null;
@@ -642,6 +680,7 @@ export function createStore(options: Options) {
       kept.set("id", basket.id);
       kept.set("token", basket.token);
       state.cart = null;
+      state.changed = null;
       drop(state.queue, "gone");
       state.queue = [];
       state.rows.clear();
@@ -732,6 +771,7 @@ export function createStore(options: Options) {
     /** The lens form saved the line. */
     async lineSaved(line: string): Promise<void> {
       letGo(line);
+      mine = true;
       state.stale = true;
       emit();
       await drain();
@@ -851,6 +891,7 @@ export function createStore(options: Options) {
     withdrawApproval: () => approval((id) => shop.carts.withdraw_approval(id, { include: "pricing" })),
     declineApproval: (message?: string) => approval((id) => shop.carts.decline_approval(id, { ...(message && { message }) }, { include: "pricing" })),
     choose: (code: PaymentCode) => pay.choose(code),
+    chooseTestOutcome: (outcome: string) => pay.chooseTestOutcome(outcome),
     mountFields: (element: HTMLElement | null) => pay.mountFields(element),
     pay: () => pay.press(),
     /** Whether the page holds details the server does not have yet, or cannot take: nothing is paid then. */
@@ -994,6 +1035,7 @@ export function createStore(options: Options) {
       saving: unsaved,
       offline: state.offline,
       notices: state.notices,
+      changed: state.changed,
       status,
       values,
       countries: state.countries,

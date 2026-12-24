@@ -82,10 +82,12 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
   const markets = useStore()?.markets;
   const form = useRef<HTMLFormElement>(null);
   const [tried, setTried] = useState(false);
-  const [press, setPress] = useState<{ amount: string; until: number; ready: boolean; refused?: boolean } | null>(null);
+  const [press, setPress] = useState<{ amount: string; until: number; ready: boolean; seen: number; refused?: boolean } | null>(null);
   const [note, setNote] = useState("");
   const alert = useRef<HTMLDivElement>(null);
   const auto = useRef("");
+  const pressedAt = useRef(0);
+  const changedAt = cart.changed?.at;
   // A total still missing a part (delivery, a price on request) is not an amount to pay.
   const partial = !!cart.cart?.total_is_partial;
   const amount = partial ? null : (payment.amount?.display ?? cart.totals?.due?.display ?? cart.totals?.total?.display ?? null);
@@ -112,7 +114,8 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
     setNote("");
     setPressed(amount ?? "");
     const until = Date.now() + PRESS_WAIT;
-    setPress({ amount: amount ?? "", until, ready: false });
+    setPress({ amount: amount ?? "", until, ready: false, seen: cart.changed?.at ?? 0 });
+    pressedAt.current = Date.now();
     const before = draft.refusals();
     // Only this press is made ready: an older one's saves may answer after it was dropped.
     void draft.flush().then(() => setPress((was) => (was?.until === until ? { ...was, ready: true, refused: draft.refusals() !== before } : was)));
@@ -139,6 +142,8 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
     setPress(null);
     // A computer that slept past the limit runs this before the timer does.
     if (Date.now() > press.until) return setNote("again");
+    // Changed elsewhere since the press: that is said, and the next press is for it.
+    if (cart.changed && cart.changed.at !== press.seen) return;
     const wrong = form.current?.querySelector<HTMLElement>('[aria-invalid="true"]');
     if (status.step !== "payment" || wrong || press.refused) {
       const where = wrong ?? (status.step !== "payment" ? form.current?.querySelector<HTMLElement>("input:invalid") : null);
@@ -150,7 +155,7 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
     }
     if (amount !== press.amount) return setNote("total");
     payment.pay();
-  }, [press, cart.saving, cart.amountsCurrent, status.step, amount, payment, say]);
+  }, [press, cart.saving, cart.amountsCurrent, status.step, amount, payment, say, cart.changed]);
 
   // The last line that stopped the checkout went with the button just pressed: on to the form.
   const stopped = cart.lines.filter((row) => row.line && (row.line.problems.length || status.missing.some((each) => each.lineId === row.line!.id))).length;
@@ -175,6 +180,13 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
     alert.current?.focus();
     alert.current?.scrollIntoView({ block: "center" });
   }, [note]);
+
+  // A press that the change stopped is answered where the shopper is taken to.
+  useEffect(() => {
+    if (!changedAt || Date.now() - pressedAt.current > PRESS_WAIT) return;
+    alert.current?.focus();
+    alert.current?.scrollIntoView({ block: "center" });
+  }, [changedAt]);
 
   // Without the shop's words there is nothing to say yet.
   if (!say.ready) return <Skeleton />;
@@ -229,9 +241,10 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
   // Said as soon as the address is saved, not only at Pay; the press then says it itself.
   const elsewhere = status.missing.find((each) => each.markets.length || (each.code === "not_deliverable" && !(halted && note === "missing" && each === status.missing[0])));
   // A press that paid nothing because the sum moved says both sums, and stands until the next one.
-  const moved = !!pressed && !!amount && pressed !== amount && !payment.busy && !press && (note === "total" || cart.notices.some((each) => each.code === "total_changed" || each.code === "ask_again") || !!payment.message);
+  const { changed } = cart;
+  const moved = !changed && !!pressed && !!amount && pressed !== amount && !payment.busy && !press && (note === "total" || cart.notices.some((each) => each.code === "total_changed" || each.code === "ask_again") || !!payment.message);
   const blocked = draft.lacks && !!cart.cart.shipping_address;
-  const notices = cart.notices.filter((each) => each.place !== "code" && !(moved && (each.code === "total_changed" || each.code === "ask_again")));
+  const notices = cart.notices.filter((each) => each.place !== "code" && !((moved || changed) && (each.code === "total_changed" || each.code === "ask_again")));
   return (
     <div className="bsc-page">
       <div className="bsc-top">
@@ -257,7 +270,7 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
             <Contact draft={draft} fault={fault} />
             {status.step !== "quote" && (
               <>
-                <Address draft={draft} fault={fault} />
+                {draft.posted && <Address draft={draft} fault={fault} />}
                 {elsewhere && (
                   <Notice tone="bad" role="alert" title={elsewhere.message}>
                     {elsewhere.markets.map((market) => (
@@ -277,12 +290,19 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
                   <p>{say("e.total", { was: pressed, now: amount })}</p>
                 </Notice>
               )}
+            {changed && !halted && (
+              <div ref={alert} tabIndex={-1}>
+                <Notice role="alert">
+                  <p>{say("ck.changed", { x: changed.what.map((each) => say(`ck.changed.${each}`, { was: changed.was ?? "" })).join(", ") })}</p>
+                </Notice>
+              </div>
+            )}
             {halted && (
               <div ref={alert} tabIndex={-1}>
                 <Notice tone="bad" role="alert" title={note === "again" ? say("ck.again") : status.missing[0]?.message || say("say.check")} />
               </div>
             )}
-            <Payment waiting={waiting} moved={moved} owed={draft.owed} lacks={draft.lacks} />
+            <Payment waiting={waiting} moved={moved || !!changed} owed={draft.owed} lacks={draft.lacks} />
           </form>
         </div>
       </div>

@@ -2,6 +2,7 @@
 import type {
   AddressSearch,
   AnswersResult,
+  BasketChange,
   LineChange,
   ReturnInput,
   QuoteResult,
@@ -61,6 +62,11 @@ export interface UseCart {
   saving: boolean;
   offline: boolean;
   notices: Notice[];
+  /**
+   * What another tab or the shop changed after it was shown here. Say it: the press under way was
+   * dropped, and the next one agrees to it. Null when there is nothing to say.
+   */
+  changed: BasketChange | null;
   add(item: NewItem): void;
   /** 0 removes nothing: it raises `confirm_remove`. */
   setQuantity(lineId: string, quantity: number): void;
@@ -153,6 +159,8 @@ export interface UseOrder {
 
 export interface UsePayment extends PaymentState {
   choose(code: PaymentCode): void;
+  /** `paid`, `declined`, `redirect` or `timeout`: offer them only while `testOutcome` is not null. */
+  chooseTestOutcome(outcome: string): void;
   /** Put on an empty element of the page's own tree (not in a shadow root): card fields go there. */
   fieldsRef(element: HTMLElement | null): void;
   /** Call from the press itself. The outcome shows in `status` and in this state. */

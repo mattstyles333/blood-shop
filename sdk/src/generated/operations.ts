@@ -3825,6 +3825,7 @@ export interface Shop {
      * `POST /v1/auth/sessions`. Any key of the store. Also reads the cart token.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      * Refuses: `code_refused` (422 Code refused). Ask for a new code.
+     * Refuses: `code_expired` (422 Code expired). Ask for a new code.
      * Refuses: `link_other_device` (409 Other device). Type the code, or open the link where it was asked for.
      * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
      * Refuses: `rate_limited` (429 Too many requests). Wait, then retry.
@@ -4118,6 +4119,8 @@ export interface Shop {
     /**
      * Places the cart as an order and starts its payment. Send an `Idempotency-Key`; a repeat
      * answers the same order.
+     * A signed-in customer's delivery address joins their address book (`me.addresses`) unless it
+     * is there already; an order for a company or by a wallet's sheet leaves the book as it is.
      *
      * `POST /v1/carts/{id}/checkout`. Any key of the store. Needs the cart token. Also reads the customer token.
      * @param id the cart.

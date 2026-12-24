@@ -49,6 +49,21 @@ function Sure() {
   );
 }
 
+/** How a test payment is to end. Never beside a real provider. */
+export function TestPayment() {
+  const say = useWords();
+  const { Choice } = useParts();
+  const { testOutcome, chooseTestOutcome } = usePayment();
+  if (testOutcome === null) return null;
+  const ends = [["paid", "test.paid"], ["declined", "test.declined"], ["redirect", "test.bank"], ["timeout", "test.silent"]] as const;
+  return (
+    <>
+      <p className="bsc-hint">{say("test.note")}</p>
+      <Choice legend={say("test.h")} value={testOutcome} onChange={chooseTestOutcome} options={ends.map(([value, key]) => ({ value, label: say(key) }))} />
+    </>
+  );
+}
+
 export function Payment({ waiting, moved, owed, lacks }: { waiting: boolean; moved?: boolean; owed: boolean; lacks: boolean }) {
   const say = useWords();
   const { Choice, Field, Notice, PayBar } = useParts();
@@ -127,7 +142,7 @@ export function Payment({ waiting, moved, owed, lacks }: { waiting: boolean; mov
       <div className={early ? "bsc-card bsc-early" : "bsc-card"} ref={payment.fieldsRef} hidden={!pays} inert={early} data-room={waits ? (setup.card_form ?? "widget") : undefined} />
       {payment.ownButton && pays && (lacks || status.step !== "payment") && <p className="bsc-hint">{say("ck.details.first")}</p>}
       {payment.fieldsState === "failed" && <Notice tone="bad" role="alert" title={say("broke.msg")} />}
-      {pays && payment.methods.find((each) => each.code === payment.method)?.provider === "test" && <p className="bsc-hint">{say("test.note")}</p>}
+      {pays && <TestPayment />}
       {/* Card first: every other way is one quiet line under its fields. */}
       {pays && !listed && others.length > 0 && (
         <p className="bsc-ways">
