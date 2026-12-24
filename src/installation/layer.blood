@@ -1,0 +1,229 @@
+/// Runs the installation's operations, and adds them to the server.
+namespace installation
+
+priv fn answer(mut at: http.At<Api.Routes>) -> http.Response needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.Mailer, std.sys.Stdio } {
+    provide { Api.Live } { Api.handle(mut at) }
+}
+
+/// Adds the domain to the server. `src/app/wiring.blood` calls it.
+pub fn mount(mut w: kit.Walk) needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.Mailer, std.sys.Stdio } {
+    kit.serve<Api.Routes>(mut w, { () -> http.ApiContract => Api.contract() }, { () -> Vec<kit.OpDoc> => Api.docs() }, []) { mut at => answer(mut at) }
+}
+
+/// The access rules refuse everyone else before a handler; this is the second lock.
+priv fn need_installation() needs { kit.Ctx } fails { http.Answered } {
+    let who = kit.Ctx.caller()
+    if !who.scopes.contains("installation") { fail kit.refuse("forbidden", "This needs an installation key (ik_...).") }
+}
+
+priv fn store_of(r: StoreRow) -> HostedStore {
+    HostedStore {
+        id: r.id.clone(),
+        handle: r.handle.clone(),
+        name: r.name.clone(),
+        status: if r.closed_at is .Some(_) { HostedStatus.Closed } else { HostedStatus.Open },
+        locale: r.locale.clone(),
+        timezone: r.timezone.clone(),
+        owners: r.owners,
+        secret_keys: r.secret_keys,
+        created_at: r.created_at.clone(),
+        updated_at: r.updated_at.clone(),
+        closed_at: r.closed_at.clone(),
+    }
+}
+
+priv fn found(key: str) -> HostedStore needs { sql.Db } fails { http.Answered, sql.Error } {
+    let rows = if key.len() == 0u64 { [] } else { stores_after("", key, "", "", "", "", "", 1u64)? }
+    if rows.len() == 0u64 { fail kit.refuse("not_found", "No store has this handle or ID.") }
+    store_of(rows[0u64].clone())
+}
+
+/// The store, taken as this request's own: its events and its record of changes go there.
+priv fn taken(key: str) -> HostedStore needs { kit.Ctx, sql.Db } fails { http.Answered, sql.Error } {
+    let store = found(key)?
+    kit.adopt_store(store.id)?
+    store
+}
+
+priv fn owner_of(store: str, email: str, name: str) -> staff.StaffMember needs { sql.Db } fails { http.Answered, sql.Error } {
+    staff.lock_staff(store)?
+    let kept: str = match staff.member(store, email)? {
+        .Some(m) => if name.len() == 0u64 { m.name.clone() } else { name.clone() },
+        .None => name.clone(),
+    }
+    let id = staff.keep_member(store, email, kept, "owner")?
+    let .Some(row) = staff.member(store, id)? else { fail kit.not_found() }
+    staff.member_of(row)
+}
+
+priv fn key_for(store: str, kind: str, name: str, scopes: Vec<str>, front: str) -> staff.NewApiKey needs { sql.Db } fails { http.Answered, sql.Error } {
+    let token = kit.new_token(if kind == "secret" { "sk" } else { "pk" })?
+    let made = staff.keep_key(store, kind, name, token, std.json.encode(scopes), front)?
+    let .Some(id) = made else { fail kit.invalid([kit.field_error("storefront", "unknown", "The store has no storefront with this code.")]) }
+    let rows = staff.keys_after(store, "", id, 1u64)?
+    if rows.len() == 0u64 { fail kit.not_found() }
+    staff.NewApiKey { key: token, details: staff.key_of(rows[0u64].clone()) }
+}
+
+priv fn owner_faults(email: str, name: str) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if !people.usable_email(email) { faults.push(kit.field_error("email", "invalid", "Give an email address.")) }
+    if name.len() > 100u64 { faults.push(kit.field_error("name", "too_long", "At most 100 bytes.")) }
+    faults
+}
+
+priv fn name_fault(name: str) -> engine.ProblemField { kit.field_error("name", "invalid", "Name the store, in at most 100 bytes.") }
+
+priv fn switch_closed(key: str, closed: bool) -> HostedStore needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {
+    need_installation()?
+    try {
+        let store = taken(key)?
+        if set_closed(store.id, closed)? > 0i64 {
+            kit.emit(if closed { "store.closed" } else { "store.reopened" }, "store", store.id, kit.empty_object())?
+        }
+        found(store.id)?
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+pub layer Api.Live: Api needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.Mailer, std.sys.Stdio } {
+    fn installation_health() -> InstallationHealth fails { http.Answered } {
+        need_installation()?
+        let methods: Vec<str> = []
+        for m in payment.online_methods(payment.Desk.settings(), "en") { methods.push("${std.json.encode(m.code)}".replace("\"", "")) }
+        try {
+            let c = counts()?
+            InstallationHealth { migration: c.migration, stores_open: c.stores_open, stores_closed: c.stores_closed, mail: mail.Mailer.delivers(), payment_methods: methods, webhooks: c.webhooks }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn stores_list(q: Option<str>, status: Option<str>, created_since: Option<str>, created_until: Option<str>, updated_since: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<HostedStore> fails { http.Answered } {
+        need_installation()?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        let wanted: str = (status ?? "").clone()
+        let since: str = (created_since ?? "").clone()
+        let until: str = (created_until ?? "").clone()
+        let updated: str = (updated_since ?? "").clone()
+        try {
+            let faults: Vec<engine.ProblemField> = []
+            if wanted.len() > 0u64 && wanted != "open" && wanted != "closed" { faults.push(kit.field_error("status", "unknown", "Either open or closed.")) }
+            for (name, value) in [("created_since", since.clone()), ("created_until", until.clone()), ("updated_since", updated.clone())] {
+                if value.len() > 0u64 && !staff.is_time(value)? { faults.push(kit.field_error(name, "invalid", "A time, such as 2026-01-31T00:00:00Z.")) }
+            }
+            if faults.len() > 0u64 { fail kit.invalid(faults) }
+            let rows = stores_after(after, "", (q ?? "").clone(), wanted, since, until, updated, size + 1u64)?
+            let page = kit.page(move rows, size, |r: StoreRow| r.sort.clone())
+            let out: Vec<HostedStore> = []
+            for r in page.data { out.push(store_of(r.clone())) }
+            kit.List { data: out, page: page.page.clone() }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn stores_create(input: HostedStoreInput) -> NewStore fails { http.Answered } {
+        need_installation()?
+        let name: str = (input.name ?? input.handle).clone()
+        let zone: str = (input.timezone ?? "UTC").clone()
+        let faults = owner_faults(input.owner_email, "")
+        for i in 0u64..faults.len() { faults[i].path = "owner_email" }
+        if !usable_handle(input.handle) { faults.push(kit.field_error("handle", "invalid", "Up to 63 of a-z, 0-9 and -.")) }
+        if name.len() == 0u64 || name.len() > 100u64 { faults.push(name_fault(name)) }
+        let tag: str = (input.locale ?? "en").clone()
+        let locale: Option<str> = text.canonical_locale(tag)
+        if locale == .None { faults.push(kit.field_error("locale", "invalid", "A language tag such as en-GB.")) }
+        try {
+            if !known_zone(zone)? { faults.push(kit.field_error("timezone", "unknown", "An IANA name such as Europe/London.")) }
+            if faults.len() > 0u64 { fail kit.invalid(faults) }
+            let made = make_store(input.handle, name, zone, (locale ?? "en").clone())?
+            let .Some(id) = made else { fail kit.refuse("conflict", "A store with this handle exists.") }
+            kit.adopt_store(id)?
+            let owner = owner_of(id, input.owner_email, "")?
+            let key = key_for(id, "secret", "first key", kit.role_scopes("owner"), "main")?
+            kit.Ctx.made(id)
+            kit.emit("store.created", "store", id, kit.empty_object())?
+            NewStore { store: found(id)?, owner, secret_key: key }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn stores_get(store: str) -> HostedStore fails { http.Answered } {
+        need_installation()?
+        try {
+            found(store)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn stores_update(store: str, input: HostedStorePatch) -> HostedStore fails { http.Answered } {
+        need_installation()?
+        if input.name.len() == 0u64 || input.name.len() > 100u64 { fail kit.invalid([name_fault(input.name)]) }
+        try {
+            let shop = taken(store)?
+            if rename(shop.id, input.name)? > 0i64 { kit.emit("store.renamed", "store", shop.id, kit.empty_object())? }
+            found(shop.id)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn stores_close(store: str) -> HostedStore fails { http.Answered } { switch_closed(store, true)? }
+
+    fn stores_reopen(store: str) -> HostedStore fails { http.Answered } { switch_closed(store, false)? }
+
+    fn stores_invite_owner(store: str, input: OwnerInput) -> staff.StaffMember fails { http.Answered } {
+        need_installation()?
+        let name: str = (input.name ?? "").clone()
+        let faults = owner_faults(input.email, name)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        try {
+            let shop = taken(store)?
+            let owner = owner_of(shop.id, input.email, name)?
+            kit.Ctx.made(owner.id)
+            owner
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn stores_first_key(store: str, input: staff.ApiKeyInput) -> staff.NewApiKey fails { http.Answered } {
+        need_installation()?
+        let secret: bool = input.kind == staff.ApiKeyKind.Secret
+        let scopes: Vec<str> = match input.scopes {
+            .Some(asked) => asked.clone(),
+            .None => if secret { kit.role_scopes("owner") } else { [] },
+        }
+        let faults: Vec<engine.ProblemField> = []
+        if input.name.len() == 0u64 || input.name.len() > 100u64 { faults.push(kit.field_error("name", "invalid", "Name the key, in at most 100 bytes.")) }
+        if !secret && scopes.len() > 0u64 { faults.push(kit.field_error("scopes", "not_allowed", "Only a secret key has scopes.")) }
+        if secret && input.storefront is .Some(_) { faults.push(kit.field_error("storefront", "not_allowed", "Only a publishable key belongs to a storefront.")) }
+        for scope in scopes {
+            if !kit.role_scopes("owner").contains(scope) { faults.push(kit.field_error("scopes", "unknown", "Scopes are read, write, private and manage.")) }
+        }
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        let kind: str = if secret { "secret" } else { "publishable" }
+        try {
+            let shop = taken(store)?
+            lock_keys(shop.id)?
+            if has_live_key(shop.id, kind)? { fail kit.refuse("conflict", "The store has a live $kind key: its own staff and keys make the others.") }
+            let key = key_for(shop.id, kind, input.name, scopes, (input.storefront ?? "main").clone())?
+            kit.Ctx.made(key.details.id)
+            key
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+}

@@ -8594,6 +8594,120 @@ export interface AuditEntryList {
   page: PageInfo;
 }
 
+/** What the installation is doing. */
+export interface InstallationHealth {
+  /** The last database migration applied. */
+  migration: number;
+  stores_open: number;
+  stores_closed: number;
+  /** Whether a store that sets no mail of its own can send. */
+  mail: boolean;
+  /**
+   * The ways of paying a store that sets no provider of its own offers.
+   * @example ["card","page"]
+   */
+  payment_methods: string[];
+  webhooks: boolean;
+}
+
+export type HostedStatus = "open" | "closed";
+
+/** A store as the installation sees it: nothing from inside it. */
+export interface HostedStore {
+  /** @example "store_1f0c" */
+  id: string;
+  /** @example "demo" */
+  handle: string;
+  /** @example "Demo shop" */
+  name: string;
+  /** A closed store refuses every key and staff session of its own. */
+  status: HostedStatus;
+  /** @example "en-GB" */
+  locale: string;
+  /** @example "Europe/London" */
+  timezone: string;
+  /** Active owners. */
+  owners: number;
+  /** Secret keys that are not revoked. */
+  secret_keys: number;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00+00:00"
+   */
+  created_at: DateTime;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00+00:00"
+   */
+  updated_at: DateTime;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00+00:00"
+   */
+  closed_at: string | null;
+}
+
+export interface HostedStoreList {
+  data: HostedStore[];
+  page: PageInfo;
+}
+
+/** The body of `POST /v1/admin/stores`. */
+export interface HostedStoreInput {
+  /**
+   * Up to 63 of a-z, 0-9 and `-`; no other store may have it.
+   * @example "demo"
+   */
+  handle: string;
+  /**
+   * Left out, the handle.
+   * @example "Demo shop"
+   */
+  name?: string | null;
+  /**
+   * An IANA time zone name; left out, `UTC`.
+   * @example "Europe/London"
+   */
+  timezone?: string | null;
+  /**
+   * The shop's first language; left out, `en`.
+   * @example "en-GB"
+   */
+  locale?: string | null;
+  /**
+   * Who may sign in as the first owner.
+   * Format: email.
+   * @example "sam@example.com"
+   */
+  owner_email: string;
+}
+
+/** A new store, its owner and its first secret key. */
+export interface NewStore {
+  store: HostedStore;
+  owner: StaffMember;
+  /** The only time the key is shown. */
+  secret_key: NewApiKey;
+}
+
+/** The body of `PATCH /v1/admin/stores/{store}`. */
+export interface HostedStorePatch {
+  /** @example "Demo shop" */
+  name: string;
+}
+
+/** The body of `POST /v1/admin/stores/{store}/owners`. */
+export interface OwnerInput {
+  /**
+   * The address they sign in with.
+   * Format: email.
+   * @example "sam@example.com"
+   */
+  email: string;
+  /** @example "Sam Lee" */
+  name?: string | null;
+}
+
 /** Every `code` a refusal of this server can carry. */
 export type ProblemCode =
   /** 400 Bad request. Check the path, query and headers against /openapi.json. */

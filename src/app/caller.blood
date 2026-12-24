@@ -63,7 +63,17 @@ pub fn identify_session(key_id: str, session_id: str, request_id: str) -> Option
     identify_by(key_id, "", "", session_id, request_id, false)?
 }
 
+/// A key of the installation: no store, and the one scope no store's key can hold.
+priv fn installation_caller(key: str, request_id: str) -> Option<kit.Caller> needs { sql.Db } fails { sql.Error } {
+    let found = sql"select id from installation_key where token_hash = digest(${key}, 'sha256') and revoked_at is null".scalar_opt<str>()?
+    let .Some(id) = found else { return .None }
+    let _ = sql"update installation_key set last_used_at = now() where id = (select id from installation_key where id = ${id}
+            and (last_used_at is null or last_used_at < now() - interval '1 minute') for no key update skip locked)".exec()?
+    .Some(kit.Caller { kind: kit.Kind.Secret, scopes: ["installation"], actor_id: id.clone(), actor_name: "installation key", request_id: request_id.clone() })
+}
+
 priv fn identify_by(key_id: str, key: str, session: str, session_id: str, request_id: str, note: bool) -> Option<kit.Caller> needs { sql.Db } fails { sql.Error } {
+    if key.starts_with("ik_") { return installation_caller(key, request_id)? }
     let row = sql"select k.store_id, k.key_id, k.actor_name, k.staff_role, k.staff_session,
             coalesce(k.used_at < now() - interval '1 minute', true) as stale, k.kind, array_to_json(k.scopes)::text as scopes,
             coalesce(s.customer_id, '') as customer_id, coalesce(s.id, '') as session_id,
@@ -86,7 +96,7 @@ priv fn identify_by(key_id: str, key: str, session: str, session_id: str, reques
             select m.store_id, m.id, coalesce(nullif(m.name, ''), m.email::text), m.role, '', 'secret', '{}'::text[], null, now()
                 from staff m where m.id = ${key_id} and m.status = 'active'
         ) k
-        join store st on st.id = k.store_id
+        join store st on st.id = k.store_id and st.closed_at is null
         left join storefront f on f.store_id = k.store_id
             and f.id = coalesce(k.storefront_id, (select id from storefront where store_id = k.store_id and code = 'main'))
         left join lateral (select cs.id, cs.customer_id, cs.company_id from customer_session cs

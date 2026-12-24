@@ -228,6 +228,26 @@ A revoked key is refused by every server from its next request on; a request alr
 finishes. Revoking the last secret key is allowed: the reply says so and how to make another. A
 revoked key stays in the list. `used` is noted to the minute.
 
+**By API.** An installation key manages the stores of an installation and nothing inside them.
+It is made by command, shown once, and takes the place of a secret key on
+`/v1/admin/installation` and `/v1/admin/stores` only:
+
+```sh
+app keys create --installation --name provisioning   # prints ik_...
+app keys list --installation
+app keys revoke --installation ikey_...
+```
+
+```sh
+curl -s -X POST "$SHOP/v1/admin/stores" -H "Authorization: Bearer $IK" -H 'Content-Type: application/json' \
+  -d '{"handle":"demo","name":"Demo shop","timezone":"Europe/London","owner_email":"sam@example.com"}'
+```
+
+The reply holds the store, its owner and its first secret key, shown only there. With it,
+`POST /v1/admin/keys` makes the publishable key and everything else is the store's own API.
+`POST /v1/admin/stores/{store}/close` refuses the store's keys and staff sessions until
+`/reopen`; nothing is deleted.
+
 **After loading a shop** (a seed, a migration from another system, a big import), run
 `psql "$DATABASE_URL" -c ANALYZE`. Until PostgreSQL has statistics for the new rows, which
 autovacuum gathers only some time later, the price-sorted product list can take over 10 s and
