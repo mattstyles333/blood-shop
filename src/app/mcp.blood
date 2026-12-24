@@ -13,7 +13,21 @@ priv fn rpc_result(id: str, result: str) -> http.Response {
 }
 
 priv const SERVER_INFO: str = "{\"name\":\"bloodshop\",\"title\":\"Blood Shop\",\"version\":\"1\"}"
-priv const INSTRUCTIONS: str = "A headless shop. Call store_guide first: it says how a shopper gets from the list to a paid order. A basket's `token` is shown once: pass it as `cart_token`."
+priv const INSTRUCTIONS: str = "A headless shop. Call store_guide first: it says how a shopper gets from the list to a paid order. A basket's `token` is shown once: pass it as `cart_token`. With a secret key the tool list is short: find_operations, describe_operation and call_operation reach the rest (`/mcp?areas=all` lists all)."
+priv const CAPABILITIES: str = "{\"tools\":{},\"resources\":{},\"prompts\":{}}"
+
+/// What a request to `/mcp` came with, besides its message.
+priv struct McpAsk {
+    key: str,
+    /// `?areas=`.
+    areas: Option<str>,
+    /// The server's own address as the caller reached it.
+    origin: str,
+}
+
+priv fn tool_op(op: kit.Operation) -> agent.ToolOp {
+    agent.ToolOp { id: op.id.clone(), method: op.method.clone(), path: op.path.clone(), summary: op.summary.clone(), params: op.params.clone(), query: op.query.clone(), reads_only: op.reads_only }
+}
 
 /// The tools this caller may call, in the table's order.
 priv fn tools_for(ops: Vec<kit.Operation>, who: kit.Caller) -> Vec<agent.ToolOp> {
@@ -22,7 +36,7 @@ priv fn tools_for(ops: Vec<kit.Operation>, who: kit.Caller) -> Vec<agent.ToolOp>
         if !agent.is_tool(op.id, op.path, who.kind == kit.Kind.Secret) { continue }
         if kit.route_refusal(op.path, op.method == "GET", who.kind, who.scopes) is .Some(_) { continue }
         if op.scope == "private" && !who.scopes.contains("private") { continue }
-        out.push(agent.ToolOp { id: op.id.clone(), method: op.method.clone(), path: op.path.clone(), summary: op.summary.clone(), params: op.params.clone(), query: op.query.clone() })
+        out.push(tool_op(op.clone()))
     }
     out
 }
@@ -33,15 +47,36 @@ priv fn args_of(pairs: Vec<(str, str)>) -> Vec<kit.Arg> {
     out
 }
 
-priv fn called(op: agent.ToolOp, arguments: std.json.Value) -> str needs { kit.Operations, payment.Desk, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
-    let args = agent.split_args(op, arguments)
+/// The result of `tools/list`: a staff key without `?areas=` gets the common calls and the three
+/// that reach the rest.
+priv fn tool_list(document: std.json.Value, who: kit.Caller, areas: Option<str>) -> str needs { kit.Operations } {
+    let all = tools_for(kit.Operations.list(), who)
+    let small: bool = areas is .None && who.kind == kit.Kind.Secret && !who.scopes.contains("installation")
+    let chosen: Vec<agent.ToolOp> = []
+    for op in all {
+        let wanted: bool = match areas {
+            .Some(asked) => agent.in_areas(op.id, asked),
+            .None => !small || agent.is_common(op.id),
+        }
+        if wanted { chosen.push(agent.with_spec(document.clone(), op.clone())) }
+    }
+    let tools = agent.tools_json(document, chosen)
+    if !small { return tools }
+    let inner: [u8] = tools
+    let own: str = (std.bytes.to_str(inner[1u64..inner.len - 1u64]) ?? "").clone()
+    if own.len() == 0u64 { "[${agent.finder_tools()}]" } else { "[${agent.finder_tools()},$own]" }
+}
+
+priv fn called(op: agent.ToolOp, document: std.json.Value, arguments: std.json.Value, who: kit.Caller, asked: McpAsk) -> str needs { kit.Operations, payment.Desk, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let full = agent.with_spec(document, op.clone())
+    let args = agent.split_args(full, arguments)
     // The agent operations are answered here, not by the table.
     if is_agent_operation(op.id) {
         let storefront: Option<str> = .None
         for (name, value) in args.query {
             if name == "storefront" { storefront = .Some(value.clone()) }
         }
-        let res = agent_reply(op.id, true, storefront, "", "")
+        let res = agent_reply(op.id, true, storefront, asked.origin.clone(), asked.key.clone())
         let status: u16 = res.status
         return agent.tool_result(status, reply_body(move res))
     }
@@ -55,9 +90,26 @@ priv fn called(op: agent.ToolOp, arguments: std.json.Value) -> str needs { kit.O
         order_token: args.order_token.clone(),
         quote_token: args.quote_token.clone(),
         customer_token: args.customer_token.clone(),
+        headers: args_of(args.headers),
+    }
+    if full.file {
+        let .Some(given) = args.file else { return refused_tool("invalid_input", "Give `file`: `{filename, mime, base64}` or `{url}`.") }
+        match file_in(given, who.kind == kit.Kind.Secret, full) {
+            .Err(why) => return refused_tool("invalid_input", why),
+            .Ok(file) => {
+                named(mut call, full, file.filename)
+                call.body = file.data.clone()
+            },
+        }
     }
     let reply = kit.Operations.run(call, kit.Txn.Own)
-    agent.tool_result(reply.status, reply.body)
+    file_out(full, reply)
+}
+
+priv fn refused_tool(code: str, why: str) -> str {
+    let res = kit.problem_response(kit.problem(code, why))
+    let status: u16 = res.status
+    agent.tool_result(status, reply_body(move res))
 }
 
 priv fn reply_body(move res: http.Response) -> str {
@@ -68,8 +120,48 @@ priv fn reply_body(move res: http.Response) -> str {
     }
 }
 
+/// The operation named by `id` or by its tool name, among all that are tools: whether the key may
+/// call it is the server's answer.
+priv fn named_operation(id: str, who: kit.Caller) -> Option<agent.ToolOp> needs { kit.Operations } {
+    for op in kit.Operations.list() {
+        if (op.id == id || agent.tool_name(op.id) == id) && agent.is_tool(op.id, op.path, who.kind == kit.Kind.Secret) { return .Some(tool_op(op.clone())) }
+    }
+    .None
+}
+
+priv fn operation_line(op: agent.ToolOp) -> str {
+    "{\"id\":${std.json.encode(op.id)},\"method\":\"${op.method}\",\"path\":${std.json.encode(op.path)},\"summary\":${std.json.encode(op.summary)}}"
+}
+
+/// `find_operations`, `describe_operation` and `call_operation`; nothing when `name` is another.
+priv fn finder(name: str, document: std.json.Value, arguments: std.json.Value, who: kit.Caller, asked: McpAsk) -> Option<str> needs { kit.Operations, payment.Desk, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    if name == "find_operations" {
+        let out: str = ""
+        for op in agent.found(tools_for(kit.Operations.list(), who), agent.text_of(arguments, "words")) {
+            if out.len() > 0u64 { out.push(",") }
+            out.push(operation_line(op.clone()))
+        }
+        return .Some(agent.tool_result(200u16, "{\"operations\":[$out]}"))
+    }
+    if name != "describe_operation" && name != "call_operation" { return .None }
+    let id = agent.text_of(arguments, "id")
+    let .Some(op) = named_operation(id, who) else { return .Some(refused_tool("not_found", "No operation has this ID: find_operations names them.")) }
+    if name == "call_operation" {
+        return .Some(called(op, document, agent.member(arguments, "arguments") ?? std.json.Value.Null, who, asked))
+    }
+    let about: str = agent.text_of(agent.operation_of_spec(document.clone(), op), "description")
+    let scope: str = ""
+    for one in kit.Operations.list() {
+        if one.id == op.id { scope = one.scope.clone() }
+    }
+    let full = agent.with_spec(document.clone(), op.clone())
+    .Some(agent.tool_result(200u16, "{\"id\":${std.json.encode(op.id)},\"method\":\"${op.method}\",\"path\":${std.json.encode(op.path)},\"scope\":${std.json.encode(scope)},\"description\":${std.json.encode(about)},\"annotations\":${agent.annotations(full)},\"inputSchema\":${agent.input_schema(document, full)}}"))
+}
+
+priv fn parsed(spec: str) -> std.json.Value { (try std.json.Value.parse(spec)).ok() ?? std.json.Value.Null }
+
 /// One JSON-RPC message. `headers` are `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name`.
-priv fn mcp_reply(message: std.json.Value, headers: [str; 3], spec: str, who: kit.Caller) -> http.Response needs { kit.Operations, payment.Desk, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+priv fn mcp_reply(message: std.json.Value, headers: [str; 3], spec: str, who: kit.Caller, asked: McpAsk) -> http.Response needs { kit.Operations, payment.Desk, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let method: str = agent.text_of(message, "method")
     let sent_id = agent.member(message, "id")
     // A notification is taken and answered with nothing.
@@ -82,30 +174,50 @@ priv fn mcp_reply(message: std.json.Value, headers: [str; 3], spec: str, who: ki
     if version.len() > 0u64 && !modern && !agent.is_legacy(version) {
         return rpc_response(400u16, "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32022,\"message\":\"Unsupported protocol version\",\"data\":{\"supported\":[\"${agent.MCP_MODERN}\",\"${agent.MCP_LEGACY[0u64]}\"],\"requested\":${std.json.encode(version)}}}}")
     }
-    if modern && (headers[0u64] != version || headers[1u64] != method || (method == "tools/call" && headers[2u64] != agent.text_of(params, "name"))) {
+    let named_by: str = if method == "tools/call" || method == "prompts/get" { agent.text_of(params, "name") } else if method == "resources/read" { agent.text_of(params, "uri") } else { "" }
+    if modern && (headers[0u64] != version || headers[1u64] != method || (named_by.len() > 0u64 && headers[2u64] != named_by)) {
         return rpc_error(400u16, id, -32020, "The MCP-Protocol-Version, Mcp-Method and Mcp-Name headers must match the body.")
     }
     match method {
         "initialize" => {
-            let asked: str = agent.text_of(params, "protocolVersion")
-            let speak: str = if agent.is_legacy(asked) { asked } else { agent.MCP_LEGACY[0u64].clone() }
-            rpc_result(id, "{\"protocolVersion\":\"$speak\",\"capabilities\":{\"tools\":{}},\"serverInfo\":$SERVER_INFO,\"instructions\":${std.json.encode(INSTRUCTIONS)}}")
+            let wanted: str = agent.text_of(params, "protocolVersion")
+            let speak: str = if agent.is_legacy(wanted) { wanted } else { agent.MCP_LEGACY[0u64].clone() }
+            rpc_result(id, "{\"protocolVersion\":\"$speak\",\"capabilities\":$CAPABILITIES,\"serverInfo\":$SERVER_INFO,\"instructions\":${std.json.encode(INSTRUCTIONS)}}")
         },
-        "server/discover" => rpc_result(id, "{\"resultType\":\"complete\",\"supportedVersions\":[\"${agent.MCP_MODERN}\"],\"capabilities\":{\"tools\":{}},\"instructions\":${std.json.encode(INSTRUCTIONS)},\"ttlMs\":3600000,\"cacheScope\":\"private\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":$SERVER_INFO}}"),
+        "server/discover" => rpc_result(id, "{\"resultType\":\"complete\",\"supportedVersions\":[\"${agent.MCP_MODERN}\"],\"capabilities\":$CAPABILITIES,\"instructions\":${std.json.encode(INSTRUCTIONS)},\"ttlMs\":3600000,\"cacheScope\":\"private\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":$SERVER_INFO}}"),
         "ping" => rpc_result(id, "{}"),
-        "tools/list" => {
-            let document = (try std.json.Value.parse(spec)).ok() ?? std.json.Value.Null
-            let tools = agent.tools_json(document, tools_for(kit.Operations.list(), who))
-            rpc_result(id, "{\"resultType\":\"complete\",\"tools\":$tools,\"ttlMs\":300000,\"cacheScope\":\"private\"}")
-        },
+        "tools/list" => rpc_result(id, "{\"resultType\":\"complete\",\"tools\":${tool_list(parsed(spec), who, asked.areas.clone())},\"ttlMs\":300000,\"cacheScope\":\"private\"}"),
         "tools/call" => {
             let name: str = agent.text_of(params, "name")
+            let arguments = agent.member(params, "arguments") ?? std.json.Value.Null
+            let document = parsed(spec)
+            if who.kind == kit.Kind.Secret {
+                if finder(name, document.clone(), arguments.clone(), who, asked) is .Some(result) { return rpc_result(id, result) }
+            }
             for op in tools_for(kit.Operations.list(), who) {
                 if agent.tool_name(op.id) == name {
-                    return rpc_result(id, called(op.clone(), agent.member(params, "arguments") ?? std.json.Value.Null))
+                    return rpc_result(id, called(op.clone(), document, arguments, who, asked))
                 }
             }
             rpc_error(200u16, id, -32602, "Unknown tool for this key: $name. tools/list names them.")
+        },
+        "resources/list" => rpc_result(id, "{\"resultType\":\"complete\",\"resources\":[${resources_json(who)}],\"ttlMs\":300000,\"cacheScope\":\"private\"}"),
+        "resources/templates/list" => rpc_result(id, "{\"resultType\":\"complete\",\"resourceTemplates\":[],\"ttlMs\":300000,\"cacheScope\":\"private\"}"),
+        "resources/read" => {
+            let uri: str = agent.text_of(params, "uri")
+            match resource_read(uri, who, asked) {
+                .Some(content) => rpc_result(id, "{\"resultType\":\"complete\",\"contents\":[$content],\"ttlMs\":60000,\"cacheScope\":\"private\"}"),
+                .None => rpc_error(200u16, id, -32602, "Resource not found for this key: $uri. resources/list names them."),
+            }
+        },
+        "prompts/list" => rpc_result(id, "{\"resultType\":\"complete\",\"prompts\":[{\"name\":\"${agent.PROMPT_NAME}\",\"title\":${std.json.encode(agent.PROMPT_TITLE)},\"description\":${std.json.encode(agent.PROMPT_TITLE)}}],\"ttlMs\":3600000,\"cacheScope\":\"private\"}"),
+        "prompts/get" => {
+            let name: str = agent.text_of(params, "name")
+            if name != agent.PROMPT_NAME {
+                rpc_error(200u16, id, -32602, "Unknown prompt: $name. prompts/list names them.")
+            } else {
+                rpc_result(id, "{\"resultType\":\"complete\",\"description\":${std.json.encode(agent.PROMPT_TITLE)},\"messages\":[{\"role\":\"user\",\"content\":{\"type\":\"text\",\"text\":${std.json.encode(agent.PROMPT_TEXT)}}}]}")
+            }
         },
         _ => rpc_error(if modern { 404u16 } else { 200u16 }, id, -32601, "Method not found"),
     }

@@ -1547,7 +1547,10 @@ that is the order shown. A `stock` line is `POST /stock` under the level's lock,
 - `GET /llms.txt` and `/v1/guide` (Markdown), `/v1/blueprint`, `/v1/admin/checkup` and `bloodshop doctor <store>`. Pure text in `src/agent`; `src/app/agent.blood` gathers the facts by running operations with the caller's key.
 - A guide names only operations in `Operations.list()`, so a new operation appears when it is served.
 - `POST /mcp` (`src/app/mcp.blood`, `src/agent/mcp.blood`): stateless Streamable HTTP, 2026-07-28 and the `initialize` handshake. Tool names are operation IDs with underscores; schemas come from the OpenAPI document. A `pk_` key sees storefront tools, an `sk_` key the admin tools its scopes allow, and every call has HTTP's own scope check.
-- Operations with raw bytes (files, imports) and webhooks are not tools.
+- A secret key's `tools/list` is the ten common calls plus `find_operations`, `describe_operation` and `call_operation` (`agent.COMMON`, `mcp_tools.blood`); `?areas=catalog,orders` or `?areas=all` lists tools of their own. Rights are still checked where the operation runs.
+- Files: a body that is a file is the argument `file`, `{filename, mime, base64}` or `{url}` (secret key only, public https), up to 5 MB (`src/app/mcp_files.blood`); PDF, CSV and pictures come back as resource blobs or text.
+- Resources `bloodshop://store/{llms.txt,blueprint,settings}` and the prompt `build_shop_front`.
+- Webhooks that providers send are not tools.
 
 ## Lists
 

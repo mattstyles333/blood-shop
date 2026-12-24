@@ -1,0 +1,135 @@
+/// What the MCP server says about its tools: titles, hints, areas, the small set of a staff key
+/// and the one prompt. Pure.
+namespace agent
+
+/// The most a file given to, or taken from, a tool call may be.
+pub const MCP_FILE_BYTES: u64 = 5242880u64
+
+/// The schema of the `file` argument.
+pub const FILE_SCHEMA: str = "{\"type\":\"object\",\"description\":\"The file, up to 5 MB: `base64` with `filename` and `mime`, or `url` (public https, secret key only). A larger file goes over HTTP to the same method and path, as the raw body.\",\"properties\":{\"filename\":{\"type\":\"string\"},\"mime\":{\"type\":\"string\"},\"base64\":{\"type\":\"string\",\"contentEncoding\":\"base64\"},\"url\":{\"type\":\"string\",\"format\":\"uri\"}}}"
+
+/// The doc's first sentence, without its full stop.
+pub fn title_of(summary: str) -> str {
+    let first: str = summary.split(". ")[0u64].clone()
+    let bytes: [u8] = first
+    if first.ends_with(".") { (std.bytes.to_str(bytes[0u64..bytes.len - 1u64]) ?? "").clone() } else { first }
+}
+
+/// Every write but a `POST` that only adds: one named `create`, and not the import, which runs
+/// `PUT`s. A hint says `false` only where nothing can be overwritten, charged or taken away.
+pub fn is_destructive(method: str, id: str, reads_only: bool) -> bool {
+    if reads_only || method == "GET" { return false }
+    method != "POST" || id == "imports.create" || !(id.ends_with(".create") || id.ends_with("_create"))
+}
+
+pub fn annotations(op: ToolOp) -> str {
+    let reads: bool = op.reads_only || op.method == "GET"
+    let destroys: bool = is_destructive(op.method, op.id, op.reads_only)
+    let again: bool = reads || op.method == "PUT" || op.method == "DELETE"
+    hints(reads, destroys, again)
+}
+
+pub fn hints(reads: bool, destroys: bool, again: bool) -> str {
+    "{\"readOnlyHint\":$reads,\"destructiveHint\":$destroys,\"idempotentHint\":$again}"
+}
+
+pub const AREAS: [str; 8] = ["catalog", "orders", "checkout", "customers", "content", "stock", "reports", "shop"]
+
+/// The area of an operation, by the first part of its ID; a part no area names is its own area.
+pub fn area_of(id: str) -> str {
+    let group: str = id.split(".")[0u64].clone()
+    for (area, groups) in [
+        ("catalog", " products collections attributes price quantity configurators translations assets imports "),
+        ("orders", " orders returns shipments refunds quotes past carriers documents "),
+        ("checkout", " carts baskets payment payments wallet shipping tax discounts discount gift countries files "),
+        ("customers", " customers companies me auth "),
+        ("content", " pages menus redirects reviews media "),
+        ("stock", " stock locations movements "),
+        ("reports", " reports money audit events "),
+        ("shop", " store stores storefronts markets settings keys staff webhooks installation private mail messages "),
+    ] {
+        if groups.contains(" $group ") { return area.clone() }
+    }
+    group
+}
+
+/// Whether `?areas=a,b` asks for this operation. A first part of an ID, `products`, is taken as
+/// well as an area. The guide is in every choice.
+pub fn in_areas(id: str, areas: str) -> bool {
+    if id == "store.guide" { return true }
+    let area = area_of(id)
+    let group: str = id.split(".")[0u64].clone()
+    for asked in areas.split(",") {
+        let one: str = asked.trim().clone()
+        if one == "all" || one == area || one == group { return true }
+    }
+    false
+}
+
+/// The operations a staff key gets as tools of their own without `?areas=`.
+pub const COMMON: [str; 10] = [
+    "store.guide", "store.checkup", "settings.get", "products.admin_list", "products.admin_get", "products.put",
+    "stock.change", "orders.list", "orders.admin_get", "imports.create",
+]
+
+pub fn is_common(id: str) -> bool {
+    for one in COMMON {
+        if one == id { return true }
+    }
+    false
+}
+
+/// The three tools that reach every other operation.
+pub fn finder_tools() -> str {
+    let find = tool_json("find_operations", "Find an operation by words", "Operations this key may call whose name, path or description has these words, best first. Use it for anything no other tool does.", "{\"type\":\"object\",\"properties\":{\"words\":{\"type\":\"string\",\"description\":\"Such as `refund order`.\"}},\"required\":[\"words\"]}", hints(true, false, true))
+    let describe = tool_json("describe_operation", "Describe one operation", "Its method, path, description, the scope it needs and the schema of its arguments.", "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"description\":\"Such as `orders.refund`.\"}},\"required\":[\"id\"]}", hints(true, false, true))
+    let call = tool_json("call_operation", "Call an operation by its ID", "Runs any operation with the arguments `describe_operation` lists.", "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"arguments\":{\"type\":\"object\"}},\"required\":[\"id\"]}", hints(false, true, false))
+    "$find,$describe,$call"
+}
+
+/// The operations matching `words`, best first, at most 20. A word counts 3 in the ID or path and
+/// 1 in the description.
+pub fn found(ops: Vec<ToolOp>, words: str) -> Vec<ToolOp> {
+    let asked: Vec<str> = []
+    for word in lowered(words).split(" ") {
+        if word.len() > 1u64 { asked.push(word.trim().clone()) }
+    }
+    let scores: Vec<u64> = []
+    let best: u64 = 0u64
+    for op in ops {
+        let named: str = lowered("${op.id} ${op.path}")
+        let said: str = lowered(op.summary)
+        let score: u64 = 0u64
+        for word in asked {
+            if named.contains(word) { score += 3u64 }
+            if said.contains(word) { score += 1u64 }
+        }
+        best = std.num.max(best, score)
+        scores.push(score)
+    }
+    let out: Vec<ToolOp> = []
+    let score = best
+    while score > 0u64 {
+        for i in 0u64..ops.len() {
+            if scores[i] == score && out.len() < 20u64 { out.push(ops[i].clone()) }
+        }
+        score -= 1u64
+    }
+    out
+}
+
+/// The one prompt.
+pub const PROMPT_NAME: str = "build_shop_front"
+pub const PROMPT_TITLE: str = "Build a shop's front end on this store"
+pub const PROMPT_TEXT: str = "Build a shop's front end on this store. First read the resource bloodshop://store/llms.txt (or call store_guide), then bloodshop://store/blueprint for the pages and the operations each calls. Use the ready-made parts it names before writing your own. Read bloodshop://store/settings and run store_checkup, and settle what stops a sale. When the pages stand, place one order with test_outcome \"paid\" and one with \"declined\", and check every item of the blueprint's `checks`."
+
+/// `text` with A to Z in lower case.
+pub fn lowered(text: str) -> str {
+    let out: Vec<u8> = []
+    let bytes: [u8] = text
+    for i in 0u64..bytes.len {
+        let c = bytes[i]
+        out.push(if c >= 'A' && c <= 'Z' { c + 32u8 } else { c })
+    }
+    std.bytes.to_str(out.view_of()) ?? ""
+}
