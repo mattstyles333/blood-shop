@@ -6,6 +6,12 @@ namespace payment
 service Provider {
     fn capabilities(provider: str) -> Capabilities
     fn create(provider: str, ask: CreateAsk) -> Found fails { ProviderError }
+    /// As `create`, but the money is held and not taken.
+    fn authorize(provider: str, ask: CreateAsk) -> Found fails { ProviderError }
+    /// Takes part of a held sum. The same key acts once.
+    fn capture(provider: str, store_id: str, ref: str, key: str, amount: i64) fails { ProviderError }
+    /// Gives up what is still held. The same key acts once.
+    fn void(provider: str, store_id: str, ref: str, key: str) fails { ProviderError }
     /// The order with this reference. `None`: the provider has no such order.
     fn read(provider: str, store_id: str, ref: str) -> Option<Found> fails { ProviderError }
     /// EVERY order the provider has under our ID, never the first or the best one only: every page
@@ -66,6 +72,20 @@ layer Adapters(settings: Settings): Provider needs { sql.Db, sql.pg.Pg, Desk, st
         } catch {
             ProviderError { refused, status } => fail logged(provider, "create", refused, status),
         }
+    }
+    fn authorize(provider: str, ask: CreateAsk) -> Found fails { ProviderError } {
+        if !offered(provider, settings.mode, real_keys(settings)) { fail absent() }
+        // Stripe and Revolut cannot yet.
+        if provider != "test" { fail ProviderError { refused: true } }
+        id_only(test_create(settings, ask)?)?
+    }
+    fn capture(provider: str, store_id: str, ref: str, key: str, amount: i64) fails { ProviderError } {
+        if provider != "test" { fail ProviderError { refused: true } }
+        test_capture(settings, store_id, ref, key, amount)?
+    }
+    fn void(provider: str, store_id: str, ref: str, key: str) fails { ProviderError } {
+        if provider != "test" { fail ProviderError { refused: true } }
+        test_void(settings, store_id, ref, key)?
     }
     fn read(provider: str, store_id: str, ref: str) -> Option<Found> fails { ProviderError } {
         try {

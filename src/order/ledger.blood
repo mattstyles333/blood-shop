@@ -141,7 +141,8 @@ priv fn tell_money(store: str, order: str) needs { sql.Db } fails { sql.Error } 
                         or not exists (select 1 from payment p where p.store_id = $store and p.id = m.payment_id
                             and p.provider = 'store_credit'))
             union all
-            select 'order_paid', $order where exists (select 1 from money_entry m
+            select 'order_paid', $order where not exists (select 1 from payment_hold h where h.store_id = $store and h.order_id = $order and h.ends_at is not null)
+                and exists (select 1 from money_entry m
                     where m.store_id = $store and m.order_id = $order and m.kind = 'payment' and m.created_at = now())
                 and 0 >= (select order_owed(store_id, id, currency) from orders where store_id = $store and id = $order)
                 and exists (select 1 from orders where store_id = $store and id = $order and placed_at < now() and status <> 'cancelled')
@@ -165,6 +166,13 @@ pub fn confirm_paid(store: str, order: str) needs { sql.Db, kit.Ctx } fails { sq
     let _ = sql"update orders set status = 'confirmed' where store_id = $store and id = $order".exec()?
     place_order(store, order)?
     kit.emit("order.paid", "order", order, kit.empty_object())?
+}
+
+/// Confirmed with the money held: nothing is paid, so no `order.paid`.
+fn confirm_held(store: str, order: str) needs { sql.Db, kit.Ctx } fails { sql.Error } {
+    give_number(store, order)?
+    let _ = sql"update orders set status = 'confirmed' where store_id = $store and id = $order".exec()?
+    place_order(store, order)?
 }
 
 /// The cart is taken: checkout, `quotes.accept`, a revival.

@@ -128,8 +128,10 @@ fn test_create(settings: Settings, ask: CreateAsk) -> Found needs { sql.Db, std.
     behave(how, how.create_ms, how.create_fault)?
     // Without a way of paying the order waits in its widget, as the real ones do.
     let outcome: Option<TestOutcome> = if ask.method is .Some(_) { .Some(ask.test_outcome ?? .Paid) } else { .None }
+    let fails: bool = outcome == .Some(TestOutcome.CaptureFails)
+    let taken: str = if ask.later { "authorised" } else { "paid" }
     let state: str = match outcome {
-        .Some(TestOutcome.Paid) | .Some(TestOutcome.Timeout) => "paid",
+        .Some(TestOutcome.Paid) | .Some(TestOutcome.Timeout) | .Some(TestOutcome.CaptureFails) => taken,
         .Some(TestOutcome.Declined) => "declined",
         .Some(TestOutcome.Redirect) | .Some(TestOutcome.Widget) | .None => "waiting",
     }
@@ -138,8 +140,8 @@ fn test_create(settings: Settings, ask: CreateAsk) -> Found needs { sql.Db, std.
     let back: Option<str> = ask.return_url.clone()
     let hidden: i64 = if outcome == .Some(TestOutcome.Timeout) && how.lag_s < TIMEOUT_LAG_S { TIMEOUT_LAG_S } else { how.lag_s }
     let row = try {
-        let new = sql"insert into test_order (store_id, payment_id, key, amount, currency, state, page, field, return_url, visible_at)
-            values (${ask.store_id}, ${ask.payment_id}, $key, ${ask.amount}, ${ask.currency}, $state, $page, ${ask.field}, $back, now() + make_interval(secs => $hidden))
+        let new = sql"insert into test_order (store_id, payment_id, key, amount, currency, state, page, field, return_url, later, capture_fails, visible_at)
+            values (${ask.store_id}, ${ask.payment_id}, $key, ${ask.amount}, ${ask.currency}, $state, $page, ${ask.field}, $back, ${ask.later}, $fails, now() + make_interval(secs => $hidden))
             on conflict (store_id, key) do nothing returning id".scalar_opt<str>()?
         // A key already used answers with the order it made then.
         let made: str = new ?? ""
@@ -192,6 +194,37 @@ fn test_close(settings: Settings, store: str, ref: str) -> Found needs { sql.Db,
     found(settings, row)
 }
 
+fn test_capture(settings: Settings, store: str, ref: str, key: str, amount: i64) needs { sql.Db, std.sys.Clock } fails { ProviderError } {
+    let how = proof(settings)?
+    behave(how, how.close_ms, how.close_fault)?
+    let done: bool = try {
+        // One statement: the key is kept only with money taken.
+        let _ = sql"with took as (
+                update test_order o set captured = captured + $amount,
+                    state = case when captured + $amount = amount then 'paid' else state end
+                where o.store_id = $store and o.id = $ref and o.state = 'authorised' and not o.capture_fails and o.captured + $amount <= o.amount
+                    and not exists (select 1 from test_capture c where c.store_id = $store and c.key = $key)
+                returning o.id)
+            insert into test_capture (store_id, key, order_ref) select $store, $key, id from took".exec()?
+        sql"select exists (select 1 from test_capture where store_id = $store and key = $key)".scalar<bool>()?
+    } catch {
+        _ => fail silent(),
+    }
+    if !done { fail refused() }
+}
+
+fn test_void(settings: Settings, store: str, ref: str, key: str) needs { sql.Db, std.sys.Clock } fails { ProviderError } {
+    let how = proof(settings)?
+    behave(how, how.close_ms, how.close_fault)?
+    try {
+        let _ = sql"update test_order set state = case when captured > 0 then 'paid' else 'closed' end,
+                amount = case when captured > 0 then captured else amount end
+            where store_id = $store and id = $ref and state = 'authorised'".exec()?
+    } catch {
+        _ => fail silent(),
+    }
+}
+
 @derive(sql.Row)
 priv struct RefundRow {
     id: str,
@@ -218,8 +251,8 @@ fn test_refund(settings: Settings, ask: RefundAsk) -> RefundFound needs { sql.Db
         let _ = sql"insert into test_refund (store_id, order_ref, refund_id, key, amount, currency, state, visible_at)
             select o.store_id, o.id, ${ask.refund_id}, $key, ${ask.amount}, o.currency, 'done', now() + make_interval(secs => ${how.lag_s})
             from test_order o
-            where o.store_id = ${ask.store_id} and o.id = ${ask.payment_ref} and o.state = 'paid' and o.currency = ${ask.currency}
-                and ${ask.amount} <= o.amount - (select coalesce(sum(amount), 0) from test_refund r where r.store_id = o.store_id and r.order_ref = o.id and r.state <> 'failed')
+            where o.store_id = ${ask.store_id} and o.id = ${ask.payment_ref} and o.state in ('paid', 'authorised') and o.currency = ${ask.currency}
+                and ${ask.amount} <= case when o.state = 'authorised' then o.captured else o.amount end - (select coalesce(sum(amount), 0) from test_refund r where r.store_id = o.store_id and r.order_ref = o.id and r.state <> 'failed')
             on conflict (store_id, key) do nothing".exec()?
         sql"select id, state, amount from test_refund where store_id = ${ask.store_id} and refund_id = ${ask.refund_id} order by id desc limit 1".query_opt<RefundRow>()?
     } catch {

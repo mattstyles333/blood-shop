@@ -16,6 +16,7 @@ priv struct Listed {
     delivery_day: Option<str>,
     dispatch_by: Option<str>,
     sort_key: str,
+    capture_failed: bool,
 }
 
 priv fn row_of(r: Listed) -> StaffOrderRow {
@@ -23,7 +24,7 @@ priv fn row_of(r: Listed) -> StaffOrderRow {
         id: r.id.clone(), number: r.number.clone(), email: r.email.clone(), status: r.status.clone(),
         payment_status: r.payment_status.clone(), fulfilment_status: r.fulfilment_status.clone(), hold: r.hold.clone(),
         currency: r.currency.clone(), total: r.total, created_at: r.created_at.clone(),
-        delivery_day: r.delivery_day.clone(), dispatch_by: r.dispatch_by.clone(),
+        delivery_day: r.delivery_day.clone(), dispatch_by: r.dispatch_by.clone(), capture_failed: r.capture_failed,
     }
 }
 
@@ -61,6 +62,8 @@ pub fn staff_list(req: http.Request, limit: Option<u64>, cursor: Option<str>) ->
     try {
         let rows = sql"select o.id, o.number::text as number, o.email::text as email, o.status, o.payment_status,
                 o.fulfilment_status, o.hold, o.currency,
+                coalesce((select c.status = 'failed' from payment_capture c where c.store_id = o.store_id and c.order_id = o.id
+                    and c.kind = 'capture' order by c.created_at desc limit 1), false) as capture_failed,
                 case when exists (select 1 from order_line l where l.store_id = o.store_id and l.order_id = o.id)
                     and not exists (select 1 from order_line l where l.store_id = o.store_id and l.order_id = o.id and l.unit_amount is not null)
                     then null else o.total end as total,
@@ -125,6 +128,11 @@ pub fn staff_order(store: str, id: str) -> StaffOrder needs { payment.Desk, sql.
                         else 'paid_although_failed' end as direction
                 from refund where store_id = $store and order_id = $id and (contradicts_at is not null or extra_at is not null)
                 order by created_at, id".query_as<StaffReversed>()?,
+            amount_held: sql"select coalesce(sum(amount - captured - released), 0)::bigint from payment_hold
+                where store_id = $store and order_id = $id and ends_at is not null".scalar<i64>()?,
+            amount_captured: sql"select coalesce(sum(captured), 0)::bigint from payment_hold where store_id = $store and order_id = $id".scalar<i64>()?,
+            hold_ends_at: sql"select shop_time(min(ends_at), ${zone}) from payment_hold where store_id = $store and order_id = $id
+                and captured + released < amount".scalar<Option<str>>()?,
             notes: sql"select id, note, shop_time(created_at, ${zone}) as created_at, shop_time(edited_at, ${zone}) as edited_at from order_staff_note
                 where store_id = $store and order_id = $id order by created_at, id".query_as<StaffNote>()?,
         }
