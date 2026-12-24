@@ -104,6 +104,16 @@ fn capture_parcel(store: str, order: str, shipment: str) needs { sql.Db } fails 
     if take > 0 { let _ = ask_hold(store, order, h.payment_id, "capture", take, .None)? }
 }
 
+/// Every unit is sent or taken off, and no parcel is to come that would capture: with a provider of
+/// one capture, all that is owed is asked for now. After every ledger write, under the order's lock.
+fn capture_last(store: str, order: str) needs { sql.Db } fails { sql.Error } {
+    let .Some(h) = open_hold(store, order)? else { return }
+    if !h.capture_when_sent || h.pending || payment.takes_parts(h.provider) { return }
+    if shipped_units(store, order)? == 0 || units_left(store, order)? > 0 { return }
+    let owed = sql"select order_owed(store_id, id, currency) from orders where store_id = $store and id = $order".scalar<i64>()?
+    if capture_amount(.None, h.open, owed) is .Some(take) { let _ = ask_hold(store, order, h.payment_id, "capture", take, .None)? }
+}
+
 priv fn ask_row(store: str, id: str) -> Option<AskRow> needs { sql.Db } fails { sql.Error } {
     sql"select c.store_id, c.order_id, c.payment_id, c.kind, c.amount, c.status, p.provider, coalesce(p.provider_ref, '') as ref, p.currency, h.captured,
             exists (select 1 from payment_capture b where b.store_id = c.store_id and b.payment_id = c.payment_id and b.status = 'pending'

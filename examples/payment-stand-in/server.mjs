@@ -3,7 +3,7 @@
 //   node server.mjs [port]
 // Control: POST /_/pay/<order id> {"outcome":"paid"|"declined","reason":…,"method":"card"|…},
 //          POST /_/dispute/<order id> {"state":…,"id":<to change one>},
-//          POST /_/fault {"create":"lost"} or {"capture":"lost"|"refused"} (the next one only), GET /_/state.
+//          POST /_/fault {"create":"lost"} or {"capture":"lost"|"refused"}, or {"list":"fails"} (the next one only), GET /_/state.
 // Money to be captured later is held by "paid"; {"hold_s":60} ends the hold sooner than 7 days.
 // Stripe's paths begin /v1/; `<order id>` above is then a `pi_` or `cs_` ID, and
 // POST /_/refund/<re_ id> {"status":"failed"} makes a refund fail afterwards.
@@ -134,6 +134,10 @@ function stripeAnswer(method, url, headers, body) {
     return [400, stripeError("unexpected_state")];
   }
   if (method === "GET") {
+    if (fault.list) {
+      delete fault.list;
+      return [429, stripeError("rate_limit")];
+    }
     const from = Number(url.searchParams.get("created[gte]") ?? 0);
     const to = Number(url.searchParams.get("created[lte]") ?? Infinity);
     const intent = url.searchParams.get("payment_intent");
@@ -259,6 +263,10 @@ function answer(method, url, headers, body) {
   if (path[0] !== "api" || path[1] !== "orders") return [404, problem("not_found")];
   if (path.length === 2) {
     if (method === "POST") return create(body);
+    if (fault.list) {
+      delete fault.list;
+      return [429, problem("too_many_requests")];
+    }
     const wanted = url.searchParams.get("merchant_order_data_reference");
     const found = [...orders.values()].filter((each) => !wanted || each.merchant_order_data?.reference === wanted);
     return [200, { orders: found.map(brief) }];

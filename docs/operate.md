@@ -584,7 +584,8 @@ card fields in your page. Set `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` and
 `PAYMENTS_MODE=sandbox` (test keys) or `live` (live keys). In the Stripe dashboard add a webhook
 with the address `https://<your address>/v1/webhooks/stripe` and the events
 `payment_intent.succeeded`, `payment_intent.processing`, `payment_intent.payment_failed`,
-`payment_intent.canceled`, `checkout.session.completed`, `checkout.session.expired`,
+`payment_intent.canceled`, `payment_intent.amount_capturable_updated` (needed before `capture` is
+set to `later`: it tells of held money), `checkout.session.completed`, `checkout.session.expired`,
 `refund.updated`, `refund.failed`, `charge.dispute.created`, `charge.dispute.updated` and
 `charge.dispute.closed`. With `REVOLUT_SECRET_KEY` set as well, new payments go to Revolut.
 

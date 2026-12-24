@@ -8,7 +8,10 @@ pub struct PaymentClaim {
     pub until: str,
     pub order_id: str,
     pub provider: str,
+    /// `held` reads as `paid`, with `holding` set.
     pub status: str,
+    /// Its money is held for a confirmed order, or was, and its captures write it.
+    pub holding: bool,
     pub amount: i64,
     pub currency: str,
     pub ref: str,
@@ -52,7 +55,8 @@ pub struct RefundClaim {
 fn claim_payment(store: str, id: str) -> Option<PaymentClaim> needs { sql.Db } fails { sql.Error } {
     sql"update payment set leased_until = now() + interval '60 seconds'
         where store_id = $store and id = $id and (leased_until is null or leased_until < now())
-        returning leased_until::text as until, order_id, provider, case when status = 'held' then 'paid' else status end as status, amount, currency, coalesce(provider_ref, '') as ref,
+        returning leased_until::text as until, order_id, provider, case when status = 'held' then 'paid' else status end as status, status in ('held', 'paid') and exists (select 1 from payment_hold h where h.store_id = payment.store_id and h.payment_id = payment.id and h.ends_at is not null) as holding,
+            amount, currency, coalesce(provider_ref, '') as ref,
             floor(extract(epoch from now() - sent_at))::bigint as sent_age, sends::bigint as sends,
             (unrecorded_at is not null or extra_open) as marked,
             (select to_char(o.payment_due_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') from orders o
@@ -72,7 +76,8 @@ fn look_payment(store: str, id: str, force: bool) -> Option<(PaymentClaim, bool)
         and ($force or read_at is null or read_at <= now() - interval '3 seconds')
         and not (status in ('held', 'paid') and unrecorded_at is null and not extra_open
             and exists (select 1 from payment_hold h where h.store_id = payment.store_id and h.payment_id = payment.id and h.ends_at is not null))".exec()? == 1
-    let row = sql"select '' as until, order_id, provider, case when status = 'held' then 'paid' else status end as status, amount, currency, coalesce(provider_ref, '') as ref,
+    let row = sql"select '' as until, order_id, provider, case when status = 'held' then 'paid' else status end as status, status in ('held', 'paid') and exists (select 1 from payment_hold h where h.store_id = payment.store_id and h.payment_id = payment.id and h.ends_at is not null) as holding,
+            amount, currency, coalesce(provider_ref, '') as ref,
             floor(extract(epoch from now() - sent_at))::bigint as sent_age, sends::bigint as sends,
             (unrecorded_at is not null or extra_open) as marked, null::text as due_at,
             floor(extract(epoch from now() - created_at))::bigint as age_s,
