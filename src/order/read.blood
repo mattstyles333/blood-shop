@@ -33,6 +33,7 @@ priv fn lines_of(store: str, order: str, locale: str) -> Vec<SoldLine> needs { s
             .None => .None,
         }
         out.push(SoldLine {
+            free_gift: r.free_gift,
             id: r.id.clone(), sku: r.sku.clone(), variant: r.variant.clone(), handle: r.handle.clone(),
             shown: decoded<Shown>(r.shown)?, quantity: r.quantity, unit: r.unit, line_charge: r.line_charge,
             discount: r.discount, total: r.total, tax: r.tax, configuration, reference: r.reference.clone(),
@@ -73,7 +74,7 @@ priv fn parts_of(store: str, head: HeadRow) -> Parts needs { sql.Db } fails { sq
 /// The steps the needs of an order ask for, each as its line was sold. No market is given: a
 /// step that may be left for later is never a priced one.
 priv fn sold_steps(store: str, head: HeadRow) -> Vec<SoldStep> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error } {
-    let out: Vec<SoldStep> = []
+    let out: Vec<SoldStep> = custom_steps(store, head.id)?
     for row in setup_rows(store, head.id)? {
         let found = configurator.sold_setup(store, row.product_id, row.version_id.clone(), row.limits.clone(), row.facts.clone())?
         let .Some(setup) = found else { continue }
@@ -158,6 +159,8 @@ priv struct KeptNotes {
 priv struct ChosenDay {
     day: Option<str>,
     dispatch_by: Option<str>,
+    /// The shop's day now.
+    today: str,
 }
 
 /// Stores the day an order should leave, for staff to filter and sort by. A chosen day keeps the
@@ -166,9 +169,10 @@ pub fn keep_dispatch_by(store: str, order: str) needs { sql.Db, kit.Ctx } fails 
     let zone = kit.Ctx.zone()
     let lead = sql"select coalesce(max((shown->'lead_days'->>'max')::int), 0)::bigint from order_line
         where store_id = $store and order_id = $order".scalar<i64>()?
-    let .Some(day) = leaves_on(store, order, zone, lead)? else { return }
-    let _ = sql"update orders set dispatch_by = ${day}::date
-        where store_id = $store and id = $order and delivery_day is null".exec()?
+    if leaves_on(store, order, zone, lead)? is .Some(day) {
+        let _ = sql"update orders set dispatch_by = ${day}::date
+            where store_id = $store and id = $order and delivery_day is null".exec()?
+    }
 }
 
 priv fn leaves_on(store: str, order: str, zone: str, lead: i64) -> Option<str> needs { sql.Db } fails { sql.Error } {
@@ -197,6 +201,10 @@ priv fn estimate_of(order: cart.types.Order, day_chosen: bool, unknown: bool) ->
         let private_later: bool = asked && match line.configuration {
             .Some(c) => !c.confirm_pd.is_empty() || c.summary.any({ row => row.deferred && row.private }),
             .None => false,
+        }
+        // A custom line's prescription is as private as a form's.
+        if order.needs.any({ n => (n.line_id ?? "") == line.id && (n.field ?? "") == PRESCRIPTION && !(n.status is cart.types.NeedStatus.Answered) }) {
+            private_later = true
         }
         after = cart.first_wait(after, cart.line_wait(parcel, private_later, asked))
     }
@@ -278,6 +286,16 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
     let hanging = hanging_of(store, out.id, zone)?
     out.shipments = decoded<Vec<cart.types.Shipment>>(hanging.shipments)?
     out.returns = decoded<Vec<cart.types.Return>>(hanging.returns)?
+    out.claims = decoded<Vec<cart.types.Claim>>(hanging.claims)?
+    out.replaces_order_id = hanging.replaces.clone()
+    let reasons = claim_reasons(store)?
+    for k in mut out.claims {
+        for r in reasons { if r.code == k.reason { k.reason_words = r.words.clone() } }
+    }
+    let sent: bool = out.shipments.len() > 0u64 && (out.status == .Confirmed || out.status == .Completed)
+    if sent {
+        for r in reasons { out.claim_reasons.push(cart.types.ClaimChoice { code: r.code.clone(), words: r.words.clone() }) }
+    }
     if out.returns.len() > 0u64 {
         let left = charge_left(store, out.id, head.currency)?
         let figures = return_sums(store, out.id)?
@@ -309,9 +327,14 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
             }
         }
     }
-    if out.status == .Confirmed || out.status == .Completed {
+    let swappable: bool = false
+    for line in out.lines {
+        if (line.shipped ?? 0i64) > (line.returned ?? 0i64) { swappable = true }
+    }
+    if swappable && (out.status == .Confirmed || out.status == .Completed) {
+        let hidden: str = if kit.Ctx.caller().kind == kit.Kind.Secret { "[]" } else { catalog.hidden_here_now(store)?.products }
         for line in mut out.lines {
-            if (line.shipped ?? 0i64) > (line.returned ?? 0i64) { line.swaps = swaps_of(store, line.id)? }
+            if (line.shipped ?? 0i64) > (line.returned ?? 0i64) { line.swaps = swaps_of(store, line.id, hidden)? }
         }
     }
     out.documents = document.documents_of(store, out.id, zone, locale)?
@@ -351,7 +374,22 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
             })
         }
     }
-    let chosen = sql"select to_char(delivery_day, 'YYYY-MM-DD') as day, to_char(dispatch_by, 'YYYY-MM-DD') as dispatch_by
+    if staff || who.kind == kit.Kind.Secret {
+        for fact in shop_facts(store, out.id)? {
+            let lines: Vec<cart.types.Line> = []
+            for line in out.lines {
+                let kept: cart.types.Line = line.clone()
+                if kept.id == fact.id {
+                    kept.item = .Some(fact.item.clone())
+                    kept.data = match fact.data { .Some(text) => .Some(cart.types.JsonObject { text: text.clone() }), .None => .None }
+                }
+                lines.push(move kept)
+            }
+            out.lines = move lines
+        }
+    }
+    let chosen = sql"select to_char(delivery_day, 'YYYY-MM-DD') as day, to_char(dispatch_by, 'YYYY-MM-DD') as dispatch_by,
+            to_char(now() at time zone $zone, 'YYYY-MM-DD') as today
         from orders where store_id = $store and id = ${out.id}".query_one<ChosenDay>()?
     out.delivery_day = chosen.day.clone()
     out.expected_dispatch = if chosen.day is .Some(_) { chosen.dispatch_by.clone() } else { expected_dispatch(store, out.id, zone, out.lines)? }
@@ -424,6 +462,12 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
         out.payment_setup = payment.setups(payment.Desk.settings(), methods)
         out.payment_methods = move methods
     }
+    if !staff {
+        let next = next_of(out, .Some(chosen.today.clone()))
+        out.next_steps = next.steps.clone()
+        out.headline = next.headline.clone()
+        out.needs_you = next.needs_you.clone()
+    }
     out
 }
 
@@ -494,13 +538,14 @@ pub fn my_order_list(sought: Sought, whole: bool, limit: Option<u64>, cursor: Op
     }
 }
 
-/// The other variants of a line's product, to ask for in exchange.
-priv fn swaps_of(store: str, line: str) -> Vec<cart.types.Swap> needs { sql.Db } fails { sql.Error } {
+/// The other variants of a line's product, to ask for in exchange; none of a product in `hidden`.
+priv fn swaps_of(store: str, line: str, hidden: str) -> Vec<cart.types.Swap> needs { sql.Db } fails { sql.Error } {
     let text = sql"select coalesce(jsonb_agg(jsonb_build_object('variant_id', v.id, 'title', coalesce(nullif(v.title, ''), p.title))
                 order by v.position, v.id), '[]')::text
         from order_line l join variant had on had.store_id = l.store_id and had.id = l.variant_id
             join variant v on v.store_id = had.store_id and v.product_id = had.product_id and v.id <> had.id and v.status = 'active'
             join product p on p.store_id = v.store_id and p.id = v.product_id and p.status = 'active'
+                and p.id not in (select jsonb_array_elements_text(${hidden}::jsonb))
         where l.store_id = $store and l.id = $line and l.configuration is null".scalar<str>()?
     try { std.json.decode<Vec<cart.types.Swap>>(text)? } catch { _ => fail sql.Error.Decode }
 }

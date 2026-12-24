@@ -23,6 +23,8 @@ pub struct Checkout {
     pub test_outcome: Option<str> = .None,
     /// `carts.checkout` from a wallet's sheet (section 18, path 1).
     pub express: Option<cart.ExpressAnswer> = .None,
+    /// The `payment_sessions.create` the page's card field was drawn with.
+    pub payment_session: Option<str> = .None,
 }
 
 priv fn outcome_named(text: Option<str>) -> Option<payment.TestOutcome> fails { http.Answered } {
@@ -33,7 +35,8 @@ priv fn outcome_named(text: Option<str>) -> Option<payment.TestOutcome> fails { 
         "declined" => .Some(payment.TestOutcome.Declined),
         "timeout" => .Some(payment.TestOutcome.Timeout),
         "widget" => .Some(payment.TestOutcome.Widget),
-        _ => fail kit.invalid([kit.field_error("test_outcome", "invalid", "paid, redirect, declined, timeout or widget.")]),
+        "capture_fails" => .Some(payment.TestOutcome.CaptureFails),
+        _ => fail kit.invalid([kit.field_error("test_outcome", "invalid", "paid, redirect, declined, timeout, widget or capture_fails.")]),
     }
 }
 
@@ -134,6 +137,7 @@ pub fn apply_verdict(store: str, verdict: payment.Verdict) -> str needs { sql.Db
         .Confirm { amount, currency } => { let _ = flow_capture(store, order, payment_id, amount, currency)? },
         .Late { amount, currency } => { let _ = flow_capture(store, order, payment_id, amount, currency)? },
         .WrongAmount { amount, currency } => { let _ = flow_capture(store, order, payment_id, amount, currency)? },
+        .Hold { ends_s } => { let _ = flow_hold(store, order, payment_id, ends_s)? },
         .WrongCurrency { amount, currency } => { let _ = flow_capture(store, order, payment_id, amount, currency)? },
         .Contradicts => std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"payment_contradicts\",\"payment\":${std.json.encode(payment_id)}}"),
         .NothingNew => {},
@@ -180,6 +184,21 @@ priv fn quoted_head(store: str, quote: str, cart_id: str) -> cart.HeadRow needs 
 priv fn priced(store: str, ask: Checkout, head: cart.HeadRow) -> cart.Facts needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
     let .Some(quote) = ask.quote_id else { return cart.load(ask.cart_id, head, true)? }
     cart.frozen(cart.load_shown(ask.cart_id, head, true, true)?, cart.offered_prices(store, quote)?)
+}
+
+/// What a basket leaves to pay: gift cards pay first, as the cart showed them, then store credit.
+pub fn left_to_pay(store: str, head: cart.HeadRow, view: cart.types.Cart, total: i64, use_credit: bool) -> i64 needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered, engine.BadMoneyInput } {
+    let due: i64 = total
+    for card in view.gift_cards {
+        if card.applied is .Some(part) { due -= part.amount }
+    }
+    if use_credit && view.company is .None {
+        if kit.signed_in() is .Some(who) {
+            let held = credit.available(store, who, head.customer_id.clone(), head.company_id.clone(), head.currency)?
+            due -= engine.split_tender(due, held, engine.smallest_charge(head.currency))?.applied
+        }
+    }
+    due
 }
 
 /// The first transaction: the cart locked, the order written and placed as far as it can be
@@ -229,17 +248,7 @@ priv fn first(store: str, ask: Checkout, outcome: Option<payment.TestOutcome>) -
     // What is left to pay, and the ways of paying it.
     let total: i64 = totals.total
     let use_credit: bool = ask.use_credit ?? view.use_credit
-    let due: i64 = total
-    // Gift cards pay first, as the cart showed them.
-    for card in view.gift_cards {
-        if card.applied is .Some(part) { due -= part.amount }
-    }
-    if use_credit && view.company is .None {
-        if kit.signed_in() is .Some(who) {
-            let held = credit.available(store, who, head.customer_id.clone(), head.company_id.clone(), head.currency)?
-            due -= engine.split_tender(due, held, engine.smallest_charge(head.currency))?.applied
-        }
-    }
+    let due: i64 = left_to_pay(store, head, view, total, use_credit)?
     // With nothing priced the cart says no total, so there is none to compare.
     let expected_total: i64 = if view.totals.total is .None { total } else {
         match ask.expected_total {
@@ -279,7 +288,10 @@ priv fn first(store: str, ask: Checkout, outcome: Option<payment.TestOutcome>) -
     }
 
     let uses = uses_of(totals)
+    cart.keep_gift_lines(store, ask.cart_id, view)?
     let order = write_order(store, NewOrder { view: move view, totals, quote_id: ask.quote_id.clone(), express: ask.express is .Some(_) })?
+    // The customer's row is locked here, before credit, discounts and stock.
+    if kit.signed_in() is .Some(who) { people.keep_used_address(store, who.id(), order)? }
     let orderer: Option<str> = match kit.signed_in() {
         .Some(who) => .Some(who.id()),
         .None => .None,
@@ -293,12 +305,22 @@ priv fn first(store: str, ask: Checkout, outcome: Option<payment.TestOutcome>) -
         .Confirm => hold_for_staff(store, order, uses)?,
         .OnAccount => {
             let .Some(held) = locked else { fail kit.refuse("not_offered", "This company cannot order on account.") }
-            let terms = company.check_terms(held, company.Orderer.Buyer, due, head.currency)?
+            let terms = company.check_terms(held, head.company_location_id.clone(), company.Orderer.Buyer, due, head.currency)?
             order_on_account(store, order, terms.days, uses)?
         },
         _ => { let _ = flow_checkout(store, order, .Some(use_credit), ask.expected_due, uses, payment.online_provider(payment.Desk.settings()))? },
     }
     kit.Ctx.made(order)
+    // The card field was drawn for one provider order and one sum: that order is paid, or none is.
+    // A refusal here undoes the whole checkout.
+    match ask.payment_session {
+        .Some(session) => {
+            if chosen != .Some(cart.types.PaymentCode.Card) || !payment.bind_session(store, session, ask.cart_id, order)? {
+                fail kit.refuse("price_changed", "The card field is out of date. Ask for a new payment session and type the card again.")
+            }
+        },
+        .None => payment.drop_sessions(store, ask.cart_id)?,
+    }
     match live_payment(store, order)? {
         .Some(id) => payment.Step.Call(payment.Go {
             id, method: chosen, test_outcome: outcome, return_url: ask.return_url.clone(),
@@ -448,7 +470,7 @@ pub fn look_at_payment(id: str) -> cart.types.Payment needs { sql.Db, sql.pg.Pg,
         }
     }
     try {
-        let row = sql"select jsonb_build_object('id', p.id, 'status', p.status,
+        let row = sql"select jsonb_build_object('id', p.id, 'status', case when p.status = 'held' then 'authorised' else p.status end,
                 'method', case when p.method in ('apple_pay', 'google_pay', 'revolut_pay', 'link', 'card', 'page') then p.method end,
                 'error_code', case when p.error_code in ('declined', 'insufficient_funds', 'authentication_failed',
                     'card_expired', 'cancelled_by_shopper', 'timed_out', 'provider_error') then p.error_code end,

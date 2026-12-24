@@ -1,0 +1,324 @@
+/// The branches of a company: where each one's goods go, who buys for it, and what it has of its
+/// own. A company without branches is as it was.
+namespace company
+
+/// Company branches.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Company branches")
+pub service Locations {
+    /// The branches of the company acted for that the signed-in person may buy for.
+    /// Refuses: sign_in_required, forbidden.
+    @http.get(path: "/me/company/locations")
+    fn me_company_locations() -> Vec<Location> fails { http.Answered }
+
+    /// A company's branches.
+    /// - `id`: the company.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    /// List: company_locations.
+    /// Refuses: not_found, invalid_input.
+    @http.get(path: "/admin/companies/{id}/locations")
+    @http.request(req)
+    fn companies_locations_list(id: str, limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<Location> fails { http.Answered }
+
+    /// One branch.
+    /// - `id`: the company.
+    /// - `location_id`: the branch.
+    /// Refuses: not_found.
+    @http.get(path: "/admin/companies/{id}/locations/{location_id}")
+    fn companies_locations_get(id: str, location_id: str) -> Location fails { http.Answered }
+
+    /// Adds a branch to a company. At most 200.
+    /// - `id`: the company.
+    /// Refuses: not_found, invalid_input, conflict.
+    @http.post(path: "/admin/companies/{id}/locations")
+    fn companies_locations_create(id: str, input: LocationInput) -> Location fails { http.Answered }
+
+    /// Replaces a branch, its buyers included.
+    /// - `id`: the company.
+    /// - `location_id`: the branch.
+    /// Refuses: not_found, invalid_input.
+    @http.put(path: "/admin/companies/{id}/locations/{location_id}")
+    fn companies_locations_put(id: str, location_id: str, input: LocationInput) -> Location fails { http.Answered }
+
+    /// Archives a branch: orders keep it, nothing new is bought for it, and its buyers are untied.
+    /// - `id`: the company.
+    /// - `location_id`: the branch.
+    /// Refuses: not_found.
+    @http.delete(path: "/admin/companies/{id}/locations/{location_id}")
+    fn companies_locations_archive(id: str, location_id: str) fails { http.Answered }
+}
+
+/// A branch as the request says it.
+@derive(std.Json, kit.Shape)
+pub struct LocationInput {
+    @kit.Shape(example: "Harrogate practice")
+    pub name: str,
+    /// Where its goods go.
+    pub shipping_address: Address,
+    /// Where its invoices go; left out, to the company.
+    pub invoice_address: Option<Address> = .None,
+    /// Days to pay on account; left out, the company's. The company needs a currency.
+    @kit.Shape(example: "30")
+    pub terms_days: Option<i64> = .None,
+    /// Printed on its invoices; left out, the company's.
+    pub vat_number: Option<str> = .None,
+    /// The members who buy for this branch. A member named on any branch buys for those only; a
+    /// member named on none, for any.
+    pub buyers: Vec<str> = [],
+}
+
+/// A branch.
+@derive(std.Json, kit.Shape)
+pub struct Location {
+    @kit.Shape(example: "cloc_06c3w8kqjz0000000000000000")
+    pub id: str,
+    @kit.Shape(example: "Harrogate practice")
+    pub name: str,
+    pub shipping_address: Address,
+    pub invoice_address: Option<Address> = .None,
+    pub terms_days: Option<i64> = .None,
+    pub vat_number: Option<str> = .None,
+    /// What HMRC or VIES said about the branch's own `vat_number`; null without one. Staff only.
+    pub tax_id_check: Option<TaxIdCheck> = .None,
+    /// `active` or `archived`.
+    @kit.Shape(example: "active")
+    pub status: str,
+    /// Customer IDs of the members tied to it.
+    @kit.Shape(example: "cus_06c3w8kqjz0000000000000000")
+    pub buyers: Vec<str>,
+}
+
+priv fn answer_locations(mut at: http.At<Locations.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { Locations.Live } { Locations.handle(mut at) }
+}
+
+priv fn mount_locations(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<Locations.Routes>(mut w, { () -> http.ApiContract => Locations.contract() }, { () -> Vec<kit.OpDoc> => Locations.docs() }, []) { mut at => answer_locations(mut at) }
+}
+
+@derive(sql.Row)
+priv struct LocationRow {
+    id: str,
+    name: str,
+    shipping_address: str,
+    invoice_address: Option<str>,
+    terms_days: Option<i64>,
+    vat_number: Option<str>,
+    status: str,
+    buyers: str,
+    tax_check: Option<str>,
+    sort_key: str,
+}
+
+priv fn location_of_row(row: LocationRow) -> Location fails { sql.Error } {
+    try {
+        let invoice: Option<Address> = match row.invoice_address {
+            .Some(text) => .Some(std.json.decode<Address>(text)?),
+            .None => .None,
+        }
+        Location {
+            id: row.id.clone(),
+            name: row.name.clone(),
+            shipping_address: std.json.decode<Address>(row.shipping_address)?,
+            invoice_address: invoice,
+            terms_days: row.terms_days,
+            vat_number: row.vat_number.clone(),
+            tax_id_check: tax_check_of(row.tax_check.clone())?,
+            status: row.status.clone(),
+            buyers: std.json.decode<Vec<str>>(row.buyers)?,
+        }
+    } catch {
+        _ => fail sql.Error.Decode,
+    }
+}
+
+priv fn location_rows(store: str, mut filters: Vec<sql.Query>, key: sql.Query, order: sql.Query, limit: u64) -> Vec<LocationRow> needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    filters.push(sql"l.store_id = $store")
+    let wanted = sql.and_all(filters)
+    sql"select l.id, l.name, l.shipping_address::text as shipping_address, l.invoice_address::text as invoice_address,
+            l.terms_days::bigint as terms_days, l.vat_number, l.status, tax_check_json(l.store_id, l.id) as tax_check,
+            (select coalesce(json_agg(t.customer_id order by t.customer_id), '[]')::text from company_member_location t
+                where t.store_id = l.store_id and t.location_id = l.id) as buyers,
+            ${key} as sort_key
+        from company_location l where ${wanted} order by ${order} limit $take".query_as<LocationRow>()?
+}
+
+priv fn one_location(store: str, company: str, id: str) -> Location needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    try {
+        let filters: Vec<sql.Query> = [sql"l.company_id = $company", sql"l.id = $id"]
+        let rows = location_rows(store, mut filters, sql"''", sql"l.id", 1u64)?
+        if rows.len() == 0u64 { fail kit.not_found() }
+        location_of_row(rows[0u64])?
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+/// What is wrong with a branch, before the database is asked.
+priv fn location_faults(lang: cart.words.Lang, input: LocationInput) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if input.name.trim().len() == 0u64 || input.name.len() > 200u64 { faults.push(kit.field_error("name", "invalid", "Use 1 to 200 characters.")) }
+    people.postal_faults(lang, mut faults, "shipping_address", input.shipping_address)
+    if input.invoice_address is .Some(a) { people.postal_faults(lang, mut faults, "invoice_address", a) }
+    if input.terms_days is .Some(days) {
+        if days < 0 || days > 365 { faults.push(kit.field_error("terms_days", "invalid", "Use 0 to 365.")) }
+    }
+    if (input.vat_number ?? "").len() > 40u64 { faults.push(kit.field_error("vat_number", "too_long", "This is too long.")) }
+    if input.buyers.len() > 200u64 { faults.push(kit.field_error("buyers", "too_many", "Use at most 200.")) }
+    faults
+}
+
+/// Writes a branch and its buyers; the company's row is held.
+priv fn write_location(store: str, company: str, id: str, input: LocationInput) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
+    if input.terms_days is .Some(_) {
+        let has = sql"select currency is not null from company where store_id = $store and id = $company".scalar<bool>()?
+        if !has { fail kit.invalid([kit.field_error("terms_days", "no_currency", "The company has no currency yet: set it with its terms.")]) }
+    }
+    let buyers: str = std.json.encode(input.buyers)
+    let strangers = sql"select count(*) from jsonb_array_elements_text(${buyers}::jsonb) b(id)
+        where not exists (select 1 from company_member m where m.store_id = $store and m.company_id = $company and m.customer_id = b.id)".scalar<i64>()?
+    if strangers > 0 { fail kit.invalid([kit.field_error("buyers", "unknown", "Every buyer must be a member of the company.")]) }
+    let name: str = input.name.trim().clone()
+    let shipping: str = std.json.encode(people.kept(input.shipping_address))
+    let invoice: Option<str> = match input.invoice_address {
+        .Some(a) => .Some(std.json.encode(people.kept(a))),
+        .None => .None,
+    }
+    let made: str = if id.len() == 0u64 {
+        sql"insert into company_location (store_id, company_id, name, shipping_address, invoice_address, terms_days, vat_number)
+            values ($store, $company, $name, ${shipping}::jsonb, ${invoice}::jsonb, ${input.terms_days}, ${input.vat_number}) returning id".scalar<str>()?
+    } else {
+        let changed = sql"update company_location set name = $name, shipping_address = ${shipping}::jsonb, invoice_address = ${invoice}::jsonb,
+                terms_days = ${input.terms_days}, vat_number = ${input.vat_number}, updated_at = now()
+            where store_id = $store and company_id = $company and id = $id and status = 'active'".exec()?
+        if changed == 0i64 { fail kit.not_found() }
+        id.clone()
+    }
+    let _ = sql"delete from company_member_location where store_id = $store and location_id = $made".exec()?
+    let _ = sql"insert into company_member_location (store_id, company_id, customer_id, location_id)
+        select $store, $company, b.id, $made from (select distinct id from jsonb_array_elements_text(${buyers}::jsonb) x(id)) b".exec()?
+    made
+}
+
+/// The event of a branch added, changed or archived: its ID, never its address.
+priv fn location_event(kind: str, company: str, location: str) needs { sql.Db, kit.Ctx } fails { sql.Error } {
+    let data = kit.Json { text: std.json.encode(LocationChanged { location_id: location.clone() }) }
+    kit.emit(kind, "company", company, data)?
+}
+
+@derive(std.Json)
+priv struct LocationChanged {
+    location_id: str,
+}
+
+priv fn save_location(company: str, id: str, input: LocationInput) -> Location needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_scope("write")?
+    if kit.replay() is .Some(done) { return one_location(store, company, done)? }
+    let faults = location_faults(cart.words.Lang.of(kit.Ctx.locale()), input)
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    held_company(store, company)?
+    let made: str = try {
+        if id.len() == 0u64 {
+            let held = sql"select count(*) from company_location where store_id = $store and company_id = $company and status = 'active'".scalar<i64>()?
+            if held >= 200i64 { fail kit.refuse("conflict", "A company has at most 200 branches.") }
+        }
+        let made = write_location(store, company, id, input)?
+        location_event(if id.len() == 0u64 { "company.location_created" } else { "company.location_changed" }, company, made)?
+        made
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+    kit.Ctx.made(made)
+    one_location(store, company, made)?
+}
+
+pub layer Locations.Live: Locations needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn me_company_locations() -> Vec<Location> fails { http.Answered } {
+        let store = kit.need_store()?
+        let member = kit.need_company(kit.Role.Viewer)?
+        let customer = kit.need_customer()?
+        let company: str = member.company_id.clone()
+        try {
+            // A member tied to branches sees those; one tied to none, all of them.
+            let filters: Vec<sql.Query> = [sql"l.company_id = $company", sql"l.status = 'active'",
+                sql"(exists (select 1 from company_member_location t where t.store_id = l.store_id and t.location_id = l.id and t.customer_id = $customer)
+                    or not exists (select 1 from company_member_location t where t.store_id = l.store_id and t.company_id = l.company_id and t.customer_id = $customer))"]
+            let out: Vec<Location> = []
+            for row in location_rows(store, mut filters, sql"''", sql"lower(l.name), l.id", 200u64)? {
+                let found = location_of_row(row)?
+                // Who else buys for it is the shop's and the admins' to see.
+                found.buyers = []
+                found.tax_id_check = .None
+                out.push(move found)
+            }
+            out
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn companies_locations_list(id: str, limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<Location> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let given = kit.need_list("company_locations", req, cursor)?
+        try {
+            if sql"select 1 as _one from company where store_id = $store and id = $id".query_opt<One>()? is .None { fail kit.not_found() }
+            let filters = kit.list_conditions(given)
+            filters.push(sql"l.company_id = $id")
+            for (name, value) in given.values {
+                let q: str = value.clone()
+                if name == "q" { filters.push(sql"position(lower($q) in lower(l.name)) > 0") }
+            }
+            let rows = location_rows(store, mut filters, kit.list_key(given), kit.list_order(given), size + 1u64)?
+            let page = kit.page(move rows, size, |r: LocationRow| kit.list_cursor(given, r.sort_key, r.id))
+            let data: Vec<Location> = []
+            for r in page.data { data.push(location_of_row(r)?) }
+            kit.List { data, page: kit.PageInfo { next_cursor: page.page.next_cursor.clone(), has_more: page.page.has_more } }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn companies_locations_get(id: str, location_id: str) -> Location fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        one_location(store, id, location_id)?
+    }
+
+    fn companies_locations_create(id: str, input: LocationInput) -> Location fails { http.Answered } {
+        save_location(id, "", input)?
+    }
+
+    fn companies_locations_put(id: str, location_id: str, input: LocationInput) -> Location fails { http.Answered } {
+        save_location(id, location_id, input)?
+    }
+
+    fn companies_locations_archive(id: str, location_id: str) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        if kit.replay() is .Some(_) { return }
+        held_company(store, id)?
+        try {
+            let changed = sql"update company_location set status = 'archived', updated_at = now()
+                where store_id = $store and company_id = $id and id = $location_id and status = 'active'".exec()?
+            if changed == 0i64 {
+                if sql"select 1 as _one from company_location where store_id = $store and company_id = $id and id = $location_id".query_opt<One>()? is .None { fail kit.not_found() }
+            } else {
+                let _ = sql"delete from company_member_location where store_id = $store and location_id = $location_id".exec()?
+                location_event("company.location_archived", id, location_id)?
+            }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+        kit.Ctx.made(location_id)
+    }
+}
+
+@derive(sql.Row)
+priv struct One {
+    _one: i32,
+}

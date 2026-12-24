@@ -42,6 +42,42 @@ pub fn exchange(wanted: str, base: str, rate: str, round_to: i64, ending: i64) -
     Exchange { wanted: wanted.clone(), base: base.clone(), rate: parsed, rounding: engine.Rounding { round_to, ending } }
 }
 
+/// `price_list l` counts for this buyer: one for everyone, or one in their book. The book is worked
+/// out once per statement, and not at all for nobody, who has none.
+priv fn open_list(store: str, market: str, buyer: Option<str>) -> sql.Query {
+    let .Some(id) = buyer else { return sql"l.audience = 'everyone'" }
+    sql"(l.audience = 'everyone' or l.id = any(string_to_array((select price_book($store, $market, ${id})), ',')))"
+}
+
+/// `price_listed` for this context, to stand after `from` or `join` with a name of its own. For
+/// nobody in particular it is that function's public half, written out: Postgres plans the search
+/// for a buyer's book anew in every statement, which took longer than reading the prices.
+/// `migrations/0029_price_settle_later.sql` holds the function; the two must say the same.
+pub fn listed(ctx: Context) -> sql.Query {
+    let store = ctx.store_id.clone()
+    let market = ctx.market_id.clone()
+    let currency = ctx.currency.clone()
+    let now = ctx.now.clone()
+    if buyer(ctx) is .Some(id) {
+        return sql"price_listed($store, $market, $currency, ${id}, ${ctx.sees}, ${now}::timestamptz)"
+    }
+    if !ctx.sees {
+        return sql"(select f.product_id, 'sign_in'::text as status, null::bigint as amount, null::bigint as compare_at, 1 as min_quantity
+            from price_from f where f.store_id = $store and f.market_id = $market and f.currency = $currency and f.book = ''
+                and f.starts_at <= ${now}::timestamptz and ${now}::timestamptz < f.ends_at)"
+    }
+    sql"(with counting as materialized (
+            select coalesce(array_agg(l.id), '{}') || '{old}'::text[] as ids from price_list l
+            where l.store_id = $store and l.market_id = $market and l.status = 'active' and l.audience = 'everyone'
+                and (l.starts_at is null or l.starts_at <= ${now}::timestamptz) and (l.ends_at is null or ${now}::timestamptz < l.ends_at))
+        select f.product_id, case when f.lists <@ (select ids from counting) then f.status else 'unpriced' end as status,
+            case when f.lists <@ (select ids from counting) then f.amount end as amount,
+            case when f.lists <@ (select ids from counting) then f.compare_at end as compare_at,
+            case when f.lists <@ (select ids from counting) then f.min_quantity else 1 end as min_quantity
+        from price_from f where f.store_id = $store and f.market_id = $market and f.currency = $currency and f.book = ''
+            and f.starts_at <= ${now}::timestamptz and ${now}::timestamptz < f.ends_at)"
+}
+
 /// The rows of these variants in the lists open to the context now, with the rate to convert by.
 /// A currency the market no longer offers has no rate, so only rows written in it are read.
 pub fn variant_rows(ctx: Context, ids: Vec<str>) -> (Vec<SourceRow>, Exchange) needs { sql.Db } fails { sql.Error } {
@@ -50,7 +86,7 @@ pub fn variant_rows(ctx: Context, ids: Vec<str>) -> (Vec<SourceRow>, Exchange) n
     let market = ctx.market_id.clone()
     let currency = ctx.currency.clone()
     let base = ctx.base_currency.clone()
-    let company = ctx.company.clone()
+    let open = open_list(store, market, buyer(ctx))
     let now = ctx.now.clone()
     let found = sql"select p.variant_id as item, l.code as list, l.priority::bigint as priority, l.audience = 'companies' as for_companies,
             p.currency, p.min_quantity::bigint as min_quantity, p.amount, p.compare_at, p.on_request,
@@ -62,9 +98,7 @@ pub fn variant_rows(ctx: Context, ids: Vec<str>) -> (Vec<SourceRow>, Exchange) n
             and p.currency in ($currency, case when $currency = $base or c.rate is not null then $base else $currency end)
             and l.market_id = $market and l.status = 'active'
             and (l.starts_at is null or l.starts_at <= ${now}::timestamptz) and (l.ends_at is null or ${now}::timestamptz < l.ends_at)
-            and (l.audience = 'everyone' or exists (select 1 from price_list_company m
-                join company co on co.store_id = m.store_id and co.id = m.company_id and co.status = 'approved'
-                where m.store_id = l.store_id and m.price_list_id = l.id and m.company_id = ${company}))
+            and $open
         order by l.code, p.variant_id, p.min_quantity".query_as<RowFound>()?
     let rate: str = ""
     let round_to: i64 = 1
@@ -104,11 +138,9 @@ pub fn listed_rows(ctx: Context, product_ids: Vec<str>) -> Vec<ListedRow> needs 
     let ids = std.json.encode(product_ids)
     let store = ctx.store_id.clone()
     let market = ctx.market_id.clone()
-    let currency = ctx.currency.clone()
-    let company = ctx.company.clone()
-    let now = ctx.now.clone()
+    let listed = listed(ctx)
     sql"select product_id, status, amount, compare_at, min_quantity::bigint as min_quantity
-        from price_listed($store, $market, $currency, ${company}, ${ctx.sees}, ${now}::timestamptz)
+        from $listed f
         where product_id = any(array(select jsonb_array_elements_text(${ids}::jsonb)))".query_as<ListedRow>()?
 }
 
@@ -138,7 +170,7 @@ pub fn config_rows_many(ctx: Context, configurator_ids: Vec<str>) -> Map<str, Co
     let market = ctx.market_id.clone()
     let currency = ctx.currency.clone()
     let base = ctx.base_currency.clone()
-    let company = ctx.company.clone()
+    let open = open_list(store, market, buyer(ctx))
     let now = ctx.now.clone()
     let found = sql"select one.cid as configurator, coalesce(p.price_key, '') as item, coalesce(l.code, '') as list, coalesce(l.priority, 0)::bigint as priority,
             coalesce(l.audience = 'companies', false) as for_companies, coalesce(p.currency, '') as currency, 1::bigint as min_quantity,
@@ -150,9 +182,7 @@ pub fn config_rows_many(ctx: Context, configurator_ids: Vec<str>) -> Map<str, Co
             on l.store_id = $store and l.market_id = $market and l.status = 'active' and p.configurator_id = one.cid
             and p.currency in ($currency, case when $currency = $base or c.rate is not null then $base else $currency end)
             and (l.starts_at is null or l.starts_at <= ${now}::timestamptz) and (l.ends_at is null or ${now}::timestamptz < l.ends_at)
-            and (l.audience = 'everyone' or exists (select 1 from price_list_company m
-                join company co on co.store_id = m.store_id and co.id = m.company_id and co.status = 'approved'
-                where m.store_id = l.store_id and m.price_list_id = l.id and m.company_id = ${company}))
+            and $open
         order by 1, 3, 2".query_as<ConfigFound>()?
     let rates: Map<str, (str, i64, i64)> = Map.new()
     let rows: Map<str, Vec<SourceRow>> = Map.new()

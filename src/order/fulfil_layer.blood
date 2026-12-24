@@ -42,7 +42,7 @@ priv fn entered(tx: u64, id: str, line_id: str) -> Result<files.LineAnswers, htt
                     .Some(signed) => signed.id(),
                     .None => "order_token",
                 }
-                .Ok(configurator.with_rows(store, line_id, true, move files.order_line_data(store, order.id, line_id, public, actor)?)?)
+                .Ok(cart.custom_rows(configurator.with_rows(store, line_id, true, move files.order_line_data(store, order.id, line_id, public, actor)?)?))
             } catch {
                 http.Answered { answer } => fail http.Answered { answer },
                 e => fail kit.db_error(e),
@@ -97,11 +97,22 @@ pub layer FulfilApi.Live: FulfilApi needs { payment.Desk, sql.Db, sql.pg.Pg, kit
             if order.status != "confirmed" && order.status != "completed" { fail kit.refuse("conflict", "Nothing of this order can be returned.") }
             let wanted: Vec<(str, i64)> = []
             for l in input.lines { wanted.push((l.line_id.clone(), l.quantity)) }
-            let swaps: Vec<(str, i64)> = []
-            for s in input.replace_with ?? [] { swaps.push((s.variant_id.clone(), s.quantity)) }
             try {
-                ask_return(store, id, wanted, input.reason.clone(), swaps)?
+                let _ = ask_return(store, id, wanted, input.reason.clone(), input.replace_with.clone() ?? [])?
             } catch {
+                http.Answered { answer } => fail http.Answered { answer },
+                e => fail kit.db_error(e),
+            }
+        }
+        kit.Ctx.made(id)
+        read_order(id)?
+    }
+
+    fn orders_claim(id: str, input: ClaimInput) -> cart.types.Order fails { http.Answered } {
+        let store = kit.need_store()?
+        let _ = own_order(id)?
+        if kit.replay() is .None {
+            try { claim_order(store, id, input, "shopper")? } catch {
                 http.Answered { answer } => fail http.Answered { answer },
                 e => fail kit.db_error(e),
             }
@@ -219,6 +230,51 @@ pub layer FulfilAdminApi.Live: FulfilAdminApi needs { payment.Desk, sql.Db, sql.
         staff_done(store, id, changed)?
     }
 
+    fn orders_edit_shipment(id: str, shipment_id: str, input: ShipmentEdit) -> cart.types.Order fails { http.Answered } {
+        let store = kit.need_store()?
+        let order = lock_for_staff(store, id)?
+        let changed = order is .Some(_)
+        if order is .Some(order) {
+            try {
+                edit_parcel(store, order, shipment_id, input.clone())?
+            } catch {
+                http.Answered { answer } => fail http.Answered { answer },
+                e => fail kit.db_error(e),
+            }
+        }
+        staff_done(store, id, changed)?
+    }
+
+    fn orders_cancel_shipment(id: str, shipment_id: str) -> cart.types.Order fails { http.Answered } {
+        let store = kit.need_store()?
+        let order = lock_for_staff(store, id)?
+        let changed = order is .Some(_)
+        if order is .Some(order) {
+            try {
+                cancel_parcel(store, order, shipment_id)?
+            } catch {
+                http.Answered { answer } => fail http.Answered { answer },
+                e => fail kit.db_error(e),
+            }
+        }
+        staff_done(store, id, changed)?
+    }
+
+    fn orders_track_shipment(id: str, shipment_id: str, input: TrackingInput) -> cart.types.Order fails { http.Answered } {
+        let store = kit.need_store()?
+        let order = lock_for_staff(store, id)?
+        let changed = order is .Some(_)
+        if order is .Some(_) {
+            try {
+                track_parcel(store, id, shipment_id, input.clone())?
+            } catch {
+                http.Answered { answer } => fail http.Answered { answer },
+                e => fail kit.db_error(e),
+            }
+        }
+        staff_done(store, id, changed)?
+    }
+
     fn orders_intake(id: str, input: IntakeInput) -> cart.types.Order fails { http.Answered } {
         let store = kit.need_store()?
         let order = lock_for_staff(store, id)?
@@ -275,7 +331,7 @@ priv fn buyer_message(given: Option<str>) -> Option<str> fails { http.Answered }
     .Some(words)
 }
 
-priv fn return_step(id: str, from: str, to: str, restock: Vec<str>, note: Option<str>, message: Option<str>) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+priv fn return_step(id: str, from: str, to: str, restock: Vec<str>, conditions: Vec<LineCondition>, note: Option<str>, message: Option<str>) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
     kit.need_scope("write")?
     try {
@@ -284,7 +340,7 @@ priv fn return_step(id: str, from: str, to: str, restock: Vec<str>, note: Option
         if changed {
             let _ = lock_order_row(store, order)?
             if to == "received" {
-                receive_return(store, order, id, restock, note)?
+                receive_return(store, order, id, restock, conditions, note)?
                 exchange_received(store, order, id)?
             } else {
                 if to == "closed" { exchange_dropped(store, order, id)? }
@@ -337,14 +393,13 @@ priv fn approved(id: str, input: ReturnApproveInput) -> cart.types.Order needs {
 }
 
 pub layer ReturnsApi.Live: ReturnsApi needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
-    fn returns_list(status: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<ReturnSummary> fails { http.Answered } {
+    fn returns_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<ReturnSummary> fails { http.Answered } {
         let store = kit.need_store()?
         kit.need_scope("read")?
-        let size = kit.page_limit(limit)
-        let after = kit.cursor_key(cursor)?
+        let given = kit.need_list("returns", req, cursor)?
         try {
-            let rows = return_page(store, status ?? "", after, (size + 1u64).to_i64())?
-            kit.page(move rows, size, |r: ReturnSummary| r.id.clone())
+            let found = kit.list_page(given, "return_request r", [sql"r.store_id = $store"], limit)?
+            kit.List { data: returns_by_id(store, found.ids, kit.list_order(given))?, page: found.page.clone() }
         } catch {
             e => fail kit.db_error(e),
         }
@@ -356,15 +411,15 @@ pub layer ReturnsApi.Live: ReturnsApi needs { payment.Desk, sql.Db, sql.pg.Pg, k
 
     fn returns_reject(id: str, input: ReturnAnswerInput) -> cart.types.Order fails { http.Answered } {
         let message = buyer_message(input.message.clone())?
-        return_step(id, "requested", "rejected", [], input.note.clone(), message)?
+        return_step(id, "requested", "rejected", [], [], input.note.clone(), message)?
     }
 
     fn returns_receive(id: str, input: ReturnReceiveInput) -> cart.types.Order fails { http.Answered } {
-        return_step(id, "approved", "received", input.restock.clone(), input.note.clone(), .None)?
+        return_step(id, "approved", "received", input.restock.clone(), input.conditions.clone(), input.note.clone(), .None)?
     }
 
     fn returns_close(id: str, input: ReturnNoteInput) -> cart.types.Order fails { http.Answered } {
-        return_step(id, "approved,received", "closed", [], input.note.clone(), .None)?
+        return_step(id, "approved,received", "closed", [], [], input.note.clone(), .None)?
     }
 }
 

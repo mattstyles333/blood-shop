@@ -141,7 +141,8 @@ priv fn tell_money(store: str, order: str) needs { sql.Db } fails { sql.Error } 
                         or not exists (select 1 from payment p where p.store_id = $store and p.id = m.payment_id
                             and p.provider = 'store_credit'))
             union all
-            select 'order_paid', $order where exists (select 1 from money_entry m
+            select 'order_paid', $order where not exists (select 1 from payment_hold h where h.store_id = $store and h.order_id = $order and h.ends_at is not null)
+                and exists (select 1 from money_entry m
                     where m.store_id = $store and m.order_id = $order and m.kind = 'payment' and m.created_at = now())
                 and 0 >= (select order_owed(store_id, id, currency) from orders where store_id = $store and id = $order)
                 and exists (select 1 from orders where store_id = $store and id = $order and placed_at < now() and status <> 'cancelled')
@@ -167,6 +168,13 @@ pub fn confirm_paid(store: str, order: str) needs { sql.Db, kit.Ctx } fails { sq
     kit.emit("order.paid", "order", order, kit.empty_object())?
 }
 
+/// Confirmed with the money held: nothing is paid, so no `order.paid`.
+fn confirm_held(store: str, order: str) needs { sql.Db, kit.Ctx } fails { sql.Error } {
+    give_number(store, order)?
+    let _ = sql"update orders set status = 'confirmed' where store_id = $store and id = $order".exec()?
+    place_order(store, order)?
+}
+
 /// The cart is taken: checkout, `quotes.accept`, a revival.
 pub fn complete_cart(store: str, order: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"update cart c set status = 'completed', order_id = o.id from orders o
@@ -175,6 +183,9 @@ pub fn complete_cart(store: str, order: str) needs { sql.Db } fails { sql.Error 
 
 /// Nothing to do for an order that no quote made.
 priv fn accept_quote(store: str, order: str) needs { sql.Db } fails { sql.Error } {
+    let newly = sql"select q.id from quote q join orders o on o.store_id = q.store_id and o.quote_id = q.id
+        where o.store_id = $store and o.id = $order and q.status <> 'accepted'".scalar_opt<str>()?
+    if newly is .Some(quote) { kit.emit_for(store, "quote.accepted", "quote", quote, kit.empty_object())? }
     let _ = sql"update quote q set status = 'accepted', order_id = o.id, ended_at = null from orders o
         where o.store_id = $store and o.id = $order and q.store_id = o.store_id and q.id = o.quote_id".exec()?
     // The unchanged lines it was asked from leave the basket, so they are not bought twice. The
@@ -254,12 +265,13 @@ priv fn late_money(store: str, order: str) -> bool needs { sql.Db } fails { sql.
 priv fn end_hold(store: str, order: str) needs { sql.Db } fails { sql.Error } {
     let next: str = if late_money(store, order)? { "late_payment" } else { "" }
     let _ = sql"update orders set hold = nullif($next, '') where store_id = $store and id = $order".exec()?
+    if next.len() == 0u64 { kit.emit_for(store, "order.released", "order", order, kit.empty_object())? }
 }
 
 /// THE function after every ledger write and refund result, and after whatever else can complete an
 /// order or end a hold (shipping, units off, an intake returned or closed, `confirm`,
-/// `release_hold`): ends a hold that is over, gives
-/// `payment_status` and sets `completed`. No flow sets one of these by itself.
+/// `release_hold`): ends a hold that is over, gives `payment_status`, sets `completed` and tells the
+/// workshop. No flow sets one of these by itself.
 pub fn after_ledger(store: str, order: str, documents: bool = true) needs { sql.Db } fails { sql.Error } {
     tell_money(store, order)?
     credit.issue_sold(store, order)?
@@ -270,7 +282,8 @@ pub fn after_ledger(store: str, order: str, documents: bool = true) needs { sql.
         // Nothing late is left to decide: the hold ends, and the marks go whatever hold is set, so
         // that an old one raises no hold again.
         if !refund_pending(store, order)? && !late_money(store, order)? {
-            let _ = sql"update orders set hold = null where store_id = $store and id = $order and hold = 'late_payment'".exec()?
+            let cleared = sql"update orders set hold = null where store_id = $store and id = $order and hold = 'late_payment'".exec()?
+            if cleared > 0 { kit.emit_for(store, "order.released", "order", order, kit.empty_object())? }
             let _ = sql"update payment set late = false where store_id = $store and order_id = $order and late".exec()?
         }
         let currency = s.currency.clone()
@@ -298,6 +311,8 @@ pub fn after_ledger(store: str, order: str, documents: bool = true) needs { sql.
                 where store_id = $store and id = $order and status = 'confirmed' and hold is null".exec()?
         }
     }
+    after_work(store, order)?
+    capture_last(store, order)?
     // Last: its number is the last lock of the transaction.
     if documents { document.issue_due(store, order)? }
 }

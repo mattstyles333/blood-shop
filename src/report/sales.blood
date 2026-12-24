@@ -2,14 +2,14 @@
 namespace report
 
 @derive(sql.Row)
-priv struct Days {
-    first: str,
-    last: str,
-    fine: bool,
+pub struct Days {
+    pub first: str,
+    pub last: str,
+    pub fine: bool,
 }
 
 /// The days asked for, checked, in the store's time zone.
-priv fn days_of(from: Option<str>, to: Option<str>, zone: str) -> Days needs { sql.Db } fails { sql.Error } {
+pub fn days_of(from: Option<str>, to: Option<str>, zone: str) -> Days needs { sql.Db } fails { sql.Error } {
     let a: str = from ?? ""
     let b: str = to ?? ""
     sql"with asked as (
@@ -22,43 +22,48 @@ priv fn days_of(from: Option<str>, to: Option<str>, zone: str) -> Days needs { s
 }
 
 @derive(sql.Row)
-priv struct Summed {
-    day: Option<str>,
-    market: Option<str>,
-    product_id: Option<str>,
-    title: Option<str>,
-    currency: str,
-    orders: i64,
-    units: i64,
-    goods: i64,
-    discount: i64,
-    delivery: i64,
-    tax: i64,
-    charged: i64,
-    credited: i64,
-    refunds: i64,
+pub struct Summed {
+    pub day: Option<str>,
+    pub market: Option<str>,
+    pub product_id: Option<str>,
+    pub title: Option<str>,
+    pub currency: str,
+    pub orders: i64,
+    pub units: i64,
+    pub goods: i64,
+    pub discount: i64,
+    pub delivery: i64,
+    pub tax: i64,
+    pub charged: i64,
+    pub credited: i64,
+    pub refunds: i64,
 }
 
-/// `by` is `day`, `market` or `product`.
-///
-/// `entry` is the ledger without its payments, each entry on its day. An order never placed has
-/// charges and notes that cancel out and is left out; one cancelled with money kept is not. `head`
-/// marks the order's last charge, which alone carries its lines, so a revived order counts once.
-priv fn summed(store: str, zone: str, first: str, last: str, by: str) -> Vec<Summed> needs { sql.Db } fails { sql.Error } {
-    sql"with entry as (
-            select m.kind, m.amount, m.currency, m.order_id, o.market_code, o.shipping_total, o.tax_total,
+/// The ledger without its payments, each entry on its day in the store's time zone, to use as a CTE.
+/// An order never placed has charges and notes that cancel out and is left out; one cancelled with
+/// money kept is not. `head` marks the order's last charge, which alone carries its lines, so a
+/// revived order counts once. An empty `market` takes all.
+pub fn ledger_entries(store: str, zone: str, market: str) -> sql.Query {
+    sql"select m.kind, m.amount, m.currency, m.order_id, m.payment_id, m.refund_id, o.market_code, o.shipping_total, o.tax_total,
                 (case when m.kind = 'refund' then m.created_at else greatest(m.created_at, o.placed_at) end at time zone $zone)::date as day,
                 m.kind = 'charge' and not exists (select 1 from money_entry n where n.store_id = m.store_id and n.order_id = m.order_id
                     and n.kind = 'charge' and (n.created_at, n.id) > (m.created_at, m.id)) as head
             from money_entry m join orders o on o.store_id = m.store_id and o.id = m.order_id
-            where m.store_id = $store and m.kind <> 'payment'
+            where m.store_id = $store and m.kind <> 'payment' and ($market = '' or o.market_code = $market) and o.replaces_order_id is null
                 and (o.placed_at is not null or case when m.kind = 'refund'
                     -- Money that really went back; not store credit let go by an order never placed.
                     then not exists (select 1 from payment p where p.store_id = m.store_id and p.id = m.payment_id
                         and p.provider = 'store_credit')
                     else o.status = 'cancelled' and 0 <> (
                         select coalesce(sum(case when c.kind = 'charge' then c.amount else -c.amount end), 0) from money_entry c
-                        where c.store_id = m.store_id and c.order_id = m.order_id and c.kind in ('charge', 'credit_note')) end)
+                        where c.store_id = m.store_id and c.order_id = m.order_id and c.kind in ('charge', 'credit_note')) end)"
+}
+
+/// `by` is `day`, `week`, `month`, `market` or `product`.
+pub fn summed(store: str, zone: str, first: str, last: str, by: str, market: str) -> Vec<Summed> needs { sql.Db } fails { sql.Error } {
+    let entries = ledger_entries(store, zone, market)
+    sql"with entry as (
+            ${entries}
         ), picked as (
             select * from entry where day between $first::date and $last::date
         ), line as (
@@ -98,7 +103,7 @@ priv fn summed(store: str, zone: str, first: str, last: str, by: str) -> Vec<Sum
             -- Orders of a product: each once, however many of its lines.
             select product_id, title, currency, count(distinct order_id) as orders from line group by 1, 2, 3
         ), grouped as (
-            select case when $by = 'day' then day::text end as day,
+            select case when $by in ('day', 'week', 'month') then date_trunc($by, day::timestamp)::date::text end as day,
                 case when $by <> 'product' then market_code end as market,
                 product_id, case when product_id is null then title end as custom, max(title) as title, currency,
                 sum(orders)::bigint as orders, sum(units)::bigint as units, sum(goods)::bigint as goods,
@@ -151,20 +156,29 @@ priv fn totals_of(rows: Vec<SalesRow>) -> Vec<SalesRow> {
     totals
 }
 
+/// The days of a report, refused when they do not fit.
+pub fn need_days(from: Option<str>, to: Option<str>, zone: str) -> Days needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let days = try { days_of(from, to, zone)? } catch { e => fail kit.db_error(e) }
+    if !days.fine { fail kit.refuse("invalid_input", "`from` and `to` are days as `YYYY-MM-DD`, `from` not after `to`, at most 366 days.") }
+    days
+}
+
 /// The report, for a key that reads. By product an order is counted once in each of its products'
 /// rows, so the `orders` of the totals is not the number of orders.
-pub fn sales(from: Option<str>, to: Option<str>, by: Option<str>) -> SalesReport needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+pub fn sales(from: Option<str>, to: Option<str>, by: Option<str>, market: Option<str>) -> SalesReport needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_scope("read")?
     let zone = kit.Ctx.zone()
     let grouping: str = by ?? "day"
-    if grouping != "day" && grouping != "market" && grouping != "product" {
-        fail kit.refuse("invalid_input", "`by` is `day`, `market` or `product`.")
+    if grouping != "day" && grouping != "week" && grouping != "month" && grouping != "market" && grouping != "product" {
+        fail kit.refuse("invalid_input", "`by` is `day`, `week`, `month`, `market` or `product`.")
     }
-    let days = try { days_of(from, to, zone)? } catch { e => fail kit.db_error(e) }
-    if !days.fine { fail kit.refuse("invalid_input", "`from` and `to` are days as `YYYY-MM-DD`, `from` not after `to`, at most 366 days.") }
-    let found = try { summed(store, zone, days.first, days.last, grouping)? } catch { e => fail kit.db_error(e) }
+    let days = need_days(from, to, zone)?
+    let wanted: str = market ?? ""
+    let found = try { summed(store, zone, days.first, days.last, grouping, wanted)? } catch { e => fail kit.db_error(e) }
     let rows: Vec<SalesRow> = []
     for s in found { rows.push(row_of(s)) }
     let totals = totals_of(rows)
-    SalesReport { from: days.first.clone(), to: days.last.clone(), timezone: zone.clone(), by: grouping.clone(), rows, totals }
+    SalesReport { from: days.first.clone(), to: days.last.clone(), timezone: zone.clone(), by: grouping.clone(), counts: SALES_COUNTS, rows, totals }
 }
+
+const SALES_COUNTS: str = "Charges, credit notes and refunds of the money ledger, per currency, never added across currencies. A sale is on the day its order was placed, a credit note on the day written, a refund on the day the money went, in the store's time zone. An order never placed is left out. A gift card sold is a sale when sold; spending it is a way of paying, not a second sale."

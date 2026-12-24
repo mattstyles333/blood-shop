@@ -28,7 +28,7 @@ priv fn shortened(text: str) -> str {
 
 /// Refuses a `filter[code]` that no attribute or option of the shop has. It names only what this
 /// storefront already shows: its facets and the options of the products it sells.
-priv fn refuse_unknown_filters(store: str, storefront: str, codes: Vec<str>) needs { sql.Db } fails { sql.Error, http.Answered } {
+priv fn refuse_unknown_filters(store: str, storefront: str, hidden: str, codes: Vec<str>) needs { sql.Db } fails { sql.Error, http.Answered } {
     let held: str = sql"select coalesce(string_agg(code, ',' order by code), '') from (
             select code from attribute where store_id = $store
             union select code from product_option where store_id = $store) c".scalar<str>()?
@@ -41,11 +41,11 @@ priv fn refuse_unknown_filters(store: str, storefront: str, codes: Vec<str>) nee
         if !all.contains(code) { unknown.push(code.clone()) }
     }
     if unknown.len() == 0u64 { return }
+    let visible = visible_condition(store, storefront, hidden)
     let public: str = sql"select coalesce(string_agg(code, ',' order by code), '') from (
             select code from attribute where store_id = $store and is_facet
             union select o.code from product_option o join product p on p.store_id = o.store_id and p.id = o.product_id
-            where o.store_id = $store and p.status = 'active' and (p.all_storefronts or exists (select 1 from product_storefront ps
-                where ps.store_id = $store and ps.product_id = p.id and ps.storefront_id = $storefront))) c".scalar<str>()?
+            where o.store_id = $store and $visible) c".scalar<str>()?
     let known: Vec<str> = []
     for code in public.split(",") {
         if code.len() > 0u64 { known.push(code.clone()) }
@@ -147,6 +147,7 @@ priv fn save_product(store: str, handle: str, input: ProductInput) -> AdminProdu
     }
     upsert_product_row(store, handle, body, configurator)?
     let .Some(id) = lock_product(store, handle)? else { fail kit.refuse("internal", "The product was not saved.") }
+    if open_goods(store, id, body)? is .Some(held) { fail kit.refuse("conflict", open_goods_words(held)) }
     write_options(store, id, body)?
     write_variants(store, id, body)?
     write_media(store, id, body)?
@@ -197,9 +198,11 @@ pub layer Catalog.Live: Catalog needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx
         facets: Option<bool>,
         include: Option<str>,
         updated_since: Option<str>,
+        explain: Option<bool>,
         req: http.Request,
     ) -> ProductList fails { http.Answered } {
         let store = kit.need_store()?
+        if explain ?? false { let _ = kit.need_scope("read")? }
         let front = kit.need_storefront()?
         let at = at_market(market, currency)?
         let locale = kit.Ctx.locale()
@@ -233,16 +236,17 @@ pub layer Catalog.Live: Catalog needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx
         let after = cursor_parts(cursor, cursor_scope(order, at.market_id, at.currency, locale))?
         let size = kit.page_limit(limit)
         try {
+            let hidden = hidden_here(store)?
             let held: Option<AdminCollection> = .None
             if collection is .Some(handle) {
-                let locale_free = shown_collections(store, front.id)?
+                let locale_free = shown_collections(store, front.id, hidden.collections.clone())?
                 for c in locale_free {
                     if c.handle == handle { held = .Some(c.clone()) }
                 }
                 if held is .None { fail missing("collection") }
             }
             let ask = Ask {
-                q: asked,
+                q: asked.clone(),
                 locales: text.locale_chain(locale),
                 sort: order.clone(),
                 collection: held,
@@ -252,15 +256,22 @@ pub layer Catalog.Live: Catalog needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx
                 in_stock: in_stock ?? false,
                 filters,
                 facets: facets ?? false,
+                explain: explain ?? false,
                 attributes: (include ?? "") == "attributes",
                 after_key: after.0.clone(),
                 after_id: after.1.clone(),
                 updated_since: updated_since.clone(),
                 take: size.to_i64() + 1i64,
             }
-            let found = product_page(store, front.id, at, locale, ask, size)?
+            let found = product_page(store, front.id, hidden, at, locale, ask, size)?
             // Only an empty list asks whether a filter's name is one the shop has.
-            if codes.len() > 0u64 && found.data.len() == 0u64 { refuse_unknown_filters(store, front.id, codes)? }
+            if codes.len() > 0u64 && found.data.len() == 0u64 { refuse_unknown_filters(store, front.id, hidden.products.clone(), codes)? }
+            // A shop's own search words that lead nowhere; the one write of this read besides the counts.
+            if found.data.len() == 0u64 && cursor is .None && collection is .None && codes.len() == 0u64 && brand is .None
+                && price_min is .None && price_max is .None && in_stock is .None && updated_since is .None
+                && kit.Ctx.caller().kind is .Publishable {
+                if asked is .Some(text) { note_miss(store, kit.Ctx.zone(), locale, text)? }
+            }
             found
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
@@ -274,12 +285,13 @@ pub layer Catalog.Live: Catalog needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx
         let at = at_market(market, currency)?
         let locale = kit.Ctx.locale()
         try {
-            let shown: Option<str> = match shown_product_id(store, front.id, handle)? {
+            let hidden = hidden_here(store)?
+            let shown: Option<str> = match shown_product_id(store, front.id, hidden.products.clone(), handle)? {
                 .Some(found) => .Some(found),
-                .None => successor_id(store, front.id, handle)?,
+                .None => successor_id(store, front.id, hidden.products.clone(), handle)?,
             }
             let .Some(id) = shown else { fail missing("product") }
-            let .Some(p) = product_of(store, front.id, at, locale, id)? else { fail missing("product") }
+            let .Some(p) = product_of(store, front.id, hidden, at, locale, id)? else { fail missing("product") }
             noted_product(store, front.id, locale, dated(front.id, at, move p)?)?
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
@@ -292,7 +304,7 @@ pub layer Catalog.Live: Catalog needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx
         let front = kit.need_storefront()?
         let locale = kit.Ctx.locale()
         try {
-            let all = collection_views(store, front.id, locale)?
+            let all = collection_views(store, front.id, hidden_here(store)?, locale)?
             let size = kit.page_limit(.Some(limit ?? 100u64))
             let after = kit.cursor_key(cursor)?
             let rows: Vec<Collection> = []
@@ -313,7 +325,7 @@ pub layer Catalog.Live: Catalog needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx
         let front = kit.need_storefront()?
         let locale = kit.Ctx.locale()
         try {
-            for c in collection_views(store, front.id, locale)? {
+            for c in collection_views(store, front.id, hidden_here(store)?, locale)? {
                 if c.handle == handle { return c.clone() }
             }
             fail missing("collection")
@@ -368,22 +380,20 @@ pub layer Catalog.Live: Catalog needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx
         }
     }
 
-    fn products_admin_list(limit: Option<u64>, cursor: Option<str>, updated_since: Option<str>) -> kit.List<AdminProduct> fails { http.Answered } {
+    fn products_admin_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<AdminProduct> fails { http.Answered } {
         let store = kit.need_scope("read")?
         let size = kit.page_limit(limit)
-        let after = kit.cursor_key(cursor)?
-        if kit.moment_fault("updated_since", updated_since) is .Some(f) { fail kit.invalid([f]) }
+        let given = kit.need_list("products", req, cursor)?
+        if kit.given_value(given, "attribute") is .Some(a) {
+            if !a.contains(":") { fail kit.invalid([kit.field_error("attribute", "invalid", "Use code:value.")]) }
+        }
         try {
-            let rows = product_ids_after(store, after, updated_since, size + 1u64)?
-            let more = rows.len() > size
+            let rows = listed_product_ids(store, given, size + 1u64)?
+            let page = kit.page(move rows, size, |r: DocRow| kit.list_cursor(given, r.doc, r.id))
             let ids: Vec<str> = []
-            for i in 0u64..rows.len() {
-                if i < size { ids.push(rows[i].id.clone()) }
-            }
+            for r in page.data { ids.push(r.id.clone()) }
             let data = product_docs(store, std.json.encode(ids))?
-            let next: Option<str> = .None
-            if more && data.len() > 0u64 { next = .Some(cursor_of_handle(data[data.len() - 1u64].handle)) }
-            kit.List { data, page: kit.PageInfo { next_cursor: next, has_more: more } }
+            kit.List { data, page: kit.PageInfo { next_cursor: page.page.next_cursor.clone(), has_more: page.page.has_more } }
         } catch {
             e => fail kit.db_error(e),
         }
@@ -419,6 +429,9 @@ pub layer Catalog.Live: Catalog needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx
             lock_before_products(store)?
             let .Some(id) = lock_product(store, handle)? else { fail missing("product") }
             // Deleting an archived product again changes nothing and says nothing.
+            if !product_used(store, id)? {
+                if open_goods(store, id, "")? is .Some(held) { fail kit.refuse("conflict", open_goods_words(held)) }
+            }
             if remove_product(store, id)? {
                 price.changed(store, [id.clone()])?
                 kit.emit("product.deleted", "product", id, kit.empty_object())?

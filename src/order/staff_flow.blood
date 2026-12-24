@@ -77,6 +77,7 @@ pub fn hold_order(store: str, order: str, input: HoldInput) needs { sql.Db } fai
         fail kit.refuse("invalid_state", "Only a confirmed order with units to ship and no hold takes one.")
     }
     let _ = sql"update orders set hold = 'stock_short' where store_id = $store and id = $order".exec()?
+    kit.emit_for(store, "order.held", "order", order, kit.json("{\"reason\":\"stock_short\"}"))?
     if input.note is .Some(text) { add_note(store, order, text)? }
 }
 
@@ -85,9 +86,31 @@ pub fn release_order(store: str, order: str, input: ReleaseInput) needs { sql.Db
     let _ = flow_release(store, order, input.captured ?? 0)?
 }
 
+priv fn note_fits(note: str) fails { http.Answered } {
+    if note.len() == 0u64 || note.len() > 2000u64 { fail kit.refuse("invalid_input", "A note is 1 to 2000 characters.") }
+}
+
+/// `orders.edit_note`.
+pub fn edit_note(store: str, order: str, note_id: str, note: str) needs { sql.Db } fails { sql.Error, http.Answered } {
+    note_fits(note.clone())?
+    let _ = lock_rows(store, order)?
+    let changed = sql"update order_staff_note set note = $note, edited_at = now() where store_id = $store and order_id = $order and id = $note_id".exec()?
+    if changed == 0i64 { fail kit.not_found() }
+    kit.emit_for(store, "order.note_edited", "order", order, kit.empty_object())?
+}
+
+/// `orders.delete_note`.
+pub fn drop_note(store: str, order: str, note_id: str) needs { sql.Db } fails { sql.Error, http.Answered } {
+    let _ = lock_rows(store, order)?
+    let gone = sql"delete from order_staff_note where store_id = $store and order_id = $order and id = $note_id".exec()?
+    if gone == 0i64 { fail kit.not_found() }
+    kit.emit_for(store, "order.note_deleted", "order", order, kit.empty_object())?
+}
+
 /// `orders.note`, on an order already locked or just looked up.
 pub fn add_note(store: str, order: str, note: str) needs { sql.Db } fails { sql.Error, http.Answered } {
-    if note.len() == 0u64 || note.len() > 2000u64 { fail kit.refuse("invalid_input", "A note is 1 to 2000 characters.") }
+    note_fits(note.clone())?
     let _ = lock_rows(store, order)?
     let _ = sql"insert into order_staff_note (store_id, order_id, note) values ($store, $order, $note)".exec()?
+    kit.emit_for(store, "order.noted", "order", order, kit.empty_object())?
 }

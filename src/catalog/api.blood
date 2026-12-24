@@ -36,6 +36,8 @@ pub service Catalog {
     /// - `limit`: page size, 1 to 100, default 20.
     /// - `cursor`: `page.next_cursor` of the page before. It holds for the same sort, market and
     ///   currency (a title sort: the same `locale` too); with another, 400 `bad_request`.
+    /// - `explain`: with `q` and a secret key or staff session, `true` says in `explain` why each
+    ///   result stands where it does.
     /// Filters: attributes and options.
     /// Refuses: not_found, invalid_input, sign_in_required, bad_request, conflict.
     @http.get(path: "/products")
@@ -55,6 +57,7 @@ pub service Catalog {
         facets: Option<bool>,
         include: Option<str>,
         updated_since: Option<str>,
+        explain: Option<bool>,
         req: http.Request,
     ) -> ProductList fails { http.Answered }
 
@@ -106,10 +109,12 @@ pub service Catalog {
     /// Every product, drafts included, by handle.
     /// - `limit`: page size, 1 to 100, default 20.
     /// - `cursor`: `page.next_cursor` of the page before.
-    /// - `updated_since`: only products changed at or after this time, such as
-    ///   `2026-01-05T09:00:00Z`. A change of price, stock or translation alone does not count.
+    /// `updated_since` does not count a change of price, stock or translation alone.
+    /// List: products.
+    /// Refuses: bad_request, invalid_input.
     @http.get(path: "/admin/products")
-    fn products_admin_list(limit: Option<u64>, cursor: Option<str>, updated_since: Option<str>) -> kit.List<AdminProduct> fails { http.Answered }
+    @http.request(req)
+    fn products_admin_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<AdminProduct> fails { http.Answered }
 
     /// One product as stored.
     /// - `handle`: the product's handle.
@@ -120,15 +125,17 @@ pub service Catalog {
     /// Creates or replaces a product with its options, variants and media. Idempotent.
     ///
     /// Variants are matched by `sku` and keep their IDs. A variant left out is removed, or
-    /// archived when a cart or an order names it. Stock is not changed.
+    /// archived when a cart or an order names it. One that would be removed while an open purchase
+    /// order or transfer names it is refused, and the refusal says which. Stock is not changed.
     /// - `handle`: the product's handle.
     /// Refuses: invalid_input, unknown_field, conflict, payload_too_large.
     @http.put(path: "/admin/products/{handle}", max_body: 4194304)
     fn products_put(handle: str, input: ProductInput) -> AdminProduct fails { http.Answered }
 
-    /// Removes a product, or archives it when a cart or an order names one of its variants.
+    /// Removes a product, or archives it when a cart or an order names one of its variants. Refused
+    /// while an open purchase order or transfer names a variant that would go.
     /// - `handle`: the product's handle.
-    /// Refuses: not_found.
+    /// Refuses: not_found, conflict.
     @http.delete(path: "/admin/products/{handle}")
     fn products_delete(handle: str) fails { http.Answered }
 

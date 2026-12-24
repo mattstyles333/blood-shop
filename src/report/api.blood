@@ -4,10 +4,10 @@ namespace report
 /// One row of the sales report. Money is in minor units of `currency`.
 @derive(std.Json, kit.Shape)
 pub struct SalesRow {
-    /// The day in the store's time zone, with `by=day`.
+    /// With `by=day`, `week` or `month`: the first day of the period, in the store's time zone.
     @kit.Shape(example: "2026-12-23")
     pub day: Option<str> = .None,
-    /// The market's code, with `by=day` and `by=market`.
+    /// The market's code; none with `by=product`.
     @kit.Shape(example: "uk")
     pub market: Option<str> = .None,
     /// With `by=product`: none on a custom line and on the row of whole-order amounts.
@@ -47,6 +47,9 @@ pub struct SalesReport {
     pub timezone: str,
     @kit.Shape(example: "day")
     pub by: str,
+    /// What this report counts, in words.
+    @kit.Shape(example: "What this report counts, in words.")
+    pub counts: str,
     pub rows: Vec<SalesRow>,
     /// The rows added up, one for each currency.
     pub totals: Vec<SalesRow>,
@@ -56,24 +59,114 @@ pub struct SalesReport {
 @derive(http.Api, kit.Docs)
 @http.api(prefix: "/v1", summary: "Reports")
 pub service ReportApi {
-    /// Sales from the ledger, by day and market, by market or by product. A sale counts on the day
+    /// Sales from the ledger, by day, week or month and market, by market or by product. A sale counts on the day
     /// its order was placed (or charged, when that came later), a credit note on the day it was
     /// written, a refund on the day the money went. An order never placed is left out. Days are of
     /// the store's time zone.
     /// - `from`: the first day, `YYYY-MM-DD`; 29 days before `to` when not given.
     /// - `to`: the last day, today when not given. At most 366 days.
-    /// - `by`: `day` (default), `market` or `product`.
+    /// - `by`: `day` (default), `week`, `month`, `market` or `product`.
+    /// - `market`: only this market's code.
     ///
     /// Refuses: invalid_input.
     @http.get(path: "/admin/reports/sales")
-    fn reports_sales(from: Option<str>, to: Option<str>, by: Option<str>) -> SalesReport fails { http.Answered }
+    fn reports_sales(from: Option<str>, to: Option<str>, by: Option<str>, market: Option<str>) -> SalesReport fails { http.Answered }
 
     /// The same report as a CSV file, for a bookkeeper: amounts in major units.
     /// - `from`: as above.
     /// - `to`: as above.
     /// - `by`: as above.
+    /// - `market`: as above.
     ///
     /// Refuses: invalid_input.
     @http.get(path: "/admin/reports/sales.csv")
-    fn reports_sales_csv(from: Option<str>, to: Option<str>, by: Option<str>) -> http.Response fails { http.Answered }
+    fn reports_sales_csv(from: Option<str>, to: Option<str>, by: Option<str>, market: Option<str>) -> http.Response fails { http.Answered }
+
+    /// Tax charged less tax credited, by delivery country and rate.
+    /// - `from`: the first day, `YYYY-MM-DD`; 29 days before `to` when not given.
+    /// - `to`: the last day, today when not given. At most 366 days.
+    /// - `market`: only this market's code.
+    ///
+    /// Refuses: invalid_input.
+    @http.get(path: "/admin/reports/tax")
+    fn reports_tax(from: Option<str>, to: Option<str>, market: Option<str>) -> TaxReport fails { http.Answered }
+
+    /// Money sent back, by day, week or month, market and way of payment.
+    /// - `from`: the first day, `YYYY-MM-DD`; 29 days before `to` when not given.
+    /// - `to`: the last day, today when not given. At most 366 days.
+    /// - `by`: `day` (default), `week` or `month`.
+    /// - `market`: only this market's code.
+    ///
+    /// Refuses: invalid_input.
+    @http.get(path: "/admin/reports/refunds")
+    fn reports_refunds(from: Option<str>, to: Option<str>, by: Option<str>, market: Option<str>) -> RefundReport fails { http.Answered }
+
+    /// What discounts took off the orders sold, by discount and code.
+    /// - `from`: the first day, `YYYY-MM-DD`; 29 days before `to` when not given.
+    /// - `to`: the last day, today when not given. At most 366 days.
+    /// - `market`: only this market's code.
+    ///
+    /// Refuses: invalid_input.
+    @http.get(path: "/admin/reports/discounts")
+    fn reports_discounts(from: Option<str>, to: Option<str>, market: Option<str>) -> DiscountReport fails { http.Answered }
+
+    /// The products that sold the most units.
+    /// - `from`: the first day, `YYYY-MM-DD`; 29 days before `to` when not given.
+    /// - `to`: the last day, today when not given. At most 366 days.
+    /// - `market`: only this market's code.
+    /// - `limit`: rows, 1 to 100, default 20.
+    ///
+    /// Refuses: invalid_input.
+    @http.get(path: "/admin/reports/best_sellers")
+    fn reports_best_sellers(from: Option<str>, to: Option<str>, market: Option<str>, limit: Option<u64>) -> BestSellerReport fails { http.Answered }
+
+    /// Products on sale that no order took in these days, the oldest first.
+    /// - `from`: the first day, `YYYY-MM-DD`; 29 days before `to` when not given.
+    /// - `to`: the last day, today when not given. At most 366 days.
+    /// - `limit`: rows, 1 to 100, default 20.
+    ///
+    /// Refuses: invalid_input.
+    @http.get(path: "/admin/reports/unsold")
+    fn reports_unsold(from: Option<str>, to: Option<str>, limit: Option<u64>) -> UnsoldReport fails { http.Answered }
+
+    /// Stock that is counted and nearly gone, the lowest first.
+    /// - `at_most`: list variants with at most this many free units, default 5.
+    /// - `limit`: rows, 1 to 100, default 20.
+    ///
+    /// Refuses: invalid_input.
+    @http.get(path: "/admin/reports/low_stock")
+    fn reports_low_stock(at_most: Option<i64>, limit: Option<u64>) -> LowStockReport fails { http.Answered }
+
+    /// What the goods on the shelf now cost, per place and currency, at the last cost paid for each
+    /// variant. `counts` says in words what is in it and what is not; variants without a cost are
+    /// counted beside the values.
+    @http.get(path: "/admin/reports/stock_value")
+    fn reports_stock_value() -> StockValueReport fails { http.Answered }
+
+    /// Words shoppers searched for that found nothing, the most searched first.
+    /// - `from`: the first day, `YYYY-MM-DD`; 29 days before `to` when not given.
+    /// - `to`: the last day, today when not given. At most 366 days.
+    /// - `limit`: rows, 1 to 100, default 20.
+    ///
+    /// Refuses: invalid_input.
+    @http.get(path: "/admin/reports/searches")
+    fn reports_searches(from: Option<str>, to: Option<str>, limit: Option<u64>) -> SearchReport fails { http.Answered }
+
+    /// Baskets with goods in them that were left, by the day last touched.
+    /// - `from`: the first day, `YYYY-MM-DD`; 29 days before `to` when not given.
+    /// - `to`: the last day, today when not given. At most 366 days.
+    /// - `idle_hours`: a basket counts after this long without a change, default 24.
+    ///
+    /// Refuses: invalid_input.
+    @http.get(path: "/admin/reports/baskets_left")
+    fn reports_baskets_left(from: Option<str>, to: Option<str>, idle_hours: Option<i64>) -> LeftReport fails { http.Answered }
+
+    /// Returns asked for, by the reason given.
+    /// - `from`: the first day, `YYYY-MM-DD`; 29 days before `to` when not given.
+    /// - `to`: the last day, today when not given. At most 366 days.
+    /// - `limit`: rows, 1 to 100, default 20.
+    ///
+    /// Refuses: invalid_input.
+    @http.get(path: "/admin/reports/returns")
+    fn reports_returns(from: Option<str>, to: Option<str>, limit: Option<u64>) -> ReturnReasonReport fails { http.Answered }
 }

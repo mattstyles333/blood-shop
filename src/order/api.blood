@@ -21,6 +21,9 @@ pub struct CheckoutInput {
     pub return_url: Option<str> = .None,
     /// `test` only: `paid`, `redirect`, `declined` or `timeout`.
     pub test_outcome: Option<str> = .None,
+    /// The `id` of `payment_sessions.create`, when its card field is what pays.
+    @kit.Shape(example: "pss_0123456789abcdef")
+    pub payment_session: Option<str> = .None,
     /// An express wallet's answer; needs a `payment_method` with `express: true`.
     pub express: Option<cart.ExpressAnswer> = .None,
 }
@@ -83,8 +86,20 @@ pub service OrderApi {
     @http.get(path: "/me/orders")
     fn me_orders(q: Option<str>, status: Option<str>, from: Option<str>, to: Option<str>, past: Option<bool>, company: Option<bool>, limit: Option<u64>, cursor: Option<str>) -> kit.List<cart.types.Order> fails { http.Answered }
 
+    /// The provider's order behind a card field (`payment_setup[].card_form` is `field`), for what
+    /// the basket leaves to pay. Taken once nothing but payment is missing. One per basket: asked
+    /// again it answers the same token while the sum is the same. It places no order and reserves
+    /// nothing; draw the field with `token`, then send its `id` to `carts.checkout`, and submit
+    /// the card only when that answers `payment.action.kind` `submit`.
+    /// - `id`: the cart.
+    /// Refuses: not_found, forbidden, cart_not_ready, invalid_state, invalid_input, not_offered, conflict, payment_in_progress, unavailable.
+    @http.post(path: "/carts/{id}/payment_session")
+    fn payment_sessions_create(id: str, input: PaymentSessionInput) -> PaymentSession fails { http.Answered }
+
     /// Places the cart as an order and starts its payment. Send an `Idempotency-Key`; a repeat
     /// answers the same order.
+    /// A signed-in customer's delivery address joins their address book (`me.addresses`) unless it
+    /// is there already; an order for a company or by a wallet's sheet leaves the book as it is.
     /// - `id`: the cart.
     /// Refuses: not_found, forbidden, version, cart_not_ready, price_changed, cart_completed, payment_method_required, invalid_input, not_offered, conflict, order_limit, credit_limit, unavailable.
     @http.post(path: "/carts/{id}/checkout")

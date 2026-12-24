@@ -228,6 +228,26 @@ A revoked key is refused by every server from its next request on; a request alr
 finishes. Revoking the last secret key is allowed: the reply says so and how to make another. A
 revoked key stays in the list. `used` is noted to the minute.
 
+**By API.** An installation key manages the stores of an installation and nothing inside them.
+It is made by command, shown once, and takes the place of a secret key on
+`/v1/admin/installation` and `/v1/admin/stores` only:
+
+```sh
+app keys create --installation --name provisioning   # prints ik_...
+app keys list --installation
+app keys revoke --installation ikey_...
+```
+
+```sh
+curl -s -X POST "$SHOP/v1/admin/stores" -H "Authorization: Bearer $IK" -H 'Content-Type: application/json' \
+  -d '{"handle":"demo","name":"Demo shop","timezone":"Europe/London","owner_email":"sam@example.com"}'
+```
+
+The reply holds the store, its owner and its first secret key, shown only there. With it,
+`POST /v1/admin/keys` makes the publishable key and everything else is the store's own API.
+`POST /v1/admin/stores/{store}/close` refuses the store's keys and staff sessions until
+`/reopen`; nothing is deleted.
+
 **After loading a shop** (a seed, a migration from another system, a big import), run
 `psql "$DATABASE_URL" -c ANALYZE`. Until PostgreSQL has statistics for the new rows, which
 autovacuum gathers only some time later, the price-sorted product list can take over 10 s and
@@ -368,6 +388,29 @@ answers 200 when the database is reachable.
 
 Logs: `docker compose logs app`, JSON lines without request bodies or tokens, 5 files of 10 MB.
 
+## A store's own sender and switches
+
+A store sends with the server's `MAIL_*` settings until it sets its own with a key that has
+`manage`. Until then its mail comes from the server's `MAIL_FROM` under the store's name, with its
+contact address for replies; it never takes another store's sender.
+
+```sh
+curl -s -X PUT "$SHOP/v1/admin/sending" -H "Authorization: Bearer $SK" -H 'Content-Type: application/json' \
+  -d '{"from":"orders@shop.example.com","webhook_url":"https://mail.example.com/in","webhook_secret":"..."}'
+curl -s -X POST "$SHOP/v1/admin/sending/test" -H "Authorization: Bearer $SK" -H 'Content-Type: application/json' \
+  -d '{"to":"you@example.com"}'
+```
+
+A store's receiver is called as `MAIL_WEBHOOK_URL` is, signed with its own secret, over HTTPS on a
+public address, and it sends even where the server has `MAIL_MODE=log`. With Docker Compose its
+host must also be in `EGRESS_HOSTS`. A store has no SMTP setting of its own. `webhooks: false`
+stops calls to the store's endpoints; a server with `WEBHOOKS_ENABLED=false` calls none whatever
+the store says. `GET /v1/admin/checkup` names what is missing.
+
+Releases before this one know none of these settings: after a rollback to one, every store sends
+with the server's. Likewise they know no store's own payment keys, so payments taken with those are
+settled at the provider.
+
 ## Outgoing calls
 
 `egress` listens on `egress:3128`, inside the stack only. It takes plain HTTP and calls a listed
@@ -380,10 +423,63 @@ Anything else gets 403. List hosts in `deploy/.env`, separated by spaces, then
 `docker compose up -d`:
 
 ```sh
-EGRESS_HOSTS=api.stripe.com merchant.revolut.com sandbox-merchant.revolut.com hooks.example.com
+EGRESS_HOSTS=api.stripe.com merchant.revolut.com sandbox-merchant.revolut.com api.ideal-postcodes.co.uk api.service.hmrc.gov.uk ec.europa.eu hooks.example.com
 ```
 
 Setting `EGRESS_HOSTS` replaces the default, so keep the payment hosts in it.
+
+## A store's own payment keys
+
+The settings under Revolut and Stripe below are what every store of the installation uses until it
+sets its own, by API or in the console:
+
+| Call | What it does |
+|---|---|
+| `PUT /v1/admin/payment_providers/{stripe or revolut}` | `public_key`, `secret_key`, `webhook_secret`, `mode` (`test` or `live`), `methods`, and for Revolut `card_form` (`widget` or `field`; never set, it follows `REVOLUT_CARD_FORM`). What is left out is kept. `capture` (`automatic` or `later`) and `capture_when_sent` may be sent alone, without keys: [payment-adapters.md](payment-adapters.md#holding-money-and-taking-it-later). |
+| `GET /v1/admin/payment_providers` | Where each provider's settings come from, the last four characters of the secrets and when they were set. |
+| `POST /v1/admin/payment_providers/{provider}/check` | Asks the provider for a list of one payment, which proves the secret key and charges nothing. |
+| `DELETE /v1/admin/payment_providers/{provider}` | Back to the installation's settings. |
+| `POST`, `GET /v1/admin/wallet_domains` | The hosts registered for Apple Pay, and what the provider says of each. |
+
+- A store with any account of its own uses only its own accounts, not the installation's keys.
+- The webhook at the provider points at the same `/v1/webhooks/{provider}` of this server.
+- A payment already under way, a payment session, and their refunds, keep the keys they began
+  with. Do not revoke old keys at the provider until those are over. A basket whose session was
+  opened on the old keys gets a new one on the new keys the next time it asks. If the old key is
+  already revoked (401 or 403), that session ends as `unreadable` (event
+  `payment.session_unreadable`, listed by `GET /v1/admin/payment_sessions`): check at the
+  provider whether it took money.
+- Live needs `PAYMENTS_MODE=live`. Going live, and any change on a server in that mode, needs the
+  owner or a secret key with the scope `payments`. On such a server a store that sets test keys
+  takes test money: its orders are confirmed and nothing is paid.
+- `PAYMENTS_MODE=off` stops new payments of every store, with its own keys or not. In `sandbox`
+  a store's live keys take nothing new. Payments under way are still read and refunded.
+- Secrets are stored encrypted under `TOKEN_SECRET`. If that changes, a store with its own keys
+  offers no online payment until it sets them again, and payments it began with the old ones can
+  no longer be read or refunded here: settle those at the provider.
+- A release from before these settings uses the installation's keys for every payment. Rolling
+  back to one leaves payments begun on a store's own keys to be settled at the provider.
+
+## Address search in the checkout
+
+Off until a store chooses a provider. Each store sets its own, by API or in the console:
+
+| Call | What it does |
+|---|---|
+| `PUT /v1/admin/address_provider` | `provider` (`ideal_postcodes`, `test` or `none`), `key`, `daily_cap` (500 at first), `countries`. What is left out is kept. |
+| `GET /v1/admin/address_provider` | The setting, the last four characters of the key and the addresses picked today. |
+| `POST /v1/admin/address_provider/check` | Asks the provider whether the key can be used. Costs no lookup. |
+
+- The page calls `GET /v1/addresses?q=&country=` and `GET /v1/addresses/{id}` with a publishable
+  key, and a `Customer-Token` or `cart_id` with that basket's `Cart-Token`. `GET /v1/store` names
+  the countries in `address_search`.
+- A picked address is what the provider charges for. The daily cap (UTC day) bounds it; after it,
+  or when the provider does not answer within 2 s, the answers are empty and the shopper types.
+- `ideal_postcodes` has not been tried with a real key yet. `test` answers invented addresses in
+  GB, IE, DE and FR: never set it on a shop that sells.
+- The stack reaches the provider through `egress`. If you set `EGRESS_HOSTS` yourself, add
+  `api.ideal-postcodes.co.uk`.
+- What a shopper types is not stored or logged by this server; it is sent to the provider.
 
 ## Revolut
 
@@ -415,6 +511,14 @@ list: try them with a report-only policy first; in sandbox the first is
 - `script-src`: `https://merchant.revolut.com https://applepay.cdn-apple.com https://pay.google.com`
 - `frame-src`: `https://merchant.revolut.com https://merchant-redirect.revolut.com https://checkout.revolut.com https://pay.google.com`
 - `connect-src`: `https://merchant.revolut.com https://assets.revolut.com https://pay.google.com https://google.com`
+
+**A card field under our Pay button.** `REVOLUT_CARD_FORM=field` (`widget`, the default, keeps the
+embedded checkout); a store with its own keys may choose for itself with `card_form`. The page then asks `payment_sessions.create` for a Revolut order before there
+is a shop order, draws Revolut's card field with its token, and `carts.checkout` binds that order
+to the new one (`docs/payment-adapters.md`). Leave it at `widget` until your checkout page does
+that and the walk below has passed. Money Revolut takes in such an order while no shop order stands
+for it is recorded, announced as `payment.unordered`, listed by
+`GET /v1/admin/payment_sessions` and given back by `POST /v1/admin/payment_sessions/{id}/refund`.
 
 **Apple Pay** needs every site that shows the button to serve Revolut's domain file and to be
 registered. Download [the file](https://assets.revolut.com/api-docs/merchant-api/files/apple-developer-merchantid-domain-association),
@@ -455,6 +559,23 @@ with a sandbox account before going live, and the last five with a live one:
 - [ ] The shopper's bank statement shows a name they know.
 - [ ] A real payment of a small amount, and its refund, arrive in the bank account.
 
+**Before `REVOLUT_CARD_FORM=field`**, ten minutes with a sandbox account (Apple Pay: a live one
+and a real iPhone). Revolut's test cards are listed in its "Test in the Sandbox environment" page.
+
+- [ ] Card, paid: the field draws in the page under our Pay button; one press gives one order, paid,
+  and one completed order in Revolut Business for the same sum.
+- [ ] Card, declined: a declined test card shows Revolut's reason, the order waits; a good card then
+  pays that same order. Revolut Business shows one completed order.
+- [ ] Card, 3-D Secure asked: the challenge opens; passed gives a paid order; closed or failed
+  leaves the order waiting and it can be paid again.
+- [ ] A discount code added after the field was drawn: the field is drawn again and the new total
+  is what Revolut takes.
+- [ ] Revolut Pay: its button replaces ours; paid on a computer, and on a phone that leaves the page
+  and comes back.
+- [ ] Apple Pay (live, real iPhone): the sheet's total is the order's, one paid order.
+- [ ] Google Pay: the same, with a test card.
+- [ ] The webhook log in Revolut Business shows 204 for each.
+
 
 ## Stripe
 
@@ -463,7 +584,8 @@ card fields in your page. Set `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` and
 `PAYMENTS_MODE=sandbox` (test keys) or `live` (live keys). In the Stripe dashboard add a webhook
 with the address `https://<your address>/v1/webhooks/stripe` and the events
 `payment_intent.succeeded`, `payment_intent.processing`, `payment_intent.payment_failed`,
-`payment_intent.canceled`, `checkout.session.completed`, `checkout.session.expired`,
+`payment_intent.canceled`, `payment_intent.amount_capturable_updated` (needed before `capture` is
+set to `later`: it tells of held money), `checkout.session.completed`, `checkout.session.expired`,
 `refund.updated`, `refund.failed`, `charge.dispute.created`, `charge.dispute.updated` and
 `charge.dispute.closed`. With `REVOLUT_SECRET_KEY` set as well, new payments go to Revolut.
 
@@ -565,7 +687,7 @@ The stack:
 | `HTTP_PORT` | `8181` | published port that redirects to HTTPS (to port 443) |
 | `HTTPS_PORT` | `8443` | published HTTPS port |
 | `SITE_ADDRESS` | `localhost` | the name Caddy gets a certificate for |
-| `EGRESS_HOSTS` | `api.stripe.com merchant.revolut.com sandbox-merchant.revolut.com` | hosts `egress` may call |
+| `EGRESS_HOSTS` | `api.stripe.com merchant.revolut.com sandbox-merchant.revolut.com api.ideal-postcodes.co.uk api.service.hmrc.gov.uk ec.europa.eu` | hosts `egress` may call |
 | `APP_MEMORY` | `512m` | memory limit of the server |
 | `DB_MEMORY` | `1g` | memory limit of Postgres |
 | `IMAGE` | `bloodshop:local` | name of the image built and run |
@@ -588,6 +710,10 @@ The server:
 | `IDLE_TX_TIMEOUT_MS` | `30000` | longest idle transaction |
 | `PUBLIC_URL` | `https://localhost:8443` | the address customers reach the server at |
 | `WEBHOOKS_ENABLED` | `false` | queue and send webhooks; each receiving host must be in `EGRESS_HOSTS` |
+| `TEST_CLOCK_ENABLED` | `false` | for demos and local use (`start.sh --demo` puts `true` in `deploy/.env`): a test shop's time may be moved on (`POST /v1/admin/test_clock/advance`); never with live payments; the database role needs to be a superuser or hold `SET` on `session_replication_role` |
+| `TAX_CHECK_VIES_URL` | `https://ec.europa.eu/taxation_customs/vies/rest-api` | where EU and XI tax IDs are checked; its host must be in `EGRESS_HOSTS`, and the address passes the same check as a webhook's |
+| `TAX_CHECK_HMRC_URL` | `https://api.service.hmrc.gov.uk` | where GB tax IDs are checked, likewise |
+| `TAX_CHECK_HMRC_CLIENT_ID`, `TAX_CHECK_HMRC_CLIENT_SECRET` | | the application you registered on HMRC's developer hub for "Check a UK VAT number" 2.0; without them GB numbers stay `unknown`. Not yet tried with the real service, nor is VIES |
 | `PAYMENTS_LIVE` | `false` | read only to refuse the development mail server with live money; `PAYMENTS_MODE` decides what is offered |
 | `PAYMENTS_MODE` | `off` | `off` offers no real provider, `sandbox` or `live` does (see "Revolut" and "Stripe") |
 | `STRIPE_SECRET_KEY` | | your Stripe secret or restricted key; `sandbox` takes only a test key, `live` only a live one |

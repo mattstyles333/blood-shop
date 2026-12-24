@@ -37,8 +37,9 @@ pub fn confirm_order(store: str, order: str, input: ConfirmInput) needs { sql.Db
                 else shipping_address->>'region' end, '') as region, tax_inclusive as inclusive, tax_exempt as exempt,
             (total_is_partial and shipping_rate is not null and shipping_total = 0) as rate_on_request,
             shipping_total, shipping_tax, taxes::text as taxes, locale,
-            (select c.terms_days::bigint from company c where c.store_id = orders.store_id and c.id = orders.company_id
-                and c.status = 'approved') as terms_days
+            (select coalesce((select b.terms_days from company_location b where b.store_id = orders.store_id
+                    and b.id = orders.company_location_id), c.terms_days)::bigint
+                from company c where c.store_id = orders.store_id and c.id = orders.company_id and c.status = 'approved') as terms_days
         from orders where store_id = $store and id = $order".query_one<ConfirmHead>()?
     let rows = sql"select l.id, l.quantity::bigint as quantity, l.unit_amount as unit, l.line_charge_amount as charge,
             l.discount_amount as discount, l.tax_rate_ppm::bigint as rate, coalesce(p.tax_class, 'standard') as tax_class
@@ -117,6 +118,7 @@ pub fn confirm_order(store: str, order: str, input: ConfirmInput) needs { sql.Db
     let agree: bool = buyer_must_agree(checked, head.rate_on_request, head.shipping_total, delivery)
     start_confirmed(store, order, o, total, head.terms_days, agree)?
     tell_buyer(store, order, mail.Kind.OrderConfirmed, order)?
+    kit.emit("order.confirmed", "order", order, kit.empty_object())?
     after_ledger(store, order)?
 }
 
@@ -147,7 +149,7 @@ priv fn start_confirmed(store: str, order: str, o: OrderNow, total: i64, terms_d
     if !agree && total > 0 && terms_days is .Some(_) {
         if o.company_id is .Some(company_id) {
             if company.lock_company(store, company_id)? is .Some(locked) {
-                let terms = company.check_terms(locked, company.Orderer.Confirming(o.customer_id.clone()), total, o.currency)?
+                let terms = company.check_terms(locked, company.order_location(store, order)?, company.Orderer.Confirming(o.customer_id.clone()), total, o.currency)?
                 days = .Some(terms.days)
             }
         }

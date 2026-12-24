@@ -20,7 +20,7 @@ priv fn shape(stored: str, paid: bool, seen: Vec<Found>) -> str {
 
 test "the stored order stays ours over open and ended ones" {
     assert shape("b", false, [at("a", .NeedsAction), at("b", .Closed), at("c", .Waits)]) == "b|a,c,|"
-    assert shape("a", false, [paid_of("a"), at("b", .Authorised)]) == "a|b,|"
+    assert shape("a", false, [paid_of("a"), at("b", .Authorised { amount: 10i64, currency: "GBP", later: true, ends_s: 0i64 })]) == "a|b,|"
 }
 
 test "a captured order replaces a stored one that took nothing" {
@@ -82,11 +82,20 @@ test "a close that is not certain and not read back is not known" {
 
 test "ours is closed too when it is closed or its row has ended, and what a close reveals" {
     let open: Vec<Found> = [Found { ref: "a", said: .NeedsAction }]
-    assert targets(false, true, "a", false, open).len() == 0u64
-    assert targets(true, true, "a", false, open) == ["a"]
+    assert targets(false, true, false, "a", false, open).len() == 0u64
+    assert targets(true, true, false, "a", false, open) == ["a"]
     // A late order on an ended payment.
-    assert targets(false, false, "a", false, open) == ["a"]
+    assert targets(false, false, false, "a", false, open) == ["a"]
     // The other one turned out paid: the stored, still open one must go.
     let turned: Vec<Found> = [Found { ref: "a", said: .NeedsAction }, Found { ref: "b", said: .Captured { amount: 1i64, currency: "GBP" } }]
-    assert targets(false, true, "a", false, turned) == ["a"]
+    assert targets(false, true, false, "a", false, turned) == ["a"]
+}
+
+test "a look at held money closes the other order and never the one that holds it" {
+    let holds = Said.Authorised { amount: 10i64, currency: "GBP", later: true, ends_s: 0i64 }
+    assert targets(false, false, true, "a", true, [at("a", holds)]).len() == 0u64
+    assert targets(true, false, true, "a", true, [at("a", .Unknown)]).len() == 0u64
+    assert targets(false, false, true, "a", true, [at("a", holds), at("b", .NeedsAction)]) == ["b"]
+    // Let go here, still open there.
+    assert targets(false, false, false, "a", false, [at("a", holds)]) == ["a"]
 }

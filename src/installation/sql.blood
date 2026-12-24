@@ -1,0 +1,136 @@
+/// Stores and installation keys. The one way a store is made, by command or by API.
+namespace installation
+
+@derive(sql.Row)
+pub struct StoreRow {
+    pub id: str,
+    pub handle: str,
+    pub name: str,
+    pub locale: str,
+    pub timezone: str,
+    pub created_at: str,
+    pub updated_at: str,
+    pub closed_at: Option<str>,
+    pub owners: i64,
+    pub secret_keys: i64,
+    pub sort: str,
+}
+
+/// Whether Postgres knows the time zone.
+pub fn known_zone(zone: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select exists (select 1 from pg_timezone_names where name = $zone)".scalar<bool>()?
+}
+
+/// Makes the store with its storefront `main` and its location `main`. Nothing when the handle
+/// is taken. An empty name is the handle.
+pub fn make_store(handle: str, name: str, zone: str, locale: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"with made as (insert into store (handle, name, locale, settings)
+                values ($handle, coalesce(nullif(${name}, ''), ${handle}), $locale, jsonb_build_object('timezone', ${zone}::text))
+                on conflict (handle) do nothing returning id, name),
+            front as (insert into storefront (store_id, code, name) select id, 'main', name from made),
+            shelf as (insert into location (store_id, code, name, is_default) select id, 'main', 'Main', true from made)
+        select id from made".scalar_opt<str>()?
+}
+
+/// The store with the handle or ID.
+pub fn one_store(key: str) -> Option<StoreRow> needs { sql.Db } fails { sql.Error } {
+    sql"select s.id, s.handle, s.name, s.locale, coalesce(s.settings->>'timezone', 'UTC') as timezone,
+            to_jsonb(s.created_at) #>> '{}' as created_at, to_jsonb(s.updated_at) #>> '{}' as updated_at,
+            to_jsonb(s.closed_at) #>> '{}' as closed_at,
+            (select count(*) from staff m where m.store_id = s.id and m.role = 'owner' and m.status = 'active') as owners,
+            (select count(*) from api_key k where k.store_id = s.id and k.kind = 'secret' and k.revoked_at is null) as secret_keys,
+            '' as sort
+        from store s
+        where s.handle = $key or s.id = $key".query_opt<StoreRow>()?
+}
+
+/// A page of stores, filtered and sorted as `kit.list_of("stores")` describes.
+pub fn listed_stores(given: kit.Given, size: u64) -> Vec<StoreRow> needs { sql.Db } fails { sql.Error } {
+    let take = (size + 1u64).to_i64()
+    let parts = kit.list_conditions(given)
+    parts.push(sql"true")
+    for (name, value) in given.values {
+        let v: str = value.clone()
+        if name == "q" { parts.push(sql"position(lower($v) in lower(s.handle || ' ' || s.name)) > 0") }
+    }
+    let wanted = sql.and_all(parts)
+    let key = kit.list_key(given)
+    let order = kit.list_order(given)
+    sql"select s.id, s.handle, s.name, s.locale, coalesce(s.settings->>'timezone', 'UTC') as timezone,
+            to_jsonb(s.created_at) #>> '{}' as created_at, to_jsonb(s.updated_at) #>> '{}' as updated_at,
+            to_jsonb(s.closed_at) #>> '{}' as closed_at,
+            (select count(*) from staff m where m.store_id = s.id and m.role = 'owner' and m.status = 'active') as owners,
+            (select count(*) from api_key k where k.store_id = s.id and k.kind = 'secret' and k.revoked_at is null) as secret_keys,
+            ${key} as sort
+        from store s
+        where ${wanted} order by ${order} limit $take".query_as<StoreRow>()?
+}
+
+pub fn rename(id: str, name: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"update store set name = $name, updated_at = now() where id = $id and name <> $name".exec()?
+}
+
+/// Closes or opens again; 0 when it already was so.
+pub fn set_closed(id: str, closed: bool) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"update store set closed_at = case when ${closed} then now() end, updated_at = now()
+        where id = $id and (closed_at is null) = ${closed}".exec()?
+}
+
+/// Held by the first key of a kind to the end of its transaction.
+pub fn lock_keys(store: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"select count(pg_advisory_xact_lock(hashtextextended(${store} || '|first_key', 0)))".scalar<i64>()?
+}
+
+pub fn has_live_key(store: str, kind: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select exists (select 1 from api_key where store_id = $store and kind = $kind and revoked_at is null)".scalar<bool>()?
+}
+
+/// A new installation key, shown once: only its hash is stored.
+pub fn make_key(name: str) -> str needs { sql.Db } fails { sql.Error } {
+    let token = kit.new_token("ik")?
+    let _ = sql"insert into installation_key (name, token_hash, last4) values ($name, digest(${token}, 'sha256'), right(${token}, 4))".exec()?
+    token
+}
+
+@derive(sql.Row)
+priv struct KeyLine {
+    id: str,
+    name: str,
+    last4: str,
+    created: str,
+    used: str,
+    revoked: str,
+}
+
+/// One line per installation key, revoked ones too.
+pub fn key_lines() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select id, name, last4,
+            to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI\"Z\"') as created,
+            coalesce(to_char(last_used_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI\"Z\"'), 'never') as used,
+            coalesce(to_char(revoked_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI\"Z\"'), '-') as revoked
+        from installation_key order by created_at, id".query_as<KeyLine>()?
+    let lines: Vec<str> = ["id\tname\tlast4\tcreated\tused\trevoked"]
+    for r in rows { lines.push("${r.id}\t${r.name}\t${r.last4}\t${r.created}\t${r.used}\t${r.revoked}") }
+    lines
+}
+
+/// False when there is no key with the ID.
+pub fn revoke_installation_key(id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update installation_key set revoked_at = now() where id = $id and revoked_at is null".exec()?
+    sql"select exists (select 1 from installation_key where id = $id)".scalar<bool>()?
+}
+
+@derive(sql.Row)
+pub struct Counts {
+    pub migration: i64,
+    pub stores_open: i64,
+    pub stores_closed: i64,
+    pub webhooks: bool,
+}
+
+pub fn counts() -> Counts needs { sql.Db } fails { sql.Error } {
+    sql"select (select coalesce(max(version), 0) from schema_migrations) as migration,
+            (select count(*) from store where closed_at is null) as stores_open,
+            (select count(*) from store where closed_at is not null) as stores_closed,
+            coalesce(current_setting('bloodshop.webhooks', true) = 'on', false) as webhooks".query_one<Counts>()?
+}

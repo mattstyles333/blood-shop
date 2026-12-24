@@ -29,7 +29,7 @@ priv fn kind_word(kind: ApiKeyKind) -> str {
     }
 }
 
-priv fn key_of(r: KeyRow) -> ApiKey {
+pub fn key_of(r: KeyRow) -> ApiKey {
     let scopes: Vec<str> = try { std.json.decode<Vec<str>>(r.scopes)? } catch { _ => [] }
     ApiKey {
         id: r.id.clone(),
@@ -44,7 +44,7 @@ priv fn key_of(r: KeyRow) -> ApiKey {
     }
 }
 
-priv fn entry_of(r: AuditRow) -> AuditEntry {
+pub fn entry_of(r: AuditRow) -> AuditEntry {
     let changed: Vec<str> = try { std.json.decode<Vec<str>>(r.changed)? } catch { _ => [] }
     AuditEntry {
         id: r.id.clone(),
@@ -119,6 +119,7 @@ pub layer Api.Live: Api needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.M
             if beyond(kit.role_scopes(role), who.scopes) is .Some(scope) { fail kit.refuse("forbidden", "You do not hold the $scope scope, so you cannot give a role that has it.") }
             if old is .Some(m) && loses_last_owner(m.role, m.status == "active", role, true, other_owners(store, m.id)?) { fail last_owner() }
             let id = keep_member(store, email, name, role)?
+            kit.emit("staff.updated", "staff", id, kit.empty_object())?
             kit.Ctx.made(id)
             let .Some(row) = member(store, id)? else { fail kit.not_found() }
             member_of(row)
@@ -137,6 +138,7 @@ pub layer Api.Live: Api needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.M
             if !may_change(who.staff_role, m.role, m.role) { fail owners_only() }
             if loses_last_owner(m.role, m.status == "active", m.role, false, other_owners(store, m.id)?) { fail last_owner() }
             stop_member(store, m.id)?
+            kit.emit("staff.updated", "staff", m.id, kit.empty_object())?
             kit.Ctx.made(m.id)
             let .Some(row) = member(store, m.id)? else { fail kit.not_found() }
             member_of(row)
@@ -182,7 +184,7 @@ pub layer Api.Live: Api needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.M
         if !secret && scopes.len() > 0u64 { faults.push(kit.field_error("scopes", "not_allowed", "Only a secret key has scopes.")) }
         if secret && input.storefront is .Some(_) { faults.push(kit.field_error("storefront", "not_allowed", "Only a publishable key belongs to a storefront.")) }
         for scope in scopes {
-            if !kit.role_scopes("owner").contains(scope) { faults.push(kit.field_error("scopes", "unknown", "Scopes are read, write, private and manage.")) }
+            if !kit.role_scopes("owner").contains(scope) { faults.push(kit.field_error("scopes", "unknown", "Scopes are read, write, private, manage and payments.")) }
         }
         if faults.len() > 0u64 { fail kit.invalid(faults) }
         if beyond(scopes, who.scopes) is .Some(scope) { fail kit.refuse("forbidden", "You do not hold the $scope scope, so no key of yours does.") }
@@ -192,6 +194,7 @@ pub layer Api.Live: Api needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.M
             let front: str = (input.storefront ?? "main").clone()
             let made = keep_key(store, kind_word(input.kind), input.name, token, std.json.encode(scopes), front)?
             let .Some(id) = made else { fail kit.invalid([kit.field_error("storefront", "unknown", "The store has no storefront with this code.")]) }
+            kit.emit("key.created", "key", id, kit.empty_object())?
             kit.Ctx.made(id)
             let rows = keys_after(store, "", id, 1u64)?
             if rows.len() == 0u64 { fail kit.not_found() }
@@ -208,22 +211,25 @@ pub layer Api.Live: Api needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.M
         if !known { fail kit.not_found() }
     }
 
-    fn audit_list(actor: Option<str>, subject: Option<str>, since: Option<str>, until: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<AuditEntry> fails { http.Answered } {
+    fn audit_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<AuditEntry> fails { http.Answered } {
         let store = kit.need_scope("read")?
-        let size = kit.page_limit(limit)
-        let after = kit.cursor_key(cursor)?
-        let from: str = (since ?? "").clone()
-        let to: str = (until ?? "").clone()
+        let given = kit.need_list("audit", req, cursor)?
         try {
+            let parts: Vec<sql.Query> = [sql"a.store_id = $store"]
             let faults: Vec<engine.ProblemField> = []
-            if from.len() > 0u64 && !is_time(from)? { faults.push(kit.field_error("since", "invalid", "A time, such as 2026-01-31T00:00:00Z.")) }
-            if to.len() > 0u64 && !is_time(to)? { faults.push(kit.field_error("until", "invalid", "A time, such as 2026-01-31T00:00:00Z.")) }
+            if kit.given_value(given, "since") is .Some(t) {
+                if !is_time(t)? { faults.push(kit.field_error("since", "invalid", "A time, such as 2026-01-31T00:00:00Z.")) }
+                parts.push(sql"a.at >= ${t}::timestamptz")
+            }
+            if kit.given_value(given, "until") is .Some(t) {
+                if !is_time(t)? { faults.push(kit.field_error("until", "invalid", "A time, such as 2026-01-31T00:00:00Z.")) }
+                parts.push(sql"a.at < ${t}::timestamptz")
+            }
             if faults.len() > 0u64 { fail kit.invalid(faults) }
-            let rows = audit_before(store, (actor ?? "").clone(), (subject ?? "").clone(), from, to, after, size + 1u64)?
-            let page = kit.page(move rows, size, |r: AuditRow| r.sort.clone())
+            let found = kit.list_page(given, "audit_entry a", move parts, limit)?
             let out: Vec<AuditEntry> = []
-            for r in page.data { out.push(entry_of(r)) }
-            kit.List { data: out, page: page.page.clone() }
+            for r in audit_by_id(store, found.ids, kit.list_order(given))? { out.push(entry_of(r)) }
+            kit.List { data: out, page: found.page.clone() }
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),

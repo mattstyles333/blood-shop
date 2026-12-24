@@ -11,8 +11,23 @@ pub enum DiscountKind {
     Amount
     /// Delivery costs nothing.
     FreeShipping
-    /// Gives `value` units free for each `min_quantity` units in the cart.
+    /// Gives `value` units free, or `off_bp` off them, for each `min_quantity` units in the cart.
     QuantityFree
+    /// Takes `value` basis points off, by the highest of `tiers` the units reach.
+    TierPercent
+    /// Takes `value` minor units off, by the highest of `tiers` the units reach.
+    TierAmount
+    /// Adds `value` units of the product in `gets` to the cart, free.
+    Gift
+}
+
+/// One step of a tiered discount.
+@derive(Eq, std.Json)
+pub struct Tier {
+    /// Units of the covered lines from which this step holds.
+    pub quantity: i64,
+    /// Basis points or minor units, by the discount's kind.
+    pub value: i64,
 }
 
 /// A discount and the facts about its use. A discount with several codes is given once for each
@@ -54,10 +69,20 @@ pub struct Discount {
     pub used_by_customer: i64,
     /// True when the shopper has given no email, so `used_by_customer` cannot be counted.
     pub email_unknown: bool = false,
+    /// True when it is for customer groups the shopper is in none of.
+    pub not_theirs: bool = false,
     /// True when it may be added to other discounts that also combine.
     pub combines: bool,
     /// True when the discount's status lets it be used.
     pub active: bool,
+    /// The steps of a tiered discount, fewest units first.
+    pub tiers: Vec<Tier> = [],
+    /// `QuantityFree`: what comes off each reward unit, in basis points; 10,000 is free.
+    pub off_bp: i64 = 10_000,
+    /// `QuantityFree`: ids of the reward, when it is not among the units bought: then
+    /// `min_quantity` units of `applies_to` earn `value` units of these, and no line counts as
+    /// both. `Gift`: the id of the gift, for the caller that adds its line.
+    pub gets: Vec<str> = [],
 }
 
 /// A discount that took something off.
@@ -72,6 +97,12 @@ pub struct AppliedDiscount {
     /// What it saved, in minor units: off the goods, so that these add up to the cart's
     /// `discount`; for free delivery, off `shipping`.
     pub amount: i64,
+    /// What it does.
+    pub kind: DiscountKind = .Percent,
+    /// Units still needed for the next step: the next tier, or the next free units.
+    pub next_units: Option<i64> = .None,
+    /// What that next step gives, as `Discount.value` or `off_bp`.
+    pub next_value: Option<i64> = .None,
 }
 
 /// Why a discount did nothing.
@@ -81,6 +112,8 @@ pub enum DiscountRefusal {
     NotFound
     /// Switched off, not started or ended.
     NotActive
+    /// It is for customer groups the shopper is in none of, or nobody is signed in.
+    NotForYou
     /// Used as often as it may be.
     UsedUp
     /// Limited per customer, and no email says who this is.
@@ -117,6 +150,10 @@ pub struct RefusedDiscount {
     pub kept: Option<str> = .None,
     /// And by how much more that one lowers the total.
     pub more: Option<i64> = .None,
+    /// What it does.
+    pub kind: Option<DiscountKind> = .None,
+    /// With `BelowMinimum`, the units still needed in the lines the discount covers.
+    pub missing_units: Option<i64> = .None,
 }
 
 /// What the discount rules need to know about one line whose price is known.
@@ -129,22 +166,63 @@ priv struct Goods {
     amount: i64,
     groups: Vec<str>,
     voucher: bool,
+    /// The discount this line is the gift of: no discount counts or covers it.
+    gift_of: Option<str> = .None,
 }
 
 priv fn covers(d: Discount, item: Goods) -> bool {
-    if item.voucher { return false }
+    if item.voucher || item.gift_of.is_some() { return false }
     if d.applies_to.is_empty() { return true }
+    any_of(d.applies_to.view_of(), item)
+}
+
+priv fn any_of(ids: [str], item: Goods) -> bool {
     for g in item.groups {
-        if d.applies_to.contains(g) { return true }
+        for id in ids {
+            if id == g { return true }
+        }
     }
     false
+}
+
+/// Whether the line can be the reward of a `QuantityFree` with its own `gets`.
+priv fn rewards(d: Discount, item: Goods) -> bool {
+    !item.voucher && item.gift_of.is_none() && any_of(d.gets.view_of(), item)
+}
+
+/// Whether `d` counts this line's units towards its condition. With `gets`, a reward line is not
+/// also one bought.
+priv fn counts(d: Discount, item: Goods) -> bool {
+    covers(d, item) && !(d.kind is .QuantityFree && !d.gets.is_empty() && rewards(d, item))
+}
+
+/// Units of the lines `d` counts.
+priv fn units_of(d: Discount, goods: [Goods]) -> i64 fails { std.Overflow } {
+    let units: i64 = 0
+    for item in goods {
+        if counts(d, item) { units = units.checked_add(item.quantity)? }
+    }
+    units
+}
+
+/// The step `units` have reached, and the one after it.
+priv fn steps(d: Discount, units: i64) -> (i64, Option<i64>, Option<i64>) {
+    let reached: i64 = 0
+    for tier in d.tiers {
+        if units >= tier.quantity {
+            reached = tier.value
+        } else {
+            return (reached, .Some(tier.quantity - units), .Some(tier.value))
+        }
+    }
+    (reached, .None, .None)
 }
 
 /// The value of the goods `d` covers.
 priv fn covered_value(d: Discount, goods: [Goods]) -> i64 fails { std.Overflow } {
     let value: i64 = 0
     for item in goods {
-        if covers(d, item) { value = value.checked_add(item.amount)? }
+        if counts(d, item) { value = value.checked_add(item.amount)? }
     }
     value
 }
@@ -156,32 +234,48 @@ priv fn shortfall(d: Discount, goods: [Goods]) -> Option<i64> fails { std.Overfl
     if value < least { .Some(least.checked_sub(value)?) } else { .None }
 }
 
+/// The least units `d` asks for, and how many of them are missing.
+priv fn units_short(d: Discount, goods: [Goods]) -> Option<i64> fails { std.Overflow } {
+    let least: i64 = match d.kind {
+        .TierPercent | .TierAmount => match (try d.tiers.get(0u64)).ok() {
+            .Some(first) => first.quantity,
+            .None => return .None,
+        },
+        .QuantityFree => d.min_quantity ?? 1,
+        _ => match d.min_quantity {
+            .Some(n) => n,
+            .None => return .None,
+        },
+    }
+    let units = units_of(d, goods)?
+    if units < least { .Some(least.checked_sub(units)?) } else { .None }
+}
+
 /// Why `d` cannot apply to this cart at all, or `None` when it can.
 priv fn refusal(d: Discount, goods: [Goods], currency: str, now: i64) -> Option<DiscountRefusal> fails { std.Overflow, BadMoneyInput } {
     // A discount that is off or out of date is never validated, so it cannot fail a cart.
     if !d.active { return .Some(.NotActive) }
     if d.starts_at is .Some(from) && now < from { return .Some(.NotActive) }
     if d.ends_at is .Some(until) && now >= until { return .Some(.NotActive) }
+    if d.not_theirs { return .Some(.NotForYou) }
     if d.value < 0 { fail BadMoneyInput { what: "negative discount" } }
     if d.kind is .Percent && d.value > 10_000 { fail BadMoneyInput { what: "discount above 100%" } }
     if d.kind is .QuantityFree && (d.min_quantity ?? 0) < 1 { fail BadMoneyInput { what: "free units need a group size" } }
+    if d.off_bp < 0 || d.off_bp > 10_000 { fail BadMoneyInput { what: "discount above 100%" } }
+    for tier in d.tiers {
+        if tier.quantity < 1 || tier.value < 0 || (d.kind is .TierPercent && tier.value > 10_000) { fail BadMoneyInput { what: "bad discount tier" } }
+    }
     if d.usage_limit is .Some(limit) && d.used >= limit { return .Some(.UsedUp) }
     if d.per_customer_limit is .Some(limit) && d.used_by_customer >= limit { return .Some(.UsedUp) }
     match d.currency {
         .Some(c) => { if c != currency { return .Some(.WrongCurrency) } },
-        .None => { if d.kind is .Amount || d.min_subtotal.is_some() { return .Some(.WrongCurrency) } },
-    }
-    let lines: u64 = 0
-    let units: i64 = 0
-    for item in goods {
-        if !covers(d, item) { continue }
-        lines += 1
-        units = units.checked_add(item.quantity)?
+        .None => { if d.kind is .Amount || d.kind is .TierAmount || d.min_subtotal.is_some() { return .Some(.WrongCurrency) } },
     }
     let value: i64 = covered_value(d, goods)?
-    if lines == 0 { return .Some(.NoMatchingLines) }
+    if !goods.any({ item => counts(d, item) }) { return .Some(.NoMatchingLines) }
     if d.min_subtotal is .Some(least) && value < least { return .Some(.BelowMinimum) }
-    if d.min_quantity is .Some(least) && units < least { return .Some(.BelowMinimum) }
+    if units_short(d, goods)?.is_some() { return .Some(.BelowMinimum) }
+    if d.kind is .QuantityFree && !d.gets.is_empty() && !goods.any({ item => rewards(d, item) }) { return .Some(.NoMatchingLines) }
     if d.per_customer_limit.is_some() && d.email_unknown { return .Some(.EmailNeeded) }
     .None
 }
@@ -193,6 +287,7 @@ priv fn phase(d: Discount) -> u8 {
     match d.kind {
         .QuantityFree => 0,
         .FreeShipping => 3,
+        .Gift => 4,
         _ => if d.applies_to.is_empty() { 2 } else { 1 },
     }
 }
@@ -206,6 +301,8 @@ priv fn phase(d: Discount) -> u8 {
 ///   once, then split by largest remainder. 10% of 333 + 333 + 333 is 100, split 34, 33, 33.
 /// * `Amount`: `value` once per cart and not per unit, no more than is left, split over the lines it covers by
 ///   largest remainder. 100 over 333, 333, 333 is 34, 33, 33.
+/// * `TierPercent`, `TierAmount`: as `Percent` or `Amount`, with the value of the highest tier
+///   the covered units reach.
 /// * `QuantityFree`: free units = units in the covered lines / `min_quantity` (rounded down) *
 ///   `value`, taken from the cheapest `unit` first, the earlier line first on a tie. A free unit
 ///   takes off `unit`, never the once-only line charge. "2 free units for each 6" is `value` 2,
@@ -215,8 +312,16 @@ priv fn discount_shares(d: Discount, goods: [Goods], left: [i64]) -> Vec<i64> fa
     for i in 0..goods.len() {
         weights.push(if covers(d, goods[i]) { left[i] } else { 0 })
     }
-    match d.kind {
-        .FreeShipping => {
+    let kind: DiscountKind = d.kind
+    let value: i64 = d.value
+    if kind is .TierPercent || kind is .TierAmount {
+        let (reached, _, _) = steps(d, units_of(d, goods)?)
+        value = reached
+        kind = if kind is .TierPercent { .Percent } else { .Amount }
+    }
+    match kind {
+        // A gift's line is priced apart, by `price_with`.
+        .FreeShipping | .Gift | .TierPercent | .TierAmount => {
             for i in 0..weights.len() {
                 weights[i] = 0
             }
@@ -224,17 +329,17 @@ priv fn discount_shares(d: Discount, goods: [Goods], left: [i64]) -> Vec<i64> fa
         },
         .Percent => {
             if d.applies_to.is_empty() {
-                let pool = half_up(total_of(weights)?, d.value, 10_000)?
+                let pool = half_up(total_of(weights)?, value, 10_000)?
                 split(pool, weights)?
             } else {
                 for i in 0..weights.len() {
-                    weights[i] = half_up(weights[i], d.value, 10_000)?
+                    weights[i] = half_up(weights[i], value, 10_000)?
                 }
                 weights
             }
         },
         .Amount => {
-            let pool = std.num.min(total_of(weights)?, d.value)
+            let pool = std.num.min(total_of(weights)?, value)
             split(pool, weights)?
         },
         .QuantityFree => {
@@ -243,12 +348,13 @@ priv fn discount_shares(d: Discount, goods: [Goods], left: [i64]) -> Vec<i64> fa
             let shares: Vec<i64> = []
             for i in 0..goods.len() {
                 shares.push(0)
-                if covers(d, goods[i]) {
+                if counts(d, goods[i]) {
                     units = units.checked_add(goods[i].quantity)?
-                    order.push(i)
+                    if d.gets.is_empty() { order.push(i) }
                 }
+                if !d.gets.is_empty() && rewards(d, goods[i]) { order.push(i) }
             }
-            let free: i64 = (units / (d.min_quantity ?? 1)).checked_mul(d.value)?
+            let free: i64 = (units / (d.min_quantity ?? 1)).checked_mul(value)?
             order.sort_by { a, b =>
                 match goods[a].unit.cmp(goods[b].unit) {
                     .Equal => a.cmp(b),
@@ -258,9 +364,26 @@ priv fn discount_shares(d: Discount, goods: [Goods], left: [i64]) -> Vec<i64> fa
             for i in order {
                 let taken = std.num.min(free, goods[i].quantity)
                 free -= taken
-                shares[i] = std.num.min(goods[i].unit.checked_mul(taken)?, left[i])
+                shares[i] = std.num.min(half_up(goods[i].unit.checked_mul(taken)?, d.off_bp, 10_000)?, left[i])
             }
             shares
         },
+    }
+}
+
+/// What more would get from `d`, which applies: the units still needed and what they give.
+priv fn next_step(d: Discount, goods: [Goods]) -> (Option<i64>, Option<i64>) fails { std.Overflow } {
+    match d.kind {
+        .TierPercent | .TierAmount => {
+            let (_, units, value) = steps(d, units_of(d, goods)?)
+            (units, value)
+        },
+        .QuantityFree => {
+            let group = d.min_quantity ?? 1
+            // With rewards apart, the next group is earned by buying; else the group holds them.
+            let over = units_of(d, goods)? % group
+            if group < 1 || over == 0 { (.None, .None) } else { (.Some(group - over), .Some(d.off_bp)) }
+        },
+        _ => (.None, .None),
     }
 }

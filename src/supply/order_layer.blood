@@ -1,0 +1,322 @@
+/// Runs the purchase order operations. Stock changes only through `src/stock`.
+namespace supply
+
+priv fn purchase_of(store: str, row: OrderRow) -> PurchaseOrder needs { sql.Db } fails { sql.Error } {
+    let lines: Vec<PurchaseLine> = []
+    let sum: i64 = 0
+    for l in purchase_line_rows(store, row.id)? {
+        let total = line_total(l.quantity, l.unit_cost_e4)
+        sum += total
+        let sku: Option<str> = .None
+        if l.sku != "" { sku = .Some(l.sku.clone()) }
+        lines.push(PurchaseLine {
+            id: l.id.clone(), sku, description: l.description.clone(),
+            supplier_sku: l.supplier_sku.clone(), quantity: l.quantity, unit_cost_decimal: cost_text(l.unit_cost_e4), total,
+            received: l.received, damaged: l.damaged,
+        })
+    }
+    let arrivals: Vec<PurchaseArrival> = try { std.json.decode<Vec<PurchaseArrival>>(row.arrivals)? } catch { _ => fail sql.Error.Decode }
+    PurchaseOrder {
+        id: row.id.clone(), number: "PO-${row.number}", supplier_id: row.supplier_id.clone(), supplier_name: row.supplier_name.clone(),
+        location: row.location.clone(), status: row.status.clone(), currency: row.currency.clone(), lines, lines_total: sum,
+        delivery_cost: row.delivery_cost, total: sum + row.delivery_cost, below_minimum: sum < (row.min_order_amount ?? 0),
+        expected_on: row.expected_on.clone(), reference: row.reference.clone(), notes: row.notes.clone(), arrivals,
+    }
+}
+
+/// One purchase order of the store, or 404.
+pub fn one_purchase(store: str, id: str) -> PurchaseOrder needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    try {
+        let .Some(row) = purchase_row(store, id)? else { fail kit.not_found() }
+        purchase_of(store, row)?
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+priv fn wrong(path: str, message: str) -> http.Answered { kit.invalid([kit.field_error(path, "invalid", message)]) }
+
+/// Replaces the lines of a draft.
+priv fn write_lines(store: str, order: str, supplier: str, lines: Vec<PurchaseLineInput>) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    let _ = sql"delete from purchase_order_line where store_id = $store and purchase_order_id = $order".exec()?
+    for i in 0u64..lines.len() {
+        let line = lines[i].clone()
+        let variant: str = ""
+        let sku: str = ""
+        let description: str = line.description.clone()
+        let supplier_sku: str = line.supplier_sku.clone()
+        let cost: Option<i64> = .None
+        if line.unit_cost_decimal is .Some(text) { cost = cost_of(text) }
+        if line.sku is .Some(wanted) {
+            let .Some(found) = offered(store, supplier, wanted)? else { fail wrong("lines[$i].sku", "No variant has this SKU.") }
+            variant = found.variant_id.clone()
+            sku = found.sku.clone()
+            if description == "" { description = found.title.clone() }
+            if supplier_sku == "" { supplier_sku = (found.supplier_sku ?? "").clone() }
+            if cost is .None { cost = found.unit_cost_e4 }
+        }
+        if description == "" { fail wrong("lines[$i].description", "Give a SKU or say what it is.") }
+        let .Some(unit) = cost else { fail wrong("lines[$i].unit_cost_decimal", "Give the cost: the supplier has none for this line.") }
+        if line.quantity == 0 { fail wrong("lines[$i].quantity", "Use 1 or more.") }
+        let position = i.to_i64()
+        let _ = sql"insert into purchase_order_line (store_id, purchase_order_id, position, variant_id, sku, description, supplier_sku, quantity, unit_cost_e4)
+            values ($store, $order, ${position}::int, nullif($variant, ''), $sku, $description, $supplier_sku, ${line.quantity}::int, $unit)".exec()?
+    }
+}
+
+/// The supplier's currency and the location's ID for a draft.
+priv fn draft_terms(store: str, input: PurchaseOrderInput) -> (str, str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    let .Some(supplier) = supplier_row(store, input.supplier_id)? else { fail wrong("supplier_id", "No supplier has this ID.") }
+    if supplier.status != "active" { fail wrong("supplier_id", "This supplier is archived.") }
+    let .Some(location) = stock.find_location_id(store, input.location)? else { fail wrong("location", "No location has this code.") }
+    (supplier.currency.clone(), location)
+}
+
+/// Lowers quantities and changes the words of an order that has been sent.
+priv fn amend(store: str, id: str, input: PurchaseOrderInput) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    let .Some(row) = purchase_row(store, id)? else { fail kit.not_found() }
+    let fixed: str = "Fixed once the order is sent."
+    if input.supplier_id != row.supplier_id { fail wrong("supplier_id", fixed) }
+    if input.location is .Some(code) {
+        if code != row.location { fail wrong("location", fixed) }
+    }
+    if input.delivery_cost != row.delivery_cost { fail wrong("delivery_cost", fixed) }
+    let lines = purchase_line_rows(store, id)?
+    if input.lines.len() != lines.len() { fail wrong("lines", "Send every line with its id: lines are neither added nor removed once the order is sent.") }
+    let after: Vec<(i64, i64)> = []
+    let ordered: i64 = 0
+    for line in lines {
+        let found: Option<PurchaseLineInput> = .None
+        for given in input.lines {
+            if (given.id ?? "") == line.id { found = .Some(given.clone()) }
+        }
+        let .Some(given) = found else { fail wrong("lines", "Send every line with its id.") }
+        if given.unit_cost_decimal is .Some(text) {
+            if (cost_of(text) ?? 0 - 1) != line.unit_cost_e4 { fail wrong("lines", "A unit cost is fixed once the order is sent.") }
+        }
+        if !may_fall(line.quantity, line.received, given.quantity) {
+            fail wrong("lines", "A quantity may only fall, to what has arrived at the least.")
+        }
+        ordered += given.quantity
+        after.push((given.quantity, line.received))
+        let _ = sql"update purchase_order_line set quantity = ${given.quantity}::int where store_id = $store and id = ${line.id}".exec()?
+    }
+    if ordered == 0 { fail wrong("lines", "Nothing would be left: cancel the order.") }
+    let status: str = status_of(after)
+    let _ = sql"update purchase_order set status = $status, expected_on = ${input.expected_on}::date, reference = ${input.reference},
+        notes = ${input.notes}, updated_at = now() where store_id = $store and id = $id".exec()?
+}
+
+priv fn purchase_event(name: str, id: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error } {
+    kit.emit("purchase_order.$name", "purchase_order", id, kit.empty_object())?
+}
+
+/// Makes a draft from a checked input and gives its ID.
+pub fn start_draft(store: str, input: PurchaseOrderInput) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    let (currency, location) = draft_terms(store, input)?
+    // The number is the last lock taken; until then the row holds one no order can have.
+    let id = sql"insert into purchase_order (store_id, number, supplier_id, location_id, currency, delivery_cost, expected_on, reference, notes)
+        values ($store, -txid_current(), ${input.supplier_id}, $location, $currency, ${input.delivery_cost}, ${input.expected_on}::date,
+            ${input.reference}, ${input.notes}) returning id".scalar<str>()?
+    write_lines(store, id, input.supplier_id, input.lines.clone())?
+    let number = next_purchase_number(store)?
+    let _ = sql"update purchase_order set number = $number where store_id = $store and id = $id".exec()?
+    purchase_event("created", id)?
+    id
+}
+
+/// Locks the order and refuses any status but those listed, comma separated.
+priv fn held_purchase(store: str, id: str, states: str, words: str) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    let .Some(status) = lock_purchase(store, id)? else { fail kit.not_found() }
+    for one in states.split(",") {
+        if one == status { return status }
+    }
+    fail kit.refuse("invalid_state", "The order is $status. $words")
+}
+
+/// Books the arrival: the order's counts, then the stock, variants locked in the one order every
+/// writer of stock uses.
+priv fn book(store: str, id: str, input: PurchaseReceiptInput) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    let status = held_purchase(store, id, "ordered,part_received,received", "Only a sent order receives goods.")?
+    if status == "received" && !input.allow_over { fail kit.refuse("invalid_state", "The order is received. Send allow_over: true to take more.") }
+    let .Some(row) = purchase_row(store, id)? else { fail kit.not_found() }
+    let lines = purchase_line_rows(store, id)?
+    let seen: Vec<str> = []
+    let variants: Vec<str> = []
+    let goods: Vec<(str, i64)> = []
+    for i in 0u64..input.lines.len() {
+        let got = input.lines[i].clone()
+        if seen.contains(got.line_id) { fail wrong("lines[$i].line_id", "Name a line once.") }
+        seen.push(got.line_id.clone())
+        let found: Option<PurchaseLineRow> = .None
+        for line in lines {
+            if line.id == got.line_id { found = .Some(line.clone()) }
+        }
+        let .Some(line) = found else { fail wrong("lines[$i].line_id", "The order has no such line.") }
+        if got.quantity < 0 || got.damaged < 0 || got.quantity > QUANTITY_MAX || got.damaged > QUANTITY_MAX || got.quantity + got.damaged == 0 {
+            fail wrong("lines[$i].quantity", "Say how many arrived: 0 to 1000000, good or damaged.")
+        }
+        if is_over(line.quantity, line.received, got.quantity) && !input.allow_over {
+            fail wrong("lines[$i].quantity", "More than was ordered. Send allow_over: true to take it.")
+        }
+        if line.received + got.quantity > stock.STOCK_MAX || line.damaged + got.damaged > stock.STOCK_MAX { fail wrong("lines[$i].quantity", "Too many.") }
+        let _ = sql"update purchase_order_line set received = received + ${got.quantity}::int, damaged = damaged + ${got.damaged}::int
+            where store_id = $store and id = ${line.id}".exec()?
+        if line.variant_id is .Some(variant) {
+            if got.quantity > 0 {
+                variants.push(variant.clone())
+                goods.push((variant.clone(), got.quantity))
+            }
+        }
+    }
+    let why: str = if input.reference == "" { "Purchase order PO-${row.number}" } else { "Purchase order PO-${row.number}, ${input.reference}" }
+    for variant in stock.lock_order(variants) {
+        let at = stock.StockTarget { variant_id: variant.clone(), location_id: row.location_id.clone() }
+        let now = stock.lock_level(store, at)?
+        let units: i64 = 0
+        for (of, quantity) in goods {
+            if of == variant { units += quantity }
+        }
+        if now + units > stock.STOCK_MAX { fail wrong("lines", "The stock would leave the range.") }
+        stock.write_change(store, at, "receive", units, why)?
+        kit.emit("stock.changed", "variant", variant, kit.empty_object())?
+    }
+    let counts: Vec<(i64, i64)> = []
+    for line in purchase_line_rows(store, id)? { counts.push((line.quantity, line.received)) }
+    let next: str = status_of(counts)
+    let arrival = std.json.encode(PurchaseArrival { at: "", reference: input.reference.clone(), lines: input.lines.clone() })
+    let _ = sql"update purchase_order set status = $next, updated_at = now(),
+            arrivals = arrivals || jsonb_build_array(${arrival}::jsonb || jsonb_build_object('at', to_char(now() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')))
+        where store_id = $store and id = $id".exec()?
+    // Damaged units alone leave an order where it was.
+    let name: str = if next == "ordered" { "updated" } else { next.clone() }
+    purchase_event(name, id)?
+}
+
+pub layer Purchases.Live: Purchases needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn purchase_orders_list(req: http.Request, limit: Option<u64>, cursor: Option<str>) -> kit.List<PurchaseOrder> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let given = kit.need_list("purchase_orders", req, cursor)?
+        try {
+            let parts = kit.list_conditions(given)
+            if kit.given_value(given, "q") is .Some(q) {
+                parts.push(sql"('PO-' || p.number = upper($q) or position(lower($q) in lower(p.reference)) > 0)")
+            }
+            let rows = purchase_rows(store, mut parts, kit.list_key(given), kit.list_order(given), size + 1u64)?
+            let page = kit.page(move rows, size, |r: OrderRow| kit.list_cursor(given, r.sort_key, r.id))
+            let data: Vec<PurchaseOrder> = []
+            for r in page.data { data.push(purchase_of(store, r)?) }
+            kit.List { data, page: kit.PageInfo { next_cursor: page.page.next_cursor.clone(), has_more: page.page.has_more } }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn purchase_orders_create(input: PurchaseOrderInput) -> PurchaseOrder fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        if kit.replay() is .Some(done) { return one_purchase(store, done)? }
+        let faults = order_faults(input)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        let made: str = try {
+            start_draft(store, input)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+        kit.Ctx.made(made)
+        one_purchase(store, made)?
+    }
+
+    fn purchase_orders_get(id: str) -> PurchaseOrder fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        one_purchase(store, id)?
+    }
+
+    fn purchase_orders_put(id: str, input: PurchaseOrderInput) -> PurchaseOrder fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let faults = order_faults(input)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        try {
+            let status = held_purchase(store, id, "draft,ordered,part_received", "It cannot be changed.")?
+            if status == "draft" {
+                let (currency, location) = draft_terms(store, input)?
+                write_lines(store, id, input.supplier_id, input.lines.clone())?
+                let _ = sql"update purchase_order set supplier_id = ${input.supplier_id}, location_id = $location, currency = $currency,
+                    delivery_cost = ${input.delivery_cost}, expected_on = ${input.expected_on}::date, reference = ${input.reference},
+                    notes = ${input.notes}, updated_at = now() where store_id = $store and id = $id".exec()?
+            } else {
+                amend(store, id, input)?
+            }
+            purchase_event("updated", id)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+        one_purchase(store, id)?
+    }
+
+    fn purchase_orders_order(id: str) -> PurchaseOrder fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        if kit.replay() is .Some(done) { return one_purchase(store, done)? }
+        try {
+            let _ = held_purchase(store, id, "draft", "Only a draft can be ordered.")?
+            let _ = sql"update purchase_order set status = 'ordered', ordered_at = now(), updated_at = now() where store_id = $store and id = $id".exec()?
+            purchase_event("ordered", id)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+        kit.Ctx.made(id)
+        one_purchase(store, id)?
+    }
+
+    fn purchase_orders_cancel(id: str) -> PurchaseOrder fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        if kit.replay() is .Some(done) { return one_purchase(store, done)? }
+        try {
+            let _ = held_purchase(store, id, "draft,ordered,part_received", "It cannot be cancelled.")?
+            let _ = sql"update purchase_order set status = 'cancelled', updated_at = now() where store_id = $store and id = $id".exec()?
+            purchase_event("cancelled", id)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+        kit.Ctx.made(id)
+        one_purchase(store, id)?
+    }
+
+    fn purchase_orders_receive(id: str, input: PurchaseReceiptInput) -> PurchaseOrder fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let _ = kit.need_key()?
+        if kit.replay() is .Some(done) { return one_purchase(store, done)? }
+        if input.lines.len() == 0u64 || input.lines.len() > LINES_MAX { fail wrong("lines", "Give 1 to 500 lines.") }
+        if input.reference.len() > 200u64 { fail wrong("reference", "Use 200 bytes at most.") }
+        try {
+            book(store, id, input)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+        kit.Ctx.made(id)
+        one_purchase(store, id)?
+    }
+
+    fn purchase_orders_document(id: str) -> http.Response fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        printed_purchase(store, one_purchase(store, id)?)?
+    }
+
+    fn stock_incoming(sku: Option<str>, location: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<IncomingStock> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        try {
+            let rows = incoming_rows(store, sku, location, after, size + 1u64)?
+            kit.page(move rows, size, |i: IncomingStock| i.sku.clone())
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+}

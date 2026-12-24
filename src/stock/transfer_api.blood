@@ -1,0 +1,170 @@
+/// Goods moved from one location to another.
+namespace stock
+
+/// Transfers for staff. Between sending and arriving the goods are "on the way": in neither
+/// location's `on_hand` or `available`.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Stock transfers")
+pub service TransferApi {
+    /// Transfers, newest first.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    /// List: transfers.
+    /// Refuses: bad_request, invalid_input.
+    @http.get(path: "/admin/transfers")
+    @http.request(req)
+    fn transfers_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<Transfer> fails { http.Answered }
+
+    /// One transfer.
+    /// - `id`: the transfer's ID.
+    /// Refuses: not_found.
+    @http.get(path: "/admin/transfers/{id}")
+    fn transfers_get(id: str) -> Transfer fails { http.Answered }
+
+    /// Plans a transfer as a `draft`. No stock changes until it is sent.
+    /// Refuses: invalid_input.
+    @http.post(path: "/admin/transfers")
+    fn transfers_create(input: TransferInput) -> Transfer fails { http.Answered }
+
+    /// Replaces a `draft`: places, lines, reference and notes.
+    /// - `id`: the transfer's ID.
+    /// Refuses: not_found, invalid_state, invalid_input.
+    @http.patch(path: "/admin/transfers/{id}")
+    fn transfers_update(id: str, input: TransferInput) -> Transfer fails { http.Answered }
+
+    /// Sends a `draft`: the goods leave the first location's stock and are on the way. Units held
+    /// for orders cannot be sent.
+    /// - `id`: the transfer's ID.
+    /// Refuses: not_found, invalid_state, conflict.
+    @http.post(path: "/admin/transfers/{id}/send")
+    fn transfers_send(id: str) -> Transfer fails { http.Answered }
+
+    /// Books what came: `arrived` goes into the second location's stock; `damaged` and `missing`
+    /// units are written off with that reason. Call again for the rest. Send an
+    /// `Idempotency-Key`, so that a repeat does not book twice.
+    /// - `id`: the transfer's ID.
+    /// Refuses: not_found, invalid_state, invalid_input.
+    @http.post(path: "/admin/transfers/{id}/arrive")
+    fn transfers_arrive(id: str, input: TransferArrival) -> Transfer fails { http.Answered }
+
+    /// Cancels a `draft`, or a transfer `on_the_way` of which nothing has arrived: its goods are
+    /// back in the first location's stock.
+    /// - `id`: the transfer's ID.
+    /// Refuses: not_found, invalid_state.
+    @http.post(path: "/admin/transfers/{id}/cancel")
+    fn transfers_cancel(id: str) -> Transfer fails { http.Answered }
+}
+
+/// A move of goods between two locations.
+@derive(std.Json, kit.Shape)
+pub struct Transfer {
+    /// Its ID.
+    @kit.Shape(example: "trf_01hzy3v7q8x9")
+    pub id: str,
+    /// Location code the goods leave.
+    @kit.Shape(example: "main")
+    pub from: str,
+    /// Location code the goods go to.
+    @kit.Shape(example: "shop")
+    pub to: str,
+    /// `draft`, `on_the_way`, `part_arrived`, `arrived` or `cancelled`.
+    @kit.Shape(example: "on_the_way")
+    pub status: str,
+    /// Your own reference.
+    @kit.Shape(example: "VAN-12")
+    pub reference: str,
+    /// Notes for staff.
+    @kit.Shape(example: "Second shelf")
+    pub notes: str,
+    /// The goods.
+    pub lines: Vec<TransferLine>,
+    /// When it was planned.
+    @kit.Shape(example: "2026-12-22T10:00:00Z", format: "date-time")
+    pub created_at: str,
+    /// When it last changed.
+    @kit.Shape(example: "2026-12-22T10:00:00Z", format: "date-time")
+    pub updated_at: str,
+    /// When the goods left.
+    @kit.Shape(example: "2026-12-22T11:00:00Z", format: "date-time")
+    pub sent_at: Option<str>,
+    /// When the last of them was accounted for.
+    @kit.Shape(example: "2026-12-23T09:00:00Z", format: "date-time")
+    pub arrived_at: Option<str>,
+}
+
+/// One SKU of a transfer.
+@derive(std.Json, kit.Shape, sql.Row)
+pub struct TransferLine {
+    /// The variant's SKU.
+    @kit.Shape(example: "FRAME-52-BLK")
+    pub sku: str,
+    /// Units to move.
+    @kit.Shape(example: "10")
+    pub quantity: i64,
+    /// Units that arrived and are in stock.
+    @kit.Shape(example: "8")
+    pub arrived: i64,
+    /// Units written off as damaged.
+    @kit.Shape(example: "1")
+    pub damaged: i64,
+    /// Units written off as missing.
+    @kit.Shape(example: "0")
+    pub missing: i64,
+    /// Units still on the way; 0 before sending and after cancelling.
+    @kit.Shape(example: "1")
+    pub on_the_way: i64,
+}
+
+/// A planned transfer.
+@derive(std.Json, kit.Shape)
+pub struct TransferInput {
+    /// Location code the goods leave.
+    @kit.Shape(example: "main")
+    pub from: str,
+    /// Location code the goods go to; an active one.
+    @kit.Shape(example: "shop")
+    pub to: str,
+    /// The goods, each SKU once.
+    pub lines: Vec<TransferLineInput>,
+    /// Your own reference.
+    @kit.Shape(example: "VAN-12")
+    pub reference: str = "",
+    /// Notes for staff.
+    @kit.Shape(example: "Second shelf")
+    pub notes: str = "",
+}
+
+/// One SKU to move.
+@derive(std.Json, kit.Shape)
+pub struct TransferLineInput {
+    /// The variant's SKU.
+    @kit.Shape(example: "FRAME-52-BLK")
+    pub sku: str,
+    /// Units, 1 or more.
+    @kit.Shape(example: "10")
+    pub quantity: i64,
+}
+
+/// What came.
+@derive(std.Json, kit.Shape)
+pub struct TransferArrival {
+    /// One entry per SKU that has news.
+    pub lines: Vec<TransferArrivalLine>,
+}
+
+/// What became of one SKU's units. Together at most what is still on the way.
+@derive(std.Json, kit.Shape)
+pub struct TransferArrivalLine {
+    /// The variant's SKU.
+    @kit.Shape(example: "FRAME-52-BLK")
+    pub sku: str,
+    /// Units that arrived and are good.
+    @kit.Shape(example: "8")
+    pub arrived: i64 = 0,
+    /// Units that arrived damaged.
+    @kit.Shape(example: "1")
+    pub damaged: i64 = 0,
+    /// Units that will not come.
+    @kit.Shape(example: "0")
+    pub missing: i64 = 0,
+}

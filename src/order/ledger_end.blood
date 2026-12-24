@@ -7,6 +7,10 @@ pub fn reopen_cart(store: str, order: str) needs { sql.Db } fails { sql.Error } 
     let _ = sql"update cart c set status = case when o.quote_id is null then 'open' else 'quoted' end, order_id = null,
             expires_at = now() + interval '30 days'
         from orders o where o.store_id = $store and o.id = $order and c.store_id = o.store_id and c.id = o.cart_id".exec()?
+    // Gift lines are worked out again on the reopened cart; a stored one would be an ordinary line
+    // to the release before this one.
+    let _ = sql"delete from cart_line l using orders o where o.store_id = $store and o.id = $order and l.store_id = o.store_id
+            and l.cart_id = o.cart_id and l.gift_of is not null".exec()?
     let _ = sql"update quote q set order_id = null,
             status = case when q.expires_at < now() then 'expired' else 'offered' end,
             ended_at = case when q.expires_at < now() then now() end
@@ -52,6 +56,7 @@ pub fn flow_expire(store: str, order: str, closed: str, reason: str) -> str need
     let _ = files.to_cart(store, order)?
     reopen_cart(store, order)?
     after_ledger(store, order)?
+    if reason == "expired" { kit.emit_for(store, "payment.expired", "order", order, kit.empty_object())? }
     "expired, note $note"
 }
 
@@ -104,6 +109,7 @@ pub fn flow_cancel(store: str, order: str, closed: str, choice: str, by: str, se
     may_ask_cancel(store, order, o, choice, by)?
     if !may_cancel(store, order, o, closed, seen)? { return "unchanged" }
     let money = money_held(store, order, o.currency)?
+    release_on_cancel(store, order)?
     end_order(store, order, by)?
     let said: str = ""
     if choice == "full" && money {
@@ -152,6 +158,7 @@ pub fn flow_release(store: str, order: str, captured: i64) -> str needs { sql.Db
         if !on_terms(store, order)? || elsewhere || refund_pending(store, order)? { fail kit.refuse("invalid_state", "Refund it first.") }
         let _ = sql"update payment set late = false where store_id = $store and order_id = $order".exec()?
         let _ = sql"update orders set hold = null where store_id = $store and id = $order".exec()?
+        kit.emit_for(store, "order.released", "order", order, kit.empty_object())?
         after_ledger(store, order)?
         return "released"
     }

@@ -16,6 +16,8 @@ pub struct HeadRow {
     pub storefront: str,
     pub customer_id: Option<str>,
     pub company_id: Option<str>,
+    /// The branch it is for, as this buyer may use it (`company_location_of`).
+    pub company_location_id: Option<str>,
     pub email: Option<str>,
     pub phone: Option<str>,
     pub first_name: Option<str>,
@@ -36,6 +38,10 @@ pub struct HeadRow {
     pub dispatch: Option<str>,
     pub today: str,
     pub time: str,
+    /// As `kit.Caller` has them, read again here: a writing request reads this after its wait for the
+    /// cart's lock, in which the store's first range or group list may have been made.
+    pub has_ranges: bool,
+    pub has_group_lists: bool,
 }
 
 /// The cart with what its market and store say about it. `lock` holds the cart's row until the
@@ -47,6 +53,7 @@ pub fn head_of(store: str, id: str, now: str, zone: str, lock: bool) -> Option<H
     }
     sql"select c.status, c.version::bigint as version, c.market_id, m.code as market, m.name as market_name, to_json(m.countries)::text as countries,
             m.tax_inclusive, c.currency, c.locale, c.storefront_id, f.code as storefront, c.customer_id, c.company_id,
+            company_location_of(c.store_id, c.company_id, c.customer_id, c.company_location_id) as company_location_id,
             c.email::text as email, c.phone, c.first_name, c.last_name, c.shipping_address::text as shipping_address,
             c.billing_address::text as billing_address, c.po_number, c.note, c.marketing_consent, c.use_credit, c.gift_cards::text as gift_cards, c.shipping_rate_code, c.delivery_day,
             to_char(c.expires_at at time zone ${zone}, 'YYYY-MM-DD\"T\"HH24:MI:SS')
@@ -57,7 +64,9 @@ pub fn head_of(store: str, id: str, now: str, zone: str, lock: bool) -> Option<H
             coalesce(f.settings->'checkout'->>'enabled', s.settings->'checkout'->>'enabled', 'true') <> 'false' as checkout_open,
             (s.settings->'dispatch')::text as dispatch,
             to_char(${now}::timestamptz at time zone ${zone}, 'YYYY-MM-DD') as today,
-            to_char(${now}::timestamptz at time zone ${zone}, 'HH24:MI') as time
+            to_char(${now}::timestamptz at time zone ${zone}, 'HH24:MI') as time,
+            exists (select 1 from own_range where store_id = c.store_id) as has_ranges,
+            exists (select 1 from price_list_group where store_id = c.store_id) as has_group_lists
         from cart c
         join store s on s.id = c.store_id
         join market m on m.store_id = c.store_id and m.id = c.market_id
@@ -69,14 +78,16 @@ pub fn head_of(store: str, id: str, now: str, zone: str, lock: bool) -> Option<H
 pub fn head_without_cart(store: str, market_id: str, storefront_id: str, currency: str, locale: str, now: str, zone: str) -> Option<HeadRow> needs { sql.Db } fails { sql.Error } {
     sql"select 'open' as status, 0::bigint as version, m.id as market_id, m.code as market, m.name as market_name, to_json(m.countries)::text as countries,
             m.tax_inclusive, ${currency}::text as currency, ${locale}::text as locale, f.id as storefront_id, f.code as storefront,
-            null::text as customer_id, null::text as company_id, null::text as email, null::text as phone, null::text as first_name,
+            null::text as customer_id, null::text as company_id, null::text as company_location_id, null::text as email, null::text as phone, null::text as first_name,
             null::text as last_name, null::text as shipping_address, null::text as billing_address, null::text as po_number,
             null::text as note, false as marketing_consent, false as use_credit, '[]' as gift_cards, null::text as shipping_rate_code, null::text as delivery_day, '' as expires_at,
             m.currency as base_currency,
             coalesce(f.settings->'checkout'->>'enabled', s.settings->'checkout'->>'enabled', 'true') <> 'false' as checkout_open,
             (s.settings->'dispatch')::text as dispatch,
             to_char(${now}::timestamptz at time zone ${zone}, 'YYYY-MM-DD') as today,
-            to_char(${now}::timestamptz at time zone ${zone}, 'HH24:MI') as time
+            to_char(${now}::timestamptz at time zone ${zone}, 'HH24:MI') as time,
+            exists (select 1 from own_range where store_id = s.id) as has_ranges,
+            exists (select 1 from price_list_group where store_id = s.id) as has_group_lists
         from store s
         join market m on m.store_id = s.id and m.id = $market_id
         join storefront f on f.store_id = s.id and f.id = $storefront_id
@@ -109,6 +120,9 @@ priv struct StoredLine {
     max_quantity: Option<i64>,
     lapsed: bool,
     gift: str,
+    bundle_key: Option<str>,
+    bundle_group: Option<str>,
+    bundle_per: Option<i64>,
 }
 
 pub fn lines_of(store: str, cart_id: str, now: str) -> Vec<LineRow> needs { sql.Db } fails { sql.Error } {
@@ -117,15 +131,21 @@ pub fn lines_of(store: str, cart_id: str, now: str) -> Vec<LineRow> needs { sql.
             fixed_line_charge as fixed_charge, custom::text as custom, custom_unit_amount as custom_unit, custom_compare_at,
             max_quantity::bigint as max_quantity, coalesce(valid_until <= ${now}::timestamptz, false) as lapsed,
             coalesce(gift::text, case when exists (select 1 from variant v join product p on p.store_id = v.store_id and p.id = v.product_id
-                where v.store_id = cart_line.store_id and v.id = cart_line.variant_id and p.kind = 'gift_card') then '{}' else '' end) as gift
-        from cart_line where store_id = $store and cart_id = $cart_id order by position, id".query_as<StoredLine>()?
+                where v.store_id = cart_line.store_id and v.id = cart_line.variant_id and p.kind = 'gift_card') then '{}' else '' end) as gift,
+            bundle_key, bundle_group, bundle_per::bigint as bundle_per
+        from cart_line where store_id = $store and cart_id = $cart_id and (gift_of is null or exists (select 1 from cart c where c.store_id = cart_line.store_id and c.id = cart_line.cart_id and c.status <> 'open'))
+        order by position, id".query_as<StoredLine>()?
     let out: Vec<LineRow> = []
     for r in rows {
+        let bundle: Option<LineBundle> = match (r.bundle_key, r.bundle_group, r.bundle_per) {
+            (.Some(key), .Some(group), .Some(per)) => .Some(LineBundle { key: key.clone(), group: group.clone(), per }),
+            _ => .None,
+        }
         out.push(LineRow {
             id: r.id.clone(), source: r.source.clone(), variant_id: r.variant_id.clone(), quantity: r.quantity,
             answers: r.answers.clone(), check: r.check_steps.clone(), reference: r.reference.clone(), seen_unit: r.seen_unit, seen_charge: r.seen_charge,
             fixed_unit: r.fixed_unit, fixed_charge: r.fixed_charge, custom: r.custom.clone(), custom_unit: r.custom_unit,
-            custom_compare_at: r.custom_compare_at, max_quantity: r.max_quantity, lapsed: r.lapsed, gift: r.gift.clone(),
+            custom_compare_at: r.custom_compare_at, max_quantity: r.max_quantity, lapsed: r.lapsed, gift: r.gift.clone(), bundle,
         })
     }
     out
@@ -272,7 +292,7 @@ pub struct TwinRow {
 
 pub fn twins(store: str, cart_id: str, variant: str, answers: str, reference: Option<str>) -> Vec<TwinRow> needs { sql.Db } fails { sql.Error } {
     sql"select id, quantity::bigint as quantity from cart_line where store_id = $store and cart_id = $cart_id
-            and source = 'product' and variant_id = $variant and fixed_unit_amount is null and gift is null
+            and source = 'product' and variant_id = $variant and fixed_unit_amount is null and gift is null and gift_of is null and bundle_group is null
             and answers is not distinct from nullif($answers, '')::jsonb and reference is not distinct from $reference
         order by position, id".query_as<TwinRow>()?
 }
@@ -464,4 +484,82 @@ pub fn page_base_of(store: str, id: str) -> str needs { sql.Db } fails { sql.Err
 /// Whether `code` is a way of delivery the shopper collects by.
 pub fn collects(store: str, code: str) -> bool needs { sql.Db } fails { sql.Error } {
     sql"select exists (select 1 from shipping_rate where store_id = $store and code = $code and kind = 'collect')".scalar<bool>()?
+}
+
+/// A custom line as the shop's key writes it.
+pub struct ItemRow {
+    pub item: str,
+    pub quantity: i64,
+    pub custom: str,
+    pub data: Option<str>,
+    pub unit: i64,
+    pub compare_at: Option<i64>,
+    pub max_quantity: Option<i64>,
+    pub valid_until: Option<str>,
+}
+
+/// Whether the database reads this as a time with a day.
+pub fn time_ok(text: str) -> bool needs { sql.Db } fails { sql.Error } {
+    text.len() >= 10u64 && text.len() <= 40u64 && sql"select pg_input_is_valid($text, 'timestamptz')".scalar<bool>()?
+}
+
+/// Puts the item in, or replaces the line that has it. A new line has been seen at its price, so a
+/// later price of the shop's is shown as changed.
+pub fn upsert_item(store: str, cart_id: str, row: ItemRow) -> str needs { sql.Db } fails { sql.Error } {
+    sql"insert into cart_line (store_id, cart_id, source, item, quantity, custom, custom_unit_amount, custom_compare_at,
+            max_quantity, valid_until, seen_unit_amount, seen_line_charge, position)
+        values ($store, $cart_id, 'custom', ${row.item}, ${row.quantity},
+            ${row.custom}::jsonb || case when ${row.data}::jsonb is null then '{}'::jsonb else jsonb_build_object('data', ${row.data}::jsonb) end,
+            ${row.unit}, ${row.compare_at}, ${row.max_quantity}, ${row.valid_until}::timestamptz, ${row.unit}, 0,
+            (select coalesce(max(position), 0) + 1 from cart_line where store_id = $store and cart_id = $cart_id))
+        on conflict (store_id, cart_id, item) where item is not null do update set quantity = excluded.quantity,
+            custom = excluded.custom, custom_unit_amount = excluded.custom_unit_amount, custom_compare_at = excluded.custom_compare_at,
+            max_quantity = excluded.max_quantity, valid_until = excluded.valid_until
+        returning id".scalar<str>()?
+}
+
+pub fn delete_item(store: str, cart_id: str, item: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from cart_line where store_id = $store and cart_id = $cart_id and item = $item".exec()?
+}
+
+/// Sets who buys: a customer of the store, for a company where they are a member who may order.
+pub fn set_buyer(store: str, id: str, customer: str, company: Option<str>) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"update cart c set customer_id = cu.id, company_id = ${company}::text from customer cu
+        where c.store_id = $store and c.id = $id and cu.store_id = c.store_id and cu.id = $customer and cu.status = 'active'
+            and (${company}::text is null or exists (select 1 from company_member m
+                join company co on co.store_id = m.store_id and co.id = m.company_id and co.status = 'approved'
+                where m.store_id = c.store_id and m.company_id = ${company} and m.customer_id = cu.id and m.role <> 'viewer'))".exec()? > 0
+}
+
+pub fn set_email(store: str, id: str, email: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update cart set email = $email where store_id = $store and id = $id".exec()?
+}
+
+@derive(sql.Row)
+priv struct LocationTerms {
+    terms_days: Option<i64>,
+}
+
+/// The days to pay that a branch has of its own; none where it takes the company's.
+pub fn location_terms(store: str, location: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    let found = sql"select terms_days::bigint as terms_days from company_location where store_id = $store and id = $location".query_opt<LocationTerms>()?
+    match found {
+        .Some(row) => row.terms_days,
+        .None => .None,
+    }
+}
+
+/// Sets the branch a cart is for, and its addresses: goods to the branch, the invoice to the
+/// branch's own address or else the company's. `chosen` empty takes the buyer's own branch, where
+/// they have one. False when this buyer may not buy for it.
+pub fn apply_location(store: str, cart_id: str, chosen: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"update cart c set company_location_id = l.id, shipping_address = l.shipping_address,
+            billing_address = coalesce(l.invoice_address, (select jsonb_strip_nulls(jsonb_build_object('first_name', a.first_name,
+                    'last_name', a.last_name, 'company', a.company, 'line1', a.line1, 'line2', a.line2, 'city', a.city,
+                    'region', a.region, 'postcode', a.postcode, 'country', a.country, 'phone', a.phone))
+                from address a where a.store_id = c.store_id and a.company_id = c.company_id and a.is_default_billing limit 1))
+        from company_location l
+        where c.store_id = $store and c.id = $cart_id and l.store_id = c.store_id
+            and l.id = company_location_of(c.store_id, c.company_id, c.customer_id, nullif($chosen, ''))
+            and ($chosen = '' or l.id = $chosen)".exec()? == 1i64
 }

@@ -1,0 +1,55 @@
+/// When a variant is short and how many to order: values in, values out.
+namespace supply
+
+/// Days from ordering to arrival taken for a supplier that gives none, and without a supplier.
+pub const LEAD_DAYS_ASSUMED: i64 = 14
+
+/// What is known of one variant.
+pub struct ReorderFacts {
+    /// Free units, below 0 when more is promised than there is.
+    pub available: i64,
+    /// Units that will come: on order, on the way between places and in drafts.
+    pub coming: i64,
+    /// Units sold in the last `days` days.
+    pub sold: i64,
+    pub days: i64,
+    pub lead_days: i64,
+    pub cover_days: i64,
+    pub point_set: Option<i64>,
+    pub quantity_set: Option<i64>,
+    pub pack_size: i64,
+    pub min_quantity: i64,
+}
+
+/// What to do about it.
+pub struct ReorderPlan {
+    pub point: i64,
+    pub quantity: i64,
+    pub short: bool,
+    /// Units to order now, 0 when not short.
+    pub suggested: i64,
+}
+
+/// `a / b` rounded up, for `a` of 0 or more and `b` above 0.
+priv fn up(a: i64, b: i64) -> i64 { (a + b - 1) / b }
+
+/// The point and the quantity, each as set by hand or worked out from sales: the point is what
+/// sells in the lead days, the quantity what sells in the cover days, both rounded up. A variant is
+/// short when what is free and what will come is at the point or below. A quantity set by hand is
+/// ordered as often as it takes to get above the point; a worked-out one fills up to point plus
+/// quantity. Then the supplier's smallest quantity and whole packs.
+pub fn reorder_plan(f: ReorderFacts) -> ReorderPlan {
+    let point: i64 = f.point_set ?? up(f.sold * f.lead_days, f.days)
+    let quantity: i64 = f.quantity_set ?? up(f.sold * f.cover_days, f.days)
+    let expected = f.available + f.coming
+    let gap = point - expected
+    if gap < 0 { return ReorderPlan { point, quantity, short: false, suggested: 0 } }
+    let units: i64 = if f.quantity_set is .Some(set) { up(gap + 1, set) * set } else { gap + quantity }
+    // At a point set by hand with nothing sold: one is enough to be above it.
+    if units == 0 && f.point_set is .Some(_) { units = 1 }
+    if units == 0 { return ReorderPlan { point, quantity, short: false, suggested: 0 } }
+    if units < f.min_quantity { units = f.min_quantity }
+    units = up(units, f.pack_size) * f.pack_size
+    if units > QUANTITY_MAX { units = QUANTITY_MAX / f.pack_size * f.pack_size }
+    ReorderPlan { point, quantity, short: true, suggested: units }
+}

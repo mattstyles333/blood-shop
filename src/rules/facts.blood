@@ -18,6 +18,9 @@ pub struct RuleAsk {
     pub codes: Vec<str> = [],
     /// Counts `per_customer_limit`.
     pub email: Option<str> = .None,
+    /// Who buys: the company, or the customer acting for themselves; none for a guest. A discount
+    /// for customer groups applies only to somebody in one.
+    pub buyer: Option<str>,
     /// `kit.Ctx.caller().now`.
     pub now: str,
     /// Where tax is worked out: the delivery address's country, the market's first country until
@@ -138,6 +141,11 @@ priv struct DiscountRow {
     code_used: Option<i64>,
     code_limit: Option<i64>,
     code_status: Option<str>,
+    tiers: str,
+    off_bp: i64,
+    gets: str,
+    gets_limited: bool,
+    not_theirs: bool,
 }
 
 priv fn kind_of(text: str) -> engine.DiscountKind fails { sql.Error } {
@@ -146,13 +154,17 @@ priv fn kind_of(text: str) -> engine.DiscountKind fails { sql.Error } {
         "amount" => engine.DiscountKind.Amount,
         "free_shipping" => engine.DiscountKind.FreeShipping,
         "quantity_free" => engine.DiscountKind.QuantityFree,
+        "tier_percent" => engine.DiscountKind.TierPercent,
+        "tier_amount" => engine.DiscountKind.TierAmount,
+        "gift" => engine.DiscountKind.Gift,
         _ => fail sql.Error.Decode,
     }
 }
 
 /// The discounts a cart may get: those of the storefront that apply by themselves and are live,
 /// and one entry for each entered code that names one, live or not. An entered code that names
-/// none is left to the engine to report.
+/// none is left to the engine to report. One for customer groups the buyer is in none of is read
+/// only for its code, to say why it does nothing.
 pub fn load_discounts(ask: RuleAsk) -> Vec<engine.Discount> needs { sql.Db } fails { sql.Error } {
     let codes = std.json.encode(ask.codes)
     let rows = sql"with entered as (select jsonb_array_elements_text(${codes}::jsonb) as code),
@@ -167,7 +179,7 @@ pub fn load_discounts(ask: RuleAsk) -> Vec<engine.Discount> needs { sql.Db } fai
                 and (d.starts_at is null or d.starts_at <= ${ask.now}::timestamptz)
                 and (d.ends_at is null or d.ends_at > ${ask.now}::timestamptz)
                 and (d.usage_limit is null or d.used < d.usage_limit)
-                and d.automatic
+                and d.automatic and (d.groups = '{}' or in_group(d.store_id, d.groups, array[${ask.buyer}::text]))
         )
         select d.id, d.title, d.kind, d.value::bigint as value, d.currency,
             coalesce((select jsonb_agg(t.id) from (
@@ -182,7 +194,18 @@ pub fn load_discounts(ask: RuleAsk) -> Vec<engine.Discount> needs { sql.Db } fai
             floor(extract(epoch from case when d.starts_at > timestamptz '9999-12-31Z' then timestamptz '9999-12-31Z' when d.starts_at < timestamptz '1900-01-01Z' then timestamptz '1900-01-01Z' else d.starts_at end))::bigint as starts_at, floor(extract(epoch from case when d.ends_at > timestamptz '9999-12-31Z' then timestamptz '9999-12-31Z' when d.ends_at < timestamptz '1900-01-01Z' then timestamptz '1900-01-01Z' else d.ends_at end))::bigint as ends_at,
             d.usage_limit::bigint as usage_limit, d.per_customer_limit::bigint as per_customer_limit, d.used::bigint as used,
             (select count(*) from discount_use u where u.store_id = d.store_id and u.discount_id = d.id and u.customer_email = ${ask.email}::citext)::bigint as used_by_customer,
-            d.combines, d.status, f.code, f.code_used::bigint as code_used, f.code_limit::bigint as code_limit, f.code_status
+            d.combines, d.status, d.tiers::text as tiers, d.off_bp::bigint as off_bp,
+            case when d.kind = 'gift' then coalesce((select jsonb_agg(v.id) from variant v where v.store_id = d.store_id and v.sku = d.gift_sku), '[]')
+                else coalesce((select jsonb_agg(t.id) from (
+                    select p.id from product p where p.store_id = d.store_id and p.handle in (select jsonb_array_elements_text(d.gets->'products'))
+                    union all select v.id from variant v where v.store_id = d.store_id and v.sku in (select x::citext from jsonb_array_elements_text(d.gets->'variants') x)
+                    union all select k.id from collection k where k.store_id = d.store_id and k.handle in (select jsonb_array_elements_text(d.gets->'collections'))
+                    union all select 'custom:' || g from jsonb_array_elements_text(d.gets->'groups') g
+                ) t), '[]') end::text as gets,
+            (coalesce(d.gets->'products', '[]') || coalesce(d.gets->'variants', '[]')
+                || coalesce(d.gets->'collections', '[]') || coalesce(d.gets->'groups', '[]')) <> '[]'::jsonb as gets_limited,
+            not (d.groups = '{}' or in_group(d.store_id, d.groups, array[${ask.buyer}::text])) as not_theirs,
+            f.code, f.code_used::bigint as code_used, f.code_limit::bigint as code_limit, f.code_status
         from found f
         join discount d on d.store_id = ${ask.store} and d.id = f.discount_id
         where d.storefront_id is null or d.storefront_id = ${ask.storefront_id}::text
@@ -207,6 +230,16 @@ pub fn load_discounts(ask: RuleAsk) -> Vec<engine.Discount> needs { sql.Db } fai
             if r.min_subtotal is .Some(least) { min_subtotal = .Some(threshold(least, x, ask)?) }
             currency = .Some(ask.currency.clone())
         }
+        let tiers: Vec<engine.Tier> = try { std.json.decode<Vec<engine.Tier>>(r.tiers)? } catch { _ => fail sql.Error.Decode }
+        if ex is .At(x) && r.kind == "tier_amount" && r.currency is .Some(of) && of == ask.base_currency {
+            for n in 0..tiers.len() {
+                tiers[n].value = converted(tiers[n].value, x, ask, engine.Rounding.plain())?
+            }
+            currency = .Some(ask.currency.clone())
+        }
+        let gets: Vec<str> = try { std.json.decode<Vec<str>>(r.gets)? } catch { _ => fail sql.Error.Decode }
+        // A reward whose targets are all gone is nothing, never "among what is bought".
+        if r.gets_limited && gets.is_empty() { gets.push("none") }
         let used = r.used
         let usage_limit = r.usage_limit
         if r.code_limit is .Some(limit) && (r.code_used ?? 0) >= limit {
@@ -230,8 +263,12 @@ pub fn load_discounts(ask: RuleAsk) -> Vec<engine.Discount> needs { sql.Db } fai
             used,
             used_by_customer: r.used_by_customer,
             email_unknown: ask.email.is_none(),
+            not_theirs: r.not_theirs,
             combines: r.combines,
             active: r.status == "active" && (r.code_status ?? "active") == "active",
+            tiers,
+            off_bp: r.off_bp,
+            gets,
         })
     }
     out
@@ -246,6 +283,7 @@ priv struct ZoneRow {
     position: i64,
     duties_unpaid: bool,
     id: str,
+    add_up: bool,
 }
 
 @derive(sql.Row)
@@ -264,6 +302,9 @@ priv struct RateRow {
     max_days: Option<i64>,
     place: Option<str>,
     choose_days: Option<i64>,
+    min_value: Option<i64>,
+    max_value: Option<i64>,
+    for_items: str,
 }
 
 priv struct Zones {
@@ -280,12 +321,18 @@ priv fn strings(text: str) -> Vec<str> fails { sql.Error } {
 /// else its row in the market's own converted.
 priv fn load_zones(ask: RuleAsk) -> Zones needs { sql.Db } fails { sql.Error } {
     let zone_rows = sql"select name, to_json(countries)::text as countries, to_json(postcode_include)::text as postcode_include,
-            to_json(postcode_exclude)::text as postcode_exclude, position::bigint as position, duties_unpaid, id
+            to_json(postcode_exclude)::text as postcode_exclude, position::bigint as position, duties_unpaid, id, add_up
         from shipping_zone where store_id = ${ask.store} order by position, name".query_as<ZoneRow>()?
     let rate_rows = sql"select r.zone_id, r.code, r.name, r.description, r.currency, r.amount, r.free_from,
             r.min_weight_g::bigint as min_weight_g, r.max_weight_g::bigint as max_weight_g,
-            coalesce(r.min_days, r.ready_min_days)::bigint as min_days, coalesce(r.max_days, r.ready_max_days)::bigint as max_days,
-            r.place::text as place, r.choose_days::bigint as choose_days
+            (coalesce(r.min_days, r.ready_min_days) + coalesce(r.handling_days, 0))::bigint as min_days,
+            (coalesce(r.max_days, r.ready_max_days) + coalesce(r.handling_days, 0))::bigint as max_days,
+            r.place::text as place, r.choose_days::bigint as choose_days, r.min_value, r.max_value,
+            coalesce((select jsonb_agg(jsonb_build_object('amount', (i ->> 'amount')::bigint, 'ids', coalesce((select jsonb_agg(t.id) from (
+                    select p.id from product p where p.store_id = r.store_id and p.handle in (select jsonb_array_elements_text(i -> 'products'))
+                    union all select k.id from collection k where k.store_id = r.store_id and k.handle in (select jsonb_array_elements_text(i -> 'collections'))
+                ) t), '[]'::jsonb)) order by n)
+                from jsonb_array_elements(r.for_items) with ordinality as x(i, n)), '[]')::text as for_items
         from shipping_rate r
         where r.store_id = ${ask.store} and (r.currency = ${ask.currency} or (r.currency = ${ask.base_currency}
             and not exists (select 1 from shipping_rate o where o.store_id = r.store_id and o.zone_id = r.zone_id
@@ -321,11 +368,21 @@ priv fn load_zones(ask: RuleAsk) -> Zones needs { sql.Db } fails { sql.Error } {
                 .Some(doc) => try { .Some(std.json.decode<cart.types.Place>(doc)?) } catch { _ => fail sql.Error.Decode },
                 .None => .None,
             }
+            let min_value = r.min_value
+            let max_value = r.max_value
+            let for_items: Vec<engine.ItemRate> = try { std.json.decode<Vec<engine.ItemRate>>(r.for_items)? } catch { _ => fail sql.Error.Decode }
+            if r.currency != ask.currency && ex is .At(x) {
+                if r.min_value is .Some(low) { min_value = .Some(threshold(low, x, ask)?) }
+                if r.max_value is .Some(high) { max_value = .Some(threshold(high, x, ask)?) }
+                for n in 0..for_items.len() {
+                    for_items[n].amount = converted(for_items[n].amount, x, ask, x.rounding)?
+                }
+            }
             let collect: Option<engine.Destination> = match place {
                 .Some(at) => .Some(engine.Destination { country: at.address.country.clone(), r#region: at.address.r#region.clone(), postcode: at.address.postcode.clone() }),
                 .None => .None,
             }
-            rates.push(engine.DeliveryRate { code: r.code.clone(), currency: ask.currency.clone(), amount, free_from, min_weight_g: r.min_weight_g, max_weight_g: r.max_weight_g, collect })
+            rates.push(engine.DeliveryRate { code: r.code.clone(), currency: ask.currency.clone(), amount, free_from, min_weight_g: r.min_weight_g, max_weight_g: r.max_weight_g, collect, min_value, max_value, for_items, add_up: z.add_up })
             let id = "${r.zone_id}/${r.code}"
             out.rates.push(RuleRateText {
                 zone: z.name.clone(),

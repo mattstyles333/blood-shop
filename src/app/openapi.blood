@@ -129,7 +129,7 @@ priv fn spec_method(method: http.Method) -> str {
     }
 }
 
-priv fn operation_json(route: kit.Route, all: Vec<Component>, split: Vec<str>) -> str {
+priv fn operation_json(route: kit.Route, all: Vec<Component>, split: Vec<str>, versioned: bool) -> str {
     let (whole, notes) = split_doc(route.doc.doc)
     let (unfiltered, filters) = take_marked(whole, "Filters:")
     let (about, refuses) = take_marked(unfiltered, "Refuses:")
@@ -179,13 +179,37 @@ priv fn operation_json(route: kit.Route, all: Vec<Component>, split: Vec<str>) -
         if params.len() > 0u64 { params.push(",") }
         params.push(filter_parameter("$filters. Sent as filter[code]=a,b."))
     }
+    // Listed on staff reads only: a shopper's call in the SDK keeps its shape.
+    if label.labelled_operation(route.operation) is .Some(l) && l.read && (kit.admin_path(route.ep.path) || l.record == "quote") {
+        if params.len() > 0u64 { params.push(",") }
+        params.push("{\"name\":\"external\",\"in\":\"query\",\"required\":false,\"schema\":{\"type\":\"string\"},\"description\":\"`system:id`: the record with this outside ID, whatever the path says.\"}")
+    }
     let method = spec_method(route.ep.method)
     if takes_idempotency_key(method, route.ep.path) && !kit.reads_only(route.doc.doc) {
         if params.len() > 0u64 { params.push(",") }
         params.push(IDEMPOTENCY_PARAMETER)
     }
+    if versioned {
+        if params.len() > 0u64 { params.push(",") }
+        params.push(IF_MATCH_PARAMETER)
+    }
+    if kit.takes_dry_run(kit.method_word("${route.ep.method}"), route.ep.path, route.own_tx) && !route.ep.params.any({ p => p.wire_name == "dry_run" }) {
+        if params.len() > 0u64 { params.push(",") }
+        params.push(DRY_RUN_PARAMETER)
+    }
     let codes: str = if refuses.len() > 0u64 { "\"x-problem-codes\":${code_list(refuses)}," } else { "" }
     "{$codes\"security\":${security_of(method, route.ep.path)},\"operationId\":${quoted(route.operation)},\"summary\":${quoted(summary)},\"description\":${quoted(about)},\"tags\":[${quoted(tag_of(route.operation))}],\"parameters\":[$params]$body,\"responses\":{\"${route.ep.status}\":$ok,\"4XX\":$refusal,\"default\":$refusal}}"
+}
+
+priv const IF_MATCH_PARAMETER: str = "{\"name\":\"If-Match\",\"in\":\"header\",\"required\":false,\"schema\":{\"type\":\"string\"},\"description\":\"The ETag of your read of this record. 412 when it has changed since, naming the fields.\"}"
+
+priv const DRY_RUN_PARAMETER: str = "{\"name\":\"dry_run\",\"in\":\"query\",\"required\":false,\"schema\":{\"type\":\"boolean\"},\"description\":\"true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing.\"}"
+
+/// Whether the write `route` has a version to compare: a `GET` of the same path.
+priv fn has_read(routes: Vec<kit.Route>, route: kit.Route) -> bool {
+    !route.own_tx && kit.admin_path(route.ep.path)
+        && (route.ep.method is http.Method.Patch || route.ep.method is http.Method.Put || route.ep.method is http.Method.Delete)
+        && routes.any({ r => single_read(r) && r.ep.path == route.ep.path })
 }
 
 /// `{"anyOf":[X,{"type":"null"}]}` back to `X`.
@@ -195,6 +219,52 @@ priv fn non_null(schema: str) -> str {
     if !schema.starts_with(head) || !schema.ends_with(tail) { return schema.clone() }
     let bytes: [u8] = schema
     (std.bytes.to_str(bytes[head.len()..bytes.len - tail.len()]) ?? "").clone()
+}
+
+/// The components of labelled operations get the members dispatch adds (`label/after.blood`).
+priv fn label_defs(routes: Vec<kit.Route>, mut defs: Vec<kit.SchemaDef>) {
+    let sent: Vec<str> = []
+    let outside: Vec<str> = []
+    let answered: Vec<str> = []
+    let shown: Vec<str> = []
+    for route in routes {
+        let .Some(l) = label.labelled_operation(route.operation) else { continue }
+        if l.write && kit.body_check(route) is .Some(check) {
+            if !label.takes_labels(l.record) { note(check.target, mut outside) } else { note(check.target, mut sent) }
+        }
+        if route.doc.response is .Some(node) {
+            if kit.admin_path(route.ep.path) || l.record == "order" || l.record == "quote" { note(node.target, mut answered) } else { note(node.target, mut shown) }
+        }
+    }
+    // A product's variants carry their own.
+    sent.push("VariantInput")
+    answered.push("AdminVariant")
+    shown.push("ShownVariant")
+    let about: str = "\"description\":\"The shop's own fields, name to value.\"}"
+    let fields: str = "\"fields\":{\"type\":\"object\",\"example\":{\"frame_width\":54},$about"
+    let tags: str = "\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"example\":\"vip\"},\"example\":[\"vip\"]}"
+    let ids: str = "\"external_ids\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"},\"example\":{\"erp\":\"A-100\"},\"description\":\"System to ID.\"}"
+    let all: str = "$tags,$fields,$ids"
+    for def in mut defs {
+        let more: str = if answered.contains(def.name) {
+            all.clone()
+        } else if sent.contains(def.name) {
+            // Sent without an example: a field must be defined first.
+            "$tags,\"fields\":{\"type\":\"object\",$about,$ids"
+        } else if outside.contains(def.name) { ids.clone() } else if shown.contains(def.name) { fields.clone() } else { "" }
+        if more.len() == 0u64 { continue }
+        def.json = with_properties(def.json, more)
+        if def.response.len() > 0u64 { def.response = with_properties(def.response, more) }
+    }
+}
+
+priv fn with_properties(schema: str, more: str) -> str {
+    let head = "\"properties\":{"
+    let .Some(at) = (try schema.find(head)).ok() else { return schema.clone() }
+    let bytes: [u8] = schema
+    let cut: u64 = at + head.len()
+    let comma: str = if cut < bytes.len && bytes[cut] == '}' { "" } else { "," }
+    "${std.bytes.to_str(bytes[0u64..cut]) ?? ""}$more$comma${std.bytes.to_str(bytes[cut..bytes.len]) ?? ""}"
 }
 
 priv fn add_def(def: kit.SchemaDef, mut defs: Vec<kit.SchemaDef>) fails { BadRoutes } {
@@ -255,6 +325,7 @@ pub fn openapi(routes: Vec<kit.Route>) -> str fails { BadRoutes } {
             }
         }
     }
+    label_defs(routes, mut defs)
     let split = split_names(defs, sent, got)
     let all = components(defs, sent, got)?
     let path_json: str = ""
@@ -263,7 +334,7 @@ pub fn openapi(routes: Vec<kit.Route>) -> str fails { BadRoutes } {
         for route in routes {
             if route.ep.path != path { continue }
             if ops.len() > 0u64 { ops.push(",") }
-            ops.push("\"${spec_method(route.ep.method)}\":${operation_json(route, all, split)}")
+            ops.push("\"${spec_method(route.ep.method)}\":${operation_json(route, all, split, has_read(routes, route))}")
         }
         if path_json.len() > 0u64 { path_json.push(",") }
         path_json.push("${quoted(path)}:{$ops}")

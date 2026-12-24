@@ -1,0 +1,45 @@
+/// The carts a shop's own server writes (contract section 17, "On any other shop").
+namespace order
+
+@derive(std.Json, kit.Shape)
+pub struct AdminCartMade {
+    pub cart: cart.types.Cart,
+    /// The cart's `Cart-Token`: give it to the shopper's browser.
+    @kit.Shape(example: "ct_8yQ2…")
+    pub token: str,
+    /// Where the shopper checks out; null when the storefront has no address set.
+    pub checkout_url: Option<str> = .None,
+}
+
+/// Carts with lines the shop's own server priced.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Carts")
+pub service AdminCartApi {
+    /// Makes a cart with custom lines, or puts them into an existing one (`cart_id`). The reply
+    /// has the cart, its token and the address of its checkout.
+    /// Refuses: not_found, invalid_input, currency_fixed, cart_completed, conflict.
+    @http.post(path: "/admin/carts")
+    fn carts_admin_create(input: cart.AdminCartCreate) -> AdminCartMade fails { http.Answered }
+
+    /// Adds, replaces (the same `item`) or removes (`quantity: 0`) custom lines, all or none.
+    /// Refuses: not_found, invalid_input, currency_fixed, version, cart_completed, conflict.
+    @http.post(path: "/admin/carts/{id}/lines")
+    fn carts_admin_lines(id: str, input: cart.AdminCartLines) -> cart.types.Cart fails { http.Answered }
+}
+
+priv fn admin_answer(mut at: http.At<AdminCartApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
+    provide { AdminCartApi.Live } { AdminCartApi.handle(mut at) }
+}
+
+pub layer AdminCartApi.Live: AdminCartApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
+    fn carts_admin_create(input: cart.AdminCartCreate) -> AdminCartMade fails { http.Answered } {
+        let id = cart.admin_create(input)?
+        let out = cart.view_of(id, .None)?
+        AdminCartMade { cart: out, token: kit.holder_token(kit.Holder.Cart, id)?, checkout_url: checkout_address(id, .None)? }
+    }
+
+    fn carts_admin_lines(id: str, input: cart.AdminCartLines) -> cart.types.Cart fails { http.Answered } {
+        cart.admin_lines(id, input)?
+        cart.view_of(id, .None)?
+    }
+}

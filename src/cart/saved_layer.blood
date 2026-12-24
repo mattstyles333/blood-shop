@@ -1,0 +1,415 @@
+/// Runs the order list operations. A list is the signed-in person's own, or of the company they
+/// act for; every read is filtered by that, so another's is `not_found`.
+namespace cart
+
+priv fn answer_lists(mut at: http.At<OrderLists.Routes>) -> http.Response needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { OrderLists.Live } { OrderLists.handle(mut at) }
+}
+
+priv fn mount_order_lists(mut w: kit.Walk) needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<OrderLists.Routes>(mut w, { () -> http.ApiContract => OrderLists.contract() }, { () -> Vec<kit.OpDoc> => OrderLists.docs() }, []) { mut at => answer_lists(mut at) }
+}
+
+/// Who asks: the person, and the approved company they act for, empty for none.
+priv struct Reader {
+    store: str,
+    customer: str,
+    company: str,
+}
+
+priv fn reader() -> Reader needs { kit.Ctx } fails { http.Answered } {
+    let store = kit.need_store()?
+    let customer = kit.need_customer()?
+    let company: str = match kit.Ctx.caller().company {
+        .Some(m) => m.company_id.clone(),
+        .None => "",
+    }
+    Reader { store, customer, company }
+}
+
+@derive(sql.Row)
+priv struct ListRow {
+    id: str,
+    name: str,
+    shared: bool,
+    mine: bool,
+    lines_count: i64,
+    created_at: str,
+    updated_at: str,
+    sort_key: str,
+}
+
+priv fn list_rows(store: str, customer: str, mut filters: Vec<sql.Query>, key: sql.Query, order: sql.Query, limit: u64) -> Vec<ListRow> needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    filters.push(sql"l.store_id = $store")
+    let wanted = sql.and_all(filters)
+    sql"select l.id, l.name, l.company_id is not null as shared, coalesce(l.customer_id = $customer, false) as mine,
+            (select count(*) from order_list_line n where n.store_id = l.store_id and n.list_id = l.id) as lines_count,
+            to_jsonb(l.created_at) #>> '{{}}' as created_at, to_jsonb(l.updated_at) #>> '{{}}' as updated_at, ${key} as sort_key
+        from order_list l where ${wanted} order by ${order} limit $take".query_as<ListRow>()?
+}
+
+priv fn summary_of(row: ListRow) -> SavedListSummary {
+    SavedListSummary {
+        id: row.id.clone(),
+        name: row.name.clone(),
+        shared: row.shared,
+        lines_count: row.lines_count,
+        created_at: row.created_at.clone(),
+        updated_at: row.updated_at.clone(),
+    }
+}
+
+/// The reader's own lists and their company's.
+priv fn readable(who: Reader) -> sql.Query {
+    let customer: str = who.customer.clone()
+    let company: str = who.company.clone()
+    sql"(l.company_id is null and l.customer_id = $customer or l.company_id = $company)"
+}
+
+priv fn found_row(store: str, customer: str, id: str, move scope: sql.Query) -> ListRow needs { sql.Db } fails { sql.Error, http.Answered } {
+    let rows = list_rows(store, customer, mut [sql"l.id = $id", scope], sql"''", sql"l.id", 1u64)?
+    if rows.len() == 0u64 { fail kit.not_found() }
+    rows[0u64].clone()
+}
+
+@derive(sql.Row)
+priv struct ListLineRow {
+    variant_id: str,
+    sku: Option<str>,
+    title: Option<str>,
+    quantity: i64,
+    reference: Option<str>,
+}
+
+/// The lines, named only where the product is on sale to who asks: a list is no way to read what
+/// is not.
+priv fn list_lines(store: str, id: str) -> Vec<SavedListLine> needs { sql.Db, kit.Ctx } fails { sql.Error } {
+    let hidden = kept_from_caller(store)?
+    let rows = sql"select n.variant_id, v.sku::text as sku, p.title, n.quantity::bigint as quantity, n.reference
+        from order_list_line n
+        left join (variant v join product p on p.store_id = v.store_id and p.id = v.product_id and p.status = 'active'
+                and p.id not in (select jsonb_array_elements_text(${hidden}::jsonb)))
+            on v.store_id = n.store_id and v.id = n.variant_id
+        where n.store_id = $store and n.list_id = $id order by n.position".query_as<ListLineRow>()?
+    let out: Vec<SavedListLine> = []
+    for r in rows {
+        out.push(SavedListLine { variant_id: r.variant_id.clone(), sku: r.sku.clone(), title: r.title.clone(), quantity: r.quantity, reference: r.reference.clone() })
+    }
+    out
+}
+
+priv fn whole_list(store: str, row: ListRow) -> SavedList needs { sql.Db, kit.Ctx } fails { sql.Error } {
+    SavedList {
+        id: row.id.clone(),
+        name: row.name.clone(),
+        shared: row.shared,
+        lines: list_lines(store, row.id)?,
+        created_at: row.created_at.clone(),
+        updated_at: row.updated_at.clone(),
+    }
+}
+
+priv fn read_list(who: Reader, id: str) -> SavedList needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store: str = who.store.clone()
+    let customer: str = who.customer.clone()
+    try {
+        let row = found_row(store, customer, id, move readable(who))?
+        whole_list(store, row)?
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+/// Holds a list the reader may change: their own, or their company's for a buyer or admin.
+priv fn held_list(who: Reader, id: str) -> ListRow needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store: str = who.store.clone()
+    let customer: str = who.customer.clone()
+    let row: ListRow = try {
+        let _ = sql"select id from order_list where store_id = $store and id = $id for update".scalar_opt<str>()?
+        found_row(store, customer, id, move readable(who))?
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+    if row.shared { let _ = kit.need_company(kit.Role.Buyer)? }
+    row
+}
+
+@derive(sql.Row)
+priv struct Resolved {
+    at: i64,
+    variant_id: Option<str>,
+}
+
+@derive(std.Json)
+priv struct AskedLine {
+    at: i64,
+    sku: Option<str>,
+    variant_id: Option<str>,
+}
+
+/// The variant each sent line names. One that is not on sale to who asks is taken only when the
+/// list `id` holds it already.
+priv fn named_variants(store: str, id: str, lines: Vec<SavedListLineInput>) -> Vec<str> needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let asked: Vec<AskedLine> = []
+    for i in 0u64..lines.len() {
+        let line = lines[i].clone()
+        asked.push(AskedLine { at: i.to_i64(), sku: line.sku.clone(), variant_id: line.variant_id.clone() })
+    }
+    let wanted = std.json.encode(asked)
+    let hidden = kept_from_caller(store)?
+    let rows = sql"select w.at, coalesce(
+            (select v.id from variant v join product p on p.store_id = v.store_id and p.id = v.product_id
+                where v.store_id = $store and p.status = 'active' and p.id not in (select jsonb_array_elements_text(${hidden}::jsonb))
+                    and (v.id = w.variant_id or w.variant_id is null and v.sku = w.sku::citext)),
+            (select n.variant_id from order_list_line n where n.store_id = $store and n.list_id = $id and n.variant_id = w.variant_id limit 1)) as variant_id
+        from jsonb_to_recordset(${wanted}::jsonb) w(at bigint, sku text, variant_id text) order by w.at".query_as<Resolved>()?
+    let out: Vec<str> = []
+    let faults: Vec<engine.ProblemField> = []
+    for r in rows {
+        match r.variant_id {
+            .Some(v) => out.push(v.clone()),
+            .None => faults.push(kit.field_error("lines[${r.at}]", "unknown", "Nothing on sale has this SKU or ID.")),
+        }
+    }
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    out
+}
+
+@derive(std.Json)
+priv struct Kept {
+    position: i64,
+    variant_id: str,
+    quantity: i64,
+    reference: Option<str>,
+}
+
+priv fn write_lines(store: str, id: str, lines: Vec<Kept>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from order_list_line where store_id = $store and list_id = $id".exec()?
+    let rows = std.json.encode(lines)
+    let _ = sql"insert into order_list_line (store_id, list_id, position, variant_id, quantity, reference)
+        select $store, $id, r.position, r.variant_id, r.quantity, nullif(r.reference, '')
+        from jsonb_to_recordset(${rows}::jsonb) r(position bigint, variant_id text, quantity bigint, reference text)".exec()?
+}
+
+priv fn list_event(kind: str, id: str) needs { sql.Db, kit.Ctx } fails { sql.Error } {
+    kit.emit(kind, "order_list", id, kit.empty_object())?
+}
+
+/// Adds a list: at most 100 of a person's own, 100 shared in a company.
+priv fn insert_list(who: Reader, name: str, shared: bool) -> str needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let store: str = who.store.clone()
+    let customer: str = who.customer.clone()
+    let company: str = if shared { who.company.clone() } else { "" }
+    let held = sql"select count(*) from order_list where store_id = $store
+        and (company_id = $company or $company = '' and company_id is null and customer_id = $customer)".scalar<i64>()?
+    if held >= 100i64 { fail kit.refuse("conflict", "There are 100 such lists already: remove one first.") }
+    let called: str = name.trim().clone()
+    let id = sql"insert into order_list (store_id, company_id, customer_id, name)
+        values ($store, nullif($company, ''), $customer, $called) returning id".scalar<str>()?
+    list_event("order_list.created", id)?
+    id
+}
+
+priv fn save_list(id: str, input: SavedListInput) -> SavedList needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let who = reader()?
+    let store: str = who.store.clone()
+    if kit.replay() is .Some(done) { return read_list(who, done)? }
+    let faults = list_faults(input.name, input.lines)
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    if input.shared { let _ = kit.need_company(kit.Role.Buyer)? }
+    let held: Option<ListRow> = if id.len() == 0u64 { .None } else { .Some(held_list(reader()?, id)?) }
+    let made: str = try {
+        let variants = named_variants(store, id, input.lines)?
+        let kept: Vec<Kept> = []
+        for i in 0u64..input.lines.len() {
+            let line = input.lines[i].clone()
+            kept.push(Kept { position: i.to_i64(), variant_id: variants[i].clone(), quantity: line.quantity, reference: line.reference.clone() })
+        }
+        let made: str = match held {
+            .None => insert_list(reader()?, input.name, input.shared)?,
+            .Some(row) => {
+                if row.shared != input.shared && !row.mine { fail kit.refuse("forbidden", "Only the person who made a list may share it or take it back.") }
+                let called: str = input.name.trim().clone()
+                let company: str = if input.shared { who.company.clone() } else { "" }
+                let customer: str = who.customer.clone()
+                let _ = sql"update order_list set name = $called, company_id = nullif($company, ''), updated_at = now(),
+                        customer_id = case when $company = '' then $customer else customer_id end
+                    where store_id = $store and id = $id".exec()?
+                list_event("order_list.changed", id)?
+                id.clone()
+            },
+        }
+        write_lines(store, made, kept)?
+        made
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+    kit.Ctx.made(made)
+    read_list(who, made)?
+}
+
+@derive(sql.Row)
+priv struct OrderedLine {
+    title: str,
+    variant_id: Option<str>,
+    quantity: i64,
+    reference: Option<str>,
+}
+
+priv fn list_from_order(order: str, input: SavedListFromOrderInput) -> SavedListFromOrder needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let who = reader()?
+    let store: str = who.store.clone()
+    let customer: str = who.customer.clone()
+    let company: str = who.company.clone()
+    let faults = list_faults(input.name, [])
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    if input.shared { let _ = kit.need_company(kit.Role.Buyer)? }
+    let repeat = kit.replay()
+    let skipped: Vec<SavedListSkipped> = []
+    let made: str = try {
+        if sql"select id from orders where store_id = $store and id = $order
+            and (company_id is null and customer_id = $customer or company_id = $company)".scalar_opt<str>()? is .None { fail kit.not_found() }
+        let lines = sql"select title, variant_id, quantity::bigint as quantity, reference
+            from order_line where store_id = $store and order_id = $order order by position, id".query_as<OrderedLine>()?
+        let kept: Vec<Kept> = []
+        for l in lines {
+            if l.variant_id is .Some(v) && kept.len() < MAX_LIST_LINES {
+                kept.push(Kept { position: kept.len().to_i64(), variant_id: v.clone(), quantity: std.num.min(l.quantity, 9999i64), reference: l.reference.clone() })
+                continue
+            }
+            let why: str = if l.variant_id is .None { "custom_line" } else { "too_many" }
+            let words: str = if l.variant_id is .None { "Only the shop can add this line again." } else { "A list takes at most 200 lines." }
+            skipped.push(SavedListSkipped { variant_id: l.variant_id.clone(), title: .Some(l.title.clone()), quantity: l.quantity, code: why, message: words })
+        }
+        match repeat {
+            .Some(done) => done.clone(),
+            .None => {
+                let made = insert_list(reader()?, input.name, input.shared)?
+                write_lines(store, made, kept)?
+                made
+            },
+        }
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+    kit.Ctx.made(made)
+    SavedListFromOrder { list: read_list(who, made)?, unavailable: skipped }
+}
+
+priv fn list_into_cart(id: str, input: SavedListCartInput) -> SavedListCart needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let list = read_list(reader()?, id)?
+    let repeat = kit.replay()
+    let target: str = match (repeat, input.cart_id) {
+        (.Some(done), _) => done.clone(),
+        (.None, .Some(given)) => {
+            let head = open_cart(given, true)?
+            need_writable(head, .None)?
+            given.clone()
+        },
+        (.None, .None) => create(CartCreate { market: input.market.clone(), locale: input.locale.clone() })?,
+    }
+    // A repeat of a call naming a basket still has to show it is let into that basket.
+    let _ = open_cart(target, true)?
+    let inputs: Vec<CartLineInput> = []
+    for l in list.lines {
+        inputs.push(CartLineInput { variant_id: .Some(l.variant_id.clone()), quantity: l.quantity, reference: l.reference.clone() })
+    }
+    let skipped: Vec<SavedListSkipped> = []
+    for u in refill(target, inputs, repeat is .None)? {
+        let line = list.lines[u.at].clone()
+        skipped.push(SavedListSkipped {
+            variant_id: .Some(line.variant_id.clone()), title: line.title.clone(), quantity: line.quantity,
+            code: u.code.clone(), message: u.message.clone(),
+        })
+    }
+    kit.Ctx.made(target)
+    SavedListCart { cart: view_of(target, .None)?, token: kit.holder_token(kit.Holder.Cart, target)?, unavailable: skipped }
+}
+
+pub layer OrderLists.Live: OrderLists needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn me_order_lists() -> Vec<SavedListSummary> fails { http.Answered } {
+        let who = reader()?
+        let store: str = who.store.clone()
+        let customer: str = who.customer.clone()
+        try {
+            let out: Vec<SavedListSummary> = []
+            for row in list_rows(store, customer, mut [readable(who)], sql"''", sql"lower(l.name), l.id", 200u64)? { out.push(summary_of(row)) }
+            out
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn me_order_lists_get(id: str) -> SavedList fails { http.Answered } {
+        read_list(reader()?, id)?
+    }
+
+    fn me_order_lists_create(input: SavedListInput) -> SavedList fails { http.Answered } {
+        save_list("", input)?
+    }
+
+    fn me_order_lists_put(id: str, input: SavedListInput) -> SavedList fails { http.Answered } {
+        save_list(id, input)?
+    }
+
+    fn me_order_lists_delete(id: str) fails { http.Answered } {
+        let who = reader()?
+        let store: str = who.store.clone()
+        if kit.replay() is .Some(_) { return }
+        let _ = held_list(who, id)?
+        try {
+            let _ = sql"delete from order_list where store_id = $store and id = $id".exec()?
+            list_event("order_list.deleted", id)?
+        } catch {
+            e => fail kit.db_error(e),
+        }
+        kit.Ctx.made(id)
+    }
+
+    fn me_order_lists_cart(id: str, input: SavedListCartInput) -> SavedListCart fails { http.Answered } {
+        list_into_cart(id, input)?
+    }
+
+    fn me_order_lists_from_order(id: str, input: SavedListFromOrderInput) -> SavedListFromOrder fails { http.Answered } {
+        list_from_order(id, input)?
+    }
+
+    fn companies_order_lists_list(id: str, limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<SavedListSummary> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let given = kit.need_list("order_lists", req, cursor)?
+        try {
+            if sql"select id from company where store_id = $store and id = $id".scalar_opt<str>()? is .None { fail kit.not_found() }
+            let filters = kit.list_conditions(given)
+            filters.push(sql"l.company_id = $id")
+            for (name, value) in given.values {
+                let q: str = value.clone()
+                if name == "q" { filters.push(sql"position(lower($q) in lower(l.name)) > 0") }
+            }
+            let rows = list_rows(store, "", mut filters, kit.list_key(given), kit.list_order(given), size + 1u64)?
+            let page = kit.page(move rows, size, |r: ListRow| kit.list_cursor(given, r.sort_key, r.id))
+            let data: Vec<SavedListSummary> = []
+            for r in page.data { data.push(summary_of(r)) }
+            kit.List { data, page: kit.PageInfo { next_cursor: page.page.next_cursor.clone(), has_more: page.page.has_more } }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn companies_order_lists_get(id: str, list_id: str) -> SavedList fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try {
+            let row = found_row(store, "", list_id, move sql"l.company_id = $id")?
+            whole_list(store, row)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+}

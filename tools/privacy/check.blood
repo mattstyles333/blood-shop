@@ -1,24 +1,25 @@
 /// The list in `src/people/privacy.tsv` against the schema and the code.
 namespace tools.privacy
 
-/// One line of the list: what `me.export` and `me.delete` do with a table's columns.
+/// One line of the list: what `me.export` and `me.delete` do with these columns of a table. A table
+/// may have several.
 pub struct Listed {
+    pub table: str,
     pub columns: Vec<str>,
     pub what: str,
     pub erased: str,
 }
 
-pub fn read_list(tsv: str) -> Map<str, Listed> {
-    let listed: Map<str, Listed> = Map.new()
+pub fn read_list(tsv: str) -> Vec<Listed> {
+    let listed: Vec<Listed> = []
     for line in tsv.split("\n") {
         if line.is_empty() || line.starts_with("#") { continue }
         let cells = line.split("\t")
         let cell: Vec<str> = []
         for i in 0u64..4u64 { cell.push(if i < cells.len() { cells[i].clone() } else { "" }) }
-        let table: str = cell[0u64].clone()
         let columns: Vec<str> = []
         for c in cell[1u64].split(" ") { columns.push(c.clone()) }
-        listed.insert(table, Listed { columns, what: cell[2u64].clone(), erased: cell[3u64].clone() })
+        listed.push(Listed { table: cell[0u64].clone(), columns, what: cell[2u64].clone(), erased: cell[3u64].clone() })
     }
     listed
 }
@@ -63,12 +64,12 @@ pub fn reads(code: str, table: str) -> bool {
 
 /// What is wrong: a column that may hold a person and is not listed, and a list that no longer
 /// says what the code does.
-pub fn faults(tables: Map<str, Vec<str>>, listed: Map<str, Listed>, export: str, erasing: str) -> Vec<str> {
+pub fn faults(tables: Map<str, Vec<str>>, listed: Vec<Listed>, export: str, erasing: str) -> Vec<str> {
     let faults: Vec<str> = []
     for table in tables.keys_view() {
         let columns: Vec<str> = tables.lookup(table) ?? []
         let known: Vec<str> = []
-        if listed.get_view(table) is .Some(entry) { known = entry.columns.clone() }
+        for entry in listed { if entry.table == table { for c in entry.columns { known.push(c.clone()) } } }
         for column in columns {
             if holds_person(column) && !known.contains(column) { faults.push("$table.$column may hold a person and is not listed") }
         }
@@ -76,11 +77,11 @@ pub fn faults(tables: Map<str, Vec<str>>, listed: Map<str, Listed>, export: str,
     let written = writes(erasing)
     for table in written {
         let erased: bool = false
-        if listed.get_view(table) is .Some(entry) { erased = entry.erased == "erased" }
+        for entry in listed { if entry.table == table && entry.erased == "erased" { erased = true } }
         if tables.contains(table) && !erased { faults.push("$table is written by the erasure: list it as erased") }
     }
-    for table in listed.keys_view() {
-        let .Some(entry) = listed.get_view(table) else { continue }
+    for entry in listed {
+        let table: str = entry.table.clone()
         if entry.erased == "erased" {
             if !written.contains(table) { faults.push("$table is listed as erased and the erasure does not write it") }
         } else if !entry.erased.starts_with("kept: ") {

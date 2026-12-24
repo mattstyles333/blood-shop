@@ -38,7 +38,7 @@ priv fn shown(row: Row, origin: str) -> Asset {
 }
 
 /// `PUBLIC_URL` without a closing slash; without it, addresses start at the path.
-priv fn origin() -> str needs { payment.Desk } {
+pub fn origin() -> str needs { payment.Desk } {
     let url: str = payment.Desk.settings().public_url.clone()
     let bytes: [u8] = url
     if url.ends_with("/") { (std.bytes.to_str(bytes[0u64..bytes.len - 1u64]) ?? "").clone() } else { url }
@@ -55,6 +55,26 @@ priv fn unfit(why: Unfit) -> http.Answered {
     match why {
         Unfit.Big => kit.invalid([kit.field_error("body", "out_of_range", "At most 40 megapixels and 16,384 pixels a side.")]),
         Unfit.Broken => kit.invalid([kit.field_error("body", "invalid", "The picture cannot be read: it is broken or of an unusual kind.")]),
+    }
+}
+
+priv fn turn_to_read() needs { sql.Db } fails { http.Answered } {
+    try { lock_pictures()? } catch {
+        _ => {
+            let busy = kit.refuse("unavailable", "Another picture is being read: wait, then send again.")
+            fail http.Answered { answer: busy.answer.with_header("Retry-After", "2") }
+        },
+    }
+}
+
+/// A shopper's picture as another domain keeps it: upright, at most `most` pixels wide, and
+/// without anything the file said of its place or camera. Waits its turn in the transaction.
+pub fn cleaned(bytes: [u8], content_type: str, most: u32) -> Kept needs { sql.Db } fails { http.Answered } {
+    if measure(bytes) is .Err(why) { fail unfit(why) }
+    turn_to_read()?
+    match move keep_within(bytes, content_type, most) {
+        .Ok(kept) => move kept,
+        .Err(why) => fail unfit(why),
     }
 }
 
@@ -88,12 +108,7 @@ pub layer Assets.Live: Assets needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, 
             return shown(row, origin())
         }
         if measure(body) is .Err(why) { fail unfit(why) }
-        try { lock_pictures()? } catch {
-            _ => {
-                let busy = kit.refuse("unavailable", "Another picture is being read: wait, then send again.")
-                fail http.Answered { answer: busy.answer.with_header("Retry-After", "2") }
-            },
-        }
+        turn_to_read()?
         // Sent twice at once: the other has committed by now.
         let held = try { id_of_hash(store, hash)? } catch { e => fail kit.db_error(e) }
         if held is .Some(id) {
@@ -171,9 +186,26 @@ priv fn made_width(width: i64) -> bool {
     false
 }
 
+/// How a photo of a review is sent; `cache` is its `Cache-Control`.
+pub fn photo_reply(content_type: str, move content: Vec<u8>, cache: str) -> http.Response {
+    http.Response { status: 200u16, content_type: content_type.clone(), headers: "", body: http.Body.Bytes(move content) }
+        .with_header("Cache-Control", cache)
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Content-Security-Policy", "default-src 'none'; sandbox")
+        .with_header("Cross-Origin-Resource-Policy", "cross-origin")
+}
+
 pub layer Pictures.Live: Pictures needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     fn media_file(req: http.Request, store: str, key: str, name: str) -> http.Response fails { http.Answered } {
         serve_picture(req, store, key, name, 0i64)?
+    }
+
+    fn media_review_photo(store: str, key: str) -> http.Response fails { http.Answered } {
+        let found = try { published_photo(store, key)? } catch { e => fail kit.db_error(e) }
+        let .Some(file) = found else { fail kit.not_found() }
+        let ReviewPicture { content_type, content } = move file
+        // Short: a photo goes when its review is hidden or its writer is erased.
+        photo_reply(content_type, move content, "public, max-age=60")
     }
 
     fn media_size(req: http.Request, store: str, key: str, name: str, width: u64) -> http.Response fails { http.Answered } {

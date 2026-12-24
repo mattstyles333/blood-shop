@@ -344,11 +344,24 @@ pub fn run_payments_round() -> u64 needs { sql.Db, sql.pg.Pg, payment.Desk, std.
     for d in payment.due(50i64)? {
         did += 1u64
         provide { kit.Request(kit.Caller { store_id: .Some(d.store_id.clone()) }, kit.Held {}, "", "", 0u64, job_counts(), 0u64, kit.new_sending()) } {
-            if (try run_due(d.store_id, d.call)) is .Err(_) {
-                std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"job\",\"job\":\"payment_due\",\"order\":${std.json.encode(d.order_id)}}")
+            let own: payment.Settings = payment.store_settings(payment.Desk.base(), d.store_id)?
+            provide { payment.StoreDesk(own) } {
+                if (try run_due(d.store_id, d.call)) is .Err(_) {
+                    std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"job\",\"job\":\"payment_due\",\"order\":${std.json.encode(d.order_id)}}")
+                }
             }
         }
     }
+    // Sessions no order was bound to: money a page took by itself must be heard.
+    for s in payment.due_sessions(20i64)? {
+        did += 1u64
+        provide { kit.Request(kit.Caller { store_id: .Some(s.store_id.clone()) }, kit.Held {}, "", "", 0u64, job_counts(), 0u64, kit.new_sending()) } {
+            if (try payment.look_session(s.store_id, s.id)) is .Err(_) {
+                std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"job\",\"job\":\"payment_session\",\"session\":${std.json.encode(s.id)}}")
+            }
+        }
+    }
+    did += run_holds()?
     let over = sql"update orders set next_at = now() + interval '1 minute' where (store_id, id) in (
             select store_id, id from orders where status = 'pending_payment' and coalesce(next_at, payment_due_at) <= now()
             order by coalesce(next_at, payment_due_at) limit 20 for no key update skip locked)
@@ -356,8 +369,11 @@ pub fn run_payments_round() -> u64 needs { sql.Db, sql.pg.Pg, payment.Desk, std.
     for o in over {
         did += 1u64
         provide { kit.Request(kit.Caller { store_id: .Some(o.store_id.clone()) }, kit.Held {}, "", "", 0u64, job_counts(), 0u64, kit.new_sending()) } {
-            if (try expire(o.store_id, o.id)) is .Err(_) {
-                std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"job\",\"job\":\"expire_orders\",\"order\":${std.json.encode(o.id)}}")
+            let own: payment.Settings = payment.store_settings(payment.Desk.base(), o.store_id)?
+            provide { payment.StoreDesk(own) } {
+                if (try expire(o.store_id, o.id)) is .Err(_) {
+                    std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"job\",\"job\":\"expire_orders\",\"order\":${std.json.encode(o.id)}}")
+                }
             }
         }
     }

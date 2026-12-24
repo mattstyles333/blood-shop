@@ -43,7 +43,7 @@ priv fn request_faults(input: CodeRequest) -> Vec<engine.ProblemField> needs { p
     let faults: Vec<engine.ProblemField> = []
     if !usable_email(input.email) { faults.push(kit.field_error("email", "invalid", "Give an email address.")) }
     if input.return_url is .Some(url) {
-        let local: bool = !(payment.Desk.settings().mode is payment.Mode.Live)
+        let local: bool = !(payment.Desk.base().mode is payment.Mode.Live)
         if !return_url_ok(url, front.urls, local) { faults.push(kit.field_error("return_url", "not_allowed", RETURN_URL_REFUSED)) }
     }
     if input.sign_up is .Some(form) {
@@ -125,7 +125,9 @@ pub fn sent_reply(request_id: str, letter: Option<mail.Letter>) -> CodeSent need
         let why: str = try {
             match mail.shop_of(l.store_id, .Some(l.storefront_id.clone()), l.locale, payment.Desk.settings().public_url)? {
                 .Some(look) => {
-                    mail.Mailer.send(look.clone(), l.clone())
+                    let shop = look.clone()
+                    shop.words = mail.wording_for(l.store_id, mail.urgent_kind(l.kind), l.locale)?
+                    mail.Mailer.send(shop, l.clone())
                     ""
                 },
                 .None => "no storefront",
@@ -172,7 +174,17 @@ priv struct CodeRow {
 priv enum Outcome {
     Done(SignedIn),
     Refused,
+    /// The right code, too late.
+    Old,
     OtherDevice,
+}
+
+/// What a code or link proves.
+priv enum Proof {
+    Good(CodeRow),
+    Wrong,
+    Old,
+    Elsewhere,
 }
 
 priv fn newest_code(store: str, email: str, hashed: str) -> Option<CodeRow> needs { sql.Db } fails { sql.Error } {
@@ -182,34 +194,34 @@ priv fn newest_code(store: str, email: str, hashed: str) -> Option<CodeRow> need
         order by created_at desc, id desc limit 1".query_opt<CodeRow>()?
 }
 
-/// The code row a sign-in may use, with the address proved; nothing when it is refused.
-priv fn prove(store: str, front: str, input: SignInInput) -> (Option<CodeRow>, bool) needs { sql.Db } fails { sql.Error } {
+/// The code row a sign-in may use, with the address proved, or why there is none.
+priv fn prove(store: str, front: str, input: SignInInput) -> Proof needs { sql.Db } fails { sql.Error } {
     let token: str = (input.link ?? "").clone()
     if token.len() > 0u64 {
         let link_hash = code_hash(store, front, "", token)?
         let owner = sql"select email::text from sign_in_code where store_id = $store and link_hash = decode($link_hash, 'hex') and purpose = 'sign_in'".scalar_opt<str>()?
-        let .Some(email) = owner else { return (.None, false) }
+        let .Some(email) = owner else { return Proof.Wrong }
         lock_email(store, email)?
         let found = newest_code(store, email, "")?
-        let .Some(row) = found else { return (.None, false) }
+        let .Some(row) = found else { return Proof.Wrong }
         let same = sql"select exists (select 1 from sign_in_code where store_id = $store and id = ${row.id} and link_hash = decode($link_hash, 'hex'))".scalar<bool>()?
-        if !same || row.used || row.expired { return (.None, false) }
-        if !link_bound_ok(row.request_id, input.request_id ?? "", row.attempts, wrong_today(store, email)?) { return (.None, true) }
-        return (.Some(row.clone()), false)
+        if !same || row.used || row.expired { return Proof.Wrong }
+        if !link_bound_ok(row.request_id, input.request_id ?? "", row.attempts, wrong_today(store, email)?) { return Proof.Elsewhere }
+        return Proof.Good(row.clone())
     }
     let email: str = (input.email ?? "").clone()
     let code: str = (input.code ?? "").clone()
     lock_email(store, email)?
     let hashed = code_hash(store, front, email, code)?
     let found = newest_code(store, email, hashed)?
-    let .Some(row) = found else { return (.None, false) }
+    let .Some(row) = found else { return Proof.Wrong }
     let state = CodeState { used: row.used, expired: row.expired, attempts: row.attempts, wrong_today: wrong_today(store, email)? }
-    if !code_open(state) { return (.None, false) }
+    if !code_open(state) { return if code_old(state, row.matches) { Proof.Old } else { Proof.Wrong } }
     if !row.matches {
         let _ = sql"update sign_in_code set attempts = attempts + 1 where store_id = $store and id = ${row.id} and attempts < 5".exec()?
-        return (.None, false)
+        return Proof.Wrong
     }
-    (.Some(row.clone()), false)
+    Proof.Good(row.clone())
 }
 
 /// Makes the customer from the sign-up form, or finds the one who has the address. Names and
@@ -268,7 +280,7 @@ priv fn cart_at_sign_in(store: str, front: str, customer: str, acting_for: Optio
         let hand: Option<HandCart> = .None
         if held && asked is .Some(id) {
             let row = sql"select status = 'open' and not express and expires_at > now() as usable, customer_id, company_id,
-                    (select count(*) from cart_line l where l.store_id = c.store_id and l.cart_id = c.id) as lines
+                    (select count(*) from cart_line l where l.store_id = c.store_id and l.cart_id = c.id and l.gift_of is null) as lines
                 from cart c where store_id = $store and id = $id and storefront_id = $front for no key update".query_opt<HandRow>()?
             if row is .Some(r) {
                 hand = .Some(HandCart { id: id.clone(), usable: r.usable, owner: r.customer_id.clone(), company_id: r.company_id.clone(), lines: r.lines })
@@ -286,7 +298,9 @@ priv fn cart_at_sign_in(store: str, front: str, customer: str, acting_for: Optio
             let _ = sql"update cart set customer_id = $customer, version = version + 1, updated_at = now()
                 where store_id = $store and id = $id and customer_id is null".exec()?
         }
-        if acting_for is .Some(of) { let _ = company.take_cart(store, id, customer, of)? }
+        if acting_for is .Some(of) {
+            if company.take_cart(store, id, customer, of)? { let _ = cart.apply_location(store, id, "")? }
+        }
         cart.take_contact(store, id)?
         .Some(CartRef { id: id.clone(), token: kit.holder_token(kit.Holder.Cart, id)? })
     } catch {
@@ -355,10 +369,12 @@ priv fn open_session(store: str, front: str, row: CodeRow, cart_id: Option<str>,
 priv fn attempt(tx: u64, store: str, front: str, input: SignInInput) -> Outcome needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     provide { sql.InTx(tx) } {
         let proved = try { prove(store, front, input)? } catch { e => fail kit.db_error(e) }
-        let (row, elsewhere) = proved
-        if elsewhere { return Outcome.OtherDevice }
-        let .Some(r) = row else { return Outcome.Refused }
-        Outcome.Done(open_session(store, front, r, input.cart_id, input.request_id ?? "")?)
+        match proved {
+            Proof.Good(row) => Outcome.Done(open_session(store, front, row, input.cart_id, input.request_id ?? "")?),
+            Proof.Wrong => Outcome.Refused,
+            Proof.Old => Outcome.Old,
+            Proof.Elsewhere => Outcome.OtherDevice,
+        }
     }
 }
 
@@ -382,6 +398,7 @@ pub fn sign_in(input: SignInInput) -> SignedIn needs { sql.Db, sql.pg.Pg, kit.Ct
             if by_code { count_wrong_try() }
             fail refused_code()
         },
+        Outcome.Old => fail kit.refuse("code_expired", "That code is too old. Ask for a new one."),
         Outcome.OtherDevice => {
             let missing: str = if (input.request_id ?? "").is_empty() { " No `request_id` was sent: send the one `auth.request_code` answered." } else { "" }
             fail kit.refuse("link_other_device", "Open the link in the browser that asked for it, or type the code.$missing")

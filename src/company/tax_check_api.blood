@@ -1,0 +1,112 @@
+/// Asking about a tax ID again, and how a check is shown.
+namespace company
+
+/// Tax ID checks.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Tax ID checks")
+pub service TaxChecks {
+    /// Asks HMRC or VIES again about the company's tax ID, or a branch's own. The answer comes in
+    /// the background: read the company, or wait for the event `company.tax_id_checked`. Until
+    /// then the last answer stands. A check never blocks an order and never changes tax.
+    /// - `id`: the company.
+    /// - `location_id`: the branch whose own number is meant; left out, the company's.
+    /// Refuses: not_found, conflict.
+    @http.post(path: "/admin/companies/{id}/tax_id/check")
+    @http.query_params(location: "location_id")
+    fn companies_check_tax_id(id: str, location: Option<str>) -> TaxIdCheck fails { http.Answered }
+}
+
+/// What a register said about a tax ID.
+@derive(std.Json, kit.Shape, Eq)
+@std.Json(rename_all: "snake_case")
+pub enum TaxIdResult {
+    /// The register knows the number.
+    Valid,
+    /// The register does not know it, or it cannot be a number at all.
+    Invalid,
+    /// Not checked yet, no answer, or no register to ask.
+    Unknown,
+}
+
+/// The last check of a tax ID.
+@derive(std.Json, kit.Shape)
+pub struct TaxIdCheck {
+    pub result: TaxIdResult,
+    /// When it was last tried; null while the first try waits.
+    @kit.Shape(example: "2026-12-24T10:00:00+00:00", format: "date-time")
+    pub checked_at: Option<str>,
+    /// The name the register holds, when it gives one.
+    @kit.Shape(example: "Reed & Daughters Ltd")
+    pub name: Option<str>,
+    @kit.Shape(example: "4 Mill Lane, LS1 4AP, GB")
+    pub address: Option<str>,
+    /// `hmrc` or `vies`; null when no register was to be asked.
+    @kit.Shape(example: "vies")
+    pub source: Option<str>,
+    /// The register's proof of the check, given when the shop's own tax ID (invoice settings) is
+    /// one it knows.
+    @kit.Shape(example: "WAPIAAAAX0000000")
+    pub reference: Option<str>,
+    /// Why it is not `valid`, in words.
+    @kit.Shape(example: "VIES does not know this number.")
+    pub reason: Option<str>,
+}
+
+/// `tax_check_json`'s answer.
+priv fn tax_check_of(text: Option<str>) -> Option<TaxIdCheck> fails { sql.Error } {
+    let .Some(t) = text else { return .None }
+    try { .Some(std.json.decode<TaxIdCheck>(t)?) } catch { _ => fail sql.Error.Decode }
+}
+
+priv fn answer_tax_checks(mut at: http.At<TaxChecks.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { TaxChecks.Live } { TaxChecks.handle(mut at) }
+}
+
+priv fn mount_tax_checks(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<TaxChecks.Routes>(mut w, { () -> http.ApiContract => TaxChecks.contract() }, { () -> Vec<kit.OpDoc> => TaxChecks.docs() }, []) { mut at => answer_tax_checks(mut at) }
+}
+
+pub layer TaxChecks.Live: TaxChecks needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn companies_check_tax_id(id: str, location: Option<str>) -> TaxIdCheck fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        held_company(store, id)?
+        let branch: str = (location ?? "").clone()
+        let subject: str = if branch.len() > 0u64 { branch.clone() } else { id.clone() }
+        if kit.replay() is .Some(_) { return shown_check(store, subject)? }
+        try {
+            let number: Option<str> = if branch.len() > 0u64 {
+                let found = sql"select vat_number from company_location where store_id = $store and company_id = $id and id = $branch and status = 'active'".query_opt<TaxIdRow>()?
+                let .Some(row) = found else { fail kit.not_found() }
+                row.vat_number.clone()
+            } else {
+                sql"select vat_number from company where store_id = $store and id = $id".query_one<TaxIdRow>()?.vat_number.clone()
+            }
+            let tax_id: str = (number ?? "").clone()
+            if tax_id.trim().len() == 0u64 { fail kit.refuse("conflict", "There is no tax ID to check: set one first.") }
+            // The last answer stands until the next one; a number never queued is queued now.
+            let _ = sql"insert into tax_check (store_id, company_id, subject_id, tax_id) values ($store, $id, $subject, $tax_id)
+                on conflict (store_id, subject_id) do update set attempts = 0, round = tax_check.round + 1, next_at = now()".exec()?
+            kit.Ctx.made(subject.clone())
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+        shown_check(store, subject)?
+    }
+}
+
+priv fn shown_check(store: str, subject: str) -> TaxIdCheck needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    try {
+        let shown = sql"select tax_check_json($store, $subject)".scalar<Option<str>>()?
+        let .Some(check) = tax_check_of(shown)? else { fail kit.not_found() }
+        check
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+@derive(sql.Row)
+priv struct TaxIdRow {
+    vat_number: Option<str>,
+}

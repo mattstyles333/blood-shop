@@ -31,7 +31,62 @@ pub struct DeliveryRate {
     /// Set on a rate the shopper collects themself: where, which is where its tax is worked out.
     /// Offered whatever the destination, and chosen only by asking for it.
     @std.Json(omit_empty: true)
+    @kit.Shape(omit_empty: true)
     pub collect: Option<Destination> = .None,
+    /// Least goods, after discounts, that the rate is offered for, itself included.
+    @std.Json(omit_empty: true)
+    @kit.Shape(omit_empty: true)
+    pub min_value: Option<i64> = .None,
+    /// Most goods, after discounts, that the rate is offered for, itself included.
+    @std.Json(omit_empty: true)
+    @kit.Shape(omit_empty: true)
+    pub max_value: Option<i64> = .None,
+    /// Prices for some products in place of `amount`; a line takes the first that names it.
+    @std.Json(omit_empty: true)
+    @kit.Shape(omit_empty: true)
+    pub for_items: Vec<ItemRate> = [],
+    /// What is charged when lines take different prices: the sum of them, not the dearest.
+    pub add_up: bool = false,
+}
+
+/// A rate's price for some products or collections.
+@derive(Eq, std.Json)
+pub struct ItemRate {
+    /// Product, variant or collection ids.
+    pub ids: Vec<str>,
+    /// Price in minor units, as `DeliveryRate.amount`.
+    pub amount: i64,
+}
+
+/// What a rate costs the lines that are sent: each line takes the price of the first of
+/// `for_items` that names it, else `amount`, and each price that some line takes counts once. The
+/// dearest of them, or with `add_up` their sum. `None` for an on-request rate.
+pub fn rate_price(rate: DeliveryRate, lines: [Vec<str>]) -> Option<i64> fails { std.Overflow } {
+    let .Some(base) = rate.amount else { return .None }
+    if rate.for_items.is_empty() { return .Some(base) }
+    let taken: Vec<bool> = []
+    for _ in rate.for_items {
+        taken.push(false)
+    }
+    let other = false
+    for groups in lines {
+        let found = false
+        for n in 0..rate.for_items.len() {
+            if groups.any({ g => rate.for_items[n].ids.contains(g) }) {
+                taken[n] = true
+                found = true
+                break
+            }
+        }
+        if !found { other = true }
+    }
+    let out: i64 = if other { base } else { 0 }
+    for n in 0..taken.len() {
+        if !taken[n] { continue }
+        let amount = rate.for_items[n].amount
+        out = if rate.add_up { out.checked_add(amount)? } else { std.num.max(out, amount) }
+    }
+    .Some(out)
 }
 
 /// A group of destinations and the rates that serve it.

@@ -1,0 +1,98 @@
+/// How many of a thing may be ordered: which rule counts, and the nearest numbers it allows.
+namespace price
+
+/// A rule that counts for this buyer: one for everyone, or one on a price list the buyer may use.
+pub struct QuantityRow {
+    pub product_id: Option<str>,
+    pub variant_id: Option<str>,
+    /// On a price list, with its priority and code.
+    pub list: Option<(i64, str)>,
+    pub min: Option<i64>,
+    pub max: Option<i64>,
+    pub step: i64,
+}
+
+/// The rule of one variant: a rule on a price list before one for everyone, a list of higher
+/// priority before a lower, then the variant's own before the product's.
+pub fn quantity_rule_for(rows: Vec<QuantityRow>, product: str, variant: str) -> Option<QuantityRow> {
+    let best: Option<QuantityRow> = .None
+    for row in rows {
+        if row.variant_id != .Some(variant.clone()) && row.product_id != .Some(product.clone()) { continue }
+        let wins = match best {
+            .None => true,
+            .Some(held) => outranks(row.clone(), held),
+        }
+        if wins { best = .Some(row.clone()) }
+    }
+    best
+}
+
+priv fn outranks(a: QuantityRow, b: QuantityRow) -> bool {
+    match (a.list, b.list) {
+        (.Some(_), .None) => true,
+        (.None, .Some(_)) => false,
+        (.Some(x), .Some(y)) => {
+            let (ap, ac) = x
+            let (bp, bc) = y
+            if ap != bp { return ap > bp }
+            if ac != bc { return ac < bc }
+            a.variant_id is .Some(_) && b.variant_id is .None
+        },
+        (.None, .None) => a.variant_id is .Some(_) && b.variant_id is .None,
+    }
+}
+
+/// None when `quantity` may be ordered; else the nearest allowed number below and above it.
+/// Allowed are the multiples of `step` from `min` to `max`.
+pub fn quantity_near(quantity: i64, min: Option<i64>, max: Option<i64>, step: i64) -> Option<(Option<i64>, Option<i64>)> {
+    let step = if step < 1 { 1 } else { step }
+    let least = min ?? 1
+    let lowest = (least + step - 1) / step * step
+    let highest: Option<i64> = match max {
+        .Some(m) => .Some(m / step * step),
+        .None => .None,
+    }
+    if quantity < lowest { return .Some((.None, .Some(lowest))) }
+    if highest is .Some(top) && quantity > top { return .Some((.Some(top), .None)) }
+    if quantity % step == 0 { return .None }
+    let below = quantity / step * step
+    .Some((.Some(below), .Some(below + step)))
+}
+
+@derive(sql.Row)
+priv struct QuantityFound {
+    product_id: Option<str>,
+    variant_id: Option<str>,
+    priority: Option<i64>,
+    code: Option<str>,
+    min_quantity: Option<i64>,
+    max_quantity: Option<i64>,
+    step: i64,
+}
+
+/// The rules of these products and variants that count in this market now for `buyer`: a company,
+/// or a customer acting for themselves.
+pub fn quantity_rows(store: str, market: str, buyer: Option<str>, now: str, products: Vec<str>, variants: Vec<str>) -> Vec<QuantityRow> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<QuantityRow> = []
+    if variants.len() == 0u64 { return out }
+    let of_products = std.json.encode(products)
+    let of_variants = std.json.encode(variants)
+    let open = open_list(store, market, buyer)
+    let found = sql"select r.product_id, r.variant_id, l.priority::bigint as priority, l.code, r.min_quantity::bigint as min_quantity,
+            r.max_quantity::bigint as max_quantity, r.step::bigint as step
+        from quantity_rule r
+        left join price_list l on l.store_id = r.store_id and l.id = r.price_list_id and l.market_id = $market and l.status = 'active'
+            and (l.starts_at is null or l.starts_at <= ${now}::timestamptz) and (l.ends_at is null or ${now}::timestamptz < l.ends_at)
+            and $open
+        where r.store_id = $store and (r.price_list_id is null or l.id is not null)
+            and (r.variant_id in (select jsonb_array_elements_text(${of_variants}::jsonb))
+                or r.product_id in (select jsonb_array_elements_text(${of_products}::jsonb)))".query_as<QuantityFound>()?
+    for r in found {
+        let list: Option<(i64, str)> = match (r.priority, r.code) {
+            (.Some(p), .Some(c)) => .Some((p, c.clone())),
+            _ => .None,
+        }
+        out.push(QuantityRow { product_id: r.product_id.clone(), variant_id: r.variant_id.clone(), list, min: r.min_quantity, max: r.max_quantity, step: r.step })
+    }
+    out
+}

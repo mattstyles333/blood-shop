@@ -13,7 +13,7 @@ pub fn tx<T>(
 ) -> T needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     // Under a key, first run or repeat, a handler that did not ask `kit.replay()` gets no work done.
     let held = kit.Ctx.held()
-    if !kit.Ctx.asked() && (held.claim is .Some(_) || held.done.len() > 0u64) { fail http.Answered { answer: unasked() } }
+    if !held.keeps && !kit.Ctx.asked() && (held.claim is .Some(_) || held.done.len() > 0u64) { fail http.Answered { answer: unasked() } }
     let left: u64 = 3u64
     // What `kit.within` answered since here is answered the same to a rerun.
     let place = kit.Ctx.place()
@@ -29,6 +29,10 @@ pub fn tx<T>(
         let before = kit.Ctx.resource_made()
         defer {
             if !done { let _ = (try sql.Db.rollback(tx)).ok() }
+        }
+        // The body's own movements of stock name who is writing.
+        provide { sql.InTx(tx) } {
+            try { kit.note_actor()? } catch { e => fail db_error(e) }
         }
         kit.Ctx.enter_tx()
         let ran = body(tx)

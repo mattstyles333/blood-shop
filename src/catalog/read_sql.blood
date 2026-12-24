@@ -79,19 +79,51 @@ pub fn product_docs(store: str, ids: str) -> Vec<AdminProduct> needs { sql.Db } 
     out
 }
 
-/// The next product IDs by handle.
-pub fn product_ids_after(store: str, after: str, since: Option<str>, limit: u64) -> Vec<DocRow> needs { sql.Db } fails { sql.Error } {
+/// Product IDs for staff, as `kit.list_of("products")` describes; `doc` is the sort value.
+pub fn listed_product_ids(store: str, given: kit.Given, limit: u64) -> Vec<DocRow> needs { sql.Db } fails { sql.Error } {
     let take = limit.to_i64()
-    sql"select id, handle as doc from product where store_id = $store and handle collate \"C\" > $after
-        and (${since}::text is null or updated_at >= ${since}::timestamptz)
-        order by handle collate \"C\" limit $take".query_as<DocRow>()?
+    let parts = kit.list_conditions(given)
+    parts.push(sql"p.store_id = $store")
+    for (name, value) in given.values {
+        let v: str = value.clone()
+        match name {
+            "q" => parts.push(sql"p.id in (select id from product where store_id = $store and search @@ websearch_to_tsquery('simple', $v)
+                union select id from product where store_id = $store
+                    and handle collate \"C\" >= lower($v) and handle collate \"C\" < (lower($v) || chr(1114111)))"),
+            "collection" => parts.push(sql"p.id in (select cp.product_id from collection col
+                join collection_product cp on cp.store_id = $store and cp.collection_id = col.id
+                where col.store_id = $store and col.handle = $v)"),
+            "sku" => parts.push(sql"p.id in (select product_id from variant where store_id = $store and sku = $v)"),
+            "attribute" => parts.push(attribute_condition(v)),
+            _ => {},
+        }
+    }
+    let wanted = sql.and_all(parts)
+    let key = kit.list_key(given)
+    let order = kit.list_order(given)
+    sql"select p.id, ${key} as doc from product p where ${wanted} order by ${order} limit $take".query_as<DocRow>()?
+}
+
+/// `code:value` of a product attribute, whether it holds text, a list, a number or a flag.
+priv fn attribute_condition(given: str) -> sql.Query {
+    let at: u64 = 0u64
+    let parts: Vec<str> = given.split(":")
+    let code: str = parts[at].clone()
+    let value: str = ""
+    for i in 1u64..parts.len() {
+        if i > 1u64 { value.push(":") }
+        value.push(parts[i])
+    }
+    let text = sql"p.attributes @> jsonb_build_object(${code}::text, ${value}::text)
+        or p.attributes @> jsonb_build_object(${code}::text, jsonb_build_array(${value}::text))"
+    if value != "true" && value != "false" && !kit.is_count(value) { return text }
+    sql"${text} or p.attributes @> jsonb_build_object(${code}::text, ${value}::jsonb)"
 }
 
 /// An active product of this handle that the storefront sells.
-pub fn shown_product_id(store: str, storefront: str, handle: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
-    sql"select p.id from product p where p.store_id = $store and (p.handle = $handle or p.id = $handle) and p.status = 'active'
-        and (p.all_storefronts or exists (select 1 from product_storefront ps
-            where ps.store_id = $store and ps.product_id = p.id and ps.storefront_id = $storefront))".scalar_opt<str>()?
+pub fn shown_product_id(store: str, storefront: str, hidden: str, handle: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let visible = visible_condition(store, storefront, hidden)
+    sql"select p.id from product p where (p.handle = $handle or p.id = $handle) and $visible".scalar_opt<str>()?
 }
 
 @derive(sql.Row)
@@ -101,15 +133,15 @@ pub struct StockRow {
 }
 
 /// The visible products `id` links to, with the kind of each link, in the order given.
-pub fn linked_ids(store: str, storefront: str, id: str) -> Vec<DocRow> needs { sql.Db } fails { sql.Error } {
-    let visible = visible_condition(store, storefront)
+pub fn linked_ids(store: str, storefront: str, hidden: str, id: str) -> Vec<DocRow> needs { sql.Db } fails { sql.Error } {
+    let visible = visible_condition(store, storefront, hidden)
     sql"select p.id, l.kind as doc from product_link l join product p on p.store_id = $store and p.id = l.to_product_id
         where l.store_id = $store and l.product_id = $id and $visible order by l.position, p.handle".query_as<DocRow>()?
 }
 
 /// The product that took the place of the archived one of this handle, when the storefront sells it.
-pub fn successor_id(store: str, storefront: str, handle: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
-    let visible = visible_condition(store, storefront)
+pub fn successor_id(store: str, storefront: str, hidden: str, handle: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let visible = visible_condition(store, storefront, hidden)
     sql"with recursive chain(id, n) as (
             select o.id, 0 from product o where o.store_id = $store and (o.handle = $handle or o.id = $handle) and o.status = 'archived'
             union all
@@ -120,8 +152,8 @@ pub fn successor_id(store: str, storefront: str, handle: str) -> Option<str> nee
 }
 
 /// What goes with the lines of a cart and is not in it yet.
-pub fn goes_with_ids(store: str, storefront: str, cart_id: str) -> Vec<DocRow> needs { sql.Db } fails { sql.Error } {
-    let visible = visible_condition(store, storefront)
+pub fn goes_with_ids(store: str, storefront: str, hidden: str, cart_id: str) -> Vec<DocRow> needs { sql.Db } fails { sql.Error } {
+    let visible = visible_condition(store, storefront, hidden)
     sql"with held as (select distinct v.product_id as id from cart_line c
             join variant v on v.store_id = $store and v.id = c.variant_id where c.store_id = $store and c.cart_id = $cart_id)
         select p.id, '' as doc from held h
@@ -186,8 +218,9 @@ pub fn collections_after(store: str, after: str, limit: u64) -> Vec<AdminCollect
 }
 
 /// Every active collection the storefront shows, in tree order.
-pub fn shown_collections(store: str, storefront: str) -> Vec<AdminCollection> needs { sql.Db } fails { sql.Error } {
-    let cond = sql"c.status = 'active' and (c.all_storefronts or exists (select 1 from collection_storefront cs
+pub fn shown_collections(store: str, storefront: str, hidden: str) -> Vec<AdminCollection> needs { sql.Db } fails { sql.Error } {
+    let open = open_condition(sql"c.id", hidden)
+    let cond = sql"$open and c.status = 'active' and (c.all_storefronts or exists (select 1 from collection_storefront cs
             where cs.store_id = $store and cs.collection_id = c.id and cs.storefront_id = $storefront))
         order by c.position, c.handle collate \"C\""
     let rows = collection_select(store, cond).query_as<DocRow>()?

@@ -29,8 +29,8 @@ blood pkg fetch
 
 Every push runs `blood check .` and the quick checks. `blood test`, `tools/generate.sh --check` and
 `tools/budget.sh` are slow (`tools/slow.sh`): where a `hook-run` command is installed, a push of a
-branch leaves them to run before the merge, so run `blood test` yourself. Without `hook-run` they run
-on each push. `prek run --hook-stage pre-push --all-files` runs everything.
+branch leaves them to run once before the merge; until then run `blood test <changed file or package>`.
+Without `hook-run` they run on each push. `prek run --hook-stage pre-push --all-files` runs everything.
 
 Inside a linked worktree, Git older than 2.54 makes prek refuse; use
 `prek install -t pre-push --scope repo` there.
@@ -55,7 +55,7 @@ SDK's esbuild (installed on first use) or another named by `ESBUILD`.
 Do not commit that change: `git checkout src/built/engine_file.blood`. The image build does the
 same itself and sets `ENGINE_REQUIRED=true`, so the server does not start without both files.
 
-Compressed, `drawer` may take 250,000 bytes and `form` 165,094. The `engine-budget` push hook
+Compressed, `drawer` may take 255,000 bytes and `form` 165,094. The `engine-budget` push hook
 (`tools/budget.sh`) fails when one is larger; it needs the same Clang and LLD 23.
 
 ## Trying the drop-in cart

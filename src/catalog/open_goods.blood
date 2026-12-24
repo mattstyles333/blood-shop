@@ -1,0 +1,39 @@
+/// Goods still to come keep their variant: deleting it would leave nothing to put on the shelf.
+namespace catalog
+
+@derive(sql.Row)
+pub struct OpenGoods {
+    pub sku: str,
+    /// `purchase order PO-1001` or `transfer trf_01`.
+    pub document: str,
+}
+
+/// The first variant of the product that would be deleted (no cart, order or movement names it, and
+/// `body` does not have it) while an open purchase order or transfer names it. An empty `body`
+/// has none. Locks the variants, so none is put on such a document before the delete.
+pub fn open_goods(store: str, id: str, body: str) -> Option<OpenGoods> needs { sql.Db } fails { sql.Error } {
+    let kept: str = if body == "" { "{\"variants\": []}" } else { body.clone() }
+    let _ = sql"select 1 from variant where store_id = $store and product_id = $id
+        and sku not in (select e->>'sku' from jsonb_array_elements(${kept}::jsonb->'variants') e)
+        order by id for update".exec()?
+    sql"select v.sku::text as sku, d.document from variant v cross join lateral (
+            select 'purchase order PO-' || p.number as document, 1 as rank, p.number::text as nth
+                from purchase_order_line n join purchase_order p on p.store_id = n.store_id and p.id = n.purchase_order_id
+                where n.store_id = v.store_id and n.variant_id = v.id and p.status in ('draft', 'ordered', 'part_received')
+            union all
+            select 'transfer ' || t.id, 2, t.id
+                from transfer_line n join transfer t on t.store_id = n.store_id and t.id = n.transfer_id
+                where n.store_id = v.store_id and n.variant_id = v.id and t.status in ('draft', 'on_the_way', 'part_arrived')
+            order by rank, nth limit 1) d
+        where v.store_id = $store and v.product_id = $id
+            and v.sku not in (select e->>'sku' from jsonb_array_elements(${kept}::jsonb->'variants') e)
+            and not exists (select 1 from cart_line l where l.store_id = $store and l.variant_id = v.id)
+            and not exists (select 1 from order_line l where l.store_id = $store and l.variant_id = v.id)
+            and not exists (select 1 from stock_movement m where m.store_id = $store and m.variant_id = v.id)
+        order by v.position, v.id limit 1".query_opt<OpenGoods>()?
+}
+
+/// Why such a variant stays, and what to do.
+pub fn open_goods_words(held: OpenGoods) -> str {
+    "${held.sku} is on ${held.document}, which is still open. Finish or cancel that first, or take the line off while it is a draft."
+}

@@ -1,0 +1,152 @@
+/// Provider accounts and wallet domains of a store.
+namespace payment
+
+@derive(std.Eq, std.Json, kit.Shape)
+@std.Json(rename_all: "snake_case")
+pub enum ProviderMode {
+    Test,
+    Live,
+}
+
+/// What a store gives of its own account at a provider. Secrets are written and never read back.
+@derive(std.Json, kit.Shape)
+pub struct ProviderInput {
+    /// The key given to the browser. Without it only the provider's own page is offered.
+    @kit.Shape(example: "pk_test_51Nxyz")
+    pub public_key: Option<str>,
+    /// The secret key. Left out, the one set before is kept.
+    pub secret_key: Option<str>,
+    /// The secret of the webhook that points at `/v1/webhooks/{provider}` of this server.
+    pub webhook_secret: Option<str>,
+    /// Left out: as before, or `test`.
+    pub mode: Option<ProviderMode>,
+    /// `automatic`: the money is taken as the order is placed. `later`: it is held and captured
+    /// later, only where `can_hold`. Left out: as before. Sent with only `capture_when_sent`
+    /// beside it, or alone, it needs no keys and leaves them as they are.
+    @kit.Shape(example: "automatic")
+    pub capture: Option<str>,
+    /// Which payment methods are offered; empty or left out offers all the provider has.
+    @kit.Shape(example: "[\"card\",\"page\"]")
+    pub methods: Option<Vec<str>>,
+    /// With `later`: a parcel marked sent captures its share. Stripe and Revolut take one capture
+    /// for a hold, so there the last parcel captures for all. Left out: as before, at first true.
+    pub capture_when_sent: Option<bool> = .None,
+    /// Revolut only: `widget`, its embedded checkout, or `field`, its card field under the
+    /// shop's own Pay button. Left out: as before, or as the server is set.
+    @kit.Shape(example: "widget")
+    pub card_form: Option<str>,
+}
+
+/// A provider as the store uses it.
+@derive(std.Json, kit.Shape)
+pub struct ProviderAccount {
+    @kit.Shape(example: "stripe")
+    pub provider: str,
+    /// `store`: its own keys. `installation`: the server's. `none`: not offered.
+    @kit.Shape(example: "store")
+    pub source: str,
+    @kit.Shape(example: "pk_test_51Nxyz")
+    pub public_key: str,
+    /// The last four characters; empty when not set here.
+    @kit.Shape(example: "4f9a")
+    pub secret_key_last4: str,
+    @kit.Shape(example: "c01d")
+    pub webhook_secret_last4: str,
+    pub mode: ProviderMode,
+    @kit.Shape(example: "automatic")
+    pub capture: str,
+    pub capture_when_sent: bool = false,
+    /// Whether `capture: later` can be set.
+    pub can_hold: bool = false,
+    /// Empty offers all.
+    @kit.Shape(example: "[\"card\",\"page\"]")
+    pub methods: Vec<str>,
+    /// Revolut only: `widget` or `field`.
+    @kit.Shape(example: "widget")
+    pub card_form: Option<str>,
+    /// When the store's own keys were set.
+    pub set_at: Option<str>,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct ProviderAccounts {
+    pub data: Vec<ProviderAccount>,
+}
+
+/// What the provider said to a harmless question.
+@derive(std.Json, kit.Shape)
+pub struct ProviderCheck {
+    pub ok: bool,
+    @kit.Shape(example: "The provider accepts the secret key.")
+    pub detail: str,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct WalletDomainInput {
+    @kit.Shape(example: "shop.example.com")
+    pub host: str,
+}
+
+/// A host the Apple Pay button is shown on.
+@derive(std.Json, kit.Shape)
+pub struct WalletDomain {
+    @kit.Shape(example: "shop.example.com")
+    pub host: str,
+    /// `active`, `inactive`, or `unknown` when the provider does not say.
+    @kit.Shape(example: "active")
+    pub state: str,
+    @kit.Shape(example: "2026-01-05T09:00:00Z")
+    pub created_at: str,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct WalletDomains {
+    pub data: Vec<WalletDomain>,
+}
+
+/// The store's payment providers, for staff and keys that manage.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1/admin", summary: "Payment providers")
+pub service AccountsApi {
+    /// What each provider is set to for this store.
+    ///
+    /// Refuses: forbidden.
+    @http.get(path: "/payment_providers")
+    fn payment_providers_list() -> ProviderAccounts fails { http.Answered }
+
+    /// Sets the store's own account at a provider, in place of the server's. Payments under way
+    /// finish with the keys they began with. Going live, and any change on a server that takes live
+    /// payments, needs the owner or a key with the scope `payments`.
+    /// - `provider`: `stripe`, `revolut`, or `test`, which takes only `capture` and
+    ///   `capture_when_sent`.
+    ///
+    /// Refuses: invalid_input, forbidden, not_found.
+    @http.put(path: "/payment_providers/{provider}")
+    fn payment_providers_put(provider: str, input: ProviderInput) -> ProviderAccount fails { http.Answered }
+
+    /// Goes back to the server's settings for this provider.
+    /// - `provider`: `stripe` or `revolut`.
+    ///
+    /// Refuses: forbidden, not_found.
+    @http.delete(path: "/payment_providers/{provider}")
+    fn payment_providers_remove(provider: str) fails { http.Answered }
+
+    /// Asks the provider for one payment in a list, which proves the secret key without charging.
+    /// - `provider`: `stripe` or `revolut`.
+    ///
+    /// Refuses: forbidden, not_found.
+    @http.post(path: "/payment_providers/{provider}/check")
+    fn payment_providers_check(provider: str) -> ProviderCheck fails { http.Answered }
+
+    /// The hosts registered for Apple Pay, with what the provider says of each.
+    ///
+    /// Refuses: forbidden.
+    @http.get(path: "/wallet_domains")
+    fn wallet_domains_list() -> WalletDomains fails { http.Answered }
+
+    /// Registers a host for Apple Pay with the store's provider. Idempotent.
+    ///
+    /// Refuses: invalid_input, forbidden.
+    @http.post(path: "/wallet_domains")
+    fn wallet_domains_create(input: WalletDomainInput) -> WalletDomain fails { http.Answered }
+}

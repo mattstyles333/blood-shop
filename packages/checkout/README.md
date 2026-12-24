@@ -1,0 +1,48 @@
+# The React checkout
+
+Layers without a look: `core` (the store: basket, details, paying, the order; no framework) and
+`react` (`<CheckoutProvider>` and the hooks `useCart`, `useCheckout`, `usePayment`, `useExpress`,
+`useOrder`). The public types are `src/react/types.ts` and `src/core/types.ts`. React 19 is a peer
+dependency; there is nothing else.
+
+- The server says what is missing (`checkout.status`) and formats money (`display`). Nothing is
+  worked out in the browser.
+- Card fields and wallet buttons go into elements of the page's own tree (`fieldsRef`, `ref`).
+  Providers are reached through the messages in `docs/payment-adapters.md`.
+- The basket is kept under the same storage keys as `cart.js`, so both see one basket.
+  So are a `?discount=` link and the `utm_` tags of the page's address, kept 30 days.
+- One `name` field is enough: `core` splits it into the server's first and last name.
+- `searchAddress` and `pickAddress` ask the shop's own address search. A site with a lookup of its
+  own hands `searchAddress` to the provider; null turns the search off.
+- `onEvent` tells the site what happened, for its own measuring behind its own consent. It carries
+  no name, address, email, reference or prescription.
+- With one delivery option the server's choice stands and `delivery` is never a step.
+- Step `quote`: a price is on request and the shop takes quotes (`requestQuote`).
+
+The `test` provider is the only one tried in a browser. Stripe and Revolut need an account and are
+untried.
+
+## Without React
+
+One tag: `<script type="module" src="https://<shop server>/checkout-ui.js" data-key="pk_…">`, then
+where each goes (`examples/checkout-html`; a whole shop: `examples/demo/site`):
+
+| Element | Shows | Attributes |
+| --- | --- | --- |
+| `<bloodshop-basket>` | A button with the count; it opens the drawer. So does an add by `cart.js` or the lens form on the same page, or `shop.cart.open()`. It stands in for `<shop-cart>`, which is hidden beside it. It has no way to add goods of its own. | `checkout-url` (`/checkout`) |
+| `<bloodshop-checkout>` | The checkout, then the thank you. | `continue-url` (`/`) |
+| `<bloodshop-order>` | The order named by the page's address: `/orders/<id>#token=…` as the shop's mails link it, or `?order=<id>`. Without one, the order this browser placed last. | `continue-url`, `order`, `order-token` |
+
+`locale` goes on any of them; the first element's holds for the page. All elements of a page share
+one basket. They are drawn in the page's own DOM, inside `.bsc`, and the styles are in the cascade
+layer `bsc`: a rule of the site's for a plain tag (`button{…}`) wins over them, so stop such rules
+there (`:where(button:not(.bsc *))`) or put them in a layer of their own that comes first. `checkout-ui.js` keeps its name and may be kept 5 minutes; it loads
+`/checkout-ui/<hash>.js`, and a hash from before a deploy answers with the current file.
+
+The store setting `checkout_ui: "react"` makes the server's own checkout address serve the same page.
+
+Inside this repository the package imports `sdk/` by a relative path, so the npm way
+(`examples/checkout-astro`) works from a checkout of the repository, not yet from a published package.
+
+`tools/checkout.sh` type-checks, builds and says the compressed sizes. `dev/serve.sh` serves a page
+without styles that goes the whole way against a shop.

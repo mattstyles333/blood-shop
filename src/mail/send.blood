@@ -27,6 +27,14 @@ pub struct Transport {
     pub public_url: str = "",
     /// `CODE_MAILS_AN_HOUR`: sign-in codes one address may be sent in an hour.
     pub codes_an_hour: i64 = 5i64,
+    /// A store's own reply address; empty takes the shop's contact address.
+    pub reply_to: str = "",
+    /// The webhook is a store's own, so it may only be a public address.
+    pub outside: bool = false,
+    /// `WEBHOOKS_ALLOW_PRIVATE`: a development server, where a store's webhook may be anything.
+    pub allow_private: bool = false,
+    /// The master secret a store's webhook secret is sealed under.
+    pub seal: str = "",
 }
 
 /// What became of one attempt. `why` is our own short code (see "Why a mail waits" in
@@ -307,8 +315,12 @@ priv fn webhook(t: Transport, out: Outgoing, timeout_ms: u64) -> Delivery needs 
         subject: out.mail.subject.clone(), text: out.mail.text.clone(), html: out.mail.html.clone(),
     })
     let signed: str = signature(t.webhook_secret, std.time.wall_ns() / 1000000000i64, body)
-    // The address is the operator's own setting, so a private one is meant.
-    provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+    // The operator's own address may be private on purpose; a store's may not. Through the proxy
+    // the receiver is looked up here, since the proxy itself is private.
+    let shut: bool = t.outside && !t.allow_private
+    if shut && !public_receiver(t.webhook_url, u, proxied) { return Delivery.Failed { why: "webhook_not_public" } }
+    let open: bool = !shut || proxied
+    provide { http.ClientFetch(http.ClientFetchConfig { allow_http: open, allow_private_ips: open }) } {
         try {
             let request = http.ClientRequest.post(target)
                 .with_header("Content-Type", "application/json")?
@@ -324,4 +336,14 @@ priv fn webhook(t: Transport, out: Outgoing, timeout_ms: u64) -> Delivery needs 
             _ => Delivery.Failed { why: "webhook_unreachable" },
         }
     }
+}
+
+priv fn public_receiver(url: str, u: http.Url, proxied: bool) -> bool needs { http.HostLookup } {
+    if events.address_fault(url, false) is .Some(_) { return false }
+    if !proxied { return true }
+    let found: Vec<str> = try { http.HostLookup.resolve(u.host)? } catch { _ => [] }
+    for address in found {
+        if http.is_private(address) { return false }
+    }
+    true
 }

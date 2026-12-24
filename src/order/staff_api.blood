@@ -38,10 +38,16 @@ pub struct StaffRefund {
 
 @derive(std.Json, kit.Shape, sql.Row)
 pub struct StaffNote {
+    /// What `orders.edit_note` and `orders.delete_note` name it by.
+    @kit.Shape(example: "onte_01")
+    pub id: str,
     @kit.Shape(example: "Called the shopper")
     pub note: str,
     @kit.Shape(example: "2026-01-05T10:00:00+00:00")
     pub created_at: str,
+    /// When it was last rewritten; who did it is in the audit.
+    @kit.Shape(example: "2026-01-05T09:00:00+00:00")
+    pub edited_at: Option<str> = .None,
 }
 
 /// Units of one line taken off the order.
@@ -87,11 +93,18 @@ pub struct StaffOrder {
     /// to look at the provider and settle it with the shopper. Nothing is changed by itself.
     pub reversed: Vec<StaffReversed>,
     pub notes: Vec<StaffNote>,
+    /// Minor units still held by the provider.
+    pub amount_held: i64 = 0i64,
+    /// Minor units taken from a held sum.
+    pub amount_captured: i64 = 0i64,
+    pub hold_ends_at: Option<str> = .None,
 }
 
 /// One row of staff's order list.
 @derive(std.Json, kit.Shape)
 pub struct StaffOrderRow {
+    /// The last capture of held money was refused.
+    pub capture_failed: bool = false,
     @kit.Shape(example: "ord_0123456789abcdef")
     pub id: str,
     pub number: Option<str>,
@@ -135,6 +148,13 @@ pub struct ConfirmInput {
     /// Required when the delivery was on request.
     @kit.Shape(example: "495")
     pub shipping_amount: Option<i64> = .None,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct CaptureInput {
+    /// Minor units; left out: all that is held and owed.
+    @kit.Shape(example: "500")
+    pub amount: Option<i64> = .None,
 }
 
 @derive(std.Json, kit.Shape)
@@ -199,24 +219,43 @@ pub struct NoteInput {
     pub note: str,
 }
 
+/// Money a provider took for a basket that has no order.
+@derive(std.Json, kit.Shape, sql.Row)
+pub struct StaffUnordered {
+    @kit.Shape(example: "pss_0123456789abcdef")
+    pub id: str,
+    @kit.Shape(example: "crt_0123456789abcdef")
+    pub cart_id: str,
+    @kit.Shape(example: "revolut")
+    pub provider: str,
+    /// The provider's ID of the order that took the money.
+    @kit.Shape(example: "6516e61c-d279-a454-a837-bc52ce55ed49")
+    pub provider_ref: str,
+    /// `captured`: to be refunded, or taken by the basket's next checkout. `refunding`, `refunded`.
+    /// `unreadable`: its key was replaced and is refused, so whether money was taken is unknown:
+    /// look at the provider. `amount` is the session's and `captured_at` when it was given up.
+    @kit.Shape(example: "captured")
+    pub state: str,
+    /// Minor units.
+    pub amount: i64,
+    @kit.Shape(example: "GBP")
+    pub currency: str,
+    @kit.Shape(example: "2026-01-05T10:00:00+00:00")
+    pub captured_at: str,
+}
+
 /// Orders, for staff.
 @derive(http.Api, kit.Docs)
 @http.api(prefix: "/v1", summary: "Staff orders")
 pub service StaffOrderApi {
-    /// Orders, newest first; with `sort=dispatch_by`, those with a day to leave, soonest first.
-    /// - `status`: only this status.
-    /// - `payment_status`: only this.
-    /// - `fulfilment_status`: only this.
-    /// - `hold`: `stock_short`, `amount_mismatch`, `late_payment` or `any`.
-    /// - `email`: only this shopper's.
-    /// - `short`: true for orders holding stock that is counted below what is reserved.
+    /// Orders, newest first. `sort=dispatch_by` has only those with a day to leave, soonest first.
     /// - `limit`: 1 to 100, 20 by default.
     /// - `cursor`: `page.next_cursor` of the page before.
-    /// Refuses: bad_request.
-    /// - `dispatch_by_to`: only orders to leave on or before this day, `YYYY-MM-DD`.
-    /// - `sort`: `created` (default) or `dispatch_by`.
+    /// List: orders.
+    /// Refuses: bad_request, invalid_input.
     @http.get(path: "/admin/orders")
-    fn orders_list(status: Option<str>, payment_status: Option<str>, fulfilment_status: Option<str>, hold: Option<str>, email: Option<str>, short: Option<bool>, limit: Option<u64>, cursor: Option<str>, dispatch_by_to: Option<str>, sort: Option<str>) -> kit.List<StaffOrderRow> fails { http.Answered }
+    @http.request(req)
+    fn orders_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<StaffOrderRow> fails { http.Answered }
 
     /// One order with its money.
     /// - `id`: the order.
@@ -269,11 +308,50 @@ pub service StaffOrderApi {
     @http.post(path: "/admin/orders/{id}/release_hold")
     fn orders_release_hold(id: str, input: ReleaseInput) -> StaffOrder fails { http.Answered }
 
+    /// Takes held money, whole or in part, until the held sum is used.
+    /// - `id`: the order.
+    /// Refuses: not_found, invalid_state, invalid_input, conflict.
+    @http.post(path: "/orders/{id}/capture")
+    fn orders_capture(id: str, input: CaptureInput) -> StaffOrder fails { http.Answered }
+
+    /// Gives back to the shopper what is still held.
+    /// - `id`: the order.
+    /// Refuses: not_found, invalid_state, conflict.
+    @http.post(path: "/orders/{id}/release")
+    fn orders_release(id: str) -> StaffOrder fails { http.Answered }
+
+    /// Card payments taken for a basket that became no order (event `payment.unordered`), and
+    /// sessions that could not be read (`payment.session_unreadable`), newest
+    /// first, at most 100.
+    /// Refuses: forbidden.
+    @http.get(path: "/admin/payment_sessions")
+    fn payment_sessions_list() -> Vec<StaffUnordered> fails { http.Answered }
+
+    /// Gives back, whole, money taken without an order. Call again while it answers `refunding`.
+    /// - `id`: the payment session.
+    /// Refuses: not_found, invalid_state, conflict, unavailable.
+    @http.post(path: "/admin/payment_sessions/{id}/refund")
+    fn payment_sessions_refund(id: str) -> StaffUnordered fails { http.Answered }
+
     /// Adds a staff note.
     /// - `id`: the order.
     /// Refuses: not_found, invalid_input.
     @http.post(path: "/admin/orders/{id}/note")
     fn orders_note(id: str, input: NoteInput) -> StaffOrder fails { http.Answered }
+
+    /// Rewrites a staff note.
+    /// - `id`: the order.
+    /// - `note_id`: the note, `notes[].id`.
+    /// Refuses: not_found, invalid_input.
+    @http.patch(path: "/admin/orders/{id}/notes/{note_id}")
+    fn orders_edit_note(id: str, note_id: str, input: NoteInput) -> StaffOrder fails { http.Answered }
+
+    /// Removes a staff note. That it was done, and by whom, stays in the audit.
+    /// - `id`: the order.
+    /// - `note_id`: the note, `notes[].id`.
+    /// Refuses: not_found.
+    @http.delete(path: "/admin/orders/{id}/notes/{note_id}")
+    fn orders_delete_note(id: str, note_id: str) -> StaffOrder fails { http.Answered }
 
     /// On terms: keeps what a failed refund left as the company's credit.
     /// - `id`: the order.

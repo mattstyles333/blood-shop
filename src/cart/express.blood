@@ -84,6 +84,11 @@ priv fn quote_codes(held: Vec<CodeRow>, typed: Option<Vec<str>>, link: Option<st
 /// Lines that are in no cart, checked as `carts.add_lines` checks them.
 priv fn loose_lines(head: HeadRow, inputs: Vec<CartLineInput>) -> Vec<LineRow> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let faults = line_faults(inputs)
+    for i in 0u64..inputs.len() {
+        if inputs[i].prescription_id is .Some(_) {
+            faults.push(kit.field_error("lines[$i].prescription_id", "not_applicable", "Add the line to the cart first: a saved prescription is put on a cart's line."))
+        }
+    }
     if faults.len() > 0u64 { fail kit.invalid(faults) }
     let wishes: Vec<Wish> = []
     for i in 0u64..inputs.len() {
@@ -92,7 +97,7 @@ priv fn loose_lines(head: HeadRow, inputs: Vec<CartLineInput>) -> Vec<LineRow> n
     }
     let out: Vec<LineRow> = []
     try {
-        let picks = pick(head.company_id.clone(), head.currency.clone(), head.storefront_id.clone(), "", wishes)?
+        let picks = pick(head, "", wishes)?
         if picks.faults.len() > 0u64 { fail kit.invalid(picks.faults.clone()) }
         for i in 0u64..inputs.len() {
             // Every answer as sent: nothing is kept, so none is set apart as private.
@@ -130,6 +135,8 @@ priv fn loose_head(input: ExpressQuoteInput) -> HeadRow needs { sql.Db, sql.pg.P
     let found = try { head_without_cart(store, market.id, front, currency, locale, who.now, zone)? } catch { e => fail kit.db_error(e) }
     let .Some(head) = found else { fail kit.not_found() }
     if who.company is .Some(m) { head.company_id = .Some(m.company_id.clone()) }
+    // As the cart made from it will have: a group's prices and discounts are the buyer's.
+    head.customer_id = who.customer_id.clone()
     head
 }
 

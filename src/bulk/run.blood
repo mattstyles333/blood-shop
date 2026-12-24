@@ -1,0 +1,283 @@
+/// The job: one turn of one export or one bulk change. Both go through the store's own operations
+/// as the key they were started with.
+namespace bulk
+
+/// The pages or rows of one turn.
+priv const TURN: u64 = 20u64
+
+/// A row begun this often without a result took the server down.
+priv const MAX_STARTS: i64 = 3
+
+priv fn record_call(op: str, key: str, ref: str, body: str) -> kit.Call {
+    let bytes: [u8] = body
+    kit.Call { operation: op.clone(), params: [kit.Arg { name: key.clone(), value: ref.clone() }], body: bytes.to_vec() }
+}
+
+priv fn read_list(op: str, filter: str, cursor: str) -> kit.Reply needs { kit.Operations } {
+    let query = query_of(filter)
+    query.push(kit.Arg { name: "limit", value: "100" })
+    if cursor.len() > 0u64 { query.push(kit.Arg { name: "cursor", value: cursor.clone() }) }
+    kit.Operations.run(kit.Call { operation: op.clone(), query }, kit.Txn.Own)
+}
+
+/// Adds the private answers to each order of a page; the read is the key's own, and logged as such.
+priv fn with_private(rows: Vec<str>) -> Result<Vec<str>, str> needs { kit.Operations } {
+    let out: Vec<str> = []
+    for row in rows {
+        let id: str = text_of(member(row, "id") ?? "")
+        let reply = kit.Operations.run(record_call("orders.private_answers", "id", id, ""), kit.Txn.Own)
+        if reply.status >= 400u16 { return .Err(reply.body) }
+        let pairs = members(row)
+        pairs.push(("private_answers", reply.body))
+        out.push(object_of(pairs))
+    }
+    .Ok(out)
+}
+
+priv fn export_turn(operations: Vec<kit.Operation>, job: ExportRow) needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let .Some(list) = list_op(operations, job.resource) else {
+        return end_export(job.store_id, job.id, "failed", "There is no such list.")?
+    }
+    if filter_fault(job.filter, list.query) is .Some(why) { return end_export(job.store_id, job.id, "failed", why)? }
+    let reply = read_list(list.id, job.filter, job.cursor)
+    if reply.status == 503u16 || reply.status == 429u16 { return }
+    if reply.status != 200u16 { return end_export(job.store_id, job.id, "failed", reply.body)? }
+    let (rows, next) = page_rows(reply.body)
+    if job.private && job.resource == "orders" {
+        match with_private(rows) {
+            .Ok(more) => rows = more,
+            .Err(why) => return end_export(job.store_id, job.id, "failed", why)?,
+        }
+    }
+    let lines: str = ""
+    for row in rows {
+        lines.push(row)
+        lines.push("\n")
+    }
+    if job.bytes + lines.len().to_i64() > MAX_BYTES {
+        return end_export(job.store_id, job.id, "failed", "Over 50 MB: narrow the filter and export in parts.")?
+    }
+    let tx = sql.Db.begin(sql.TxMode.Immediate)?
+    let done = false
+    defer {
+        if !done { let _ = (try sql.Db.rollback(tx)).ok() }
+    }
+    provide { sql.InTx(tx) } {
+        if keep_page(job, lines, rows.len().to_i64(), next)? {
+            if next == "" { end_export(job.store_id, job.id, "done", "")? }
+            release_export(job.store_id, job.id)?
+        }
+    }
+    sql.Db.commit(tx)?
+    done = true
+}
+
+/// Lists one page of the rows a filter selects. Returns false when the change has failed.
+priv fn list_rows(job: ChangeRow, ops: Ops) -> bool needs { sql.Db, kit.Operations } fails { sql.Error } {
+    if filter_fault(job.filter, ops.takes) is .Some(why) {
+        set_status(job.store_id, job.id, "preparing", "failed", why)?
+        return false
+    }
+    let reply = read_list(ops.list, job.filter, job.cursor)
+    if reply.status == 503u16 || reply.status == 429u16 { return false }
+    if reply.status != 200u16 {
+        set_status(job.store_id, job.id, "preparing", "failed", reply.body)?
+        return false
+    }
+    let (rows, next) = page_rows(reply.body)
+    let refs: Vec<str> = []
+    for row in rows {
+        let .Some(value) = member(row, ops.key) else {
+            set_status(job.store_id, job.id, "preparing", "failed", "The list's rows have no `${ops.key}`: give `ids`.")?
+            return false
+        }
+        refs.push(text_of(value))
+    }
+    keep_listed(job.store_id, job.id, refs, next)?
+    if count_rows(job.store_id, job.id)? > MAX_ROWS {
+        set_status(job.store_id, job.id, "preparing", "failed", "Over 10000 records: narrow the filter.")?
+        return false
+    }
+    true
+}
+
+/// Writes one record under `tx`. A `PUT` sends what was read, less the fields it says it does not
+/// take, and is refused when the record then reads otherwise than asked. The answer is the
+/// record as it reads after, or the problem.
+priv fn write_one(job: ChangeRow, ops: Ops, row: Todo, now: str, tx: u64) -> Written needs { kit.Operations } {
+    if job.undo_of is .Some(_) && row.before is .None {
+        return Written.Refused { problem: "{\"code\":\"conflict\",\"detail\":\"The values from before were erased: there is nothing to give back.\"}" }
+    }
+    let changes: str = if job.undo_of is .Some(_) { undo_of(row.before ?? "", job.changes) } else { job.changes.clone() }
+    let body: str = body_of(now, changes, ops.patch, ops.key)
+    let tries: u64 = 0u64
+    loop {
+        let reply = kit.Operations.run(record_call(ops.write, ops.key, row.ref, body), kit.Txn.Inside { tx })
+        if reply.retry || reply.status == 503u16 { return Written.Later }
+        if reply.status < 400u16 { break }
+        let unknown = unknown_paths(reply.body, changes)
+        tries += 1u64
+        if ops.patch || unknown.len() == 0u64 || tries > 50u64 { return Written.Refused { problem: reply.body.clone() } }
+        for path in unknown { body = without(body, path) }
+    }
+    let after = kit.Operations.run(record_call(ops.get, ops.key, row.ref, ""), kit.Txn.Inside { tx })
+    if after.retry || after.status != 200u16 { return Written.Later }
+    if also_changed(now, after.body, changes) is .Some(name) {
+        return Written.Refused { problem: "{\"code\":\"conflict\",\"detail\":${std.json.encode("Writing this record would also change `$name`: change it by itself.")}}" }
+    }
+    Written.Done { after: imports.comparable(after.body) }
+}
+
+priv enum Written {
+    Done { after: str },
+    Refused { problem: str },
+    /// The database could not do it now.
+    Later,
+}
+
+/// Reads one row and tries its change in a transaction that is taken back.
+priv fn forecast(job: ChangeRow, ops: Ops, row: Todo) -> bool needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let read: str = ""
+    let print: str = ""
+    let refusal: str = ""
+    {
+        let tx = sql.Db.begin(sql.TxMode.Immediate)?
+        defer { let _ = (try sql.Db.rollback(tx)).ok() }
+        let now = kit.Operations.run(record_call(ops.get, ops.key, row.ref, ""), kit.Txn.Inside { tx })
+        if now.retry || now.status == 503u16 { return false }
+        if now.status != 200u16 {
+            refusal = now.body.clone()
+        } else {
+            read = now.body.clone()
+            print = imports.comparable(now.body)
+            match write_one(job, ops, row, now.body, tx) {
+                .Done { .. } => (),
+                .Refused { problem } => refusal = problem.clone(),
+                .Later => return false,
+            }
+        }
+    }
+    keep_forecast(job.store_id, job.id, row.seq, read, print, refusal)?
+    true
+}
+
+priv fn prepare(job: ChangeRow, ops: Ops, stopping: || -> bool from { stopping }) needs { sql.Db, kit.Operations } fails { sql.Error } {
+    if !job.listed {
+        if !list_rows(job, ops)? { return }
+        return release_change(job.store_id, job.id)?
+    }
+    for _ in 0u64..TURN {
+        if stopping() || renew_change(job.store_id, job.id)? != .Some("preparing") { return }
+        let .Some(row) = next_unchecked(job.store_id, job.id)? else {
+            return set_status(job.store_id, job.id, "preparing", "ready", "")?
+        }
+        if row.starts >= MAX_STARTS {
+            keep_forecast(job.store_id, job.id, row.seq, "", "", "{\"code\":\"internal\",\"detail\":\"The server stopped each time it tried this record.\"}")?
+            continue
+        }
+        count_start(job.store_id, job.id, row.seq)?
+        // Busy: the claim runs out before the next try.
+        if !forecast(job, ops, row)? { return uncount_start(job.store_id, job.id, row.seq)? }
+    }
+    release_change(job.store_id, job.id)?
+}
+
+priv enum Step {
+    Wrote,
+    Empty,
+    Busy { seq: i64 },
+}
+
+/// Changes one row in one transaction with its mark.
+priv fn change_one(job: ChangeRow, ops: Ops) -> Step needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let tx = sql.Db.begin(sql.TxMode.Immediate)?
+    let done = false
+    defer {
+        if !done { let _ = (try sql.Db.rollback(tx)).ok() }
+    }
+    let found: Option<Todo> = provide { sql.InTx(tx) } { lock_next(job.store_id, job.id)? }
+    let .Some(row) = found else { return Step.Empty }
+    let status: str = "refused"
+    let problem: str = ""
+    let after: str = ""
+    if row.starts >= 2 * MAX_STARTS {
+        problem = "{\"code\":\"internal\",\"detail\":\"The server stopped each time it tried this record.\"}"
+    } else {
+        let now = kit.Operations.run(record_call(ops.get, ops.key, row.ref, ""), kit.Txn.Inside { tx })
+        if now.retry || now.status == 503u16 { return Step.Busy { seq: row.seq } }
+        if now.status != 200u16 {
+            problem = now.body.clone()
+        } else {
+            let read: str = imports.comparable(now.body)
+            let same: bool = match row.fingerprint {
+                .Some(held) => provide { sql.InTx(tx) } { same_fingerprint(read, held)? },
+                .None => false,
+            }
+            if !same {
+                status = "changed"
+            } else {
+                match write_one(job, ops, row, now.body, tx) {
+                    .Done { after: then } => {
+                        after = then.clone()
+                        status = if after == read { "unchanged" } else { "done" }
+                    },
+                    .Refused { problem: why } => problem = why.clone(),
+                    .Later => return Step.Busy { seq: row.seq },
+                }
+            }
+        }
+    }
+    provide { sql.InTx(tx) } {
+        settle(job.store_id, job.id, row.seq, status, problem, after)?
+        if status == "done" {
+            let fields: Vec<str> = []
+            for (name, _) in members(job.changes) { fields.push(name.clone()) }
+            audit_row(job.store_id, job.key_id, ops.write, job.resource, row.ref, fields, job.id)?
+        }
+    }
+    sql.Db.commit(tx)?
+    done = true
+    Step.Wrote
+}
+
+priv fn apply(job: ChangeRow, ops: Ops, stopping: || -> bool from { stopping }) needs { sql.Db, kit.Operations } fails { sql.Error } {
+    for _ in 0u64..TURN {
+        if stopping() || renew_change(job.store_id, job.id)? != .Some("running") { return }
+        // Counted by itself first, so that a row that takes the server down is known.
+        count_next(job)?
+        match change_one(job, ops)? {
+            Step.Wrote => (),
+            Step.Empty => return set_status(job.store_id, job.id, "running", "done", "")?,
+            // The claim runs out before the next try.
+            Step.Busy { seq } => return uncount_start(job.store_id, job.id, seq)?,
+        }
+    }
+    release_change(job.store_id, job.id)?
+}
+
+priv fn count_next(job: ChangeRow) needs { sql.Db } fails { sql.Error } {
+    let tx = sql.Db.begin(sql.TxMode.Immediate)?
+    let done = false
+    defer {
+        if !done { let _ = (try sql.Db.rollback(tx)).ok() }
+    }
+    provide { sql.InTx(tx) } {
+        if lock_next(job.store_id, job.id)? is .Some(row) { count_start(job.store_id, job.id, row.seq)? }
+    }
+    sql.Db.commit(tx)?
+    done = true
+}
+
+/// One turn: an export's page and some rows of a change. Returns 1 when there was work.
+pub fn turn(operations: Vec<kit.Operation>, export: Option<ExportRow>, change: Option<ChangeRow>, stopping: || -> bool from { stopping }) -> u64 needs { sql.Db, kit.Operations } fails { sql.Error } {
+    if export is .Some(job) { export_turn(operations, job.clone())? }
+    if change is .Some(job) {
+        match change_ops(operations, job.resource) {
+            .Some(ops) => {
+                if job.status == "preparing" { prepare(job.clone(), ops) { => stopping() }? } else { apply(job.clone(), ops) { => stopping() }? }
+            },
+            .None => set_status(job.store_id, job.id, job.status, "failed", "Records of this resource cannot be changed in bulk.")?,
+        }
+    }
+    if export.is_some() || change.is_some() { 1u64 } else { 0u64 }
+}

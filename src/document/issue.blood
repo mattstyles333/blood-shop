@@ -88,7 +88,7 @@ priv fn facts_of(store: str, order: str, about: About, by_shipment: bool) -> Fac
     let shipments: Vec<Sent> = []
     if by_shipment {
         for r in sql"select s.id as shipment_id, l.order_line_id as line_id, l.quantity::bigint as quantity
-            from shipment s join shipment_line l on l.store_id = s.store_id and l.shipment_id = s.id
+            from shipment s join shipment_line l on l.store_id = s.store_id and l.shipment_id = s.id and s.status <> 'cancelled'
             where s.store_id = $store and s.order_id = $order order by s.shipped_at, s.id".query_as<SentRow>()? {
             let n = shipments.len()
             if n == 0u64 || shipments[n - 1u64].id != r.shipment_id { shipments.push(Sent { id: r.shipment_id.clone(), lines: [] }) }
@@ -135,7 +135,8 @@ priv fn write_doc(store: str, order: str, doc: Doc, names: Vec<(i64, str)>, corr
                         coalesce(o.billing_address, o.shipping_address)->>'last_name')), '')),
                 'email', nullif(o.email::text, ''),
                 'address', coalesce(o.billing_address, o.shipping_address),
-                'company', c.name, 'vat_number', c.vat_number, 'registration_number', c.registration_number,
+                'company', c.name, 'vat_number', coalesce((select b.vat_number from company_location b
+                    where b.store_id = o.store_id and b.id = o.company_location_id), c.vat_number), 'registration_number', c.registration_number,
                 'po_number', o.po_number, 'order_number', o.number, 'delivery_day', to_char(o.delivery_day, 'YYYY-MM-DD'))),
             case when o.tax_exempt then 'tax_exempt' end, o.locale,
             $kind = 'invoice' and $shipment = '' and exists (select 1 from invoice x where x.store_id = o.store_id
@@ -195,6 +196,7 @@ pub fn issue_due(store: str, order: str) needs { sql.Db } fails { sql.Error } {
         let series: str = if credit { settings.credit_prefix.clone() } else { settings.prefix.clone() }
         let corrects: str = if credit { latest.clone() } else { "" }
         let id = write_doc(store, order, draft, facts.tax_names.clone(), corrects, series, seller.clone())?
+        kit.emit_for(store, "document.issued", "document", id, kit.json("{\"order_id\":${std.json.encode(order)}}"))?
         if !credit { latest = id }
     }
 }

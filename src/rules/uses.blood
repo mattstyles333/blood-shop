@@ -20,6 +20,15 @@ priv struct Limits {
     status: str,
     /// Sold in the order's storefront.
     here: bool,
+    /// For everyone, or for a customer group the order's buyer is in.
+    theirs: bool,
+}
+
+/// A discount an order can no longer use.
+pub struct RefusedUse {
+    pub discount_id: str,
+    /// It is for customer groups the buyer is not in; otherwise it is used up or switched off.
+    pub not_theirs: bool,
 }
 
 @derive(sql.Row)
@@ -45,18 +54,21 @@ priv fn full(used: i64, limit: Option<i64>) -> bool {
 }
 
 /// Counts the uses of an order, which must already have its row. All or nothing: a non-empty
-/// answer holds the IDs of the discounts that can no longer be used and nothing was written. A
+/// answer holds the discounts that can no longer be used and nothing was written. A
 /// discount already counted for this order is left alone.
-pub fn count_uses(store: str, order_id: str, email: str, uses: Vec<RuleUse>) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+pub fn count_uses(store: str, order_id: str, email: str, uses: Vec<RuleUse>) -> Vec<RefusedUse> needs { sql.Db } fails { sql.Error } {
     let discount_ids: Vec<str> = []
     for u in uses { discount_ids.push(u.discount_id.clone()) }
     let ordered = sorted_ids(discount_ids)
     let refused: Vec<str> = []
+    let outside: Vec<str> = []
     let skipped: Vec<str> = []
     for id in ordered {
         let row = sql"select used::bigint as used, usage_limit::bigint as usage_limit, per_customer_limit::bigint as per_customer_limit, status,
                 (d.storefront_id is null or d.storefront_id is not distinct from
-                    (select o.storefront_id from orders o where o.store_id = d.store_id and o.id = $order_id)) as here
+                    (select o.storefront_id from orders o where o.store_id = d.store_id and o.id = $order_id)) as here,
+                (d.groups = '{}' or in_group(d.store_id, d.groups,
+                    array[(select coalesce(o.company_id, o.customer_id) from orders o where o.store_id = d.store_id and o.id = $order_id)])) as theirs
             from discount d where d.store_id = $store and d.id = $id for no key update of d".query_opt<Limits>()?
         let counted = sql"select exists (select 1 from discount_use where store_id = $store and discount_id = $id and order_id = $order_id)".scalar<bool>()?
         if counted {
@@ -70,6 +82,9 @@ pub fn count_uses(store: str, order_id: str, email: str, uses: Vec<RuleUse>) -> 
         let theirs = sql"select count(*) from discount_use where store_id = $store and discount_id = $id and customer_email = ${email}::citext".scalar<i64>()?
         if limits.status != "active" || !limits.here || full(limits.used, limits.usage_limit) || full(theirs, limits.per_customer_limit) {
             refused.push(id.clone())
+        } else if !limits.theirs {
+            refused.push(id.clone())
+            outside.push(id.clone())
         }
     }
 
@@ -86,7 +101,7 @@ pub fn count_uses(store: str, order_id: str, email: str, uses: Vec<RuleUse>) -> 
         code_of.push(found)
     }
     for id in sorted_ids(code_ids) {
-        let row = sql"select used::bigint as used, usage_limit::bigint as usage_limit, null::bigint as per_customer_limit, status, true as here
+        let row = sql"select used::bigint as used, usage_limit::bigint as usage_limit, null::bigint as per_customer_limit, status, true as here, true as theirs
             from discount_code where store_id = $store and id = $id for no key update".query_opt<Limits>()?
         let ok = match row {
             .Some(limits) => limits.status == "active" && !full(limits.used, limits.usage_limit),
@@ -97,7 +112,11 @@ pub fn count_uses(store: str, order_id: str, email: str, uses: Vec<RuleUse>) -> 
             refused.push(owner ?? "")
         }
     }
-    if refused.len() > 0u64 { return sorted_ids(refused) }
+    if refused.len() > 0u64 {
+        let out: Vec<RefusedUse> = []
+        for id in sorted_ids(refused) { out.push(RefusedUse { discount_id: id.clone(), not_theirs: outside.contains(id) }) }
+        return out
+    }
 
     for i in 0u64..uses.len() {
         if skipped.contains(uses[i].discount_id) { continue }
@@ -112,7 +131,7 @@ pub fn count_uses(store: str, order_id: str, email: str, uses: Vec<RuleUse>) -> 
             let _ = sql"update discount_code set used = used + 1 where store_id = $store and id = $id".exec()?
         }
     }
-    refused
+    []
 }
 
 /// Gives back what an order used: at cancel and expiry. Safe to repeat.

@@ -8,6 +8,7 @@ priv fn answer(mut at: http.At<StockApi.Routes>) -> http.Response needs { sql.Db
 /// Adds the domain to the server. `src/app/wiring.blood` calls it.
 pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     kit.serve<StockApi.Routes>(mut w, { () -> http.ApiContract => StockApi.contract() }, { () -> Vec<kit.OpDoc> => StockApi.docs() }, []) { mut at => answer(mut at) }
+    mount_transfers(mut w)
 }
 
 /// The level a finished change names, as `variant/location`.
@@ -50,6 +51,7 @@ pub layer StockApi.Live: StockApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
                 fail kit.refuse("conflict", "The store needs one active location.")
             }
             upsert_location(store, code, input)?
+            kit.emit("location.updated", "location", code, kit.empty_object())?
             let .Some(location) = find_location(store, code)? else { fail kit.refuse("internal", "The location was not saved.") }
             location
         } catch {
@@ -69,14 +71,16 @@ pub layer StockApi.Live: StockApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
             if !delete_location(store, code)? {
                 fail kit.refuse("conflict", "This location has stock or movements. Disable it instead.")
             }
+            kit.emit("location.deleted", "location", code, kit.empty_object())?
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),
         }
     }
 
-    fn stock_list(sku: Option<str>, location: Option<str>, shortfall: Option<bool>, limit: Option<u64>, cursor: Option<str>) -> kit.List<StockLevel> fails { http.Answered } {
+    fn stock_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<StockLevel> fails { http.Answered } {
         let store = kit.need_scope("read")?
+        let given = kit.need_list("stock", req, .None)?
         let size = kit.page_limit(limit)
         let after = kit.cursor_key(cursor)?
         // Location codes hold no `/`, so the first one ends the code.
@@ -88,7 +92,7 @@ pub layer StockApi.Live: StockApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
             after_sku = (std.bytes.to_str(bytes[at + 1u64..bytes.len]) ?? "").clone()
         }
         try {
-            let rows = levels_after(store, sku, location, shortfall ?? false, after_location, after_sku, size + 1u64)?
+            let rows = levels_after(store, given, after_location, after_sku, size + 1u64)?
             kit.page(move rows, size, |l: StockLevel| "${l.location}/${l.sku}")
         } catch {
             e => fail kit.db_error(e),
@@ -118,8 +122,12 @@ pub layer StockApi.Live: StockApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
             }
             // A count that changes nothing writes no movement.
             if delta != 0 {
-                let kind: str = if input.change.is_some() && delta > 0 { "receive" } else { "adjust" }
-                write_change(store, at, kind, delta, input.reason)?
+                // A correction is never goods coming in.
+                let kind: str = if input.change.is_some() && delta > 0 && input.reason_code.is_none() { "receive" } else { "adjust" }
+                if !direction_ok(input.reason_code, delta) {
+                    fail kit.invalid([kit.field_error("reason_code", "invalid", "`damaged` and `lost` take units away; `found` adds them.")])
+                }
+                write_correction(store, at, kind, delta, input.reason, input.reason_code)?
                 kit.emit("stock.changed", "variant", at.variant_id, kit.empty_object())?
             }
             "${at.variant_id}/${at.location_id}"
@@ -131,15 +139,23 @@ pub layer StockApi.Live: StockApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
         made_level(store, made)?
     }
 
-    fn movements_list(sku: Option<str>, order: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<StockMovement> fails { http.Answered } {
+    fn stock_movements_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<StockMovement> fails { http.Answered } {
         let store = kit.need_scope("read")?
-        let size = kit.page_limit(limit)
-        let before = kit.cursor_key(cursor)?
+        let given = kit.need_list("stock_movements", req, cursor)?
         try {
-            let rows = movements_before(store, sku, order, before, size + 1u64)?
-            kit.page(move rows, size, |m: StockMovement| m.id.clone())
+            let parts: Vec<sql.Query> = [sql"m.store_id = $store"]
+            if kit.given_value(given, "sku") is .Some(sku) { parts.push(sql"v.sku = ${sku}::citext") }
+            let found = kit.list_page(given, "stock_movement m join location l on l.store_id = m.store_id and l.id = m.location_id join variant v on v.store_id = m.store_id and v.id = m.variant_id", move parts, limit)?
+            kit.List { data: movements_by_id(store, found.ids, kit.list_order(given))?, page: found.page.clone() }
         } catch {
             e => fail kit.db_error(e),
         }
+    }
+
+    fn stock_movements_get(id: str) -> StockMovement fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let found = try { movement_of(store, id)? } catch { e => fail kit.db_error(e) }
+        let .Some(movement) = found else { fail kit.not_found() }
+        movement
     }
 }

@@ -98,7 +98,9 @@ fn press(mut a: App, mut turn: Turn, m: web.Message) {
         "download" => {
             a.refused_at = ""
             let file = web.of(m.body, "data", "file")
-            turn.work.push(.Download { id: "dl", url: "/v1/admin/files/${seg(file)}", headers: [("Authorization", "Bearer ${a.key}")], name: web.of(m.body, "data", "name") })
+            let photo = web.of(m.body, "data", "photo")
+            let url: str = if photo.is_empty() { "/v1/admin/files/${seg(file)}" } else { "/v1/admin/reviews/${seg(web.of(m.body, "data", "review"))}/photos/${seg(photo)}" }
+            turn.work.push(.Download { id: "dl", url: url, headers: [("Authorization", "Bearer ${a.key}")], name: web.of(m.body, "data", "name") })
         },
         "open" => {
             a.typed_form = ""
@@ -219,6 +221,14 @@ fn reply(mut a: App, mut turn: Turn, m: web.Message) {
             a.refused_at = form.clone()
             a.refused_status = status
             a.refused = body.clone()
+            // A photo came or went: read the list again, so that the next try shows what is there now.
+            if form.starts_with("publish:") && problem_of(status, body).code == "conflict" {
+                a.refused_at = ""
+                a.dialog = ""
+                a.stale()
+                a.notice = "The photos of this review have changed: look at them, then publish."
+                turn.work.push(.Say(a.notice.clone()))
+            }
             // What the review dialog was refused is shown on the form itself.
             if form == "s:save" {
                 a.refused_at = if a.draft_form == "translate" { "translate" } else { "s:edit" }

@@ -8,7 +8,7 @@ pub fn head_of(store: str, id: str, zone: str) -> Option<HeadRow> needs { sql.Db
             shop_time(case when o.status = 'pending_payment' then o.payment_due_at end, ${zone}) as payment_due_at,
             shop_time(o.terms_due_at, ${zone}) as terms_due_at, shop_time(o.completed_at, ${zone}) as completed_at,
             shop_time(o.cancelled_at, ${zone}) as cancelled_at, o.market_code, o.currency, o.locale, o.email::text as email, o.phone,
-            o.customer_id, o.company_id, (select c.name from company c where c.store_id = o.store_id and c.id = o.company_id) as company_name,
+            o.customer_id, o.company_id, o.company_location_id, (select c.name from company c where c.store_id = o.store_id and c.id = o.company_id) as company_name,
             o.po_number, o.note, o.shipping_address::text as shipping_address, o.billing_address::text as billing_address,
             o.shipping_rate::text as shipping_rate, o.discounts::text as discounts, o.taxes::text as taxes,
             o.tax_inclusive, (select m.countries[1] from market m where m.store_id = o.store_id and m.code = o.market_code) as country,
@@ -41,6 +41,8 @@ pub struct LineRow {
     pub answers: str,
     /// Of a gift card line, `""` for none.
     pub gift: str,
+    /// An offer added it free.
+    pub free_gift: bool,
 }
 
 pub fn line_rows(store: str, order: str) -> Vec<LineRow> needs { sql.Db } fails { sql.Error } {
@@ -51,7 +53,7 @@ pub fn line_rows(store: str, order: str) -> Vec<LineRow> needs { sql.Db } fails 
             coalesce(l.configurator_version_id, '') as version,
             l.shipped_quantity::bigint as shipped, l.returned_quantity::bigint as returned, l.cancelled_quantity::bigint as cancelled,
             (coalesce(c.answers, '{}'::jsonb) || coalesce(l.answers, '{}'::jsonb))::text as answers,
-            coalesce(l.gift::text, case when l.kind = 'gift_card' then '{}' else '' end) as gift
+            coalesce(l.gift::text, case when l.kind = 'gift_card' then '{}' else '' end) as gift, l.free_gift
         from order_line l
         left join cart_line c on c.store_id = l.store_id and c.id = l.cart_line_id
         where l.store_id = $store and l.order_id = $order order by l.position, l.id".query_as<LineRow>()?
@@ -116,6 +118,8 @@ pub fn refund_rows(store: str, order: str, zone: str) -> Vec<RefundRow> needs { 
 pub struct HangingRow {
     pub shipments: str,
     pub returns: str,
+    pub claims: str,
+    pub replaces: Option<str>,
     pub intakes: str,
     pub payment: Option<str>,
 }
@@ -126,8 +130,11 @@ pub fn hanging_of(store: str, order: str, zone: str) -> HangingRow needs { sql.D
                     'tracking_url', s.tracking_url, 'shipped_at', shop_time(s.shipped_at, ${zone}), 'ready_at', shop_time(s.ready_at, ${zone}),
                     'lines', (select coalesce(jsonb_agg(jsonb_build_object('line_id', l.order_line_id, 'quantity', l.quantity)
                             order by l.order_line_id), '[]') from shipment_line l
-                        where l.store_id = s.store_id and l.shipment_id = s.id)) order by s.shipped_at, s.id), '[]')
-                from shipment s where s.store_id = $store and s.order_id = $order)::text as shipments,
+                        where l.store_id = s.store_id and l.shipment_id = s.id),
+                    'events', (select coalesce(jsonb_agg(jsonb_build_object('state', e.state, 'words', e.words, 'place', e.place,
+                            'at', shop_time(e.at, ${zone})) order by e.at, e.created_at, e.id), '[]') from shipment_event e
+                        where e.store_id = s.store_id and e.shipment_id = s.id)) order by s.shipped_at, s.id), '[]')
+                from shipment s where s.store_id = $store and s.order_id = $order and s.status <> 'cancelled')::text as shipments,
             (select coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'status', r.status, 'message', r.message, 'replace_with', (select coalesce(jsonb_agg(jsonb_build_object('variant_id', w.wish -> 'variant', 'title', w.wish -> 'title',
                             'quantity', w.wish -> 'quantity') order by w.at), '[]')
                         from jsonb_array_elements(coalesce(r.replace_with, '[]')) with ordinality w(wish, at)),
@@ -135,12 +142,20 @@ pub fn hanging_of(store: str, order: str, zone: str) -> HangingRow needs { sql.D
                             order by l.order_line_id), '[]') from return_line l
                         where l.store_id = r.store_id and l.return_id = r.id)) order by r.id), '[]')
                 from return_request r where r.store_id = $store and r.order_id = $order)::text as returns,
+            (select coalesce(jsonb_agg(jsonb_build_object('id', k.id, 'status', k.status, 'reason', k.reason, 'reason_words', k.reason,
+                    'words', k.words, 'answer', k.answer, 'message', k.message, 'replacement_order_id', k.replacement_order_id, 'return_id', k.return_id,
+                    'lines', (select coalesce(jsonb_agg(jsonb_build_object('line_id', l.order_line_id, 'quantity', l.quantity)
+                            order by l.order_line_id), '[]') from claim_line l where l.store_id = k.store_id and l.claim_id = k.id),
+                    'files', (select coalesce(jsonb_agg(f.file_id order by f.file_id), '[]') from claim_file f
+                        where f.store_id = k.store_id and f.claim_id = k.id)) order by k.id), '[]')
+                from claim k where k.store_id = $store and k.order_id = $order)::text as claims,
+            (select replaces_order_id from orders where store_id = $store and id = $order) as replaces,
             (select coalesce(jsonb_agg(jsonb_build_object('line_id', i.line_id, 'status', case when i.status = 'awaiting_item' and i.tracking_number is not null then 'on_its_way' else i.status end,
                     'instructions', coalesce(i.instructions, ''), 'carrier', i.carrier, 'tracking_number', i.tracking_number,
                     'tracking_url', i.tracking_url, 'label_url', i.label_url, 'received_at', shop_time(i.received_at, ${zone}))
                     order by i.created_at, i.id), '[]')
                 from intake i where i.store_id = $store and i.order_id = $order)::text as intakes,
-            (select jsonb_build_object('id', p.id, 'status', p.status,
+            (select jsonb_build_object('id', p.id, 'status', case when p.status = 'held' then 'authorised' else p.status end,
                     'method', case when p.method in ('apple_pay', 'google_pay', 'revolut_pay', 'link', 'card', 'page') then p.method end,
                     'error_code', case when p.error_code in ('declined', 'insufficient_funds', 'authentication_failed',
                         'card_expired', 'cancelled_by_shopper', 'timed_out', 'provider_error') then p.error_code end,
@@ -253,7 +268,8 @@ fn pays_on_account(store: str, order: str, member: Option<kit.Membership>) -> bo
     sql"select exists (select 1 from orders o join company c on c.store_id = o.store_id and c.id = o.company_id
         where o.store_id = $store and o.id = $order and o.company_id = $company and o.hold is null
             and o.payment_status = 'unpaid' and o.terms_due_at is null
-            and c.status = 'approved' and c.terms_days is not null and c.currency = o.currency)".scalar<bool>()?
+            and c.status = 'approved' and coalesce((select b.terms_days from company_location b where b.store_id = o.store_id
+                and b.id = o.company_location_id), c.terms_days) is not null and c.currency = o.currency)".scalar<bool>()?
 }
 
 @derive(sql.Row)
@@ -267,7 +283,8 @@ pub fn company_on_terms(store: str, order: str) -> bool needs { sql.Db } fails {
     sql"select exists (select 1 from orders o join company c on c.store_id = o.store_id and c.id = o.company_id
         where o.store_id = $store and o.id = $order and o.hold is null
             and o.payment_status = 'unpaid' and o.terms_due_at is null
-            and c.status = 'approved' and c.terms_days is not null and c.currency = o.currency)".scalar<bool>()?
+            and c.status = 'approved' and coalesce((select b.terms_days from company_location b where b.store_id = o.store_id
+                and b.id = o.company_location_id), c.terms_days) is not null and c.currency = o.currency)".scalar<bool>()?
 }
 
 /// The public answers of one line of the order.
@@ -305,4 +322,17 @@ pub fn dispatch_start(store: str, order: str, zone: str) -> Option<StartRow> nee
             and not exists (select 1 from intake i where i.store_id = o.store_id and i.order_id = o.id and i.status = 'awaiting_item')
             and not exists (select 1 from order_line l where l.store_id = o.store_id and l.order_id = o.id and l.shown->>'no_date' = 'true')
         ".query_opt<StartRow>()?
+}
+
+/// The shop's own facts of an order's custom lines, never for a shopper.
+@derive(sql.Row)
+pub struct ShopFactsRow {
+    pub id: str,
+    pub item: str,
+    pub data: Option<str>,
+}
+
+pub fn shop_facts(store: str, order: str) -> Vec<ShopFactsRow> needs { sql.Db } fails { sql.Error } {
+    sql"select id, item, (custom -> 'data')::text as data from order_line
+        where store_id = $store and order_id = $order and item is not null".query_as<ShopFactsRow>()?
 }

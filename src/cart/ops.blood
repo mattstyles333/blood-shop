@@ -43,7 +43,7 @@ pub fn view_in(id: str, move head: HeadRow, code: str, include: Option<str>) -> 
     drawn(cart_view(load(id, head, wants(include, "pricing"))?), include)
 }
 
-priv fn head_now(id: str) -> HeadRow needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+fn head_now(id: str) -> HeadRow needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
     let now = kit.Ctx.caller().now.clone()
     let zone = kit.Ctx.zone()
@@ -124,7 +124,7 @@ priv fn pairs(answers: Vec<files.Answer>) -> Vec<(str, str)> {
 
 /// Adds lines to a cart, merging those that are the same thing. All or none: a fault or a refusal
 /// rolls the request back.
-pub fn add(id: str, head: HeadRow, inputs: Vec<CartLineInput>) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+pub fn add(id: str, head: HeadRow, inputs: Vec<CartLineInput>, tag: Option<BundleTag>) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
     let faults = line_faults(inputs)
     if faults.len() > 0u64 { fail kit.invalid(faults) }
@@ -138,12 +138,18 @@ pub fn add(id: str, head: HeadRow, inputs: Vec<CartLineInput>) needs { sql.Db, s
             variant_id: line.variant_id.clone(),
             sku: line.sku.clone(),
             quantity: line.quantity,
-            answers: sent_answers(line.answers),
+            answers: match line.prescription_id {
+                .Some(saved) => try { with_saved(id, line.variant_id, line.sku, sent_answers(line.answers), saved)? } catch {
+                    http.Answered { answer } => fail http.Answered { answer },
+                    e => fail kit.db_error(e),
+                },
+                .None => sent_answers(line.answers),
+            },
             path: "lines[$i]",
         })
     }
     try {
-        let picks = pick(head.company_id.clone(), head.currency.clone(), head.storefront_id.clone(), id, wishes)?
+        let picks = pick(head, id, wishes)?
         if picks.faults.len() > 0u64 { fail kit.invalid(picks.faults.clone()) }
         let held = lines_of(store, id, kit.Ctx.caller().now.clone())?
         let kept = files.read_cart_answers(store, id)?
@@ -157,7 +163,7 @@ pub fn add(id: str, head: HeadRow, inputs: Vec<CartLineInput>) needs { sql.Db, s
             let gift: Option<str> = gift_of(store, picked.variant_id.clone(), head.currency.clone(), inputs[i].gift, i)?
             let twin: str = ""
             let total: i64 = quantity
-            let held_twins: Vec<TwinRow> = if gift is .Some(_) { [] } else { twins(store, id, picked.variant_id, picked.public, reference)? }
+            let held_twins: Vec<TwinRow> = if gift is .Some(_) || tag is .Some(_) { [] } else { twins(store, id, picked.variant_id, picked.public, reference)? }
             for row in held_twins {
                 let own: Vec<(str, str)> = []
                 if kept.get_view_str(row.id) is .Some(list) { own = pairs(list.to_owned()) }
@@ -172,6 +178,7 @@ pub fn add(id: str, head: HeadRow, inputs: Vec<CartLineInput>) needs { sql.Db, s
             } else {
                 let line_id = insert_line(store, id, picked.variant_id, quantity, picked.public, picked.version_id.clone(), reference)?
                 if gift is .Some(sent) { set_gift(store, line_id, sent)? }
+                if tag is .Some(t) { tag_line(store, line_id, t, i)? }
                 if picked.private.len() > 0u64 {
                     files.write_cart_answers(store, line_id, picked.private.clone(), false)?
                     kept.insert(line_id, picked.private.clone())
@@ -239,6 +246,13 @@ pub fn answers_of_line(id: str, line_id: str) -> files.LineAnswers needs { sql.D
     fail kit.not_found()
 }
 
+priv fn kept_members(object: str) -> Vec<files.Answer> {
+    let held: Map<str, kit.Json> = try { std.json.decode<Map<str, kit.Json>>(object)? } catch { _ => Map.new() }
+    let out: Vec<files.Answer> = []
+    held.for_each { name, value => out.push(files.Answer { field: name.clone(), value: kit.json(value.text.clone()) }) }
+    out
+}
+
 /// The private answers already kept, then what was sent over them, as one object.
 priv fn merged_answers(public: str, kept: Vec<files.Answer>, sent: str) -> str fails { http.Answered } {
     let refused = kit.invalid([kit.field_error("answers", "invalid", "Send the answers as an object.")])
@@ -273,8 +287,36 @@ priv fn change_line(id: str, head: HeadRow, line_id: str, input: CartLinePatch) 
     if !quantity_ok(quantity) { fail kit.invalid([kit.field_error("quantity", "invalid", "Use a quantity from 1 to 9999.")]) }
     if (input.reference ?? "").len() > 200u64 { fail kit.invalid([kit.field_error("reference", "too_long", "Use at most 200 characters.")]) }
     if sent_answers(input.answers).len() > 20000u64 { fail kit.invalid([kit.field_error("answers", "too_long", "These answers are too long.")]) }
-    let checked = input.answers is .Some(_) || quantity > line.quantity
-    if checked && line.variant_id is .None { fail kit.refuse("conflict", "Only the shop can change this line.") }
+    // A saved prescription fills the lens form before anything else looks at the answers. `over` is
+    // what this request sets: only those count as confirmed by the shopper.
+    let over: Option<str> = match input.prescription_id {
+        .Some(saved) => {
+            let .Some(variant) = line.variant_id else { fail kit.refuse("conflict", "Only the shop can change this line.") }
+            let filled: str = try { with_saved(id, .Some(variant.clone()), .None, sent_answers(input.answers), saved)? } catch {
+                http.Answered { answer } => fail http.Answered { answer },
+                e => fail kit.db_error(e),
+            }
+            .Some(filled)
+        },
+        .None => match input.answers {
+            .Some(a) => .Some(a.text.clone()),
+            .None => .None,
+        },
+    }
+    // Without `answers`, the line's own public ones stand under the saved prescription.
+    let answers_in: Option<kit.Json> = match over {
+        .Some(set) => if input.answers is .None && input.prescription_id is .Some(_) {
+            .Some(kit.json(merged_answers("", kept_members(line.answers), set)?))
+        } else {
+            .Some(kit.json(set.clone()))
+        },
+        .None => .None,
+    }
+    if line.variant_id is .None {
+        if answers_in is .Some(_) { fail kit.refuse("conflict", "Only the shop can change this line.") }
+        if quantity > (line.max_quantity ?? 9999) { fail kit.invalid([kit.field_error("quantity", "too_many", "The shop allows no more of this line.")]) }
+    }
+    let checked = line.variant_id is .Some(_) && (answers_in is .Some(_) || quantity > line.quantity)
     let _ = kit.need_market(.None, .Some(head.market_id.clone()))?
     let _ = kit.need_locale(.None, .Some(head.locale.clone()))
     let _ = kit.need_cart_currency(.None, head.currency.clone())?
@@ -285,13 +327,13 @@ priv fn change_line(id: str, head: HeadRow, line_id: str, input: CartLinePatch) 
             if all.get_view_str(line_id) is .Some(list) {
                 for a in list.to_owned() { kept.push(files.Answer { field: a.field.clone(), value: kit.json(a.value.text.clone()) }) }
             }
-            let sent: str = match input.answers {
+            let sent: str = match answers_in {
                 .Some(a) => a.text.clone(),
                 .None => if line.answers.len() > 0u64 { line.answers.clone() } else { "{}" },
             }
             // A kept private answer whose step no longer applies goes in the same write; only what
             // was sent is refused.
-            let sent_now: Map<str, kit.Json> = match input.answers {
+            let sent_now: Map<str, kit.Json> = match answers_in {
                 .Some(a) => try { std.json.decode<Map<str, kit.Json>>(a.text)? } catch { _ => Map.new() },
                 .None => Map.new(),
             }
@@ -305,7 +347,7 @@ priv fn change_line(id: str, head: HeadRow, line_id: str, input: CartLinePatch) 
                     variant_id: .Some(variant.clone()), sku: .None, quantity,
                     answers: if answers == "{}" { "" } else { answers }, path: "line",
                 }]
-                let picks = pick(head.company_id.clone(), head.currency.clone(), head.storefront_id.clone(), id, wishes)?
+                let picks = pick(head, id, wishes)?
                 let applies: Vec<files.Answer> = []
                 let fewer = false
                 for a in kept {
@@ -340,7 +382,7 @@ priv fn change_line(id: str, head: HeadRow, line_id: str, input: CartLinePatch) 
                     let path: str = if f.path.starts_with("line.") { f.path.replace("line.", "") } else { f.path.clone() }
                     faults.push(engine.ProblemField { path, code: f.code.clone(), message: f.message.clone() })
                 }
-                if input.answers is .None && faults.any({ p => p.path.starts_with("answers") }) {
+                if answers_in is .None && faults.any({ p => p.path.starts_with("answers") }) {
                     fail stale_answers(faults)
                 }
                 fail kit.invalid(faults)
@@ -355,11 +397,11 @@ priv fn change_line(id: str, head: HeadRow, line_id: str, input: CartLinePatch) 
             }
             // Both halves of what was checked: a step may have changed sides with the version,
             // and what no longer applies goes with its file.
-            if input.answers is .Some(_) || dropped {
+            if answers_in is .Some(_) || dropped {
                 set_answers(store, id, line_id, picked.public, picked.version_id.clone())?
                 files.write_cart_answers(store, line_id, picked.private.clone(), true)?
             }
-            if input.answers is .Some(sent) { clear_check(store, line_id, sent.text)? }
+            if over is .Some(set) { clear_check(store, line_id, set)? }
         }
         if quantity != line.quantity { set_quantity(store, id, line_id, quantity)? }
         if input.reference is .Some(reference) { set_reference(store, id, line_id, reference)? }
@@ -466,7 +508,7 @@ priv fn gifts_typed(store: str, front: str, id: str, typed: Vec<str>) -> Vec<str
         if rules.codes_spent() { rest.push(code.clone()); continue }
         let card: Option<str> = match credit.normal_code(code) {
             .Some(normal) => match credit.card_of_code(store, normal)? {
-                .Some(found) => if rules.find_banner(store, code, .Some(front.clone()), now.clone())? is .None { .Some(found.id.clone()) } else { .None },
+                .Some(found) => if rules.find_banner(store, code, .Some(front.clone()), .None, now.clone())? is .None { .Some(found.id.clone()) } else { .None },
                 .None => .None,
             },
             .None => .None,
@@ -631,6 +673,12 @@ priv fn update(id: str, head: HeadRow, input: CartPatch) -> bool needs { sql.Db,
                 if line.source == "custom" { fail kit.refuse("currency_fixed", "A cart with a custom line keeps its market and currency.") }
             }
         }
+        // Before the fields: an address sent with it stands.
+        if input.company_location_id is .Some(chosen) {
+            if chosen.len() == 0u64 || !apply_location(store, id, chosen)? {
+                fail kit.invalid([kit.field_error("company_location_id", "unknown", "No branch of this cart's company that you buy for has this ID.")])
+            }
+        }
         let email: Option<str> = input.email.clone()
         update_fields(store, id, Fields {
             email,
@@ -716,6 +764,7 @@ pub fn create(input: CartCreate) -> str needs { payment.Desk, sql.Db, sql.pg.Pg,
     let id: str = try {
         let id = insert_cart(store, new, now)?
         take_contact(store, id)?
+        let _ = apply_location(store, id, "")?
         change_codes(store, front_id, id, input.discount_codes.clone(), input.link_code.clone())?
         id
     } catch {
@@ -724,7 +773,7 @@ pub fn create(input: CartCreate) -> str needs { payment.Desk, sql.Db, sql.pg.Pg,
     }
     if input.lines.len() > 0u64 {
         let head = head_now(id)?
-        add(id, head, input.lines)?
+        add(id, head, input.lines, .None)?
     }
     let _ = seen_of_new(id)?
     id

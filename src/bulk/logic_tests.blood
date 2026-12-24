@@ -1,0 +1,52 @@
+namespace bulk
+
+test "a csv cell that starts like a formula is text, a negative number is not" {
+    assert csv_cell("\"=1+1\"") == "\"'=1+1\""
+    assert csv_cell("\"+44\"") == "\"'+44\""
+    assert csv_cell("\"-x\"") == "\"'-x\""
+    assert csv_cell("\"@a\"") == "\"'@a\""
+    assert csv_cell("-5") == "\"-5\""
+    assert csv_cell("null") == ""
+    assert csv_cell("\"say \\\"hi\\\"\"") == "\"say \"\"hi\"\"\""
+}
+
+test "csv spreads objects and takes the columns of every row" {
+    let file = csv_of("{\"id\":\"a\",\"total\":{\"amount\":5}}\n{\"id\":\"b\",\"note\":\"=x\"}\n")
+    assert file == "\"id\",\"total.amount\",\"note\"\r\n\"a\",\"5\",\r\n\"b\",,\"'=x\"\r\n"
+}
+
+test "a put keeps the record and sets the changes, a patch sends them alone" {
+    let record = "{\"id\":\"p1\",\"handle\":\"tee\",\"title\":\"Tee\",\"status\":\"draft\",\"updated_at\":\"x\"}"
+    assert body_of(record, "{\"status\":\"active\"}", false, "handle") == "{\"title\":\"Tee\",\"status\":\"active\"}"
+    assert body_of(record, "{\"status\":\"active\"}", true, "handle") == "{\"status\":\"active\"}"
+    assert undo_of(record, "{\"status\":\"active\",\"brand\":\"x\"}") == "{\"status\":\"draft\",\"brand\":null}"
+    assert field_names("{\"status\":\"active\",\"brand\":\"x\"}") == ["status", "brand"]
+}
+
+test "a filter takes only the list's names and plain values" {
+    assert filter_fault("{\"status\":\"draft\"}", ["status", "limit"]) == .None
+    assert filter_fault("{\"limit\":5}", ["status", "limit"]).is_some()
+    assert filter_fault("{\"nope\":1}", ["status"]).is_some()
+    assert filter_fault("{\"status\":[1]}", ["status"]).is_some()
+}
+
+test "a page gives its rows and the next cursor" {
+    let (rows, next) = page_rows("{\"data\":[{\"id\":\"a\"}],\"page\":{\"next_cursor\":\"c1\"}}")
+    assert rows.len() == 1u64 && rows[0u64] == "{\"id\":\"a\"}" && next == "c1"
+    let (_, last) = page_rows("{\"data\":[],\"page\":{\"next_cursor\":null}}")
+    assert last == ""
+}
+
+test "a field a write does not take is left out, however deep" {
+    let body = "{\"a\":1,\"variants\":[{\"sku\":\"x\",\"id\":\"v\"},{\"id\":\"w\"}]}"
+    assert without(body, "variants[0].id") == "{\"a\":1,\"variants\":[{\"sku\":\"x\"},{\"id\":\"w\"}]}"
+    assert without(body, "a") == "{\"variants\":[{\"sku\":\"x\",\"id\":\"v\"},{\"id\":\"w\"}]}"
+    let problem = "{\"code\":\"unknown_field\",\"fields\":[{\"path\":\"variants[0].id\"}]}"
+    assert unknown_paths(problem, "{\"brand\":\"x\"}") == ["variants[0].id"]
+    assert unknown_paths(problem, "{\"variants\":[]}").len() == 0u64
+}
+
+test "a write that changes more than asked is found" {
+    assert also_changed("{\"a\":1,\"b\":2,\"version\":1}", "{\"a\":3,\"b\":2,\"version\":2}", "{\"a\":3}") == .None
+    assert also_changed("{\"a\":1,\"b\":2}", "{\"a\":1,\"b\":3}", "{\"a\":1}") == .Some("b")
+}

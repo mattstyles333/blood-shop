@@ -20,10 +20,14 @@ pub struct Config {
     pub webhooks_enabled: bool = false,
     /// Development only: webhook addresses may be `http` and private.
     pub webhooks_allow_private: bool = false,
+    /// `TEST_CLOCK_ENABLED`: a test shop's time may be moved on (`/v1/admin/test_clock`).
+    pub test_clock: bool = false,
     /// The egress proxy webhooks go through; empty to call directly.
     pub webhook_proxy: str = "",
     /// `MAIL_MODE`, default `log`, which sends nothing.
     pub mail: mail.Transport = mail.Transport { mode: mail.Mode.Log, from: "", smtp_host: "", smtp_port: 25u16, webhook_url: "", webhook_secret: "", proxy: "" },
+    /// Where tax IDs are checked, and HMRC's key.
+    pub tax_check: company.TaxCheckSettings = company.TaxCheckSettings { hmrc_url: "", vies_url: "", hmrc_client_id: "", hmrc_client_secret: "", proxy: "", allow_private: false },
     /// `serve` refuses to start without the browser's engine files. The image sets it.
     pub engine_required: bool = false,
 }
@@ -50,6 +54,12 @@ priv fn switch(name: str) -> bool needs { std.sys.Env } fails { BadConfig } {
     }
 }
 
+/// The variable, or `fallback` when it is unset or empty.
+priv fn set_or(name: str, fallback: str) -> str needs { std.sys.Env } {
+    let value: str = std.sys.Env.var(name) ?? ""
+    if value.len() > 0u64 { value } else { fallback.clone() }
+}
+
 priv fn load_mail() -> mail.Transport needs { std.sys.Env } fails { BadConfig } {
     let mode: mail.Mode = match std.sys.Env.var("MAIL_MODE") ?? "" {
         "" | "log" => mail.Mode.Log,
@@ -67,6 +77,8 @@ priv fn load_mail() -> mail.Transport needs { std.sys.Env } fails { BadConfig } 
         proxy: std.sys.Env.var("MAIL_WEBHOOK_PROXY") ?? "",
         public_url: std.sys.Env.var("PUBLIC_URL") ?? "",
         codes_an_hour: number("CODE_MAILS_AN_HOUR", 5u64, 1u64, 100000u64)?.to_i64(),
+        allow_private: switch("WEBHOOKS_ALLOW_PRIVATE")?,
+        seal: std.sys.Env.var("TOKEN_SECRET") ?? "",
     }
     if mode != mail.Mode.Log && !mail.usable_address(t.from) {
         fail BadConfig { why: "MAIL_FROM must be an address such as shop@example.com" }
@@ -103,6 +115,15 @@ pub fn load_config() -> Config needs { std.sys.Env } fails { BadConfig } {
         webhooks_allow_private: switch("WEBHOOKS_ALLOW_PRIVATE")?,
         webhook_proxy: std.sys.Env.var("WEBHOOK_PROXY") ?? "",
         engine_required: switch("ENGINE_REQUIRED")?,
+        test_clock: switch("TEST_CLOCK_ENABLED")?,
+        tax_check: company.TaxCheckSettings {
+            hmrc_url: set_or("TAX_CHECK_HMRC_URL", company.HMRC_URL),
+            vies_url: set_or("TAX_CHECK_VIES_URL", company.VIES_URL),
+            hmrc_client_id: std.sys.Env.var("TAX_CHECK_HMRC_CLIENT_ID") ?? "",
+            hmrc_client_secret: std.sys.Env.var("TAX_CHECK_HMRC_CLIENT_SECRET") ?? "",
+            proxy: std.sys.Env.var("WEBHOOK_PROXY") ?? "",
+            allow_private: switch("WEBHOOKS_ALLOW_PRIVATE")?,
+        },
         mail: load_mail()?,
     }
 }

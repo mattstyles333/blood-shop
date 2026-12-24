@@ -109,7 +109,7 @@ fn a_line(mut d: Dice) -> cart.types.Line {
         configuration: move configuration, availability: move availability, reference: otext(mut d),
         max_quantity: onum(mut d), service: yes(mut d), untimed: yes(mut d), url: otext(mut d), problems: nexts_of(mut d),
         lead_days: a_lead(mut d),
-        shipped: onum(mut d), returned: onum(mut d),
+        shipped: onum(mut d), returned: onum(mut d), free_gift: yes(mut d),
     }
 }
 
@@ -119,15 +119,15 @@ fn some_totals(mut d: Dice) -> cart.types.Totals {
 
 fn a_discount(mut d: Dice) -> cart.types.Discount {
     let sources: [cart.types.DiscountSource; 3] = [.Typed, .Link, .Automatic]
-    let reasons: [cart.types.DiscountReason; 10] = [.NotFound, .NotActive, .UsedUp, .WrongCurrency, .NoMatchingLines, .BelowMinimum, .NotCombinable, .WouldCostMore, .NoSaving, .EmailNeeded]
+    let reasons: [cart.types.DiscountReason; 11] = [.NotFound, .NotActive, .UsedUp, .WrongCurrency, .NoMatchingLines, .BelowMinimum, .NotCombinable, .WouldCostMore, .NoSaving, .EmailNeeded, .NotForYou]
     let reason: Option<cart.types.DiscountReason> = .None
-    if some(mut d) { reason = .Some(reasons[roll(mut d, 10u64)]) }
+    if some(mut d) { reason = .Some(reasons[roll(mut d, 11u64)]) }
     let kept: Option<cart.types.Kept> = .None
     if some(mut d) { kept = .Some(cart.types.Kept { code: otext(mut d), title: word(mut d), more: omoney(mut d) }) }
     cart.types.Discount {
         code: otext(mut d), title: word(mut d), source: sources[roll(mut d, 3u64)], applied: yes(mut d),
         amount: omoney(mut d), line_ids: words_of(mut d), reason: move reason,
-        min_subtotal: omoney(mut d), missing: omoney(mut d), kept: move kept,
+        min_subtotal: omoney(mut d), missing: omoney(mut d), kept: move kept, note: otext(mut d),
     }
 }
 
@@ -137,7 +137,7 @@ fn a_code(mut d: Dice) -> cart.types.PaymentCode {
 }
 
 fn a_pricing(mut d: Dice) -> cart.types.Pricing {
-    let kinds: [engine.DiscountKind; 4] = [.Percent, .Amount, .FreeShipping, .QuantityFree]
+    let kinds: [engine.DiscountKind; 7] = [.Percent, .Amount, .FreeShipping, .QuantityFree, .TierPercent, .TierAmount, .Gift]
     let destination: Option<engine.Destination> = .None
     if some(mut d) { destination = .Some(engine.Destination { country: word(mut d), r#region: otext(mut d), postcode: otext(mut d) }) }
     let tax_rules: Vec<engine.TaxRule> = []
@@ -146,19 +146,26 @@ fn a_pricing(mut d: Dice) -> cart.types.Pricing {
     for _ in 0u64..many(mut d) {
         let ladder: Vec<cart.types.PricingTier> = []
         for _ in 0u64..many(mut d) { ladder.push(cart.types.PricingTier { min_quantity: num(mut d), unit_amount: onum(mut d) }) }
-        lines.push(cart.types.PricingLine { id: word(mut d), groups: words_of(mut d), tax_class: word(mut d), unit_amount: onum(mut d), line_charge: onum(mut d), quantity: num(mut d), weight_g: num(mut d), ships: yes(mut d), ladder: ladder })
+        lines.push(cart.types.PricingLine { id: word(mut d), groups: words_of(mut d), tax_class: word(mut d), unit_amount: onum(mut d), line_charge: onum(mut d), quantity: num(mut d), weight_g: num(mut d), ships: yes(mut d), ladder: ladder, gift_of: otext(mut d) })
     }
     let discounts: Vec<cart.types.PricingDiscount> = []
     for _ in 0u64..many(mut d) {
+        let tiers: Vec<engine.Tier> = []
+        for _ in 0u64..many(mut d) { tiers.push(engine.Tier { quantity: num(mut d), value: num(mut d) }) }
         discounts.push(cart.types.PricingDiscount {
-            id: word(mut d), code: otext(mut d), title: word(mut d), kind: kinds[roll(mut d, 4u64)],
+            tiers: tiers, off_bp: num(mut d), gets: words_of(mut d),
+            id: word(mut d), code: otext(mut d), title: word(mut d), kind: kinds[roll(mut d, 7u64)],
             value: num(mut d), currency: otext(mut d), applies_to: words_of(mut d),
             min_subtotal: onum(mut d), min_quantity: onum(mut d), starts_at: onum(mut d),
             ends_at: onum(mut d), combines: yes(mut d), usable: yes(mut d),
         })
     }
     let delivery_rates: Vec<engine.DeliveryRate> = []
-    for _ in 0u64..many(mut d) { delivery_rates.push(engine.DeliveryRate { code: word(mut d), currency: word(mut d), amount: onum(mut d), free_from: onum(mut d), min_weight_g: onum(mut d), max_weight_g: onum(mut d) }) }
+    for _ in 0u64..many(mut d) {
+        let for_items: Vec<engine.ItemRate> = []
+        for _ in 0u64..many(mut d) { for_items.push(engine.ItemRate { ids: words_of(mut d), amount: num(mut d) }) }
+        delivery_rates.push(engine.DeliveryRate { code: word(mut d), currency: word(mut d), amount: onum(mut d), free_from: onum(mut d), min_weight_g: onum(mut d), max_weight_g: onum(mut d), min_value: onum(mut d), max_value: onum(mut d), for_items: for_items, add_up: yes(mut d) })
+    }
     cart.types.Pricing {
         tax_inclusive: yes(mut d), tax_exempt: yes(mut d), country: word(mut d),
         destination: move destination, tax_rules: tax_rules, delivery_tax_class: word(mut d),
@@ -224,12 +231,12 @@ fn a_cart(mut d: Dice) -> cart.types.Cart {
         payment_methods.push(cart.types.PaymentMethod { code: a_code(mut d), provider: otext(mut d), kind: kinds[roll(mut d, 5u64)], express: yes(mut d), smallest: omoney(mut d) })
     }
     let payment_setup: Vec<cart.types.PaymentSetup> = []
-    for _ in 0u64..many(mut d) { payment_setup.push(cart.types.PaymentSetup { provider: word(mut d), mode: word(mut d), public_key: otext(mut d), script: otext(mut d) }) }
+    for _ in 0u64..many(mut d) { payment_setup.push(cart.types.PaymentSetup { provider: word(mut d), mode: word(mut d), public_key: otext(mut d), script: otext(mut d), card_form: otext(mut d), capture: otext(mut d) }) }
     let priced: Option<cart.types.Pricing> = .None
     if some(mut d) { priced = .Some(a_pricing(mut d)) }
     cart.types.Cart {
         id: word(mut d), status: states[roll(mut d, 4u64)], version: num(mut d), market: word(mut d),
-        currency: word(mut d), locale: word(mut d), storefront: word(mut d), customer: move customer,
+        currency: word(mut d), locale: word(mut d), storefront: word(mut d), customer: move customer, company_location_id: otext(mut d),
         email: otext(mut d), phone: otext(mut d), first_name: otext(mut d),
         last_name: otext(mut d), shipping_address: an_address(mut d), billing_address: an_address(mut d),
         po_number: otext(mut d), note: otext(mut d), marketing_consent: yes(mut d), lines: lines,

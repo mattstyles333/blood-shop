@@ -134,6 +134,7 @@ priv fn send_back(store: str, order: str, order_currency: str, currency: str, am
                     row = sql"insert into refund (store_id, payment_id, order_id, amount, status, idempotency_key, by_hand, provider_ref, sent_at)
                         values ($store, $payment, $order, ${part.amount}, 'done', $key, $by_hand, nullif($reference, ''), now()) returning id".scalar<str>()?
                     book_refund(store, order, payment, row, part.amount, currency)?
+                    kit.emit_for(store, "refund.done", "order", order, kit.json("{\"refund_id\":${std.json.encode(row)}}"))?
                 } else {
                     row = sql"insert into refund (store_id, payment_id, order_id, amount, idempotency_key)
                         values ($store, $payment, $order, ${part.amount}, $key) returning id".scalar<str>()?
@@ -364,6 +365,7 @@ pub fn flow_settle(store: str, order: str, refund: str) -> str needs { sql.Db } 
         book_refund(store, order, payment, refund, r.amount, r.currency)?
         count_refunded(store, order, r.amount, r.currency)?
     }
+    kit.emit_for(store, "refund.done", "order", order, kit.json("{\"refund_id\":${std.json.encode(refund)}}"))?
     after_ledger(store, order)?
     "done"
 }

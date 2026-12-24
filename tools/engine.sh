@@ -10,10 +10,12 @@ trap 'rm -rf "$work"' EXIT
 out=${1:-$work}
 tools/engine-build.sh "$out"
 tools/cart-js.sh "$out"
+# The React checkout's two files need Node; an image build hands them in already built.
+if [ -n "${CHECKOUT_UI_DIR:-}" ]; then cp "$CHECKOUT_UI_DIR"/checkout-* "$out/"; else tools/checkout-element.sh "$out"; fi
 hash_of() { sha256sum "$1" | cut -d' ' -f1; }
 {
     sed -n '1,/^namespace built$/p' src/built/engine_file.blood
-    for file in drawer.wasm form.wasm cart.js configure.js pay.js pay-test.js pay-revolut.js pay-stripe.js; do
+    for file in drawer.wasm form.wasm cart.js configure.js pay.js pay-test.js pay-revolut.js pay-stripe.js checkout-ui.js checkout-app.js; do
         name=${file%.wasm}
         upper=$(echo "$name" | tr a-z.- A-Z__)
         printf '\npub const %s_HASH: str = "%s"\n' "$upper" "$(hash_of "$out/$file")"

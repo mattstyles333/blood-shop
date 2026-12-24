@@ -1,0 +1,306 @@
+/// The handlers of the address search.
+namespace address
+
+/// Suggestions and picks in a minute or an hour, for one basket or customer and for one store.
+priv const LISTS_A_SHOPPER: u64 = 60u64
+priv const LISTS_A_STORE: u64 = 1200u64
+priv const PICKS_A_SHOPPER: u64 = 10u64
+priv const PICKS_A_STORE: u64 = 120u64
+
+/// Adds the domain to the server.
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Stdio } {
+    kit.serve<AddressApi.Routes>(mut w, { () -> http.ApiContract => AddressApi.contract() }, { () -> Vec<kit.OpDoc> => AddressApi.docs() }, []) { mut at => answer(mut at) }
+    kit.serve<AddressAdminApi.Routes>(mut w, { () -> http.ApiContract => AddressAdminApi.contract() }, { () -> Vec<kit.OpDoc> => AddressAdminApi.docs() }, []) { mut at => answer_admin(mut at) }
+}
+
+priv fn answer(mut at: http.At<AddressApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Stdio } {
+    provide { AddressApi.Live } { AddressApi.handle(mut at) }
+}
+
+priv fn answer_admin(mut at: http.At<AddressAdminApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Stdio } {
+    provide { AddressAdminApi.Live } { AddressAdminApi.handle(mut at) }
+}
+
+@derive(sql.Row)
+priv struct Set {
+    provider: str,
+    api_key: str,
+    key_last4: str,
+    daily_cap: i64,
+    countries: str,
+    picked: i64,
+    set_at: str,
+}
+
+priv fn set_of(store: str) -> Option<Set> needs { sql.Db } fails { sql.Error } {
+    sql"select p.provider, p.api_key, p.key_last4, p.daily_cap, p.countries,
+            coalesce((select u.picks from address_usage u where u.store_id = p.store_id and u.day = (now() at time zone 'utc')::date), 0) as picked,
+            to_jsonb(p.set_at) #>> '{}' as set_at
+        from address_provider p where p.store_id = $store".query_opt<Set>()?
+}
+
+priv fn offered_by(set: Set) -> Vec<str> {
+    let out: Vec<str> = []
+    if set.provider == "none" { return out }
+    if set.countries.len() > 0u64 {
+        for c in set.countries.split(",") { out.push("$c") }
+    } else if set.provider == "test" {
+        for c in TEST_COUNTRIES { out.push(c.clone()) }
+    } else {
+        out.push("GB")
+    }
+    out
+}
+
+/// The countries a page may draw the address box for today; empty where it should draw the fields.
+pub fn offered(store: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let .Some(set) = set_of(store)? else { return Vec.new() }
+    if set.picked >= set.daily_cap { return Vec.new() }
+    offered_by(set)
+}
+
+/// Who asks: the signed-in customer, or the basket whose token came. Anyone else is refused.
+priv fn need_shopper(store: str, cart_id: Option<str>) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    if cart_id is .Some(id) && kit.id_fits(kit.Holder.Cart, id) && kit.holds(kit.Holder.Cart, id)? {
+        let open = try {
+            sql"select exists (select 1 from cart where store_id = $store and id = $id and status = 'open')".scalar<bool>()?
+        } catch { e => fail kit.db_error(e) }
+        if open { return id.clone() }
+    }
+    if kit.signed_in() is .Some(who) { return who.id() }
+    fail kit.refuse("sign_in_required", "Send cart_id with the Cart-Token of that open basket, or a Customer-Token.")
+}
+
+/// The store's key, opened. Empty when `TOKEN_SECRET` is no longer the one it was sealed under.
+priv fn opened_key(sealed: str) -> str needs { sql.Db, kit.Ctx, payment.Desk } {
+    let opened: Result<str, sql.Error> = try { kit.unseal(payment.Desk.base().seal, sealed)? }
+    match opened {
+        .Ok(key) => key.clone(),
+        .Err(_) => "",
+    }
+}
+
+/// One call to the provider; `.None` when it did not answer or too many already wait.
+priv fn ask(path: str, bearer: str) -> Option<payment.WireReply> needs { payment.Desk } {
+    if !payment.Desk.enter_lookup() { return .None }
+    defer payment.Desk.leave()
+    payment.Desk.look_up(path, bearer)
+}
+
+/// The status alone: what was typed stays out of the log.
+priv fn log_failure(store: str, what: str, status: u16) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("{\"level\":\"warn\",\"event\":\"address_search\",\"store\":\"$store\",\"call\":\"$what\",\"status\":$status}")
+}
+
+priv fn suggestions(store: str, set: Set, typed: str, country: str, limit: u64) -> Vec<AddressSuggestion> needs { sql.Db, kit.Ctx, payment.Desk, std.sys.Stdio } fails { sql.Error } {
+    if set.provider == "test" { return test_matches(typed, country, limit) }
+    let none: Vec<AddressSuggestion> = []
+    let .Some(context) = context_of(country) else { return none }
+    let key = opened_key(set.api_key)
+    if key.len() == 0u64 { return none }
+    let asked: str = kit.url_encoded(typed)
+    let .Some(reply) = ask("/v1/autocomplete/addresses?query=$asked&context=$context&limit=$limit", key) else {
+        log_failure(store, "suggest", 0u16)
+        return none
+    }
+    if reply.status != 200u16 {
+        log_failure(store, "suggest", reply.status)
+        return none
+    }
+    ideal_suggestions(reply.body, limit)
+}
+
+/// Takes one of today's picks before the provider is asked, so that no two requests share the
+/// last one. False when the cap is reached.
+priv fn reserve_pick(store: str, cap: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let taken = sql"insert into address_usage (store_id, day, picks) select $store, (now() at time zone 'utc')::date, 1 where ${cap} > 0
+        on conflict (store_id, day) do update set picks = address_usage.picks + 1 where address_usage.picks < ${cap}
+        returning picks".scalar_opt<i64>()?
+    taken is .Some(_)
+}
+
+/// Gives a pick back: the provider refused, so nothing was billed.
+priv fn release_pick(store: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update address_usage set picks = picks - 1 where store_id = $store and day = (now() at time zone 'utc')::date and picks > 0".exec()?
+}
+
+priv fn picked(store: str, set: Set, id: str) -> AddressFound needs { sql.Db, kit.Ctx, payment.Desk, std.sys.Stdio } fails { sql.Error } {
+    if set.provider == "test" {
+        let .Some(found) = test_pick(id) else { return AddressFound {} }
+        if !reserve_pick(store, set.daily_cap)? { return AddressFound {} }
+        return found
+    }
+    let key = opened_key(set.api_key)
+    if key.len() == 0u64 || !reserve_pick(store, set.daily_cap)? { return AddressFound {} }
+    // No answer may still have been billed, so it stays counted against the cap.
+    let .Some(got) = ask("/v1/autocomplete/addresses/$id/gbr?remove_organisation=true", key) else {
+        log_failure(store, "pick", 0u16)
+        return AddressFound {}
+    }
+    if got.status != 200u16 {
+        log_failure(store, "pick", got.status)
+        release_pick(store)?
+        return AddressFound {}
+    }
+    ideal_address(got.body) ?? AddressFound {}
+}
+
+pub layer AddressApi.Live: AddressApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Stdio } {
+    fn addresses_list(q: Option<str>, country: Option<str>, limit: Option<u64>, cart_id: Option<str>) -> Vec<AddressSuggestion> fails { http.Answered } {
+        let store = kit.need_store()?
+        let shopper = need_shopper(store, cart_id)?
+        let none: Vec<AddressSuggestion> = []
+        let typed: str = q ?? ""
+        if typed.len() < 3u64 || typed.len() > 100u64 { return none }
+        if !kit.within("address_list", shopper, LISTS_A_SHOPPER, 60u64) || !kit.within("address_list_store", store, LISTS_A_STORE, 60u64) { return none }
+        try {
+            let .Some(set) = set_of(store)? else { return none }
+            if set.picked >= set.daily_cap { return none }
+            let countries = offered_by(set)
+            if countries.len() == 0u64 { return none }
+            let wanted: str = match country {
+                .Some(c) => c.clone(),
+                .None => countries[0u64].clone(),
+            }
+            if !countries.contains(wanted) { return none }
+            suggestions(store, set, typed, wanted, std.num.min(limit ?? MOST, MOST))?
+        } catch { e => fail kit.db_error(e) }
+    }
+
+    fn addresses_get(id: str, cart_id: Option<str>) -> AddressFound fails { http.Answered } {
+        let store = kit.need_store()?
+        let shopper = need_shopper(store, cart_id)?
+        if !id_fits(id) { return AddressFound {} }
+        if !kit.within("address_pick", shopper, PICKS_A_SHOPPER, 3600u64) || !kit.within("address_pick_store", store, PICKS_A_STORE, 60u64) { return AddressFound {} }
+        try {
+            let .Some(set) = set_of(store)? else { return AddressFound {} }
+            if set.provider == "none" || set.picked >= set.daily_cap { return AddressFound {} }
+            picked(store, set, id)?
+        } catch { e => fail kit.db_error(e) }
+    }
+}
+
+priv fn shown(set: Option<Set>) -> AddressProvider {
+    match set {
+        .Some(s) => AddressProvider {
+            provider: s.provider.clone(), key_last4: s.key_last4.clone(), daily_cap: s.daily_cap,
+            countries: offered_by(s), picked_today: s.picked, set_at: .Some(s.set_at.clone()),
+        },
+        .None => AddressProvider { provider: "none", key_last4: "", daily_cap: 500i64, countries: Vec.new(), picked_today: 0i64, set_at: .None },
+    }
+}
+
+priv fn last4(text: str) -> str {
+    let bytes: [u8] = text
+    if bytes.len < 4u64 { return "" }
+    (std.bytes.to_str(bytes[bytes.len - 4u64..bytes.len]) ?? "").clone()
+}
+
+priv fn has_country(provider: str, country: str) -> bool {
+    if provider == "test" { return TEST_COUNTRIES[0u64] == country || TEST_COUNTRIES[1u64] == country || TEST_COUNTRIES[2u64] == country || TEST_COUNTRIES[3u64] == country }
+    context_of(country) is .Some(_)
+}
+
+priv fn joined(list: Vec<str>) -> str {
+    let out: str = ""
+    for c in list {
+        if out.len() > 0u64 { out.push(",") }
+        out.push(c)
+    }
+    out
+}
+
+priv fn keep(store: str, input: AddressProviderInput) -> AddressProvider needs { sql.Db, kit.Ctx, payment.Desk } fails { http.Answered, sql.Error } {
+    let _ = sql"select count(pg_advisory_xact_lock(hashtextextended(${store} || '|address_provider', 0)))".scalar<i64>()?
+    let old: Option<Set> = set_of(store)?
+    let faults: Vec<engine.ProblemField> = []
+    let provider: str = input.provider.clone()
+    if provider != "ideal_postcodes" && provider != "test" && provider != "none" {
+        faults.push(kit.field_error("provider", "unknown", "The providers are ideal_postcodes, test and none."))
+    }
+    // Only one provider takes a key, so it is kept while another is chosen and the search can be
+    // switched back on.
+    let sealed: str = match old { .Some(o) => o.api_key.clone(), .None => "" }
+    let tail: str = match old { .Some(o) => o.key_last4.clone(), .None => "" }
+    if input.key is .Some(key) {
+        if key.len() < 4u64 || key.len() > 100u64 || !id_fits(key) {
+            faults.push(kit.field_error("key", "invalid", "A key as the provider shows it."))
+        } else {
+            sealed = kit.seal(payment.Desk.base().seal, key)?
+            tail = last4(key)
+        }
+    }
+    if provider == "ideal_postcodes" && sealed.len() == 0u64 && input.key is .None { faults.push(kit.field_error("key", "required", "Give the API key.")) }
+    let cap: i64 = input.daily_cap ?? (match old { .Some(o) => o.daily_cap, .None => 500i64 })
+    if cap < 0i64 || cap > 1000000i64 { faults.push(kit.field_error("daily_cap", "out_of_range", "From 0 to 1000000.")) }
+    let countries: str = match input.countries {
+        .Some(list) => {
+            for c in list {
+                if !has_country(provider, c) { faults.push(kit.field_error("countries", "unknown", "The provider has no search for one of these countries.")) }
+            }
+            joined(list)
+        },
+        // Those set before that the provider now chosen has too.
+        .None => match old {
+            .Some(o) => {
+                let kept: Vec<str> = []
+                for c in o.countries.split(",") {
+                    if c.len() > 0u64 && has_country(provider, "$c") { kept.push("$c") }
+                }
+                joined(kept)
+            },
+            .None => "",
+        },
+    }
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    let _ = sql"insert into address_provider (store_id, provider, api_key, key_last4, daily_cap, countries)
+        values ($store, $provider, $sealed, $tail, $cap, $countries)
+        on conflict (store_id) do update set provider = excluded.provider, api_key = excluded.api_key, key_last4 = excluded.key_last4,
+            daily_cap = excluded.daily_cap, countries = excluded.countries, set_at = now()".exec()?
+    kit.emit("address_provider.set", "address_provider", store, kit.empty_object())?
+    shown(set_of(store)?)
+}
+
+priv fn checked(set: Set) -> AddressProviderCheck needs { sql.Db, kit.Ctx, payment.Desk } fails { sql.Error } {
+    if set.provider == "none" { return AddressProviderCheck { ok: false, detail: "No provider is chosen." } }
+    if set.provider == "test" { return AddressProviderCheck { ok: true, detail: "The test provider has invented addresses only." } }
+    // A failed opening aborts the request's transaction unless it is taken back.
+    let _ = sql"savepoint address_key".exec()?
+    let key = opened_key(set.api_key)
+    if key.len() == 0u64 { let _ = sql"rollback to savepoint address_key".exec()? }
+    if key.len() == 0u64 { return AddressProviderCheck { ok: false, detail: "The key cannot be read: set it again." } }
+    let .Some(reply) = ask("/v1/keys/$key", "") else { return AddressProviderCheck { ok: false, detail: "The provider did not answer." } }
+    if reply.status != 200u16 { return AddressProviderCheck { ok: false, detail: "The provider answered ${reply.status}: check the key." } }
+    match ideal_key_usable(reply.body) {
+        .Some(true) => AddressProviderCheck { ok: true, detail: "The provider accepts the key." },
+        .Some(false) => AddressProviderCheck { ok: false, detail: "The key cannot be used now: it may have no lookups left." },
+        .None => AddressProviderCheck { ok: false, detail: "The provider's answer cannot be read." },
+    }
+}
+
+pub layer AddressAdminApi.Live: AddressAdminApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Stdio } {
+    fn address_provider_get() -> AddressProvider fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try { shown(set_of(store)?) } catch { e => fail kit.db_error(e) }
+    }
+
+    fn address_provider_put(input: AddressProviderInput) -> AddressProvider fails { http.Answered } {
+        let store = kit.need_scope("manage")?
+        try {
+            keep(store, input)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn address_provider_check() -> AddressProviderCheck fails { http.Answered } {
+        let store = kit.need_scope("manage")?
+        try {
+            match set_of(store)? {
+                .Some(set) => checked(set)?,
+                .None => AddressProviderCheck { ok: false, detail: "No provider is chosen." },
+            }
+        } catch { e => fail kit.db_error(e) }
+    }
+}

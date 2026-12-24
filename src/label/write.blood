@@ -1,0 +1,120 @@
+/// Writing labels. A member that is sent replaces that whole set; one that is left out stays.
+namespace label
+
+
+priv fn refused(path: str, message: str) -> http.Answered { kit.invalid([kit.field_error(path, "invalid", message)]) }
+
+/// A body without the labels, and the labels alone; nothing when it carries none. With
+/// `variants`, each of `variants[]` may carry its own.
+pub fn split_members(body: str, variants: bool) -> Option<(str, str)> needs { sql.Db } fails { sql.Error } {
+    let named = body.contains("\"tags\"") || body.contains("\"fields\"") || body.contains("\"external_ids\"")
+    if !named || body.contains("\\u0000") { return .None }
+    let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(body)?) } catch { std.json.Bad { .. } => .None }
+    let .Some(std.json.Value.Object { .. }) = parsed else { return .None }
+    let taken = sql"select label_members($body::jsonb, $variants)::text".scalar<str>()?
+    if taken == "{}" { return .None }
+    let rest = sql"select label_rest($body::jsonb, $variants)::text".scalar<str>()?
+    .Some((rest, taken))
+}
+
+priv fn set_tags(store: str, kind: str, record: str, tags: Vec<str>) needs { sql.Db, std.sys.Stdio } fails { sql.Error, http.Answered } {
+    if !takes_labels(kind) { fail refused("tags", "This record takes no tags.") }
+    if tags.len() > 100u64 { fail refused("tags", "At most 100.") }
+    let wanted: Vec<str> = []
+    for i in 0u64..tags.len() {
+        let .Some(tag) = tag_of(tags[i]) else { fail refused("tags[$i]", "1 to 64 characters, without a comma.") }
+        wanted.push(tag)
+    }
+    // One that stays is not written again: a customer group may be filled by it.
+    let kept = std.json.encode(wanted)
+    let moved = sql"with gone as (delete from tag where store_id = $store and record_kind = $kind and record_id = $record
+            and tag not in (select jsonb_array_elements_text(${kept}::jsonb)) returning tag)
+        select coalesce(bool_or(tag_moves_prices($store, $kind, tag)), false) from gone".scalar<bool>()?
+    for tag in wanted {
+        if add_tag(store, kind, record, tag)? { moved = true }
+    }
+    if moved { price.settle(store)? }
+}
+
+/// Sets a tag; true when prices moved by it, which `price.settle` then works out.
+priv fn add_tag(store: str, kind: str, record: str, tag: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"with made as (insert into tag (store_id, record_kind, record_id, tag) values ($store, $kind, $record, $tag)
+            on conflict do nothing returning tag)
+        select coalesce(bool_or(tag_moves_prices($store, $kind, tag)), false) from made".scalar<bool>()?
+}
+
+/// Takes a tag off; answers as [[add_tag]] does.
+priv fn drop_tag(store: str, kind: str, record: str, tag: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"with gone as (delete from tag where store_id = $store and record_kind = $kind and record_id = $record and tag = $tag
+            returning tag)
+        select coalesce(bool_or(tag_moves_prices($store, $kind, tag)), false) from gone".scalar<bool>()?
+}
+
+priv fn set_fields(store: str, kind: str, record: str, members: str, names: Vec<str>, values: Vec<std.json.Value>) needs { sql.Db } fails { sql.Error, http.Answered } {
+    if !takes_labels(kind) { fail refused("fields", "This record takes no fields.") }
+    let _ = sql"delete from field_value where store_id = $store and record_kind = $kind and record_id = $record".exec()?
+    for i in 0u64..names.len() {
+        // `null` leaves the field empty.
+        if values[i] is std.json.Value.Null { continue }
+        let name: str = names[i].clone()
+        let found = sql"select kind from field_definition where store_id = $store and record_kind = $kind and name = $name".query_opt<Definition>()?
+        let .Some(definition) = found else { fail refused("fields.$name", "No field of this name: define it with PUT /v1/admin/fields/$kind/$name.") }
+        let date_ok: bool = definition.kind != "date" || sql"select coalesce(pg_input_is_valid($members::jsonb -> 'fields' ->> $name, 'date') and ($members::jsonb -> 'fields' ->> $name) like '____-__-__', false)".scalar<bool>()?
+        if !value_fits(definition.kind, values[i]) || !date_ok { fail refused("fields.$name", "Not a ${definition.kind} value.") }
+        let _ = sql"insert into field_value (store_id, record_kind, record_id, name, value)
+            values ($store, $kind, $record, $name, $members::jsonb -> 'fields' -> $name)".exec()?
+    }
+}
+
+priv fn set_external(store: str, kind: str, record: str, systems: Vec<str>, values: Vec<std.json.Value>) needs { sql.Db } fails { sql.Error, http.Answered } {
+    let _ = sql"delete from external_id where store_id = $store and record_kind = $kind and record_id = $record".exec()?
+    for i in 0u64..systems.len() {
+        if values[i] is std.json.Value.Null { continue }
+        let system: str = systems[i].clone()
+        let id: str = match values[i] {
+            std.json.Value.Str { value } => value.clone(),
+            _ => "",
+        }
+        if !system_ok(system) || id.len() == 0u64 || id.len() > 128u64 { fail refused("external_ids.$system", "A system of small letters, and an ID of 1 to 128 characters.") }
+        if by_external(store, kind, system, id)? is .Some(other) { fail kit.refuse("conflict", "$other already has this ID of $system.") }
+        let _ = sql"insert into external_id (store_id, record_kind, record_id, system, external_id) values ($store, $kind, $record, $system, $id)".exec()?
+    }
+}
+
+/// Writes what `members` (`{"tags":[..],"fields":{..},"external_ids":{..}}`) carries.
+pub fn write_labels(store: str, kind: str, record: str, members: str) needs { sql.Db, std.sys.Stdio } fails { sql.Error, http.Answered } {
+    let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(members)?) } catch { std.json.Bad { .. } => .None }
+    let .Some(std.json.Value.Object { keys, values }) = parsed else { fail refused("tags", "Not an object.") }
+    for i in 0u64..keys.len() {
+        if values[i] is std.json.Value.Null { continue }
+        if keys[i] == "tags" {
+            let std.json.Value.List { items } = values[i] else { fail refused("tags", "A list of words.") }
+            let tags: Vec<str> = []
+            for j in 0u64..items.len() {
+                tags.push(match items[j] {
+                    std.json.Value.Str { value } => value.clone(),
+                    _ => "",
+                })
+            }
+            set_tags(store, kind, record, tags)?
+        } else if keys[i] == "fields" {
+            let std.json.Value.Object { keys: names, values: held } = values[i] else { fail refused("fields", "Names with values.") }
+            let called: Vec<str> = []
+            let given: Vec<std.json.Value> = []
+            for j in 0u64..names.len() {
+                called.push(names[j].clone())
+                given.push(held[j].clone())
+            }
+            set_fields(store, kind, record, members, called, given)?
+        } else if keys[i] == "external_ids" {
+            let std.json.Value.Object { keys: systems, values: held } = values[i] else { fail refused("external_ids", "Systems with IDs.") }
+            let called: Vec<str> = []
+            let given: Vec<std.json.Value> = []
+            for j in 0u64..systems.len() {
+                called.push(systems[j].clone())
+                given.push(held[j].clone())
+            }
+            set_external(store, kind, record, called, given)?
+        }
+    }
+}

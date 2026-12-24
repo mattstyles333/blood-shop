@@ -7,7 +7,7 @@ priv fn answer_staff(mut at: http.At<StaffOrderApi.Routes>) -> http.Response nee
 /// Adds staff's order operations. Cancel and `mark_paid` call a provider, so they run their own
 /// transactions.
 pub fn mount_staff(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
-    kit.serve<StaffOrderApi.Routes>(mut w, { () -> http.ApiContract => StaffOrderApi.contract() }, { () -> Vec<kit.OpDoc> => StaffOrderApi.docs() }, ["orders_admin_cancel", "orders_mark_paid"]) { mut at => answer_staff(mut at) }
+    kit.serve<StaffOrderApi.Routes>(mut w, { () -> http.ApiContract => StaffOrderApi.contract() }, { () -> Vec<kit.OpDoc> => StaffOrderApi.docs() }, ["orders_capture", "orders_release", "orders_admin_cancel", "orders_mark_paid", "payment_sessions_refund"]) { mut at => answer_staff(mut at) }
 }
 
 /// The writes that run in the server's transaction.
@@ -17,6 +17,8 @@ priv enum Act {
     Hold(HoldInput),
     Release(ReleaseInput),
     Note(str),
+    EditNote(str, str),
+    DropNote(str),
     Waive,
 }
 
@@ -56,6 +58,8 @@ priv fn run(store: str, order: str, act: Act) needs { sql.Db, sql.pg.Pg, kit.Ctx
         .Hold(input) => hold_order(store, order, input)?,
         .Release(input) => release_order(store, order, input)?,
         .Note(note) => add_note(store, order, note)?,
+        .EditNote(note_id, note) => edit_note(store, order, note_id, note)?,
+        .DropNote(note_id) => drop_note(store, order, note_id)?,
         .Waive => { let _ = flow_waive(store, order)? },
     }
 }
@@ -78,9 +82,30 @@ priv fn written(store: str, order: str, act: Act) -> StaffOrder needs { payment.
     staff_order(store, order)?
 }
 
+priv fn start_step(tx: u64, store: str, order: str, kind: str, amount: Option<i64>, key: str) -> Result<str, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { sql.InTx(tx) } {
+        try {
+            kit.Ctx.made(order)
+            .Ok(start_ask(store, order, kind, amount, key)?)
+        } catch {
+            http.Answered { answer } => .Err(http.Answered { answer: move answer }),
+            e => .Err(kit.db_error(e)),
+        }
+    }
+}
+
+priv fn held_money(store: str, order: str, kind: str, amount: Option<i64>) -> StaffOrder needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let key: str = kit.need_key()?
+    // A repeat finds its own ask and sends it again only while it is unanswered.
+    let _ = kit.replay()
+    let ask = kit.tx({ tx => start_step(tx, store, order, kind, amount, key) })?
+    send_ask(store, ask)?
+    staff_order(store, order)?
+}
+
 pub layer StaffOrderApi.Live: StaffOrderApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
-    fn orders_list(status: Option<str>, payment_status: Option<str>, fulfilment_status: Option<str>, hold: Option<str>, email: Option<str>, short: Option<bool>, limit: Option<u64>, cursor: Option<str>, dispatch_by_to: Option<str>, sort: Option<str>) -> kit.List<StaffOrderRow> fails { http.Answered } {
-        staff_list(status, payment_status, fulfilment_status, hold, email, short, limit, cursor, Sorting { by: sort.clone(), to: dispatch_by_to.clone() })?
+    fn orders_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<StaffOrderRow> fails { http.Answered } {
+        staff_list(req, limit, cursor)?
     }
 
     fn orders_admin_get(id: str) -> StaffOrder fails { http.Answered } {
@@ -102,6 +127,16 @@ pub layer StaffOrderApi.Live: StaffOrderApi needs { sql.Db, sql.pg.Pg, kit.Ctx, 
         let store = kit.need_scope("write")?
         if kit.replay() is .None || still_to_cancel(store, id)? { cancel_order(store, id, input.refund ?? "", kit.need_key()?)? }
         staff_order(store, id)?
+    }
+
+    fn orders_capture(id: str, input: CaptureInput) -> StaffOrder fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        held_money(store, id, "capture", input.amount)?
+    }
+
+    fn orders_release(id: str) -> StaffOrder fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        held_money(store, id, "release", .None)?
     }
 
     fn orders_refund(id: str, input: RefundInput) -> StaffOrder fails { http.Answered } {
@@ -129,6 +164,26 @@ pub layer StaffOrderApi.Live: StaffOrderApi needs { sql.Db, sql.pg.Pg, kit.Ctx, 
     fn orders_note(id: str, input: NoteInput) -> StaffOrder fails { http.Answered } {
         let store = kit.need_scope("write")?
         written(store, id, .Note(input.note.clone()))?
+    }
+
+    fn payment_sessions_list() -> Vec<StaffUnordered> fails { http.Answered } {
+        let _ = kit.need_scope("read")?
+        list_unordered()?
+    }
+
+    fn payment_sessions_refund(id: str) -> StaffUnordered fails { http.Answered } {
+        let _ = kit.need_scope("write")?
+        refund_unordered(id)?
+    }
+
+    fn orders_edit_note(id: str, note_id: str, input: NoteInput) -> StaffOrder fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        written(store, id, .EditNote(note_id.clone(), input.note.clone()))?
+    }
+
+    fn orders_delete_note(id: str, note_id: str) -> StaffOrder fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        written(store, id, .DropNote(note_id.clone()))?
     }
 
     fn orders_waive_refund(id: str) -> StaffOrder fails { http.Answered } {

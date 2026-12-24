@@ -24,6 +24,7 @@ fn pricing_in(v: std.json.Value, mut bad: Miss) -> cart.types.Pricing {
             unit_amount: oint(l, "unit_amount", mut bad), line_charge: oint(l, "line_charge", mut bad),
             quantity: int(l, "quantity", mut bad), weight_g: int(l, "weight_g", mut bad), ships: bit(l, "ships", mut bad),
             ladder: ladder,
+            gift_of: otxt(l, "gift_of", mut bad),
         })
     }
     let discounts: Vec<cart.types.PricingDiscount> = []
@@ -34,12 +35,21 @@ fn pricing_in(v: std.json.Value, mut bad: Miss) -> cart.types.Pricing {
             "amount" => .Amount,
             "free_shipping" => .FreeShipping,
             "quantity_free" => .QuantityFree,
+            "tier_percent" => .TierPercent,
+            "tier_amount" => .TierAmount,
+            "gift" => .Gift,
             _ => {
                 miss("kind", mut bad)
                 .Percent
             },
         }
+        let tiers: Vec<engine.Tier> = []
+        for t in 0u64..rows(d, "tiers", mut bad) {
+            let step = row(d, "tiers", t, mut bad)
+            tiers.push(engine.Tier { quantity: int(step, "quantity", mut bad), value: int(step, "value", mut bad) })
+        }
         discounts.push(cart.types.PricingDiscount {
+            tiers: tiers, off_bp: int(d, "off_bp", mut bad), gets: txts(d, "gets", mut bad),
             id: txt(d, "id", mut bad), code: otxt(d, "code", mut bad), title: txt(d, "title", mut bad), kind: kind,
             value: int(d, "value", mut bad), currency: otxt(d, "currency", mut bad),
             applies_to: txts(d, "applies_to", mut bad), min_subtotal: oint(d, "min_subtotal", mut bad),
@@ -50,7 +60,13 @@ fn pricing_in(v: std.json.Value, mut bad: Miss) -> cart.types.Pricing {
     let delivery_rates: Vec<engine.DeliveryRate> = []
     for i in 0u64..rows(v, "delivery_rates", mut bad) {
         let r = row(v, "delivery_rates", i, mut bad)
+        let for_items: Vec<engine.ItemRate> = []
+        for n in 0u64..rows(r, "for_items", mut bad) {
+            let item = row(r, "for_items", n, mut bad)
+            for_items.push(engine.ItemRate { ids: txts(item, "ids", mut bad), amount: int(item, "amount", mut bad) })
+        }
         delivery_rates.push(engine.DeliveryRate {
+            min_value: oint(r, "min_value", mut bad), max_value: oint(r, "max_value", mut bad), for_items: for_items, add_up: bit(r, "add_up", mut bad),
             code: txt(r, "code", mut bad), currency: txt(r, "currency", mut bad), amount: oint(r, "amount", mut bad),
             free_from: oint(r, "free_from", mut bad), min_weight_g: oint(r, "min_weight_g", mut bad),
             max_weight_g: oint(r, "max_weight_g", mut bad), collect: collect_of(r, mut bad),
@@ -143,6 +159,7 @@ fn setups_in(v: std.json.Value, mut bad: Miss) -> Vec<cart.types.PaymentSetup> {
         out.push(cart.types.PaymentSetup {
             provider: txt(s, "provider", mut bad), mode: txt(s, "mode", mut bad),
             public_key: otxt(s, "public_key", mut bad), script: otxt(s, "script", mut bad),
+            card_form: otxt(s, "card_form", mut bad), capture: otxt(s, "capture", mut bad),
         })
     }
     out
@@ -188,6 +205,7 @@ fn payment_in(v: std.json.Value, mut bad: Miss) -> Option<cart.types.Payment> {
             "redirect" => .Redirect,
             "poll" => .Poll,
             "widget" => .Widget,
+            "submit" => .Submit,
             _ => {
                 miss("kind", mut bad)
                 .NoAction

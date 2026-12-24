@@ -1,0 +1,72 @@
+/// Every table in `migrations/` must be one the test clock can tell the store of, or be named in
+/// `exceptions()` of `src/clock/logic.blood`. Needs no database: `blood run tools.clock.main`.
+namespace tools.clock
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        run()?
+    } catch {
+        tools.Fault { message } => {
+            std.sys.Stdio.eprintln(message)
+            1u8
+        },
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("cannot list migrations/")
+            1u8
+        },
+    }
+}
+
+/// The names in the `kept("…"` lines.
+priv fn kept_names(code: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in code.split("\n") {
+        let t = line.trim()
+        if !t.starts_with("kept(\"") { continue }
+        let parts = t.split("\"")
+        if parts.len() > 1u64 { out.push(parts[1u64].clone()) }
+    }
+    out
+}
+
+priv fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { tools.Fault, std.sys.IoError } {
+    let files: Vec<str> = []
+    for e in std.sys.Fs.list("migrations")? {
+        if e.name.ends_with(".sql") { files.push(e.name.clone()) }
+    }
+    files.sort()
+    let tables: Map<str, Vec<str>> = Map.new()
+    let statements: Vec<str> = []
+    for file in files {
+        let sql = tools.privacy.split(tools.read("migrations/$file")?)
+        for s in sql.statements {
+            let _ = tools.privacy.apply(s, mut tables)
+            statements.push(s.clone())
+        }
+    }
+    let kept = kept_names(tools.read("src/clock/logic.blood")?)
+    let owned: Vec<str> = []
+    tables.for_each { name, columns =>
+        if columns.contains("store_id") { owned.push(name.clone()) }
+    }
+    let lost: Vec<str> = []
+    tables.for_each { name, columns =>
+        if !columns.contains("store_id") && !kept.contains(name) && !child(name, statements, owned) { lost.push(name.clone()) }
+    }
+    if lost.is_empty() { return 0u8 }
+    let all = std.text.join(lost, ", ")
+    std.sys.Stdio.eprintln("The test clock cannot tell whose rows these tables hold: $all\nGive each a store_id (or a foreign key to a table with one), or list it with its reason in exceptions() of src/clock/logic.blood.")
+    1u8
+}
+
+/// Whether a statement that makes or changes `name` gives it a foreign key to a store's table.
+priv fn child(name: str, statements: Vec<str>, owned: Vec<str>) -> bool {
+    for s in statements {
+        let words: str = s.replace("\n", " ").replace("(", " (").replace("TABLE", "table").replace("REFERENCES", "references")
+        if !words.contains("table $name ") { continue }
+        for parent in owned {
+            if words.contains("references $parent ") { return true }
+        }
+    }
+    false
+}

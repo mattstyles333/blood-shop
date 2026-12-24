@@ -170,6 +170,11 @@ pub fn gather(id: str, head: HeadRow, move lines: Vec<LineRow>, held_codes: Vec<
         } else {
             []
         }
+        // Whoever buys, as prices take them. With a shop's page the session has to be there as well:
+        // a customer who signed out is a guest who holds the basket's token.
+        let owner: Option<str> = if head.company_id is .Some(_) { head.company_id.clone() } else { head.customer_id.clone() }
+        let who = kit.Ctx.caller()
+        let buyer: Option<str> = if who.kind == kit.Kind.Publishable && who.customer_id is .None { .None } else { owner }
         let facts = rules.load_rules(rules.RuleAsk {
             store: store.clone(),
             storefront_id: .Some(head.storefront_id.clone()),
@@ -179,6 +184,7 @@ pub fn gather(id: str, head: HeadRow, move lines: Vec<LineRow>, held_codes: Vec<
             locale: locale.clone(),
             codes: entered,
             email: head.email.clone(),
+            buyer,
             now: now.clone(),
             country: at.clone(),
             r#region,
@@ -186,8 +192,22 @@ pub fn gather(id: str, head: HeadRow, move lines: Vec<LineRow>, held_codes: Vec<
         let limited_to: Set<str> = Set.new()
         for d in facts.discounts {
             for held in d.applies_to { limited_to.insert(held.clone()) }
+            for held in d.gets { limited_to.insert(held.clone()) }
         }
-        let goods = read(head.company_id.clone(), head.currency.clone(), head.storefront_id.clone(), id, lines, pricing, limited_to, shown)?
+        for zone in facts.zones {
+            for rate in zone.rates {
+                for item in rate.for_items {
+                    for held in item.ids { limited_to.insert(held.clone()) }
+                }
+            }
+        }
+        let open = head.status == "open"
+        if open {
+            for gift in offered_gifts(id, facts.discounts.clone()) {
+                if !lines.any({ l => l.id == gift.id }) { lines.push(gift.clone()) }
+            }
+        }
+        let goods = read(head, id, lines, pricing, limited_to, shown)?
         let tax_names: Map<i64, str> = Map.new()
         let taxed: Vec<str> = [at.clone()]
         for row in cart.tax_names(store, taxed)? { tax_names.insert(row.rate_ppm, row.name.clone()) }
@@ -196,7 +216,14 @@ pub fn gather(id: str, head: HeadRow, move lines: Vec<LineRow>, held_codes: Vec<
             .Some(company_id) => {
                 let member: str = (kit.Ctx.caller().customer_id ?? "").clone()
                 match company_of(store, company_id, member)? {
-                    .Some(row) => .Some(company_view(row, head.currency, locale)),
+                    .Some(row) => {
+                        let view = company_view(row, head.currency, locale)
+                        // A branch's own terms stand in for the company's, in the company's currency.
+                        if head.company_location_id is .Some(at) && view.currency is .Some(_) {
+                            if location_terms(store, at)? is .Some(days) { view.terms_days = .Some(days) }
+                        }
+                        .Some(view)
+                    },
                     .None => .None,
                 }
             },
@@ -223,6 +250,16 @@ pub fn gather(id: str, head: HeadRow, move lines: Vec<LineRow>, held_codes: Vec<
             },
             .None => .None,
         }
+        let ruled_products: Vec<str> = []
+        let ruled_variants: Vec<str> = []
+        for line in lines {
+            let .Some(variant) = line.variant_id else { continue }
+            let .Some(found) = goods.by_line.get_view_str(line.id) else { continue }
+            let good: Good = found.to_owned()
+            ruled_products.push(good.product_id.clone())
+            ruled_variants.push(variant.clone())
+        }
+        let limits = quantity_limits(store, head, now.clone(), ruled_products, ruled_variants)?
         let row_head = Head {
             id: id.clone(),
             status: status_of(head.status),
@@ -233,6 +270,7 @@ pub fn gather(id: str, head: HeadRow, move lines: Vec<LineRow>, held_codes: Vec<
             locale: locale.clone(),
             storefront: head.storefront.clone(),
             customer_id: head.customer_id.clone(),
+            company_location_id: head.company_location_id.clone(),
             email: head.email.clone(),
             phone: head.phone.clone(),
             first_name: head.first_name.clone(),
@@ -250,7 +288,7 @@ pub fn gather(id: str, head: HeadRow, move lines: Vec<LineRow>, held_codes: Vec<
         }
         let hidden = !goods.sees
         let notes = shop_notes(store, head.storefront_id, locale)?
-        Facts {
+        let built = Facts {
             head: row_head,
             country,
             tax_inclusive: head.tax_inclusive,
@@ -274,10 +312,12 @@ pub fn gather(id: str, head: HeadRow, move lines: Vec<LineRow>, held_codes: Vec<
             time: head.time.clone(),
             with_pricing: pricing,
             notes,
+            limits,
             order: became(store, head, id)?,
             quote: quote_of_cart(store, id)?,
             approval: if head.company_id is .Some(_) { approval_of(store, id, head.version)? } else { .None },
         }
+        if open { settled(built) } else { built }
     } catch {
         http.Answered { answer } => fail http.Answered { answer },
         e => fail kit.db_error(e),

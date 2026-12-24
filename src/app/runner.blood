@@ -82,7 +82,7 @@ pub fn run_importer(config: Config, money: payment.Settings, routes: Vec<kit.Rou
         down = events.note_ready(down, ok, "importer")
         let did: u64 = if ok {
             provide { sql.pg.Pooled(slots.pools[0u64]) } {
-                import_turn(config, money.clone(), routes, name, server)
+                import_turn(config, money.clone(), routes, name, server) + bulk_turn(config, money.clone(), routes, server)
             }
         } else {
             0u64
@@ -105,6 +105,57 @@ priv fn import_turn(config: Config, money: payment.Settings, routes: Vec<kit.Rou
             std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"job\",\"job\":\"import\",\"error\":\"$e\"}")
             0u64
         },
+    }
+}
+
+/// What `bulk_turn` gives a turn to.
+priv enum BulkJob { Export, Change, Planned }
+
+/// One export's page, one bulk change's next rows and one planned change that is due, after the
+/// import's turn. Each is claimed right before its own turn, and one that fails holds up no other.
+priv fn bulk_turn(config: Config, money: payment.Settings, routes: Vec<kit.Route>, server: http.ServerHandle) -> u64 needs { http.HostLookup, sql.Db, sql.pg.Pg, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    bulk_job(BulkJob.Export, config, money.clone(), routes, server)
+        + bulk_job(BulkJob.Change, config, money.clone(), routes, server)
+        + bulk_job(BulkJob.Planned, config, money, routes, server)
+}
+
+priv fn bulk_job(job: BulkJob, config: Config, money: payment.Settings, routes: Vec<kit.Route>, server: http.ServerHandle) -> u64 needs { http.HostLookup, sql.Db, sql.pg.Pg, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    let name: str = match job {
+        .Export => "export",
+        .Change => "bulk",
+        .Planned => "planned",
+    }
+    try {
+        match job {
+            .Export => {
+                let .Some(it) = bulk.claim_export()? else { return 0u64 }
+                run_bulk(config, money, routes, server, it.key_id.clone(), .Some(it.clone()), .None, .None)?
+            },
+            .Change => {
+                let .Some(it) = bulk.claim_change()? else { return 0u64 }
+                run_bulk(config, money, routes, server, it.key_id.clone(), .None, .Some(it.clone()), .None)?
+            },
+            .Planned => {
+                let .Some(it) = planned.claim()? else { return 0u64 }
+                run_bulk(config, money, routes, server, it.planned_by.clone(), .None, .None, .Some(it.clone()))?
+            },
+        }
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"job\",\"job\":\"$name\",\"error\":\"$e\"}")
+            0u64
+        },
+    }
+}
+
+priv fn run_bulk(config: Config, money: payment.Settings, routes: Vec<kit.Route>, server: http.ServerHandle, key: str, export: Option<bulk.ExportRow>, change: Option<bulk.ChangeRow>, due: Option<planned.Due>) -> u64 needs { http.HostLookup, sql.Db, sql.pg.Pg, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { sql.Error } {
+    provide { mail.Sender(config.echo_codes, config.mail, 1u64, std.sync.Shared.new_mutex(0u64)), payment.Counter(money, payment.new_waiting(), 1u64) } {
+        provide { Operations.Live(routes.clone(), plans_of(routes.clone()), Acting.KeyId { id: key.clone() }, "", config.token_secret.clone(), kit.new_counts(), kit.new_sending()) } {
+            match due {
+                .Some(plan) => planned.turn(plan)?,
+                .None => bulk.turn(kit.Operations.list(), export, change, || server.is_stopping())?,
+            }
+        }
     }
 }
 

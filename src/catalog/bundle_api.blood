@@ -1,0 +1,276 @@
+/// Bundles: several variants sold together at one price.
+namespace catalog
+
+/// Bundles.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Bundles")
+pub service Bundles {
+    /// The store's bundles, by key.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    /// Refuses: invalid_input.
+    @http.get(path: "/admin/bundles")
+    fn bundles_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<Bundle> fails { http.Answered }
+
+    /// One bundle.
+    /// - `key`: your own name for it.
+    /// Refuses: not_found.
+    @http.get(path: "/admin/bundles/{key}")
+    fn bundles_get(key: str) -> Bundle fails { http.Answered }
+
+    /// Creates or replaces a bundle. Give `prices` (one bundle, per currency) or `percent_off_bp`
+    /// (off the sum of its parts' prices), one of the two. A part with several `skus` is a choice
+    /// the shopper makes. Idempotent.
+    /// - `key`: your own name for it.
+    /// Refuses: invalid_input.
+    @http.put(path: "/admin/bundles/{key}")
+    fn bundles_put(key: str, input: BundleInput) -> Bundle fails { http.Answered }
+
+    /// Removes a bundle: it is archived, can no longer be bought and blocks a cart that holds it.
+    /// - `key`: your own name for it.
+    /// Refuses: not_found.
+    @http.delete(path: "/admin/bundles/{key}")
+    fn bundles_delete(key: str) fails { http.Answered }
+
+    /// A bundle as a shopper's page needs it, without the choices kept from this buyer. Add it to a cart with `carts.add_bundle`.
+    /// - `key`: the bundle.
+    /// Refuses: not_found.
+    @http.get(path: "/bundles/{key}")
+    fn bundles_shown(key: str) -> ShownBundle fails { http.Answered }
+}
+
+/// One part of a bundle.
+@derive(std.Json, kit.Shape)
+pub struct BundlePart {
+    /// The variants this part can be; more than one is the shopper's choice.
+    @kit.Shape(example: "[\"AV-100-BLK\"]")
+    pub skus: Vec<str>,
+    /// Units in one bundle.
+    @kit.Shape(example: "1")
+    pub quantity: i64 = 1,
+}
+
+/// What one bundle costs in a currency.
+@derive(std.Json, kit.Shape)
+pub struct BundlePrice {
+    @kit.Shape(example: "GBP")
+    pub currency: str,
+    /// Minor units, with tax where the market shows prices with it.
+    @kit.Shape(example: "9900")
+    pub amount: i64,
+}
+
+/// A bundle as the request says it.
+@derive(std.Json, kit.Shape)
+pub struct BundleInput {
+    @kit.Shape(example: "Frame with case")
+    pub title: str,
+    pub parts: Vec<BundlePart>,
+    /// What the whole costs, one for each currency; or give `percent_off_bp`.
+    pub prices: Vec<BundlePrice> = [],
+    /// Basis points off the sum of the parts: 1000 is 10 percent. Instead of `prices`.
+    @kit.Shape(example: "1000")
+    pub percent_off_bp: Option<i64> = .None,
+}
+
+/// A bundle.
+@derive(std.Json, kit.Shape)
+pub struct Bundle {
+    @kit.Shape(example: "frame-and-case")
+    pub key: str,
+    @kit.Shape(example: "Frame with case")
+    pub title: str,
+    pub parts: Vec<BundlePart>,
+    pub prices: Vec<BundlePrice>,
+    pub percent_off_bp: Option<i64>,
+    /// `active` or `archived`.
+    @kit.Shape(example: "active")
+    pub status: str,
+}
+
+/// A bundle and whether it can be had.
+@derive(std.Json, kit.Shape)
+pub struct ShownBundle {
+    pub bundle: Bundle,
+    /// False when some part has no variant that can be had.
+    pub available: bool,
+}
+
+priv fn answer_bundles(mut at: http.At<Bundles.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { Bundles.Live } { Bundles.handle(mut at) }
+}
+
+pub fn mount_bundles(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<Bundles.Routes>(mut w, { () -> http.ApiContract => Bundles.contract() }, { () -> Vec<kit.OpDoc> => Bundles.docs() }, []) { mut at => answer_bundles(mut at) }
+}
+
+/// What is wrong with a bundle as written, apart from SKUs nobody has.
+pub fn bundle_faults(key: str, input: BundleInput) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if key.len() == 0u64 || key.len() > 100u64 { faults.push(kit.field_error("key", "invalid", "Use 1 to 100 characters.")) }
+    if input.title.trim().len() == 0u64 || input.title.len() > 200u64 { faults.push(kit.field_error("title", "invalid", "Use 1 to 200 characters.")) }
+    if input.parts.len() == 0u64 || input.parts.len() > 20u64 { faults.push(kit.field_error("parts", "invalid", "Give 1 to 20 parts.")) }
+    for i in 0u64..input.parts.len() {
+        let part = input.parts[i].clone()
+        if part.skus.len() == 0u64 || part.skus.len() > 100u64 { faults.push(kit.field_error("parts[$i].skus", "invalid", "Give 1 to 100 SKUs.")) }
+        if part.quantity < 1 || part.quantity > 100 { faults.push(kit.field_error("parts[$i].quantity", "invalid", "Use 1 to 100.")) }
+    }
+    if (input.prices.len() > 0u64) == input.percent_off_bp.is_some() { faults.push(kit.field_error("prices", "invalid", "Give `prices` or `percent_off_bp`, one of the two.")) }
+    for price in input.prices {
+        if price.currency.len() != 3u64 || price.amount < 0 || price.amount > 1000000000000 {
+            faults.push(kit.field_error("prices", "invalid", "Each price is a currency and an amount in minor units."))
+        }
+    }
+    if input.percent_off_bp is .Some(bp) && (bp < 1 || bp > 10000) { faults.push(kit.field_error("percent_off_bp", "invalid", "Use 1 to 10000.")) }
+    faults
+}
+
+@derive(sql.Row)
+priv struct BundleRow {
+    key: str,
+    title: str,
+    prices: str,
+    percent_off_bp: Option<i64>,
+    parts: str,
+    status: str,
+}
+
+priv fn bundle_of(r: BundleRow) -> Bundle fails { sql.Error } {
+    let text: str = r.parts.clone()
+    let parts: Vec<BundlePart> = try { std.json.decode<Vec<BundlePart>>(text)? } catch { _ => fail sql.Error.Decode }
+    let held: str = r.prices.clone()
+    let prices: Vec<BundlePrice> = try { std.json.decode<Vec<BundlePrice>>(held)? } catch { _ => fail sql.Error.Decode }
+    Bundle { key: r.key.clone(), title: r.title.clone(), parts, prices, percent_off_bp: r.percent_off_bp, status: r.status.clone() }
+}
+
+priv fn bundle_rows(store: str, key: str, after: str, take: i64) -> Vec<BundleRow> needs { sql.Db } fails { sql.Error } {
+    sql"select key, title, prices::text as prices, percent_off_bp::bigint as percent_off_bp, parts::text as parts, status
+        from bundle where store_id = $store and ($key = '' or key = $key) and key > $after order by key limit $take".query_as<BundleRow>()?
+}
+
+/// The bundle with this key, archived or not.
+pub fn bundle_named(store: str, key: str) -> Option<Bundle> needs { sql.Db } fails { sql.Error } {
+    if key.len() == 0u64 { return .None }
+    let rows = bundle_rows(store, key, "", 1)?
+    if rows.len() == 0u64 { return .None }
+    .Some(bundle_of(rows[0u64])?)
+}
+
+@derive(sql.Row)
+priv struct SkuRow {
+    sku: str,
+    had: bool,
+}
+
+/// Those of `skus` the store has, each with whether one bundle's worth can be had now.
+priv fn known_skus(store: str, skus: str, quantity: i64) -> Vec<SkuRow> needs { sql.Db } fails { sql.Error } {
+    sql"select v.sku::text as sku, (v.status = 'active' and p.status = 'active' and (v.stock_policy <> 'tracked'
+                or coalesce((select sum(s.on_hand - s.reserved) from stock s where s.store_id = v.store_id and s.variant_id = v.id), 0) >= $quantity)) as had
+        from variant v join product p on p.store_id = v.store_id and p.id = v.product_id
+        where v.store_id = $store and v.sku in (select jsonb_array_elements_text(${skus}::jsonb)::citext)".query_as<SkuRow>()?
+}
+
+/// `skus` without those of the products `hidden` keeps from the caller.
+priv fn skus_shown(store: str, skus: Vec<str>, hidden: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let asked = std.json.encode(skus)
+    let kept = sql"select coalesce(json_agg(w.sku order by w.at), '[]')::text
+        from jsonb_array_elements_text(${asked}::jsonb) with ordinality w (sku, at)
+        where not exists (select 1 from variant v where v.store_id = $store and v.sku = w.sku::citext
+            and v.product_id in (select jsonb_array_elements_text(${hidden}::jsonb)))".scalar<str>()?
+    try { std.json.decode<Vec<str>>(kept)? } catch { _ => fail sql.Error.Decode }
+}
+
+priv fn one_bundle(store: str, key: str) -> Bundle needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    try {
+        let .Some(found) = bundle_named(store, key)? else { fail kit.not_found() }
+        found
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+pub layer Bundles.Live: Bundles needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn bundles_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<Bundle> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        try {
+            let rows = bundle_rows(store, "", after, size.to_i64() + 1)?
+            let found: Vec<Bundle> = []
+            for r in rows { found.push(bundle_of(r.clone())?) }
+            kit.page(move found, size, |b: Bundle| b.key.clone())
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn bundles_get(key: str) -> Bundle fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        one_bundle(store, key)?
+    }
+
+    fn bundles_put(key: str, input: BundleInput) -> Bundle fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let faults = bundle_faults(key, input)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        try {
+            for i in 0u64..input.parts.len() {
+                let skus: Vec<str> = input.parts[i].skus.clone()
+                if known_skus(store, std.json.encode(skus), 1)?.len() < skus.len() {
+                    fail kit.invalid([kit.field_error("parts[$i].skus", "unknown", "No variant has one of these SKUs.")])
+                }
+            }
+            let parts = std.json.encode(input.parts)
+            let prices = std.json.encode(input.prices)
+            let title: str = input.title.clone()
+            let _ = sql"insert into bundle (store_id, key, title, prices, percent_off_bp, parts)
+                values ($store, $key, $title, ${prices}::jsonb, ${input.percent_off_bp}, ${parts}::jsonb)
+                on conflict (store_id, key) do update set title = excluded.title, prices = excluded.prices,
+                    percent_off_bp = excluded.percent_off_bp, parts = excluded.parts, status = 'active', updated_at = now()".exec()?
+            kit.emit("bundle.changed", "bundle", key, kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+        kit.Ctx.made(key)
+        one_bundle(store, key)?
+    }
+
+    fn bundles_delete(key: str) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        if kit.replay() is .Some(_) { return }
+        try {
+            if sql"update bundle set status = 'archived', updated_at = now() where store_id = $store and key = $key".exec()? == 0i64 { fail kit.not_found() }
+            kit.emit("bundle.archived", "bundle", key, kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+        kit.Ctx.made(key)
+    }
+
+    fn bundles_shown(key: str) -> ShownBundle fails { http.Answered } {
+        let store = kit.need_store()?
+        let found = one_bundle(store, key)?
+        if found.status != "active" { fail kit.not_found() }
+        try {
+            let hidden = hidden_to_caller(store)?
+            if hidden != "[]" {
+                for part in mut found.parts {
+                    part.skus = skus_shown(store, part.skus, hidden)?
+                    // Nobody this is kept from can buy it, and its title may name what is kept.
+                    if part.skus.len() == 0u64 { fail kit.not_found() }
+                }
+            }
+            let available = true
+            for part in found.parts {
+                if !known_skus(store, std.json.encode(part.skus), part.quantity)?.any({ row => row.had }) { available = false }
+            }
+            ShownBundle { bundle: move found, available }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+}

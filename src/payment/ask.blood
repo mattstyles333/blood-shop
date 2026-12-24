@@ -14,6 +14,7 @@ fn outcome_word(outcome: TestOutcome) -> str {
         .Declined => "declined",
         .Timeout => "timeout",
         .Widget => "widget",
+        .CaptureFails => "capture_fails",
     }
 }
 
@@ -23,6 +24,7 @@ priv fn outcome_of(text: str) -> Option<TestOutcome> {
         "redirect" => .Some(.Redirect),
         "declined" => .Some(.Declined),
         "timeout" => .Some(.Timeout),
+        "capture_fails" => .Some(.CaptureFails),
         "widget" => .Some(.Widget),
         _ => .None,
     }
@@ -94,7 +96,7 @@ priv fn create_at(settings: Settings, store: str, go: Go, claim: PaymentClaim, s
         sql"select order_id from payment where store_id = $store and id = ${go.id}".scalar<str>()?
     } catch { _ => return Asked {} }
     // A mark that fails leaves nothing sent, so nothing is loose.
-    let marked: bool = try { mark_payment_sent(store, go.id, claim.until)? } catch { _ => return Asked { by_id: .Some(true) } }
+    let marked: bool = try { mark_payment_sent(store, go.id, claim.until, settings.account_id)? } catch { _ => return Asked { by_id: .Some(true) } }
     if !marked { return Asked {} }
     // The mark may have waited for a lock or a connection.
     if !may_send(elapsed_ms(started_ns)) { return Asked {} }
@@ -111,9 +113,11 @@ priv fn create_at(settings: Settings, store: str, go: Go, claim: PaymentClaim, s
         },
         return_url: if asked_back.len() > 0u64 { .Some(returning(asked_back, order, go.id)) } else { .None },
         due_at: claim.due_at.clone(),
+        field: method == .Some(cart.types.PaymentCode.Card) && settings.revolut_card_field,
+        later: to_hold(store, go.id),
     }
     try {
-        let made = Provider.create(provider, ask)?
+        let made = if ask.later { Provider.authorize(provider, ask)? } else { Provider.create(provider, ask)? }
         let now: Found = read_back(provider, store, made.ref) ?? made
         let seen: Vec<Found> = [sane(now.clone())]
         // A resend: an earlier one may have made an order too.
@@ -183,13 +187,14 @@ priv fn settle(store: str, payment_id: str, want: Want, claim: PaymentClaim, ask
     let ref: str = claim.ref.clone()
     let paid: bool = claim.status == "paid"
     let live: bool = is_live(status_of(claim.status))
+    let holding: bool = claim.holding
     // Heard money that no order shows any more: nothing of this payment may stay payable.
     let taken_back: bool = !paid && claim.heard_refs.len() > 0u64
     for f in seen {
         if f.said is Said.Captured { .. } { taken_back = false }
     }
     let closing: bool = want == .Close || taken_back
-    let todo: Vec<str> = targets(closing, live, ref, paid, seen)
+    let todo: Vec<str> = targets(closing, live, holding, ref, paid, seen)
     let took: str = ""
     let until: str = claim.until.clone()
     if todo.len() > 0u64 && until.len() == 0u64 {
@@ -203,7 +208,8 @@ priv fn settle(store: str, payment_id: str, want: Want, claim: PaymentClaim, ask
                 ref = fresh.ref.clone()
                 paid = fresh.status == "paid"
                 live = is_live(status_of(fresh.status))
-                todo = targets(closing, live, ref, paid, seen)
+                holding = fresh.holding
+                todo = targets(closing, live, holding, ref, paid, seen)
             },
             .None => {
                 todo = Vec.new()
@@ -232,7 +238,7 @@ priv fn settle(store: str, payment_id: str, want: Want, claim: PaymentClaim, ask
         }
         let left: Vec<str> = Vec.new()
         if todo.len() > 0u64 {
-            for one in targets(closing, live, ref, paid, seen) {
+            for one in targets(closing, live, holding, ref, paid, seen) {
                 if !tried.contains(one) { left.push(one.clone()) }
             }
         }

@@ -26,13 +26,14 @@ priv struct AnsweredLine {
     locale: str,
     tax_inclusive: bool,
     company_id: Option<str>,
+    customer_id: Option<str>,
 }
 
 priv fn answered_line(store: str, order: str, line: str) -> Option<AnsweredLine> needs { sql.Db } fails { sql.Error } {
     sql"select v.product_id, l.variant_id, l.quantity::bigint as quantity, l.configurator_version_id as version_id,
             l.configurator_limits::text as limits, l.product_facts::text as facts, l.configuration::text as configuration,
             (coalesce(c.answers, '{}'::jsonb) || coalesce(l.answers, '{}'::jsonb))::text as public,
-            o.market_code, o.currency, o.locale, o.tax_inclusive, o.company_id
+            o.market_code, o.currency, o.locale, o.tax_inclusive, o.company_id, o.customer_id
         from order_line l
         join orders o on o.store_id = l.store_id and o.id = l.order_id
         join variant v on v.store_id = l.store_id and v.id = l.variant_id
@@ -125,6 +126,7 @@ priv fn photo_pairs(doc: engine.configure.Doc) -> Vec<(str, str)> {
 /// need are taken. The caller has locked the order.
 pub fn answer_line(order: str, line: str, sent: str, who: Answerer) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered, sql.Error } {
     let store = kit.need_store()?
+    if answer_custom(order, line, sent, who)? { return }
     let found = answered_line(store, order, line)?
     let .Some(row) = found else { fail refused("line_id", "unknown", "This order has no such line that takes answers.") }
     let given = object_members(sent)?
@@ -134,7 +136,7 @@ pub fn answer_line(order: str, line: str, sent: str, who: Answerer) needs { sql.
     let .Some(setup) = sold else { fail kit.refuse("conflict", "What this line was sold with cannot be read. Ask the shop.") }
     let ctx = price.Context {
         store_id: store.clone(), market_id: market_id(store, row.market_code)?, currency: row.currency.clone(),
-        base_currency: row.currency.clone(), tax_inclusive: row.tax_inclusive, sees: true, company: row.company_id.clone(),
+        base_currency: row.currency.clone(), tax_inclusive: row.tax_inclusive, sees: true, company: row.company_id.clone(), customer: row.customer_id.clone(),
         locale: row.locale.clone(), now: kit.Ctx.caller().now.clone(),
     }
     let own = price.rows(ctx, [price.Wanted { variant_id: row.variant_id.clone(), quantity: row.quantity }])?

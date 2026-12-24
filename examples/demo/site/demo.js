@@ -1,5 +1,6 @@
-// What both demo pages need: reading the API, showing a price, and telling a search engine what
-// the page is. The basket and the forms are the shop's own parts, cart.js and configure.js.
+// What the demo pages need: reading the API, showing a price, and telling a search engine what
+// the page is. The basket, the checkout and the order page are the elements of checkout-ui.js;
+// cart.js adds goods and configure.js draws the lens form, all on one basket.
 const here = new URLSearchParams(location.search);
 export const key = here.get("key");
 
@@ -37,7 +38,7 @@ export async function call(path, { body, headers = {} } = {}) {
   return answer;
 }
 
-/** `/cart.js` or `/configure.js`: the tag alone works. */
+/** `/checkout-ui.js`, `/cart.js` or `/configure.js`: the tag alone works. */
 export function part(src, failed) {
   return new Promise((done) => {
     const script = make("script", "", { type: "module", src, "data-key": key });
@@ -47,8 +48,8 @@ export function part(src, failed) {
   });
 }
 
-/** What every page does first: the basket, and links that keep the key. False without a key. */
-export function start() {
+/** What every page does first: the basket, and links that keep the key. False without a key. `adds`: the page sells. */
+export function start(adds = true) {
   const note = document.getElementById("note");
   if (!key) {
     note.textContent = "Open this page with ?key=pk_… (deploy/demo.sh prints the address).";
@@ -60,7 +61,11 @@ export function start() {
       address.searchParams.set("key", key);
       a.href = address.href;
     }
-  return part("/cart.js", () => (note.textContent = "The basket could not be loaded."));
+  for (const element of document.querySelectorAll("bloodshop-basket, bloodshop-checkout, bloodshop-order"))
+    for (const name of ["checkout-url", "continue-url"]) if (element.hasAttribute(name)) element.setAttribute(name, link(element.getAttribute(name)));
+  const failed = () => (note.textContent = "The basket could not be loaded.");
+  const shown = part("/checkout-ui.js", failed);
+  return adds ? part("/cart.js", failed) : shown;
 }
 
 let asked = 0;

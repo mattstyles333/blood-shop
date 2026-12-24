@@ -2,7 +2,7 @@
 namespace asset
 
 /// Binary, so that 20 MB is not turned into 40 MB of hex on the way.
-priv fn binary(bytes: [u8]) -> sql.Val {
+pub fn binary(bytes: [u8]) -> sql.Val {
     let held: Vec<u8> = Vec.with_capacity(bytes.len)
     for i in 0u64..bytes.len { held.push(bytes[i]) }
     sql.ext(sql.Dialect.Postgres, 17u32, true, move held)
@@ -102,6 +102,18 @@ priv fn file_at(store: str, key: str, name: str, width: i64) -> Option<File> nee
             coalesce(s.content, a.content) as content, ($width = 0 or s.asset_id is not null) as lasting
         from asset a left join asset_size s on s.store_id = a.store_id and s.asset_id = a.id and s.width = $width
         where a.store_id = $store and a.key = $key and a.name = $name and ($width = 0 or $width < a.width)".query_opt<File>()?
+}
+
+@derive(sql.Row)
+priv struct ReviewPicture {
+    content_type: str,
+    content: Vec<u8>,
+}
+
+/// A photo of a review, only while the review is published.
+priv fn published_photo(store: str, photo: str) -> Option<ReviewPicture> needs { sql.Db } fails { sql.Error } {
+    sql"select f.content_type, f.content from review_photo f join review r on r.store_id = f.store_id and r.id = f.review_id
+        where f.store_id = $store and f.id = $photo and r.status = 'published'".query_opt<ReviewPicture>()?
 }
 
 // The size job.

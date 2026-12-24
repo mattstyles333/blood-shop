@@ -488,10 +488,13 @@ pub fn work_out(store: str, product_ids: Vec<str>, allowed: Allowed) -> Outcome 
     let books: Vec<BookRead> = decoded(sql"select coalesce(json_agg(x), '[]')::text from (
             select distinct market_id, book from (
                 select l.market_id, string_agg(l.id, ',' order by l.id) as book
-                from price_list_company c
-                join price_list l on l.store_id = c.store_id and l.id = c.price_list_id
-                where c.store_id = $store and l.status = 'active' and l.audience = 'companies'
-                group by l.market_id, c.company_id) sets
+                from (select price_list_id, company_id as buyer from price_list_company where store_id = $store
+                    union select g.price_list_id, m.buyer from price_list_group g
+                        join group_buyer m on m.store_id = g.store_id and m.group_id = g.group_id
+                        where g.store_id = $store) c
+                join price_list l on l.store_id = $store and l.id = c.price_list_id
+                where l.status = 'active' and l.audience = 'companies'
+                group by l.market_id, c.buyer) sets
         ) x".scalar<str>()?)?
 
     let by_product: Map<str, Vec<u64>> = Map.new()

@@ -29,6 +29,8 @@ priv fn statuses() -> Vec<cart.types.PaymentStatus> {
 
 priv fn captured(amount: i64, currency: str) -> Said { .Captured { amount, currency: currency.clone() } }
 
+priv fn held_for(amount: i64, later: bool) -> Said { .Authorised { amount, currency: "GBP", later, ends_s: 5i64 } }
+
 /// One letter per payment status, in the order of `statuses()`.
 priv fn row(o: OrderNow, said: Said) -> str {
     let out: str = ""
@@ -44,6 +46,7 @@ priv fn row(o: OrderNow, said: Said) -> str {
             .Closed => "X",
             .AskAgain { .. } => "?",
             .Contradicts => "!",
+            .Hold { .. } => "h",
         }
         out.push(letter)
     }
@@ -54,7 +57,7 @@ test "the table of a waiting order: created, requires_action, authorised, paid, 
     let o = waiting()
     assert row(o, .Waits) == "???---"
     assert row(o, .NeedsAction) == "???---"
-    assert row(o, .Authorised) == "???---"
+    assert row(o, held_for(1000i64, false)) == "???---"
     assert row(o, .Unknown) == "???---"
     assert row(o, captured(1000i64, "GBP")) == "CCC-CC"
     assert row(o, captured(900i64, "GBP")) == "AAA!AA"
@@ -63,6 +66,17 @@ test "the table of a waiting order: created, requires_action, authorised, paid, 
     assert row(o, .Declined { error: .Declined }) == "DDD!--"
     assert row(o, .Closed) == "XXX!--"
     assert row(o, .Expired) == "XXX!--"
+}
+
+test "only the whole sum, held on purpose, confirms an order" {
+    let o = waiting()
+    let open = pay(.RequiresAction)
+    assert decide(o, open, held_for(1000i64, true)) == .Hold { ends_s: 5i64 }
+    assert !(decide(o, open, held_for(999i64, true)) is Decision.Hold { .. })
+    assert !(decide(o, open, held_for(1000i64, false)) is Decision.Hold { .. })
+    assert !(decide(o, open, .Authorised { amount: 1000i64, currency: "EUR", later: true, ends_s: 0i64 }) is Decision.Hold { .. })
+    assert !(decide(order(.PendingPayment, false, 1200i64), open, held_for(1000i64, true)) is Decision.Hold { .. })
+    assert !(decide(order(.Cancelled, false, 0i64), open, held_for(1000i64, true)) is Decision.Hold { .. })
 }
 
 test "money on an order that is not waiting is late, whatever its amount; a held one only records" {
@@ -101,7 +115,7 @@ priv fn applied(o: OrderNow, p: PaymentNow, d: Decision) -> (OrderNow, PaymentNo
 
 test "every report applied once is nothing new the second time" {
     let orders = [waiting(), order(.PendingPayment, true, 1000i64), order(.Cancelled, false, 0i64), order(.Confirmed, false, 0i64)]
-    let reports = [Said.Waits, Said.NeedsAction, Said.Authorised, Said.Unknown, Said.Closed, Said.Expired, Said.Declined { error: .CardExpired }, captured(1000i64, "GBP"), captured(1i64, "GBP"), captured(1000i64, "EUR")]
+    let reports = [Said.Waits, Said.NeedsAction, held_for(1000i64, false), Said.Unknown, Said.Closed, Said.Expired, Said.Declined { error: .CardExpired }, captured(1000i64, "GBP"), captured(1i64, "GBP"), captured(1000i64, "EUR")]
     let seen: u64 = 0u64
     for o in orders {
         for s in statuses() {
@@ -129,8 +143,8 @@ test "the next look grows from 2 minutes to an hour" {
 test "a payment only moves forward" {
     assert progressed(.Created, .NeedsAction) == .RequiresAction
     assert progressed(.Authorised, .NeedsAction) == .Authorised
-    assert progressed(.RequiresAction, .Authorised) == .Authorised
-    assert progressed(.Cancelled, .Authorised) == .Cancelled
+    assert progressed(.RequiresAction, held_for(1i64, true)) == .Authorised
+    assert progressed(.Cancelled, held_for(1i64, true)) == .Cancelled
     assert progressed(.RequiresAction, .Waits) == .RequiresAction
 }
 

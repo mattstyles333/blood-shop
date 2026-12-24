@@ -1,12 +1,12 @@
 /// Runs the content operations, and adds them to the server.
 namespace content
 
-priv fn answer(mut at: http.At<Api.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+priv fn answer(mut at: http.At<Api.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Stdio } {
     provide { Api.Live } { Api.handle(mut at) }
 }
 
 /// Adds the domain to the server. `src/app/wiring.blood` calls it.
-pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Stdio } {
     kit.serve<Api.Routes>(mut w, { () -> http.ApiContract => Api.contract() }, { () -> Vec<kit.OpDoc> => Api.docs() }, []) { mut at => answer(mut at) }
 }
 
@@ -47,7 +47,44 @@ priv fn admin_menu(store: str, front: Option<str>, menu: StoredMenu) -> AdminMen
     }
 }
 
-priv fn moderate(id: str, status: str, event: str) -> AdminReview needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+/// The answer of an import that was made already.
+priv fn imported_counts(made: str) -> ReviewImported {
+    let counts: Vec<i64> = []
+    for part in made.split("/") {
+        let n: i64 = try { std.text.parse_i64(part)? } catch { _ => 0 }
+        counts.push(n)
+    }
+    ReviewImported { written: counts.get(0u64) ?? 0, unchanged: counts.get(1u64) ?? 0 }
+}
+
+/// Sets the reply, or takes it back with none.
+priv fn answered_with(id: str, input: Option<ReviewReplyInput>) -> AdminReview needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_scope("write")?
+    let text: Option<str> = .None
+    let by: Option<str> = .None
+    if input is .Some(reply) {
+        let faults = reply_faults(reply)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        text = .Some(reply.text.trim().clone())
+        by = .Some(reply.by.trim().clone())
+    }
+    let done = kit.replay()
+    try {
+        // A repeat of an old reply must not undo a later change.
+        if done == .None {
+            if !set_review_reply(store, id, text, by)? { fail missing("No review has this ID.") }
+            kit.emit("review.replied", "review", id, kit.empty_object())?
+            kit.Ctx.made(id)
+        }
+        let .Some(review) = find_admin_review(store, id)? else { fail missing("No review has this ID.") }
+        review
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+priv fn moderate(id: str, status: str, event: str, seen: Option<str>) -> AdminReview needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_scope("write")?
     let done = kit.replay()
     try {
@@ -56,6 +93,12 @@ priv fn moderate(id: str, status: str, event: str) -> AdminReview needs { sql.Db
             let .Some(review) = find_admin_review(store, made)? else { fail missing("No review has this ID.") }
             kit.Ctx.made(made)
             return review
+        }
+        if seen is .Some(photos) {
+            let .Some(held) = lock_photos(store, id)? else { fail missing("No review has this ID.") }
+            if !saw_photos(photos, held) {
+                fail kit.refuse("conflict", "Look at the photos this review has now, then send their IDs in photos.")
+            }
         }
         if !set_review_status(store, id, status)? { fail missing("No review has this ID.") }
         kit.emit(event, "review", id, kit.empty_object())?
@@ -68,7 +111,24 @@ priv fn moderate(id: str, status: str, event: str) -> AdminReview needs { sql.Db
     }
 }
 
-pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+/// A photo for a caller who has been let in.
+priv fn sent_photo(store: str, id: str, photo: str) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let found = try { photo_file(store, id, photo)? } catch { e => fail kit.db_error(e) }
+    let .Some(file) = found else { fail missing("This review has no such photo.") }
+    let PhotoFile { content_type, content } = move file
+    asset.photo_reply(content_type, move content, "private, no-store")
+}
+
+/// A review for shoppers, its photos at the server's public address.
+priv fn placed(move review: Review, origin: str) -> Review {
+    for i in 0u64..review.photos.len() {
+        let url: str = "$origin${review.photos[i].url}"
+        review.photos[i].url = url
+    }
+    review
+}
+
+pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Stdio } {
     fn pages_list(kind: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<PageCard> fails { http.Answered } {
         let store = kit.need_store()?
         let zone = kit.Ctx.zone()
@@ -111,7 +171,8 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
                 let path: str = (paths.get_view(i) ?? "").to_owned()
                 labels.push(texts.pick(menu.id, path, words[i]))
             }
-            Menu { handle: menu.handle.clone(), items: menu_entries(menu.links, labels) }
+            let (products, collections) = hidden_handles(store, catalog.hidden_here(store)?)?
+            Menu { handle: menu.handle.clone(), items: without_entries(menu_entries(menu.links, labels), products, collections) }
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),
@@ -145,15 +206,22 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         RedirectTarget { to_path: .Some(to_path), code: .Some(code) }
     }
 
-    fn products_reviews(handle: str, limit: Option<u64>, cursor: Option<str>) -> ReviewList fails { http.Answered } {
+    fn products_reviews(handle: str, has_photo: Option<bool>, limit: Option<u64>, cursor: Option<str>) -> ReviewList fails { http.Answered } {
         let store = kit.need_store()?
         let zone = kit.Ctx.zone()
         let front = kit.need_storefront()?
         let size = kit.page_limit(limit)
         let after = kit.cursor_key(cursor)?
         try {
-            let .Some(product) = sold_product(store, front.id, handle)? else { fail missing("No product has this handle.") }
-            let rows = product_reviews(store, product, after, size + 1u64, zone)?
+            let .Some(product) = sold_product(store, front.id, catalog.hidden_here(store)?.products, handle)? else { fail missing("No product has this handle.") }
+            let photo: str = match has_photo {
+                .Some(true) => "true",
+                .Some(false) => "false",
+                .None => "",
+            }
+            let base = asset.origin()
+            let rows: Vec<Review> = []
+            for r in product_reviews(store, product, photo, after, size + 1u64, zone)? { rows.push(placed(r.clone(), base)) }
             let listed = kit.page(move rows, size, |r: Review| r.id.clone())
             ReviewList { rating: rating_of(store, product)?, data: listed.data.clone(), page: listed.page.clone() }
         } catch {
@@ -174,7 +242,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
                 kit.Ctx.made(id)
                 return review
             }
-            let .Some(product) = sold_product(store, front.id, handle)? else { fail missing("No product has this handle.") }
+            let .Some(product) = sold_product(store, front.id, catalog.hidden_here(store)?.products, handle)? else { fail missing("No product has this handle.") }
             kit.hold_person(store, customer)?
             let (first, last) = lock_customer(store, customer)?
             let faults = review_faults(input, last)
@@ -193,6 +261,43 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
             http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),
         }
+    }
+
+    fn me_add_review_photo(id: str, body: [u8]) -> Review fails { http.Answered } {
+        let store = kit.need_store()?
+        let customer = kit.need_customer()?
+        let zone = kit.Ctx.zone()
+        let done = kit.replay()
+        if done == .None {
+            if body.len > kit.MAX_UPLOAD_BYTES { fail kit.refuse("payload_too_large", "A photo is at most 15 MB.") }
+            let .Some(kind) = asset.picture_type(body) else {
+                fail kit.invalid([kit.field_error("body", "file_type", "Send a JPEG, PNG or WebP photo as the body.")])
+            }
+            try {
+                kit.hold_person(store, customer)?
+                let .Some(status) = lock_own_review(store, customer, id)? else { fail missing("You have no review with this ID.") }
+                if !has_photo(store, id, body)? {
+                    if photo_refusal(status, count_photos(store, id)?) is .Some(why) { fail kit.refuse("conflict", why) }
+                    let kept = asset.cleaned(body, kind, PHOTO_WIDTH)?
+                    insert_photo(store, id, body, kept)?
+                }
+            } catch {
+                http.Answered { answer } => fail http.Answered { answer },
+                e => fail kit.db_error(e),
+            }
+        }
+        kit.Ctx.made(id)
+        let found = try { find_review(store, id, zone)? } catch { e => fail kit.db_error(e) }
+        let .Some(review) = found else { fail missing("You have no review with this ID.") }
+        placed(review.clone(), asset.origin())
+    }
+
+    fn me_review_photo(id: str, photo: str) -> http.Response fails { http.Answered } {
+        let store = kit.need_store()?
+        let customer = kit.need_customer()?
+        let own = try { own_review(store, customer, id)? } catch { e => fail kit.db_error(e) }
+        if !own { fail missing("You have no review with this ID.") }
+        sent_photo(store, id, photo)?
     }
 
     fn pages_admin_list(storefront: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<AdminPage> fails { http.Answered } {
@@ -392,23 +497,122 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         }
     }
 
-    fn reviews_list(status: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<AdminReview> fails { http.Answered } {
+    fn reviews_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<AdminReview> fails { http.Answered } {
         let store = kit.need_scope("read")?
-        let size = kit.page_limit(limit)
-        let after = kit.cursor_key(cursor)?
+        let given = kit.need_list("reviews", req, cursor)?
         try {
-            let rows = queued_reviews(store, status ?? "", after, size + 1u64)?
-            kit.page(move rows, size, |r: AdminReview| r.id.clone())
+            let parts: Vec<sql.Query> = [sql"r.store_id = $store"]
+            if kit.given_value(given, "product") is .Some(p) {
+                parts.push(sql"r.product_id = (select id from product where store_id = $store and handle = $p)")
+            }
+            if kit.given_value(given, "has_reply") is .Some(flag) { parts.push(sql"(r.reply_text is not null) = ${flag}::boolean") }
+            if kit.given_value(given, "has_photo") is .Some(flag) {
+                parts.push(sql"exists (select 1 from review_photo f where f.store_id = r.store_id and f.review_id = r.id) = ${flag}::boolean")
+            }
+            if kit.given_value(given, "rating") is .Some(n) { parts.push(sql"r.rating = ${n}::bigint") }
+            let found = kit.list_page(given, "review r", move parts, limit)?
+            let data: Vec<AdminReview> = []
+            for id in found.ids.split(",") {
+                if id.len() == 0u64 { continue }
+                if find_admin_review(store, id.clone())? is .Some(r) { data.push(r) }
+            }
+            kit.List { data, page: found.page.clone() }
         } catch {
             e => fail kit.db_error(e),
         }
     }
 
-    fn reviews_publish(id: str) -> AdminReview fails { http.Answered } {
-        moderate(id, "published", "review.published")?
+    fn reviews_publish(id: str, photos: Option<str>) -> AdminReview fails { http.Answered } {
+        moderate(id, "published", "review.published", .Some(photos.clone() ?? ""))?
     }
 
     fn reviews_hide(id: str) -> AdminReview fails { http.Answered } {
-        moderate(id, "hidden", "review.hidden")?
+        moderate(id, "hidden", "review.hidden", .None)?
+    }
+
+    fn reviews_reply(id: str, input: ReviewReplyInput) -> AdminReview fails { http.Answered } {
+        answered_with(id, .Some(input.clone()))?
+    }
+
+    fn reviews_unreply(id: str) -> AdminReview fails { http.Answered } {
+        answered_with(id, .None)?
+    }
+
+    fn reviews_photo(id: str, photo: str) -> http.Response fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        sent_photo(store, id, photo)?
+    }
+
+    fn reviews_remove_photo(id: str, photo: str) -> AdminReview fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            if !delete_photo(store, id, photo)? { fail missing("This review has no such photo.") }
+            let .Some(review) = find_admin_review(store, id)? else { fail missing("No review has this ID.") }
+            review
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn reviews_import(input: ReviewImport) -> ReviewImported fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        if input.reviews.len() > 500u64 {
+            fail kit.invalid([kit.field_error("reviews", "invalid", "Send 500 at most.")])
+        }
+        let faults: Vec<engine.ProblemField> = []
+        for i in 0u64..input.reviews.len() {
+            let line = input.reviews[i]
+            for f in imported_faults("reviews[$i].", line.source, line.source_id, line.review) { faults.push(f.clone()) }
+        }
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        // What a claimed key keeps is the two counts, as `written/unchanged`.
+        if kit.replay() is .Some(made) { return imported_counts(made) }
+        try {
+            let products: Vec<str> = []
+            for i in 0u64..input.reviews.len() {
+                let line = input.reviews[i]
+                let .Some(product) = product_of(store, line.review.product)? else {
+                    fail kit.invalid([kit.field_error("reviews[$i].product", "unknown", "No product has this handle.")])
+                }
+                products.push(product)
+            }
+            let written: i64 = 0
+            let unchanged: i64 = 0
+            for i in 0u64..input.reviews.len() {
+                let line = input.reviews[i]
+                if insert_imported(store, products[i], line.source, line.source_id, line.review)? is .Some(id) {
+                    kit.emit("review.published", "review", id, kit.empty_object())?
+                    written += 1
+                } else {
+                    unchanged += 1
+                }
+            }
+            kit.Ctx.made("$written/$unchanged")
+            ReviewImported { written, unchanged }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn reviews_put(source: str, source_id: str, input: ReviewRecord) -> AdminReview fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let faults = imported_faults("", source, source_id, input)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        try {
+            let .Some(product) = product_of(store, input.product)? else {
+                fail kit.invalid([kit.field_error("product", "unknown", "No product has this handle.")])
+            }
+            if insert_imported(store, product, source, source_id, input)? is .Some(made) {
+                kit.emit("review.published", "review", made, kit.empty_object())?
+            }
+            let .Some(id) = imported_id(store, source, source_id)? else { fail kit.refuse("internal", "The review was not saved.") }
+            let .Some(review) = find_admin_review(store, id)? else { fail missing("No review has this ID.") }
+            review
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
     }
 }

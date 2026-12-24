@@ -18,6 +18,10 @@ pub struct Ask {
     pub in_stock: bool,
     pub filters: Vec<(str, Vec<str>)>,
     pub facets: bool,
+    /// Set by planning: the terms whose pinned and hidden results apply.
+    pub terms: Vec<str> = [],
+    /// Staff asked why each result stands where it does.
+    pub explain: bool = false,
     /// Whether each card carries its attributes.
     pub attributes: bool = false,
     /// Only products written at or after this moment.
@@ -28,9 +32,41 @@ pub struct Ask {
     pub take: i64,
 }
 
+/// Some active variant of the product can be had now.
+priv fn in_stock_condition(store: str, product: sql.Query) -> sql.Query {
+    sql"exists (select 1 from variant x where x.store_id = $store and x.product_id = $product and x.status = 'active'
+        and (x.stock_policy <> 'tracked' or (select sum(s.on_hand - s.reserved) from stock s
+            where s.store_id = $store and s.variant_id = x.id) > 0))"
+}
+
+/// `pin`, the row of the first of `terms` that has one, and `pinned`, its products that can be
+/// sold. They are only candidates: the list keeps them by the same conditions as any other result.
+priv fn pin_tables(store: str, terms: Vec<str>, prices: price.Context) -> sql.Query {
+    let held = std.json.encode(terms)
+    let in_stock = in_stock_condition(store, sql"v.id")
+    // A caller who sees no prices can buy nothing either way, so none is asked for.
+    let priced: sql.Query = sql"true"
+    if prices.sees {
+        let listed = price.listed(prices)
+        priced = sql"exists (select 1 from $listed f
+            where f.product_id = v.id and f.amount is not null)"
+    }
+    sql"pin as materialized (
+            select s.pinned, s.hidden from jsonb_array_elements_text(${held}::jsonb) with ordinality k (term, at)
+            join search_pin s on s.store_id = $store and s.term = k.term order by k.at limit 1),
+        pinned as materialized (
+            select v.id, v.at from pin cross join lateral jsonb_array_elements_text(pin.pinned) with ordinality v (id, at)
+            where $in_stock and $priced),"
+}
+
 /// The text a sort orders by, ascending; the product ID breaks ties. A title sorts without case
 /// and accents first, in the reply's language (`tr`, when it has one).
-priv fn sort_key(sort: str) -> sql.Query {
+priv fn sort_key(sort: str, pins: bool) -> sql.Query {
+    // Pinned results lead the order by relevance; an order the shopper chose stays theirs.
+    if pins && sort == "relevance" {
+        let rest = sort_key(sort, false)
+        return sql"case when pn.at is not null then '!' || lpad(pn.at::text, 4, '0') else $rest end"
+    }
     match sort {
         "newest" => sql"lpad((9999999999999999 - (extract(epoch from p.created_at) * 1000000)::bigint)::text, 16, '0')",
         "title" => sql"left(coalesce(tr.fold, p.title_fold), 200) || chr(1) || left(coalesce(tr.title, p.title), 200)",
@@ -54,7 +90,7 @@ priv fn digits(text: str) -> bool {
 /// The matches of a search: full text with the last word as a prefix, in the store's language and
 /// in the asked one. `wider`: every word or phrase is found on its own, in the product's words, a
 /// label, a collection's title or a choice, and a product must have them all.
-priv fn search_tables(store: str, q: str, locales: Vec<str>, wider: Option<Wider>) -> sql.Query {
+priv fn search_tables(store: str, q: str, locales: Vec<str>, wider: Option<Wider>, pins: Option<sql.Query>) -> sql.Query {
     let chain = std.json.encode(locales)
     let language: str = ""
     if locales.len() > 0u64 {
@@ -86,7 +122,13 @@ priv fn search_tables(store: str, q: str, locales: Vec<str>, wider: Option<Wider
                     and s.locale in (select jsonb_array_elements_text(${chain}::jsonb))
                     and s.document @@ to_tsquery(a.cfg, a.text)),",
     }
-    sql"$found
+    let pinned: sql.Query = sql""
+    let also: sql.Query = sql""
+    if pins is .Some(tables) {
+        pinned = tables.clone()
+        also = sql"union all select id, 0 from pinned"
+    }
+    sql"$found $pinned
         titled as (
             select id from product_row where store_id = $store
                 and md5(title_fold) = md5(lower(f_unaccent(${q}))) and title_fold = lower(f_unaccent(${q}))
@@ -97,7 +139,7 @@ priv fn search_tables(store: str, q: str, locales: Vec<str>, wider: Option<Wider
                 and lower(f_unaccent(fields->>'title')) = lower(f_unaccent(${q}))),
         hits as materialized (
             select m.id, max(m.score) as score, m.id in (select id from titled) as exact
-            from (select id, score from found union all select id, 0 from titled) m
+            from (select id, score from found union all select id, 0 from titled $also) m
             group by m.id),"
 }
 
@@ -159,7 +201,7 @@ priv fn remembered_facets(store: str, storefront: str) -> str needs { sql.Db } f
     let held = sql"select coalesce((select facets from catalog_counts
         where store_id = $store and storefront_id = $storefront and n = $at), '')".scalar<str>()?
     if held.len() > 0u64 { return held.clone() }
-    let visible = visible_condition(store, storefront)
+    let visible = visible_condition(store, storefront, "[]")
     let none: Vec<str> = []
     let part = facet_part(store, none, false)
     let made = sql"with kept as materialized (select p.n from product_row p where $visible)
@@ -172,8 +214,8 @@ priv fn remembered_facets(store: str, storefront: str) -> str needs { sql.Db } f
 
 /// The default order of a list that nothing narrows: the page in index order, not by sorting
 /// every product.
-priv fn plain_page(store: str, storefront: str, after_key: str, after_id: str, take: i64, facets: sql.Query) -> str needs { sql.Db } fails { sql.Error } {
-    let visible = visible_condition(store, storefront)
+priv fn plain_page(store: str, storefront: str, hidden: str, after_key: str, after_id: str, take: i64, facets: sql.Query) -> str needs { sql.Db } fails { sql.Error } {
+    let visible = visible_condition(store, storefront, hidden)
     let after: sql.Query = sql"true"
     if after_id.len() > 0u64 {
         let key = after_key.clone()
@@ -190,20 +232,27 @@ priv fn plain_page(store: str, storefront: str, after_key: str, after_id: str, t
 }
 
 /// `{"total":n,"rows":[{"id","key"}],"facets":[{"code","value","count","product"}]|null}`.
-pub fn list_products(store: str, storefront: str, prices: price.Context, ask: Ask) -> str needs { sql.Db } fails { sql.Error } {
+pub fn list_products(store: str, storefront: str, hidden: Hidden, prices: price.Context, ask: Ask) -> str needs { sql.Db } fails { sql.Error } {
     let plain = ask.q is .None && ask.collection is .None && ask.brands.len() == 0u64 && ask.filters.len() == 0u64
         && ask.price_min is .None && ask.price_max is .None && !ask.in_stock && ask.updated_since is .None
-    let remembered: str = if plain && ask.facets { remembered_facets(store, storefront)? } else { "" }
-    if plain && ask.sort == "rank" && (ask.after_id.len() == 0u64 || digits(ask.after_key)) {
+    // The remembered counts are of everything: they serve only a buyer from whom nothing is kept.
+    let cached = plain && hidden.products == "[]"
+    let remembered: str = if cached && ask.facets { remembered_facets(store, storefront)? } else { "" }
+    if plain && (cached || !ask.facets) && ask.sort == "rank" && (ask.after_id.len() == 0u64 || digits(ask.after_key)) {
         let facets: sql.Query = if ask.facets { sql"${remembered}::json" } else { sql"null" }
-        return plain_page(store, storefront, ask.after_key, ask.after_id, ask.take, facets)?
+        return plain_page(store, storefront, hidden.products.clone(), ask.after_key, ask.after_id, ask.take, facets)?
     }
     let searched: sql.Query = sql""
     let from_hits: sql.Query = sql""
     if ask.q is .Some(q) {
-        searched = search_tables(store, q, ask.locales.clone(), ask.wider)
+        let pins: Option<sql.Query> = .None
+        if ask.terms.len() > 0u64 { pins = .Some(pin_tables(store, ask.terms, prices)) }
+        searched = search_tables(store, q, ask.locales.clone(), ask.wider, pins)
         from_hits = sql"join hits h on h.id = p.id"
     }
+    let pinning = ask.q is .Some(_) && ask.terms.len() > 0u64
+    let from_pins: sql.Query = sql""
+    if pinning && ask.sort == "relevance" { from_pins = sql"left join pinned pn on pn.id = p.id" }
     let from_collection: sql.Query = sql""
     // Titles in the reply's language, read only to sort by them.
     let from_titles: sql.Query = sql""
@@ -219,7 +268,8 @@ pub fn list_products(store: str, storefront: str, prices: price.Context, ask: As
             order by t.resource_id, l.at) tr on tr.id = p.id"
     }
     let conditions: Vec<sql.Query> = []
-    conditions.push(visible_condition(store, storefront))
+    conditions.push(visible_condition(store, storefront, hidden.products.clone()))
+    if pinning { conditions.push(sql"not exists (select 1 from pin where pin.hidden ? p.id)") }
     if ask.collection is .Some(c) {
         conditions.push(member_condition(store, c))
         let collection_id = c.id.clone()
@@ -228,7 +278,8 @@ pub fn list_products(store: str, storefront: str, prices: price.Context, ask: As
     // The stored `from` of the resolver, joined only when the list sorts or filters by it.
     let from_prices: sql.Query = sql""
     if ask.price_min is .Some(_) || ask.price_max is .Some(_) || ask.sort.starts_with("price") {
-        from_prices = sql"left join price_listed($store, ${prices.market_id}, ${prices.currency}, ${prices.company}, ${prices.sees}, ${prices.now}::timestamptz) f on f.product_id = p.id"
+        let listed = price.listed(prices)
+        from_prices = sql"left join $listed f on f.product_id = p.id"
     }
     if ask.updated_since is .Some(since) {
         let moment = since.clone()
@@ -237,9 +288,7 @@ pub fn list_products(store: str, storefront: str, prices: price.Context, ask: As
     if ask.price_min is .Some(low) { conditions.push(sql"f.amount >= ${low}") }
     if ask.price_max is .Some(high) { conditions.push(sql"f.amount <= ${high}") }
     if ask.in_stock {
-        conditions.push(sql"exists (select 1 from variant x where x.store_id = $store and x.product_id = p.id and x.status = 'active'
-            and (x.stock_policy <> 'tracked' or (select sum(s.on_hand - s.reserved) from stock s
-                where s.store_id = $store and s.variant_id = x.id) > 0))")
+        conditions.push(in_stock_condition(store, sql"p.id"))
     }
     // A product keeps the codes of the filters it fails: a facet counts those that fail none, or
     // only its own.
@@ -255,10 +304,10 @@ pub fn list_products(store: str, storefront: str, prices: price.Context, ask: As
             then array[]::text[] else array['@brand'] end"
     }
     let where_all = sql.and_all(conditions.view_of())
-    let key = sort_key(ask.sort)
+    let key = sort_key(ask.sort, pinning)
     let facets: sql.Query = sql"null"
     if ask.facets {
-        if plain {
+        if cached {
             facets = sql"${remembered}::json"
         } else {
             let codes: Vec<str> = []
@@ -274,7 +323,7 @@ pub fn list_products(store: str, storefront: str, prices: price.Context, ask: As
     sql"with $searched
         base as materialized (
             select p.id, p.n, (($key)::text) collate \"C\" as key, $failed as failed
-            from product_row p $from_hits $from_collection $from_titles $from_prices
+            from product_row p $from_hits $from_pins $from_collection $from_titles $from_prices
             where $where_all),
         kept as (select id, key, n from base where cardinality(failed) = 0),
         page as (select id, key from kept where (key, id) > (${after_key}::text, ${after_id}::text) order by key, id limit $take)

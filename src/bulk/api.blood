@@ -1,0 +1,166 @@
+/// Exports of any admin list, and changes to many records at once. Both run in the background.
+namespace bulk
+
+@derive(std.Json, kit.Shape)
+pub struct ExportInput {
+    /// The list, as its path names it: `orders` for `GET /v1/admin/orders`.
+    @kit.Shape(example: "orders")
+    pub resource: str,
+    /// The list's own query parameters, such as `{"status":"confirmed"}`.
+    pub filter: Option<kit.Json> = .None,
+    /// `csv` (default) or `jsonl`.
+    @kit.Shape(example: "csv")
+    pub format: Option<str> = .None,
+    /// Adds the private answers of each order (prescriptions and the like). Needs `private`.
+    pub private: bool = false,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct Export {
+    @kit.Shape(example: "exp_01")
+    pub id: str,
+    @kit.Shape(example: "orders")
+    pub resource: str,
+    @kit.Shape(example: "csv")
+    pub format: str,
+    pub private: bool,
+    /// `waiting`, `done` or `failed`.
+    @kit.Shape(example: "done")
+    pub status: str,
+    /// Why it failed.
+    pub reason: Option<str> = .None,
+    pub rows: i64,
+    /// Where to fetch the file, without a key, until `expires_at`. A private export shows it only
+    /// to a key with `private`.
+    pub url: Option<str> = .None,
+    @kit.Shape(example: "2026-12-23T09:00:00Z")
+    pub created_at: str,
+    pub expires_at: Option<str> = .None,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct BulkInput {
+    /// The records, as their path names them: `products`.
+    @kit.Shape(example: "products")
+    pub resource: str,
+    /// The records by ID or natural key; or give `filter`.
+    @kit.Shape(example: "[\"tee\"]")
+    pub ids: Option<Vec<str>> = .None,
+    /// The list's own query parameters; `{}` is every record.
+    pub filter: Option<kit.Json> = .None,
+    /// The top-level fields to set, as the record's own `PATCH` or `PUT` takes them.
+    @kit.Shape(example: "{\"status\":\"active\"}")
+    pub set: kit.Json,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct BulkRecord {
+    @kit.Shape(example: "tee")
+    pub ref: str,
+    /// The record as it read at the preview.
+    pub before: Option<kit.Json> = .None,
+    /// Why the preview found the change would be refused.
+    pub would_refuse: Option<kit.Json> = .None,
+    /// `done`, `unchanged`, `refused`, or `changed`: somebody changed the record after the
+    /// preview, so it was left alone.
+    pub status: Option<str> = .None,
+    pub problem: Option<kit.Json> = .None,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct BulkChange {
+    @kit.Shape(example: "blk_01")
+    pub id: str,
+    @kit.Shape(example: "products")
+    pub resource: str,
+    /// `preparing` the preview, `ready` to run, `running`, `done`, `cancelled` or `failed`.
+    @kit.Shape(example: "ready")
+    pub status: str,
+    pub reason: Option<str> = .None,
+    /// The fields it sets and their new values. In an undo (`undo_of` is not null) these are the
+    /// values of the change it takes back, not what will be written: see `gives_back`.
+    @kit.Shape(example: "{\"status\":\"active\"}")
+    pub set: kit.Json,
+    /// Set on an undo only: the names of the fields that get their old values back. Each record
+    /// gets its own, as it had them before the change that is undone.
+    pub gives_back: Option<Vec<str>> = .None,
+    /// The change this one undoes.
+    pub undo_of: Option<str> = .None,
+    pub total: i64,
+    /// Rows the preview has looked at.
+    pub checked: i64,
+    pub would_be_refused: i64,
+    pub done: i64,
+    pub unchanged: i64,
+    pub refused: i64,
+    /// Rows left alone because they changed after the preview.
+    pub changed: i64,
+    /// The first ten records.
+    pub examples: Vec<BulkRecord>,
+    @kit.Shape(example: "2026-12-23T09:00:00Z")
+    pub created_at: str,
+    pub finished_at: Option<str> = .None,
+}
+
+/// Exports and bulk changes.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Exports and bulk changes")
+pub service Api {
+    /// Writes a list, with its own filters, to a file in the background. Poll the export for the
+    /// link, which works for 24 hours. A CSV cell that starts like a formula is led by `'`.
+    /// Refuses: forbidden, invalid_input.
+    @http.post(path: "/admin/exports", status: 202)
+    fn exports_create(input: ExportInput) -> Export fails { http.Answered }
+
+    /// One export.
+    /// - `id`: the export.
+    /// Refuses: not_found.
+    @http.get(path: "/admin/exports/{id}")
+    fn exports_get(id: str) -> Export fails { http.Answered }
+
+    /// The file of a finished export; the link is the only proof it asks.
+    /// - `token`: from the export's `url`.
+    /// Refuses: not_found.
+    @http.get(path: "/export_files/{token}")
+    fn exports_file(token: str) -> http.Response fails { http.Answered }
+
+    /// Prepares a change to many records: which they are and what would be refused. Nothing is
+    /// written until it is run. Each record is changed by its own `PATCH` or `PUT`, with that
+    /// call's checks and events. At most 10000 records.
+    /// Refuses: invalid_input.
+    @http.post(path: "/admin/bulk_changes", status: 202)
+    fn bulk_create(input: BulkInput) -> BulkChange fails { http.Answered }
+
+    /// One bulk change and how far it is.
+    /// - `id`: the change.
+    /// Refuses: not_found.
+    @http.get(path: "/admin/bulk_changes/{id}")
+    fn bulk_get(id: str) -> BulkChange fails { http.Answered }
+
+    /// Its records.
+    /// - `id`: the change.
+    /// - `status`: `done`, `unchanged`, `refused`, `changed` or `would_be_refused`.
+    /// Refuses: not_found.
+    @http.get(path: "/admin/bulk_changes/{id}/records")
+    fn bulk_records(id: str, status: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<BulkRecord> fails { http.Answered }
+
+    /// Runs a change that is `ready`, on the records of its preview. One that changed since is
+    /// left alone and reported as `changed`.
+    /// - `id`: the change.
+    /// Refuses: conflict, not_found.
+    @http.post(path: "/admin/bulk_changes/{id}/run", status: 202)
+    fn bulk_run(id: str) -> BulkChange fails { http.Answered }
+
+    /// Stops a change; what is written stays.
+    /// - `id`: the change.
+    /// Refuses: not_found.
+    @http.post(path: "/admin/bulk_changes/{id}/cancel")
+    fn bulk_cancel(id: str) -> BulkChange fails { http.Answered }
+
+    /// Prepares the change back for the records a finished change wrote: running it gives each
+    /// record the old values of the fields in `gives_back`. Run it like any other.
+    /// - `id`: the change to undo.
+    /// Refuses: conflict, not_found.
+    @http.post(path: "/admin/bulk_changes/{id}/undo", status: 202)
+    fn bulk_undo(id: str) -> BulkChange fails { http.Answered }
+}

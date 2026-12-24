@@ -1,0 +1,64 @@
+namespace planned
+
+priv fn plan(operation: str, params: str, body: Option<str>) -> PlannedChangeInput {
+    let held: Option<kit.Json> = match body {
+        .Some(b) => .Some(kit.json(b)),
+        .None => .None,
+    }
+    PlannedChangeInput { at: "2027-01-01T00:00:00Z", operation: operation.clone(), params: kit.json(params), body: held }
+}
+
+priv fn faulty(input: PlannedChangeInput) -> str {
+    let out: str = ""
+    for f in plan_faults(input) { out.push("${f.path} ") }
+    out
+}
+
+test "only the listed operations can wait for their time" {
+    assert faulty(plan("products.put", "{\"handle\":\"tee\"}", .Some("{\"title\":\"Tee\"}"))) == ""
+    assert faulty(plan("price.lists_delete", "{\"code\":\"sale\"}", .None)) == ""
+    assert faulty(plan("orders.refund", "{\"id\":\"o1\"}", .Some("{}"))) == "operation "
+    assert faulty(plan("planned.changes_create", "{}", .Some("{}"))) == "operation "
+}
+
+test "a plan names its record by the operation's own parameter alone" {
+    let body: Option<str> = .Some("{}")
+    assert faulty(plan("products.put", "{\"code\":\"tee\"}", body)) == "params "
+    assert faulty(plan("products.put", "{\"handle\":\"\"}", body)) == "params "
+    assert faulty(plan("products.put", "{\"handle\":7}", body)) == "params "
+    assert faulty(plan("products.put", "{\"handle\":\"tee\",\"id\":\"x\"}", body)) == "params "
+    assert faulty(plan("price.lists_put", "[]", body)) == "params "
+}
+
+test "a put needs an object and a delete takes no body" {
+    assert faulty(plan("products.put", "{\"handle\":\"tee\"}", .None)) == "body "
+    assert faulty(plan("products.put", "{\"handle\":\"tee\"}", .Some("[1]"))) == "body "
+    assert faulty(plan("products.delete", "{\"handle\":\"tee\"}", .Some("{}"))) == "body "
+}
+
+test "planning rehearses the same call with dry_run, and only a sound plan" {
+    let sound = "{\"at\":\"2027-01-01T00:00:00Z\",\"operation\":\"products.put\",\"params\":{\"handle\":\"tee\"},\"body\":{\"title\":\"Tee\"}}"
+    let .Some(call) = rehearsal_of(sound) else {
+        assert false
+        return
+    }
+    assert call.operation == "products.put"
+    assert call.params[0u64].name == "handle" && call.params[0u64].value == "tee"
+    assert (std.bytes.to_str(call.body.view_of()) ?? "") == "{\"title\":\"Tee\"}"
+    assert call.query.len() == 1u64 && call.query[0u64].name == "dry_run" && call.query[0u64].value == "true"
+    assert rehearsal_of(sound.replace("products.put", "orders.refund")).is_none()
+    assert rehearsal_of("nonsense").is_none()
+}
+
+test "a change that took the server down three times is not begun a fourth time" {
+    assert given_up(1, 0).is_none()
+    assert given_up(3, 0).is_none()
+    assert (given_up(4, 0) ?? "").contains("The server stopped")
+}
+
+test "a change that always runs out of time is given up after twenty tries, and says so" {
+    assert given_up(1, 19).is_none()
+    let why = given_up(1, 20) ?? ""
+    assert bulk.text_of(bulk.member(why, "code") ?? "") == "unavailable"
+    assert why.contains("in any of 20 tries")
+}

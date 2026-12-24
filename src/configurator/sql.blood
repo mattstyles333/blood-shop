@@ -119,10 +119,9 @@ pub fn narrowing_products(store: str, id: str, after: str) -> Vec<Narrowed> need
 }
 
 /// A product this storefront shows, by handle or ID.
-pub fn shown_product(store: str, storefront: str, handle: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
-    sql"select p.id from product p where p.store_id = $store and (p.handle = $handle or p.id = $handle) and p.status = 'active'
-        and (p.all_storefronts or exists (select 1 from product_storefront ps
-            where ps.store_id = $store and ps.product_id = p.id and ps.storefront_id = $storefront))".scalar_opt<str>()?
+pub fn shown_product(store: str, storefront: str, hidden: str, handle: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let visible = catalog.visible_condition(store, storefront, hidden)
+    sql"select p.id from product p where (p.handle = $handle or p.id = $handle) and $visible".scalar_opt<str>()?
 }
 
 /// The active variant asked for by ID or SKU, else the first one.
@@ -161,10 +160,11 @@ pub struct CandidateRow {
 /// The other products this storefront sells that have a configurator and a variant to be had (in
 /// stock, on backorder or made as ordered), the nearest to `product_id` first: in one of its
 /// collections, then of its kind, then by how near the listed price is.
-pub fn candidates(store: str, storefront: str, at: price.Context, product_id: str) -> Vec<CandidateRow> needs { sql.Db } fails { sql.Error } {
-    let visible = catalog.visible_condition(store, storefront)
+pub fn candidates(store: str, storefront: str, hidden: str, at: price.Context, product_id: str) -> Vec<CandidateRow> needs { sql.Db } fails { sql.Error } {
+    let visible = catalog.visible_condition(store, storefront, hidden)
+    let listed = price.listed(at)
     sql"with listed as materialized (
-            select product_id, amount from price_listed($store, ${at.market_id}, ${at.currency}, ${at.company}, ${at.sees}, ${at.now}::timestamptz)),
+            select product_id, amount from $listed f),
         own as (select kind, (select amount from listed where product_id = $product_id) as amount
             from product where store_id = $store and id = $product_id)
         select p.id as product_id, v.id as variant_id

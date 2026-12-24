@@ -1,0 +1,53 @@
+namespace cart
+
+priv fn line(item: str, unit: i64) -> AdminCartLine {
+    AdminCartLine { item: item.clone(), title: "Made up to order", unit_amount: unit }
+}
+
+priv fn paths(lines: Vec<AdminCartLine>) -> str {
+    let out: Vec<str> = []
+    for f in custom_faults(lines) { out.push("${f.path}:${f.code}") }
+    std.text.join(out, ",")
+}
+
+test "a priced line is taken as it is" {
+    assert paths([line("a", 8900), line("b", 0)]) == ""
+}
+
+test "the parts of a price add up to it" {
+    let l = line("a", 3000)
+    l.parts = [CustomPart { label: "Frame", unit_amount: 2000 }, CustomPart { label: "Lenses", unit_amount: 999 }]
+    assert paths([l]) == "lines[0].parts:sum"
+}
+
+test "an item is sent once, and removing needs nothing but the item" {
+    let gone = AdminCartLine { item: "a", quantity: 0 }
+    assert paths([gone.clone()]) == ""
+    assert paths([line("a", 1), gone]) == "lines[1].item:duplicate"
+}
+
+test "links, kinds and limits are checked" {
+    let l = line("a", 1)
+    l.image = .Some("javascript:alert(1)")
+    l.kind = .Some("digital")
+    l.quantity = 3
+    l.max_quantity = .Some(2)
+    assert paths([l]) == "lines[0].max_quantity:invalid,lines[0].image:invalid,lines[0].kind:invalid"
+}
+
+test "parts shown still add up to the unit shown" {
+    assert parts_to([833, 1667], 2501) == [833, 1668]
+    assert parts_to([], 100) == []
+}
+
+test "only a prescription can be waited for" {
+    let l = line("a", 1)
+    l.needs = .Some("measurements")
+    assert paths([l]) == "lines[0].needs:invalid"
+}
+
+test "a line that is sent in says where to" {
+    let l = line("a", 1)
+    l.sent_in = true
+    assert paths([l]) == "lines[0].intake_instructions:required"
+}

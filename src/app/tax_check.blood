@@ -1,0 +1,27 @@
+/// The thread that checks tax IDs (`company.check_tax_id`), with a connection of its own.
+namespace app
+
+/// Checks one number at a time until the server begins to stop.
+pub fn run_tax_checks(config: Config, server: http.ServerHandle) needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    let .Some(slots) = own_slots(config) else { return }
+    defer close_slots(move slots)
+    let down = false
+    while !server.is_stopping() {
+        let ok = ready_slot(slots, 0u64)
+        down = events.note_ready(down, ok, "tax_check")
+        let did: u64 = if ok {
+            provide { sql.pg.Pooled(slots.pools[0u64]) } {
+                match (try company.check_tax_id(server, config.tax_check)) {
+                    .Ok(n) => n,
+                    .Err(e) => {
+                        std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"job\",\"job\":\"tax_check\",\"error\":\"$e\"}")
+                        0u64
+                    },
+                }
+            }
+        } else {
+            0u64
+        }
+        if did == 0u64 && server.wait_timeout(500000000u64) { break }
+    }
+}

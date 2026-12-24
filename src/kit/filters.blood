@@ -28,3 +28,367 @@ pub fn filters_of(pairs: Vec<(str, str)>) -> Vec<(str, Vec<str>)> {
     }
     out
 }
+
+// One description of a list: what it filters by and what it sorts by. The server turns it into the
+// operation's query parameters (and so into `/openapi.json`, the SDK and the agent tools), reads
+// and checks them, and writes the SQL of the ordinary ones. An operation says `List: name.` in its
+// doc comment, takes the request, and names its description in `kit.list_of`.
+
+/// What a filter's value is.
+pub enum Value {
+    /// Any text.
+    Words,
+    /// One or several of these, comma separated.
+    Choice(Vec<str>),
+    /// `true` or `false`.
+    Flag,
+    /// A whole number, 0 or more.
+    Count,
+    /// A moment, RFC 3339.
+    Time,
+    /// A day, `YYYY-MM-DD`.
+    Day,
+}
+
+/// The condition a filter puts on a list. Columns are SQL of this file, never a caller's text.
+pub enum Test {
+    /// The area writes the condition itself from `Given.value`.
+    Own,
+    Equals(str),
+    OneOf(str),
+    /// At or after the moment.
+    Since(str),
+    /// At or before the moment.
+    Until(str),
+    DayUntil(str),
+    AtLeast(str),
+    AtMost(str),
+    /// `true` keeps the rows the condition holds for, `false` the others.
+    Holds(str),
+    /// Records of a kind with this tag; the second word is the alias of their table.
+    Tagged(str, str),
+    /// Records of a kind whose own field has this value, sent as `name:value`.
+    Fielded(str, str),
+}
+
+pub struct Field {
+    pub name: str,
+    pub value: Value,
+    pub rule: Test,
+    /// One line for the API reference.
+    pub about: str,
+}
+
+/// What a sort orders by.
+pub enum SortValue { Moment, Date, Amount, Name }
+
+/// One way to order a list; the row ID settles equal values.
+pub struct SortKey {
+    pub name: str,
+    pub column: str,
+    pub kind: SortValue,
+    pub descending: bool,
+    /// Rows without a value are left out.
+    pub nullable: bool = false,
+}
+
+pub struct ListDesc {
+    pub fields: Vec<Field>,
+    /// The first is the order when none is asked for.
+    pub sorts: Vec<SortKey>,
+    /// The row ID's column.
+    pub id: str,
+}
+
+pub fn words_field(name: str, rule: Test, about: str) -> Field { Field { name: name.clone(), value: Value.Words, rule: rule.clone(), about: about.clone() } }
+
+pub fn choice_field(name: str, column: str, words: str, about: str) -> Field {
+    let list: Vec<str> = words.split(",")
+    Field { name: name.clone(), value: Value.Choice(list), rule: Test.OneOf(column.clone()), about: about.clone() }
+}
+
+pub fn typed_field(name: str, value: Value, rule: Test, about: str) -> Field { Field { name: name.clone(), value: value.clone(), rule: rule.clone(), about: about.clone() } }
+
+/// `tag` and `field` of a list whose records carry labels.
+pub fn label_fields(mut fields: Vec<Field>, record: str, alias: str) {
+    fields.push(words_field("tag", Test.Tagged(record.clone(), alias.clone()), "Only records with this tag."))
+    fields.push(words_field("field", Test.Fielded(record.clone(), alias.clone()), "`name:value`: records whose own field has this value."))
+}
+
+/// The dates every list has: `created_since`, `created_until` and, with a column, `updated_since`.
+pub fn date_fields(mut fields: Vec<Field>, created: str, updated: str) {
+    fields.push(typed_field("created_since", Value.Time, Test.Since(created.clone()), "Made at or after this moment, such as `2026-01-05T09:00:00Z`."))
+    fields.push(typed_field("created_until", Value.Time, Test.Until(created.clone()), "Made at or before this moment."))
+    if updated.len() > 0u64 {
+        fields.push(typed_field("updated_since", Value.Time, Test.Since(updated.clone()), "Changed at or after this moment."))
+    }
+}
+
+priv fn word_list(words: Vec<str>, between: str) -> str {
+    let out: str = ""
+    for word in words {
+        if out.len() > 0u64 { out.push(between) }
+        out.push(word)
+    }
+    out
+}
+
+/// The words a sort is asked by.
+priv fn sort_names(list: ListDesc) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in list.sorts { out.push(s.name.clone()) }
+    out
+}
+
+/// The doc lines that describe a list's parameters, one each.
+pub fn list_lines(list: ListDesc) -> Vec<(str, str, str)> {
+    let out: Vec<(str, str, str)> = []
+    for f in list.fields {
+        let schema: str = "{\"type\":\"string\"}"
+        let about: str = f.about.clone()
+        match f.value {
+            .Flag => schema = "{\"type\":\"boolean\"}",
+            .Count => schema = "{\"type\":\"integer\",\"minimum\":0}",
+            .Choice(words) => about = "$about One or several of `${word_list(words, "`, `")}`, comma separated.",
+            _ => {},
+        }
+        out.push((f.name.clone(), schema, about))
+    }
+    if list.sorts.len() > 0u64 {
+        let names = sort_names(list)
+        out.push(("sort", "{\"type\":\"string\"}", "One of `${word_list(names, "`, `")}`; the first is the default."))
+    }
+    out
+}
+
+/// What a request asked of a list, checked.
+pub struct Given {
+    pub list: ListDesc,
+    /// The values given, by name.
+    pub values: Vec<(str, str)>,
+    /// Which of `list.sorts`.
+    pub sort: u64,
+    /// The sort value and ID after which the page starts.
+    pub after: Option<(str, str)> = .None,
+}
+
+pub fn given_value(given: Given, name: str) -> Option<str> {
+    for (key, value) in given.values {
+        if key == name { return .Some(value.clone()) }
+    }
+    .None
+}
+
+priv fn value_fault(f: Field, value: str) -> Option<str> {
+    match f.value {
+        .Words => .None,
+        .Choice(words) => {
+            for part in value.split(",") {
+                let part: str = part.clone()
+                if !words.contains(part) { return .Some("Use ${word_list(words, ", ")}.") }
+            }
+            .None
+        },
+        .Flag => if value == "true" || value == "false" { .None } else { .Some("Use true or false.") },
+        .Count => if is_count(value) { .None } else { .Some("Use a whole number, 0 or more.") },
+        .Time => if kit.is_moment(value) { .None } else { .Some(kit.MOMENT_WHY) },
+        .Day => if engine.is_date(value.clone()) { .None } else { .Some("Use a date, YYYY-MM-DD.") },
+    }
+}
+
+/// Whether the text is a whole number, 0 or more.
+pub fn is_count(value: str) -> bool {
+    let n: i64 = try { std.text.parse_i64(value)? } catch { _ => return false }
+    n >= 0i64
+}
+
+/// Reads the query of a list against its description. An empty value counts as not given.
+pub fn read_list(move list: ListDesc, pairs: Vec<(str, str)>, cursor: str) -> Result<Given, Vec<engine.ProblemField>> {
+    let faults: Vec<engine.ProblemField> = []
+    let values: Vec<(str, str)> = []
+    let sort: u64 = 0u64
+    for (name, value) in pairs {
+        if value.len() == 0u64 { continue }
+        if name == "sort" && list.sorts.len() > 0u64 {
+            let found = false
+            for i in 0u64..list.sorts.len() {
+                if list.sorts[i].name == value {
+                    sort = i
+                    found = true
+                }
+            }
+            if !found {
+                let names = sort_names(list)
+                faults.push(kit.field_error("sort", "unknown_value", "Use ${word_list(names, ", ")}."))
+            }
+            continue
+        }
+        for f in list.fields {
+            if f.name != name { continue }
+            if value_fault(f, value) is .Some(why) {
+                faults.push(kit.field_error(name, "invalid", why))
+            } else {
+                values.push((name.clone(), value.clone()))
+            }
+        }
+    }
+    let after: Option<(str, str)> = .None
+    if cursor.len() > 0u64 && faults.len() == 0u64 {
+        let parts: Vec<str> = cursor.split("\n")
+        if parts.len() == 3u64 && list.sorts.len() > 0u64 && parts[0u64] == list.sorts[sort].name && key_ok(list.sorts[sort].kind, parts[1u64]) {
+            after = .Some((parts[1u64].clone(), parts[2u64].clone()))
+        } else {
+            faults.push(kit.field_error("cursor", "invalid", "The cursor is not one this list gave for this sort."))
+        }
+    }
+    if faults.len() > 0u64 { return Result.Err(faults) }
+    Result.Ok(Given { list, values, sort, after })
+}
+
+priv fn key_ok(kind: SortValue, key: str) -> bool {
+    match kind {
+        .Moment => kit.is_moment(key),
+        .Date => engine.is_date(key.clone()),
+        .Amount => is_count(key),
+        .Name => true,
+    }
+}
+
+/// `read_list` of a request, refusing what does not fit.
+pub fn need_list(name: str, req: http.Request, cursor: Option<str>) -> Given fails { http.Answered } {
+    let .Some(list) = list_of(name) else { fail kit.refuse("internal", "No such list.") }
+    let pairs: Vec<(str, str)> = try {
+        http.parse_query_pairs(std.bytes.to_str(req.query())?)?
+    } catch {
+        _ => fail kit.refuse("bad_request", "The query string is not valid."),
+    }
+    let after = kit.cursor_key(cursor)?
+    match read_list(move list, pairs, after) {
+        .Ok(given) => given,
+        .Err(faults) => fail kit.invalid(faults),
+    }
+}
+
+/// The conditions of the ordinary filters given and of the page, to join with `sql.and_all`.
+pub fn list_conditions(given: Given) -> Vec<sql.Query> {
+    let out: Vec<sql.Query> = []
+    for (name, value) in given.values {
+        let v: str = value.clone()
+        for f in given.list.fields {
+            if f.name != name { continue }
+            match f.rule {
+                .Own => {},
+                .Equals(column) => {
+                    let c = sql.frag(column)
+                    out.push(sql"${c} = ${v}")
+                },
+                .OneOf(column) => {
+                    let c = sql.frag(column)
+                    out.push(sql"${c} = any(string_to_array(${v}, ','))")
+                },
+                .Since(column) => {
+                    let c = sql.frag(column)
+                    out.push(sql"${c} >= ${v}::timestamptz")
+                },
+                .Until(column) => {
+                    let c = sql.frag(column)
+                    out.push(sql"${c} <= ${v}::timestamptz")
+                },
+                .DayUntil(column) => {
+                    let c = sql.frag(column)
+                    out.push(sql"${c} <= ${v}::date")
+                },
+                .AtLeast(column) => {
+                    let c = sql.frag(column)
+                    out.push(sql"${c} >= ${v}::bigint")
+                },
+                .AtMost(column) => {
+                    let c = sql.frag(column)
+                    out.push(sql"${c} <= ${v}::bigint")
+                },
+                .Tagged(kind, alias) => {
+                    let found = sql.frag("exists (select 1 from tag t where t.store_id = $alias.store_id and t.record_id = $alias.id and t.record_kind = '$kind' and t.tag =")
+                    out.push(sql"${found} ${v})")
+                },
+                .Fielded(kind, alias) => {
+                    let found = sql.frag("exists (select 1 from field_value x where x.store_id = $alias.store_id and x.record_id = $alias.id and x.record_kind = '$kind' and x.name || ':' || (x.value #>> '{}') =")
+                    out.push(sql"${found} ${v})")
+                },
+                .Holds(condition) => {
+                    let c = sql.frag(condition)
+                    out.push(if v == "true" { sql"(${c})" } else { sql"(${c}) is not true" })
+                },
+            }
+        }
+    }
+    if given.list.sorts.len() == 0u64 { return out }
+    let by = given.list.sorts[given.sort].clone()
+    if by.nullable {
+        let c = sql.frag(by.column)
+        out.push(sql"${c} is not null")
+    }
+    if given.after is .Some((key, id)) {
+        let key: str = key.clone()
+        let id: str = id.clone()
+        let c = sql.frag(by.column)
+        let i = sql.frag(given.list.id)
+        let cast = sql.frag(match by.kind { .Moment => "::timestamptz", .Date => "::date", .Amount => "::bigint", .Name => "" })
+        let than = sql.frag(if by.descending { "<" } else { ">" })
+        out.push(sql"(${c}, ${i}) ${than} (${key}${cast}, ${id})")
+    }
+    out
+}
+
+/// The sort value as the cursor carries it, to select as `sort_key`.
+pub fn list_key(given: Given) -> sql.Query {
+    let by = given.list.sorts[given.sort].clone()
+    let c = sql.frag(by.column)
+    match by.kind {
+        .Moment => sql"to_char(${c} at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')",
+        .Date => sql"to_char(${c}, 'YYYY-MM-DD')",
+        _ => sql"${c}::text",
+    }
+}
+
+/// What follows `order by`.
+pub fn list_order(given: Given) -> sql.Query {
+    let by = given.list.sorts[given.sort].clone()
+    let way: str = if by.descending { " desc" } else { "" }
+    sql.frag("${by.column}$way, ${given.list.id}$way")
+}
+
+/// The cursor's content for a row.
+pub fn list_cursor(given: Given, key: str, id: str) -> str { "${given.list.sorts[given.sort].name}\n$key\n$id" }
+
+/// The IDs of one page of a list, in its order and comma separated, and where the next one starts.
+pub struct IdPage {
+    pub ids: str,
+    pub page: PageInfo,
+}
+
+@derive(sql.Row)
+priv struct IdRow {
+    id: str,
+    sort_key: str,
+}
+
+/// One page of `from` (a table and its alias, and any joins). `parts` are the store's condition and
+/// the `Own` ones. Read the rows by these IDs and order them by `list_order`.
+pub fn list_page(given: Given, from: str, move parts: Vec<sql.Query>, limit: Option<u64>) -> IdPage needs { sql.Db } fails { sql.Error } {
+    let size = page_limit(limit)
+    let take = (size + 1u64).to_i64()
+    for c in list_conditions(given) { parts.push(c.clone()) }
+    let wanted = sql.and_all(parts)
+    let tables = sql.frag(from)
+    let id = sql.frag(given.list.id)
+    let key = list_key(given)
+    let order = list_order(given)
+    let rows = sql"select (${id})::text as id, ${key} as sort_key from ${tables} where ${wanted} order by ${order} limit $take".query_as<IdRow>()?
+    let found = page(move rows, size, |r: IdRow| list_cursor(given, r.sort_key, r.id))
+    let ids: str = ""
+    for r in found.data {
+        if ids.len() > 0u64 { ids.push(",") }
+        ids.push(r.id)
+    }
+    IdPage { ids, page: PageInfo { next_cursor: found.page.next_cursor.clone(), has_more: found.page.has_more } }
+}

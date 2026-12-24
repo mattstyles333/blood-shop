@@ -34,27 +34,35 @@ pub service StockApi {
     fn locations_delete(code: str) fails { http.Answered }
 
     /// Stock levels, by location and SKU.
-    /// - `sku`: only this SKU.
-    /// - `location`: only this location.
-    /// - `shortfall`: `true` for only the levels with more reserved than on the shelf.
     /// - `limit`: page size, 1 to 100, default 20.
     /// - `cursor`: `page.next_cursor` of the page before.
+    /// List: stock.
+    /// Refuses: bad_request, invalid_input.
     @http.get(path: "/admin/stock")
-    fn stock_list(sku: Option<str>, location: Option<str>, shortfall: Option<bool>, limit: Option<u64>, cursor: Option<str>) -> kit.List<StockLevel> fails { http.Answered }
+    @http.request(req)
+    fn stock_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<StockLevel> fails { http.Answered }
 
-    /// Sets what is on the shelf (`on_hand`) or changes it (`change`), with a reason.
+    /// Sets what is on the shelf (`on_hand`) or changes it (`change`), with a reason: words, a
+    /// `reason_code`, or both. To move goods between locations use a transfer instead.
     /// Refuses: invalid_input.
     @http.post(path: "/admin/stock")
     fn stock_change(input: StockChange) -> StockLevel fails { http.Answered }
 
-    /// Stock movements, newest first.
-    /// - `sku`: only this SKU.
-    /// - `order_id`: only this order's ID.
+    /// Stock movements, newest first: every change of stock, who made it, why and for which
+    /// document.
     /// - `limit`: page size, 1 to 100, default 20.
     /// - `cursor`: `page.next_cursor` of the page before.
+    /// List: stock_movements.
+    /// Refuses: bad_request, invalid_input.
     @http.get(path: "/admin/stock_movements")
-    @http.query_params(sku: "sku", order: "order_id", limit: "limit", cursor: "cursor")
-    fn movements_list(sku: Option<str>, order: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<StockMovement> fails { http.Answered }
+    @http.request(req)
+    fn stock_movements_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<StockMovement> fails { http.Answered }
+
+    /// One stock movement.
+    /// - `id`: the movement's ID.
+    /// Refuses: not_found.
+    @http.get(path: "/admin/stock_movements/{id}")
+    fn stock_movements_get(id: str) -> StockMovement fails { http.Answered }
 }
 
 /// A place stock is held.
@@ -112,6 +120,10 @@ pub struct StockLevel {
     /// Reserved but not on the shelf.
     @kit.Shape(example: "0")
     pub shortfall: i64,
+    /// Sent to this location by transfers and not yet arrived. Counted in no location's
+    /// `on_hand` or `available`.
+    @kit.Shape(example: "0")
+    pub on_the_way: i64,
 }
 
 /// The body of `POST /v1/admin/stock`: exactly one of `on_hand` and `change`.
@@ -126,12 +138,15 @@ pub struct StockChange {
     /// The new count on the shelf.
     @kit.Shape(example: "50")
     pub on_hand: Option<i64> = .None,
-    /// Units added (or removed, below 0).
-    @kit.Shape(example: "5")
+    /// Units added (or removed, below 0), instead of `on_hand`.
     pub change: Option<i64> = .None,
-    /// Why.
-    @kit.Shape(example: "Delivery from supplier")
-    pub reason: str,
+    /// Why, in words. Needed without `reason_code`.
+    @kit.Shape(example: "Shelf count")
+    pub reason: str = "",
+    /// Marks a correction: `count`, `damaged`, `lost` (both take units away), `found` (adds
+    /// units) or `other`.
+    @kit.Shape(example: "count")
+    pub reason_code: Option<str> = .None,
 }
 
 /// One entry of the stock history.
@@ -146,7 +161,9 @@ pub struct StockMovement {
     /// Location code.
     @kit.Shape(example: "main")
     pub location: str,
-    /// `receive`, `adjust`, `reserve`, `release`, `ship` or `return`.
+    /// `receive`, `adjust`, `reserve`, `release`, `ship`, `return`, `unship`, `transfer_out`,
+    /// `transfer_in` or `write_off` (units of a transfer that never reached the shelf; changes no
+    /// count).
     @kit.Shape(example: "receive")
     pub kind: str,
     /// Units; below 0 only for `adjust`.
@@ -158,6 +175,21 @@ pub struct StockMovement {
     /// The order it belongs to.
     @kit.Shape(example: "ord_01hzy3v7q8x9")
     pub order_id: Option<str>,
+    /// `count`, `damaged`, `lost`, `found` or `other`, for a correction.
+    @kit.Shape(example: "count")
+    pub reason_code: Option<str>,
+    /// The kind of document it belongs to, such as `order` or `transfer`.
+    @kit.Shape(example: "transfer")
+    pub document_type: Option<str>,
+    /// That document's ID.
+    @kit.Shape(example: "trf_01hzy3v7q8x9")
+    pub document_id: Option<str>,
+    /// The member of staff or key that did it; none for what a shopper or the server did.
+    @kit.Shape(example: "key_01hzy3v7q8x9")
+    pub actor_id: Option<str>,
+    /// Their name then.
+    @kit.Shape(example: "Warehouse")
+    pub actor_name: Option<str>,
     /// When.
     @kit.Shape(example: "2026-12-22T10:00:00Z", format: "date-time")
     pub created_at: str,

@@ -1,0 +1,64 @@
+/// Holding money at checkout and taking it later: the store's setting and the provider calls.
+namespace payment
+
+@derive(sql.Row)
+pub struct CaptureSetting {
+    pub capture: str,
+    pub capture_when_sent: bool,
+}
+
+pub fn can_hold(provider: str) -> bool { provider == "test" || provider == "stripe" || provider == "revolut" }
+
+/// Whether a hold can be captured more than once. Revolut and (without a priced extra) Stripe take
+/// one capture and give the rest back to the shopper with it.
+pub fn takes_parts(provider: str) -> bool { provider == "test" }
+
+/// What the store set for a provider; `automatic` when nothing was set.
+pub fn capture_setting(store: str, provider: str) -> CaptureSetting needs { sql.Db } fails { sql.Error } {
+    let found = sql"select capture, capture_when_sent from payment_capture_setting where store_id = $store and provider = $provider".query_opt<CaptureSetting>()?
+    found ?? CaptureSetting { capture: "automatic", capture_when_sent: true }
+}
+
+/// Whether this payment is to be held, not taken.
+fn to_hold(store: str, payment_id: str) -> bool needs { sql.Db } {
+    try { sql"select exists (select 1 from payment_hold where store_id = $store and payment_id = $payment_id)".scalar<bool>()? } catch { _ => false }
+}
+
+/// A capture or release to be sent.
+pub struct HoldAsk {
+    pub payment_id: str,
+    pub provider: str,
+    pub ref: str,
+    /// Makes a repeat act once.
+    pub key: str,
+    /// `capture` or `release`.
+    pub kind: str,
+    pub amount: i64,
+    pub currency: str,
+    /// What was captured before.
+    pub captured: i64,
+}
+
+/// Asks the provider to take (`capture`) or give up (`release`) held money, with the
+/// account the payment was made with. `None`: no answer, so it is asked again. `Some(false)`:
+/// refused.
+pub fn hold_send(store: str, ask: HoldAsk) -> Option<bool> needs { sql.Db, sql.pg.Pg, Desk, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
+    let capture: bool = ask.kind == "capture"
+    // The rest is gone with the first capture. Never sent: it could look like the first one's repeat.
+    if capture && ask.captured > 0i64 && !takes_parts(ask.provider) { return .Some(false) }
+    let own: Settings = payment_settings(Desk.base(), store, ask.payment_id)?
+    // `off` is the emergency stop: nothing new is taken, and the ask waits.
+    if capture && !offered(ask.provider, own.mode, real_keys(own)) { return .None }
+    provide { StoreDesk(own) } { provide { Adapters(Desk.settings()) } {
+        try {
+            if capture {
+                Provider.capture(ask.provider, CaptureAsk { store_id: store.clone(), payment_ref: ask.ref.clone(), key: ask.key.clone(), amount: ask.amount, currency: ask.currency.clone() })?
+            } else {
+                Provider.void(ask.provider, store, ask.ref, ask.key)?
+            }
+            .Some(true)
+        } catch {
+            ProviderError { refused } => if refused { .Some(false) } else { .None },
+        }
+    } }
+}

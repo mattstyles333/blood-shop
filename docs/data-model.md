@@ -101,7 +101,7 @@ Pages, menus, redirects and reviews; the event log, webhooks and idempotency key
 the runner calls it, and so does `GET /v1/admin/events` before reading `seq > cursor` in `seq`
 order. Never page by `id`.
 
-`page`, `menu`, `redirect`, `review`, `event`, `webhook_endpoint`, `webhook_delivery`,
+`page`, `menu`, `redirect`, `review`, `review_photo` (`0105`), `event`, `webhook_endpoint`, `webhook_delivery`,
 `idempotency`
 
 ### Storefronts (`0011`)
@@ -1408,3 +1408,10 @@ equal to what movements hold; put a new market on a storefront; write the credit
 `orders.refunded_total`, `discount.used`, `discount_code.used` and the
 `shipped`/`returned` quantities in step with their rows; and keep a collection tree free of loops
 longer than one.
+
+## Merged customers
+
+A merge (`people/merge.blood`) keeps the customer who goes as an empty `deleted` row with
+`merged_into`. Their ID answers reads with the other; writes to it are refused. Store credit moves
+with `bloodshop.merge` set, the one case in which `credit_account.customer_id`, a balance or
+`credit_entry.account_id` change outside an insert; the check above still holds.

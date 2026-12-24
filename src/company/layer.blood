@@ -8,6 +8,8 @@ priv fn answer(mut at: http.At<Accounts.Routes>) -> http.Response needs { sql.Db
 /// Adds the domain to the server. `src/app/wiring.blood` calls it.
 pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     kit.serve<Accounts.Routes>(mut w, { () -> http.ApiContract => Accounts.contract() }, { () -> Vec<kit.OpDoc> => Accounts.docs() }, []) { mut at => answer(mut at) }
+    mount_locations(mut w)
+    mount_tax_checks(mut w)
 }
 
 /// The customer's membership of one company, or 404.
@@ -207,7 +209,10 @@ pub layer Accounts.Live: Accounts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
                 kit.hold_person(store, customer)?
                 let _ = sql"update customer_session set company_id = nullif($target, '') where store_id = $store and id = $session and customer_id = $customer".exec()?
                 if held.len() > 0u64 && target.len() > 0u64 { moved = take_cart(store, held, customer, target)? }
-                if moved { cart.take_contact(store, held)? }
+                if moved {
+                    cart.take_contact(store, held)?
+                    let _ = cart.apply_location(store, held, "")?
+                }
             } catch {
                 http.Answered { answer } => fail http.Answered { answer },
                 e => fail kit.db_error(e),
@@ -347,17 +352,71 @@ pub layer Accounts.Live: Accounts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
         revoke_invite(store, company, id)?
     }
 
-    fn companies_list(status: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<CompanyRecord> fails { http.Answered } {
+    fn customer_groups_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<CustomerGroup> fails { http.Answered } {
         let store = kit.need_scope("read")?
         let size = kit.page_limit(limit)
         let after = kit.cursor_key(cursor)?
-        let wanted: str = (status ?? "").clone()
         try {
-            let rows = records(store, "", wanted, after, size + 1u64)?
-            kit.page(move rows, size, |c: CompanyRecord| c.id.clone())
+            let rows = group_page(store, after, size + 1u64)?
+            kit.page(move rows, size, |g: CustomerGroup| g.code.clone())
         } catch {
             e => fail kit.db_error(e),
         }
+    }
+
+    fn customer_groups_get(code: str) -> CustomerGroup fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        group_of(code, store)?
+    }
+
+    fn customer_groups_put(code: str, input: CustomerGroupInput) -> CustomerGroup fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        put_group(store, code, input)?
+    }
+
+    fn customer_groups_delete(code: str) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        delete_group(store, code)?
+    }
+
+    fn own_ranges_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<OwnRange> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        try {
+            let rows = range_page(store, after, size + 1u64)?
+            kit.page(move rows, size, |g: OwnRange| g.code.clone())
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn own_ranges_get(code: str) -> OwnRange fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        range_of(code, store)?
+    }
+
+    fn own_ranges_put(code: str, input: OwnRangeInput) -> OwnRange fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        put_range(store, code, input)?
+    }
+
+    fn own_ranges_delete(code: str) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        delete_range(store, code)?
+    }
+
+    fn companies_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<CompanyRecord> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let given = kit.need_list("companies", req, cursor)?
+        let parts: Vec<sql.Query> = [sql"co.store_id = $store"]
+        if kit.given_value(given, "q") is .Some(q) { parts.push(sql"strpos(lower(co.name), lower($q)) > 0") }
+        let found = try { kit.list_page(given, "company co", move parts, limit)? } catch { e => fail kit.db_error(e) }
+        let data: Vec<CompanyRecord> = []
+        for id in found.ids.split(",") {
+            if id.len() > 0u64 { data.push(record(store, id.clone())?) }
+        }
+        kit.List { data, page: found.page.clone() }
     }
 
     fn companies_get(id: str) -> CompanyRecord fails { http.Answered } {
@@ -365,10 +424,11 @@ pub layer Accounts.Live: Accounts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
         record(store, id)?
     }
 
-    fn companies_create(input: CompanyApplication) -> CompanyRecord fails { http.Answered } {
+    fn companies_create(input: CompanyNew) -> CompanyRecord fails { http.Answered } {
         let store = kit.need_scope("write")?
         if kit.replay() is .Some(id) { return record(store, id)? }
-        let faults = application_faults(cart.words.Lang.of(kit.Ctx.locale()), "", input)
+        let asked = CompanyApplication { name: input.name.clone(), vat_number: input.vat_number.clone(), registration_number: input.registration_number.clone(), website: input.website.clone(), address: input.address.clone() }
+        let faults = application_faults(cart.words.Lang.of(kit.Ctx.locale()), "", asked)
         if faults.len() > 0u64 { fail kit.invalid(faults) }
         let name: str = input.name.trim().clone()
         let id: str = try {

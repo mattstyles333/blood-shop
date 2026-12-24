@@ -8,6 +8,12 @@ pub struct Unmet {
     pub message: str,
 }
 
+@derive(sql.Row)
+priv struct Held {
+    variant_id: str,
+    quantity: i64,
+}
+
 priv fn index_of(path: str) -> u64 {
     let bytes: [u8] = path
     let n: u64 = 0u64
@@ -38,7 +44,7 @@ pub fn refill(id: str, inputs: Vec<CartLineInput>, write: bool) -> Vec<Unmet> ne
             let answers: str = match line.answers { .Some(a) => a.text.clone(), .None => "" }
             wishes.push(Wish { variant_id: line.variant_id.clone(), sku: line.sku.clone(), quantity: line.quantity, answers, path: "lines[$i]" })
         }
-        let picks = pick(head.company_id.clone(), head.currency.clone(), head.storefront_id.clone(), id, wishes.clone())?
+        let picks = pick(head, id, wishes.clone())?
         let bad: Map<str, bool> = Map.new()
         for f in picks.faults {
             let at = index_of(f.path.clone())
@@ -56,8 +62,14 @@ pub fn refill(id: str, inputs: Vec<CartLineInput>, write: bool) -> Vec<Unmet> ne
         }
         let good: Vec<CartLineInput> = []
         if sound.len() > 0u64 {
-            let again = pick(head.company_id.clone(), head.currency.clone(), head.storefront_id.clone(), id, sound)?
+            let again = pick(head, id, sound)?
             let taken: Map<str, i64> = Map.new()
+            // `add` counts the whole basket. A repeat does not write, and its basket holds these already.
+            if write {
+                let held = sql"select variant_id, sum(quantity)::bigint as quantity from cart_line
+                    where store_id = $store and cart_id = $id and variant_id is not null group by variant_id".query_as<Held>()?
+                for h in held { taken.insert(h.variant_id.clone(), h.quantity) }
+            }
             for i in 0u64..again.lines.len() {
                 let at = places[i]
                 let line = inputs[at].clone()
@@ -72,7 +84,7 @@ pub fn refill(id: str, inputs: Vec<CartLineInput>, write: bool) -> Vec<Unmet> ne
             }
         }
         if write && good.len() > 0u64 {
-            add(id, head, good)?
+            add(id, head, good, .None)?
             touch(store, id, now)?
         }
     } catch {

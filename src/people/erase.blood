@@ -136,6 +136,11 @@ priv fn erase_records(store: str, customer: str, email: str, theirs: Theirs) nee
             then (billing_address - 'phone') || jsonb_build_object('first_name', '', 'last_name', '') else billing_address end
         from customer c where c.store_id = $store and c.id = $customer
             and t.store_id = $store and t.id = any(string_to_array($o, ',')) and t.company_id is not null".exec()?
+    // Their own lists go; one shared in a company stays the company's, without them.
+    let _ = sql"delete from order_list_line where store_id = $store
+        and list_id in (select id from order_list where store_id = $store and customer_id = $customer and company_id is null)".exec()?
+    let _ = sql"delete from order_list where store_id = $store and customer_id = $customer and company_id is null".exec()?
+    let _ = sql"update order_list set customer_id = null where store_id = $store and customer_id = $customer".exec()?
     let _ = sql"update cart_line set answers = null, reference = null, gift = gift - 'to_email' - 'to_name' - 'message', updated_at = now()
         where store_id = $store and cart_id in (select id from cart where store_id = $store and id = any(string_to_array($c, ',')) and company_id is null)".exec()?
     let _ = sql"update cart set email = null, phone = null, first_name = null, last_name = null, updated_at = now()
@@ -160,9 +165,15 @@ priv fn erase_records(store: str, customer: str, email: str, theirs: Theirs) nee
         where store_id = $store and order_id = any(string_to_array($own, ','))".exec()?
     let _ = sql"set local bloodshop.privacy_erasure = 'off'".exec()?
     let _ = sql"update intake set note = null where store_id = $store and order_id = any(string_to_array($own, ','))".exec()?
+    let _ = sql"update work_history set note = null where store_id = $store and job_id in (select id from work_job where store_id = $store and order_id = any(string_to_array($own, ',')))".exec()?
+    // A part's words may hold the person's lens powers.
+    let _ = sql"update work_part set what = '' where store_id = $store and job_id in (select id from work_job where store_id = $store and order_id = any(string_to_array($own, ',')))".exec()?
+    let _ = sql"update work_job set note = null, measurements = null where store_id = $store and order_id = any(string_to_array($own, ','))".exec()?
+    let _ = sql"update shipment_event set words = null, place = null where store_id = $store and order_id = any(string_to_array($own, ','))".exec()?
     let _ = sql"delete from order_staff_note where store_id = $store and order_id = any(string_to_array($own, ','))".exec()?
     let _ = sql"update order_change set note = '' where store_id = $store and order_id = any(string_to_array($own, ','))".exec()?
     let _ = sql"update return_request set reason = '', note = null, message = null where store_id = $store and order_id = any(string_to_array($own, ','))".exec()?
+    let _ = sql"update claim set words = null, message = null where store_id = $store and order_id = any(string_to_array($own, ','))".exec()?
     let _ = sql"update cart_approval set note = null, status = case when status = 'requested' then 'withdrawn' else status end
         where store_id = $store and requested_by = $customer".exec()?
     let _ = sql"update cart_approval set message = null where store_id = $store and decided_by = $customer".exec()?
@@ -176,8 +187,13 @@ priv fn erase_records(store: str, customer: str, email: str, theirs: Theirs) nee
     let _ = sql"update discount_use set customer_email = null
         where store_id = $store and order_id = any(string_to_array($o, ','))".exec()?
     let _ = sql"update discount_use set customer_email = null where store_id = $store and customer_email = nullif($email, '')::citext".exec()?
+    bulk.forget(store, email)?
+    // Photos may show the person, so they go first, while the link still finds them.
+    let _ = sql"delete from review_photo where store_id = $store and review_id in (select id from review where store_id = $store and customer_id = $customer
+            union select id from review where store_id = $store
+                and order_line_id in (select id from order_line where store_id = $store and order_id = any(string_to_array($o, ','))))".exec()?
     // The stars and text stay under a neutral name; the link to the person goes.
-    let _ = sql"update review set author = 'Customer', customer_id = null, updated_at = now()
+    let _ = sql"update review set author = 'Customer', customer_id = null, reply_text = null, reply_by = null, reply_at = null, updated_at = now()
         where store_id = $store and id in (select id from review where store_id = $store and customer_id = $customer
             union select id from review where store_id = $store
                 and order_line_id in (select id from order_line where store_id = $store and order_id = any(string_to_array($o, ','))))".exec()?
@@ -283,7 +299,14 @@ priv fn erase_account(store: str, customer: str, email: str) needs { sql.Db } fa
             union select id from sign_in_code where store_id = $store and customer_id = $customer)".exec()?
     let _ = sql"delete from customer_session where store_id = $store and customer_id = $customer".exec()?
     let _ = sql"delete from address where store_id = $store and customer_id = $customer".exec()?
+    let _ = sql"delete from customer_group_member where store_id = $store and customer_id = $customer".exec()?
+    // Own fields may hold words about the person, on their record and on their orders and quotes.
+    let _ = sql"delete from field_value where store_id = $store and (record_kind = 'customer' and record_id = $customer
+        or record_kind = 'order' and record_id in (select id from orders where store_id = $store and customer_id = $customer and company_id is null)
+        or record_kind = 'quote' and record_id in (select id from quote where store_id = $store and customer_id = $customer and company_id is null))".exec()?
+    let _ = sql"delete from tag where store_id = $store and record_kind = 'customer' and record_id = $customer".exec()?
+    let _ = sql"delete from external_id where store_id = $store and record_kind = 'customer' and record_id = $customer".exec()?
     let _ = sql"update customer set status = 'deleted', email = null, first_name = null, last_name = null, phone = null,
-            marketing_consent = false, profile = '{}', updated_at = now()
+            marketing_consent = false, profile = '{}', locale = null, consent_source = null, updated_at = now()
         where store_id = $store and id = $customer".exec()?
 }

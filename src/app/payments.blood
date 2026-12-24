@@ -1,4 +1,4 @@
-/// The `payments` command and what `doctor` says about taking payment.
+/// The `payments` command and what the checkup says about Apple Pay.
 namespace app
 
 /// `payments register-domain <host>`.
@@ -9,9 +9,10 @@ pub fn register_domain(money: payment.Settings, host: str) needs { http.HostLook
     }
 }
 
-priv fn served_at(address: str) -> Option<str> needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
-    // Addresses the shop's staff set, which on a developer's machine are local and in the clear.
-    provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+priv fn served_at(address: str, local: bool) -> Option<str> needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    // Addresses the shop's staff set. Only the command, run on the server itself, may follow one
+    // into a private network or in the clear; a request follows public ones only.
+    provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: local }) } {
         try {
             let request = http.ClientRequest.get(address)
                 .with_timeout(http.ClientTimeout { connect_ms: 5000u64, headers_ms: 5000u64, total_ms: 5000u64, idle_ms: 5000u64 })
@@ -24,35 +25,40 @@ priv fn served_at(address: str) -> Option<str> needs { http.HostLookup, std.sys.
     }
 }
 
-/// One line for each of `urls` that does not serve Apple Pay's file, when this server offers the
-/// button.
-fn apple_pay_lines(money: payment.Settings, urls: Vec<str>) -> Vec<str> needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
-    let lines: Vec<str> = []
+priv fn apple_finding(code: str, shopper_sees: str, how: str) -> agent.CheckupFinding {
+    agent.CheckupFinding { code: code.clone(), blocks_sale: false, shopper_sees: shopper_sees.clone(), how: how.clone() }
+}
+
+/// What is missing for the Apple Pay button, when this server offers it: the checkup's last part.
+pub fn apple_pay_findings(money: payment.Settings, urls: Vec<str>, local: bool) -> Vec<agent.CheckupFinding> needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let found: Vec<agent.CheckupFinding> = []
     if payment.online_methods(money, "en").any({ m => m.code is cart.types.PaymentCode.ApplePay && m.provider == .Some("stripe") }) {
         for url in urls {
             let parts: Vec<str> = url.split("/")
             if parts.len() < 3u64 { continue }
             let host: str = "${parts[2u64]}"
             if payment.stripe_apple_active(money.clone(), host) != .Some(true) {
-                lines.push("to fix  apple_pay_domain: Stripe does not show Apple Pay as active for $host\n    fix: `bloodshop payments register-domain $host`")
+                let one = apple_finding("apple_pay_domain", "No Apple Pay button: Stripe does not show it as active for $host.", "`bloodshop payments register-domain $host`, or the call")
+                one.fix = .Some(agent.CheckupFix { operation: "wallet.domains_create", params: kit.json("{}"), body: .Some(kit.json("{\"host\":${std.json.encode(host)}}")) })
+                found.push(one)
             }
         }
-        return lines
+        return found
     }
-    if !payment.online_methods(money, "en").any({ m => m.code is cart.types.PaymentCode.ApplePay && m.provider == .Some("revolut") }) { return lines }
+    if !payment.online_methods(money, "en").any({ m => m.code is cart.types.PaymentCode.ApplePay && m.provider == .Some("revolut") }) { return found }
     if money.apple_pay_file.len() == 0u64 {
-        lines.push("to fix  apple_pay_file: the Apple Pay button will not show\n    fix: set REVOLUT_APPLE_PAY_FILE to the file's text (docs/operate.md)")
-        return lines
+        found.push(apple_finding("apple_pay_file", "The Apple Pay button will not show.", "set REVOLUT_APPLE_PAY_FILE to the file's text (docs/operate.md)"))
+        return found
     }
     for url in urls {
         let at: str = payment.apple_pay_at(url)
-        let same: bool = match served_at(at) {
+        let same: bool = match served_at(at, local) {
             .Some(body) => "${body.trim()}" == "${money.apple_pay_file.trim()}",
             .None => false,
         }
         if !same {
-            lines.push("to fix  apple_pay_file: $url does not serve Apple Pay's file\n    fix: serve this server's copy at $at, then `bloodshop payments register-domain <host>`")
+            found.push(apple_finding("apple_pay_file", "No Apple Pay button: $url does not serve Apple Pay's file.", "serve this server's copy at $at, then `bloodshop payments register-domain <host>`"))
         }
     }
-    lines
+    found
 }

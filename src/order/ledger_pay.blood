@@ -43,6 +43,7 @@ pub fn flow_checkout(store: str, order: str, use_credit: Option<bool>, expected_
 /// is refused while the live payment is still open. Nothing is written; `flow_pay` checks again.
 pub fn before_close_pay(store: str, order: str, use_credit: bool, expected_due: Option<i64>) -> str needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered, engine.BadMoneyInput } {
     let o = lock_rows(store, order)?
+    if money_is_held(store, order)? { fail kit.refuse("invalid_state", "Money is held for this order.") }
     if o.hold != .None || (o.status != "pending_payment" && !changed_after_payment(store, order)?) { return "unchanged" }
     let due = credit.owed(store, order, o.currency)?
     if waits_on_buyer(store, order)? {
@@ -104,9 +105,16 @@ pub fn waits_on_buyer(store: str, order: str) -> bool needs { sql.Db } fails { s
 }
 
 priv fn provider_payment(store: str, order: str, amount: i64, currency: str, provider: str) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"insert into payment (store_id, order_id, provider, status, amount, currency, attempt)
+    let made = sql"insert into payment (store_id, order_id, provider, status, amount, currency, attempt)
         select $store, $order, $provider, 'created', $amount, $currency, coalesce(max(attempt), 0) + 1
-            from payment where store_id = $store and order_id = $order".exec()?
+            from payment where store_id = $store and order_id = $order returning id".scalar<str>()?
+    let setting = payment.capture_setting(store, provider)?
+    if setting.capture == "later" && payment.can_hold(provider) {
+        // Only an order that waits for its first money is held.
+        let _ = sql"insert into payment_hold (store_id, payment_id, order_id, amount, capture_when_sent)
+            select $store, $made, $order, $amount, ${setting.capture_when_sent} from orders
+            where store_id = $store and id = $order and status in ('pending_payment', 'awaiting_confirmation')".exec()?
+    }
 }
 
 /// The check after a provider close (d8: `orders.pay`, cancel, expiry), on the locked order.
@@ -153,7 +161,8 @@ priv fn may_revive(store: str, order: str) -> bool needs { sql.Db } fails { sql.
 pub fn hold_late(store: str, order: str, payment: str) -> str needs { sql.Db, kit.Ctx } fails { sql.Error } {
     let _ = sql"update payment set late = true where store_id = $store and order_id = $order and id = $payment".exec()?
     give_number(store, order)?
-    let _ = sql"update orders set hold = coalesce(hold, 'late_payment') where store_id = $store and id = $order".exec()?
+    let held = sql"update orders set hold = 'late_payment' where store_id = $store and id = $order and hold is null".exec()?
+    if held > 0 { kit.emit_for(store, "order.held", "order", order, kit.json("{\"reason\":\"late_payment\"}"))? }
     kit.emit("payment.late", "order", order, kit.empty_object())?
     "held"
 }
@@ -180,6 +189,7 @@ pub fn apply_capture(store: str, order: str, o: OrderNow, currency: str) -> str 
     }
     give_number(store, order)?
     let _ = sql"update orders set hold = 'amount_mismatch' where store_id = $store and id = $order".exec()?
+    kit.emit_for(store, "order.held", "order", order, kit.json("{\"reason\":\"amount_mismatch\"}"))?
     "held"
 }
 
@@ -245,6 +255,7 @@ pub fn flow_capture(store: str, order: str, payment: str, amount: i64, currency:
 pub fn flow_mark_paid(store: str, order: str, amount: i64) -> str needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
     let o = lock_rows(store, order)?
     if amount <= 0 { fail kit.refuse("invalid_input", "Say an amount above 0.") }
+    if money_is_held(store, order)? { fail kit.refuse("invalid_state", "Money is held for this order: capture or release it.") }
     if o.status == "awaiting_confirmation" { fail kit.refuse("invalid_state", "Confirm the order first.") }
     let terms = on_terms(store, order)?
     let rest: bool = changed_after_payment(store, order)? && credit.owed(store, order, o.currency)? > 0

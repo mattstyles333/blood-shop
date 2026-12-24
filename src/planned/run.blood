@@ -1,0 +1,58 @@
+/// The job: one planned change that is due, run on the lane of the bulk changes.
+namespace planned
+
+/// Makes `due` in one transaction with its mark, so it is never made twice. The caller's
+/// `Operations` acts as whoever planned it; what is refused leaves nothing behind but the reason.
+pub fn turn(due: Due) -> u64 needs { sql.Db, kit.Operations } fails { sql.Error } {
+    match (try attempt(due)) {
+        .Ok(did) => did,
+        .Err(e) => {
+            // The server still stands, so this was no start that took it down.
+            let _ = (try uncount(due)).ok()
+            fail e
+        },
+    }
+}
+
+priv fn attempt(due: Due) -> u64 needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let tx = sql.Db.begin(sql.TxMode.Immediate)?
+    let done = false
+    defer {
+        if !done { let _ = (try sql.Db.rollback(tx)).ok() }
+    }
+    if !(provide { sql.InTx(tx) } { lock_due(due)? }) { return 1u64 }
+    let status: str = "refused"
+    let refusal: str = given_up(due.starts, due.busy_tries) ?? ""
+    if refusal.len() == 0u64 {
+        let reply = kit.Operations.run(call_of(due.operation, due.params, due.body ?? ""), kit.Txn.Inside { tx })
+        if reply.retry || reply.status == 503u16 {
+            sql.Db.rollback(tx)?
+            done = true
+            uncount(due)?
+            return 0u64
+        }
+        if reply.status < 400u16 {
+            status = "done"
+            refusal = ""
+        } else {
+            refusal = reply.body.clone()
+        }
+    }
+    provide { sql.InTx(tx) } {
+        finish(due, status, refusal)?
+        if status == "done" {
+            let fields: Vec<str> = []
+            for (name, _) in bulk.members(due.body ?? "") { fields.push(name.clone()) }
+            let call = call_of(due.operation, due.params, "")
+            bulk.audit_row(due.store_id, due.planned_by, due.operation, resource_of(due.operation), call.params[0u64].value, fields, due.id)?
+        }
+    }
+    sql.Db.commit(tx)?
+    done = true
+    1u64
+}
+
+/// The resource an operation writes, as the audit names it.
+priv fn resource_of(operation: str) -> str {
+    if operation.starts_with("price.") { "price_lists" } else { operation.split(".")[0u64].clone() }
+}

@@ -14,6 +14,7 @@ pub struct Head {
     pub locale: str,
     pub storefront: str,
     pub customer_id: Option<str>,
+    pub company_location_id: Option<str> = .None,
     pub email: Option<str>,
     pub phone: Option<str>,
     pub first_name: Option<str>,
@@ -74,6 +75,8 @@ pub struct Facts {
     pub quote: Option<cart.types.CartQuote> = .None,
     /// The storefront's notes, already translated.
     pub notes: Vec<store.NoteSetting> = [],
+    /// The quantity rules that count for this buyer on the things in the cart.
+    pub limits: Limits = Limits {},
 }
 
 /// Every blocker and warning a cart can show: code, the operation that clears it, the field, and
@@ -105,6 +108,7 @@ pub enum Trouble {
     Unpriced
     ConfigurationInvalid
     PriceChanged
+    QuantityRule
 }
 
 pub fn every_trouble() -> Vec<Trouble> {
@@ -112,7 +116,7 @@ pub fn every_trouble() -> Vec<Trouble> {
         Trouble.AddressInvalid, Trouble.NotDeliverable, Trouble.ShippingOptionMissing, Trouble.DeliveryDayGone, Trouble.TaxRateMissing,
         Trouble.CompanyNotApproved, Trouble.OrderLimit, Trouble.SignInRequired, Trouble.AccountNotApproved, Trouble.CartCompleted, Trouble.CartQuoted, Trouble.CartExpired, Trouble.ExpressOrder, Trouble.TooLarge,
         Trouble.Unavailable, Trouble.LineLapsed, Trouble.OutOfStock,
-        Trouble.Unpriced, Trouble.ConfigurationInvalid, Trouble.PriceChanged]
+        Trouble.Unpriced, Trouble.ConfigurationInvalid, Trouble.PriceChanged, Trouble.QuantityRule]
 }
 
 pub struct TroubleRow {
@@ -153,6 +157,7 @@ pub fn trouble_row(t: Trouble) -> TroubleRow {
         .Unpriced => row("unpriced", "carts.remove_line", ""),
         .ConfigurationInvalid => row("configuration_invalid", "carts.update_line", "answers"),
         .PriceChanged => row("price_changed", "carts.update", ""),
+        .QuantityRule => row("quantity_rule", "carts.update_line", "quantity"),
     }
 }
 
@@ -162,6 +167,38 @@ pub fn next_of(t: Trouble, locale: str, move line_id: Option<str>) -> engine.Nex
     let field: Option<str> = if r.field.len() == 0u64 { .None } else { .Some(r.field.clone()) }
     let message: str = text.say(locale, r.code) ?? r.code.clone()
     engine.Next { code: r.code.clone(), message, field, line_id, operation: r.operation.clone() }
+}
+
+/// How many of the cart count towards this rule: every line it is the rule of, so that a product's
+/// rule counts its variants together.
+priv fn ruled_quantity(f: Facts, ruled: Option<str>, variant: str) -> i64 {
+    let total: i64 = 0
+    for line in f.lines {
+        let .Some(other) = line.variant_id else { continue }
+        if ruled is .None {
+            if other == variant { total += line.quantity }
+        } else if f.goods.by_line.get_view_str(line.id) is .Some(found) {
+            let good: Good = found.to_owned()
+            if limit_of(f.limits, good.product_id, other).map({ move r => r.product_id }) == .Some(ruled.clone()) {
+                total += line.quantity
+            }
+        }
+    }
+    total
+}
+
+/// The blocker of a quantity no rule allows, with the nearest ones it does.
+priv fn quantity_refused(below: Option<i64>, above: Option<i64>, locale: str, move line_id: Option<str>) -> engine.Next {
+    let next: engine.Next = next_of(.QuantityRule, locale, line_id)
+    match (below, above) {
+        (.Some(a), .Some(b)) => {
+            if text.say(locale, "quantity_two") is .Some(said) { next.message = said.replace("{x}", "$a").replace("{y}", "$b") }
+        },
+        (.Some(a), .None) => { next.message = next.message.replace("{x}", "$a") },
+        (.None, .Some(b)) => { next.message = next.message.replace("{x}", "$b") },
+        (.None, .None) => {},
+    }
+    next
 }
 
 /// The blocker of a line with no price in the basket's market, which it names.
@@ -180,11 +217,64 @@ priv fn shown(amount: Option<i64>, currency: str, locale: str) -> Option<cart.ty
     }
 }
 
+/// What an offer of units still asks for.
+priv fn offer_wanted(d: engine.RefusedDiscount, locale: str) -> Option<str> {
+    let .Some(n) = d.missing_units else { return .None }
+    let free: bool = match d.kind { .Some(kind) => kind is .QuantityFree, .None => false }
+    let key: cart.words.Key = if free { .OfferAddFree } else { .OfferAdd }
+    .Some(cart.words.filled(cart.words.Lang.of(locale), key, [("n", "$n")]))
+}
+
+/// What an offer of units gives, or what its next step would.
+priv fn offer_said(f: Facts, d: engine.AppliedDiscount, locale: str) -> Option<str> {
+    let lang = cart.words.Lang.of(locale)
+    match d.kind {
+        .Gift => .Some(cart.words.word(lang, .OfferGift)),
+        .QuantityFree => {
+            let off: i64 = 10000
+            let apart = false
+            for known in f.rules.discounts {
+                if known.id == d.id {
+                    off = known.off_bp
+                    apart = !known.gets.is_empty()
+                }
+            }
+            if apart {
+                .Some(cart.words.word(lang, .OfferReward))
+            } else if off == 10000 {
+                .Some(cart.words.word(lang, .OfferFree))
+            } else {
+                .Some(cart.words.filled(lang, .OfferLess, [("v", percent_said(off))]))
+            }
+        },
+        .TierPercent => {
+            let .Some(n) = d.next_units else { return .None }
+            let .Some(v) = d.next_value else { return .None }
+            .Some(cart.words.filled(lang, .OfferNextPercent, [("n", "$n"), ("v", percent_said(v))]))
+        },
+        .TierAmount => {
+            let .Some(n) = d.next_units else { return .None }
+            if f.hidden { return .None }
+            let .Some(v) = shown(d.next_value, f.head.currency.clone(), locale) else { return .None }
+            .Some(cart.words.filled(lang, .OfferNextAmount, [("n", "$n"), ("v", v.display.clone())]))
+        },
+        _ => .None,
+    }
+}
+
+/// 1250 basis points as "12.5".
+priv fn percent_said(bp: i64) -> str {
+    let whole = bp / 100
+    let part = bp % 100
+    if part == 0 { "$whole" } else if part % 10 == 0 { "$whole.${part / 10}" } else if part < 10 { "$whole.0$part" } else { "$whole.$part" }
+}
+
 priv fn reason_of(r: engine.DiscountRefusal) -> cart.types.DiscountReason {
     match r {
         .NotFound => cart.types.DiscountReason.NotFound,
         .NotActive => cart.types.DiscountReason.NotActive,
         .UsedUp => cart.types.DiscountReason.UsedUp,
+        .NotForYou => cart.types.DiscountReason.NotForYou,
         .EmailNeeded => cart.types.DiscountReason.EmailNeeded,
         .WrongCurrency => cart.types.DiscountReason.WrongCurrency,
         .NoMatchingLines => cart.types.DiscountReason.NoMatchingLines,
@@ -221,6 +311,7 @@ priv fn engine_facts(f: Facts) -> engine.CartFacts {
             weight_g: good.weight_g,
             ships: good.ships,
             voucher: good.voucher,
+            gift_of: line.gift_of.clone(),
         })
     }
     let codes: Vec<str> = []
@@ -415,6 +506,32 @@ priv fn net_each(amount: Option<i64>, rate_ppm: i64) -> Option<i64> {
     }
 }
 
+/// Parts that still add up to the unit shown: the rounding goes to the largest.
+pub fn parts_to(amounts: Vec<i64>, unit: i64) -> Vec<i64> {
+    let sum: i64 = 0
+    let largest: u64 = 0u64
+    for i in 0u64..amounts.len() {
+        sum = sum.saturating_add(amounts[i])
+        if amounts[i] > amounts[largest] { largest = i }
+    }
+    let out: Vec<i64> = []
+    for i in 0u64..amounts.len() {
+        out.push(if i == largest { amounts[i].saturating_add(unit.saturating_sub(sum)) } else { amounts[i] })
+    }
+    out
+}
+
+priv fn shown_parts(parts: Vec<CustomPart>, inside: i64, unit: Option<i64>, ink: Ink) -> Vec<cart.types.LinePart> {
+    let amounts: Vec<i64> = []
+    for part in parts { amounts.push(net(part.unit_amount, inside)) }
+    if unit is .Some(u) { amounts = parts_to(amounts, u) }
+    let out: Vec<cart.types.LinePart> = []
+    for i in 0u64..parts.len() {
+        out.push(cart.types.LinePart { label: parts[i].label.clone(), amount: ink.of(.Some(amounts[i])) })
+    }
+    out
+}
+
 /// A configuration's amounts for a buyer who is charged no tax. Price lines that added up to the
 /// unit price or the line charge still do: the rounding goes to the largest.
 priv fn net_form(move c: cart.types.Configuration, rate_ppm: i64, quantity: i64, currency: str, locale: str) -> cart.types.Configuration {
@@ -539,6 +656,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         let problems: Vec<engine.Next> = []
         let id: Option<str> = .Some(line.id.clone())
         if good.sent_in { noted.posts_in = true }
+        if good.needs_rx { noted.needs_open = true }
         if good.configuration is .Some(chosen) {
             noted.configured = true
             if !chosen.confirm_pd.is_empty() { noted.needs_open = true }
@@ -555,6 +673,13 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
             .None => line.quantity,
         }
         if short_of_stock(good.free, of_variant) { problems.push(next_of(.OutOfStock, locale, id.clone())) }
+        if line.variant_id is .Some(variant) && good.sellable {
+            if limit_of(f.limits, good.product_id, variant) is .Some(rule) {
+                if limit_near(ruled_quantity(f, rule.product_id.clone(), variant), rule.min, rule.max, rule.step) is .Some((below, above)) {
+                    problems.push(quantity_refused(below, above, locale, id.clone()))
+                }
+            }
+        }
         if good.configuration is .Some(c) {
             // A line that cannot be bought here is only removed: nothing is left to answer.
             if !good.unpriced && (!c.valid || !c.complete) {
@@ -574,7 +699,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         if good.sent_in { sent_in = true }
         let put_off: bool = match good.configuration {
             .Some(c) => !c.confirm_pd.is_empty() || c.summary.any({ row => row.deferred }),
-            .None => false,
+            .None => good.needs_rx,
         }
         // What cannot be bought here is not waited for.
         if !good.unpriced {
@@ -583,7 +708,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         }
         let private_later: bool = match good.configuration {
             .Some(c) => !c.confirm_pd.is_empty() || c.summary.any({ row => row.deferred && row.private }),
-            .None => false,
+            .None => good.needs_rx,
         }
         waits = first_wait(waits, line_wait(good.sent_in, private_later, put_off))
 
@@ -632,6 +757,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
             .Some(cart.types.ProductRef { handle: good.handle.clone(), title: good.product_title.clone() })
         }
         lines.push(cart.types.Line {
+            free_gift: line.gift_of.is_some(),
             id: line.id.clone(),
             sku: good.sku.clone(),
             variant_id: line.variant_id.clone(),
@@ -661,6 +787,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
             url: good.url.clone(),
             problems,
             gift: shown_gift(line.gift, ink.of(unit)),
+            parts: shown_parts(good.parts, inside, unit, ink),
         })
     }
 
@@ -812,7 +939,9 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
             if (l.discount ?? 0) > 0 { discounted.push(l.id.clone()) }
         }
         for d in t.discounts {
+            let note: Option<str> = offer_said(f, d, locale)
             discounts.push(cart.types.Discount {
+                note,
                 code: d.code.clone(),
                 title: d.title.clone(),
                 source: source_of(f.codes, d.code),
@@ -837,7 +966,9 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
                 },
                 .None => .None,
             }
+            let note: Option<str> = offer_wanted(d, locale)
             let said = cart.types.Discount {
+                note,
                 code: d.code.clone(),
                 title: (d.title ?? (d.code ?? "")).clone(),
                 source: source_of(f.codes, d.code),
@@ -1020,6 +1151,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         storefront: head.storefront.clone(),
         customer,
         company: f.company.clone(),
+        company_location_id: head.company_location_id.clone(),
         email: head.email.clone(),
         phone: head.phone.clone(),
         first_name: head.first_name.clone(),

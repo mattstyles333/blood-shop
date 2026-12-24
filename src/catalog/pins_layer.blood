@@ -1,0 +1,183 @@
+/// Runs the pinned-result operations, and explains a search to staff.
+namespace catalog
+
+priv fn answer_pins(mut at: http.At<SearchPins.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { SearchPins.Live } { SearchPins.handle(mut at) }
+}
+
+/// Adds the pinned results to the server. `src/app/wiring.blood` calls it.
+pub fn mount_pins(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<SearchPins.Routes>(mut w, { () -> http.ApiContract => SearchPins.contract() }, { () -> Vec<kit.OpDoc> => SearchPins.docs() }, []) { mut at => answer_pins(mut at) }
+}
+
+/// Why each of `cards` stands where it does in the search for `q`.
+pub fn explained(store: str, storefront: str, hidden: Hidden, q: str, locales: Vec<str>, terms: Vec<str>, cards: Vec<ProductCard>) -> Vec<SearchExplained> needs { sql.Db } fails { sql.Error } {
+    let ids: Vec<str> = []
+    for c in cards { ids.push(c.id.clone()) }
+    let words = matched_words(store, storefront, hidden, q, locales, std.json.encode(ids))?
+    let pinned: Vec<str> = []
+    if find_pin(store, terms)? is .Some(pin) {
+        for id in pin.pinned { pinned.push(id.clone()) }
+    }
+    let out: Vec<SearchExplained> = []
+    for id in ids {
+        let place: Option<i64> = .None
+        for i in 0u64..pinned.len() {
+            if pinned[i] == id { place = .Some(i.to_i64() + 1i64) }
+        }
+        let matched: Vec<str> = []
+        for (held, word) in words {
+            if held == id { matched.push(word.clone()) }
+        }
+        out.push(SearchExplained { product_id: id.clone(), pinned: place, matched })
+    }
+    out
+}
+
+/// The terms of the path: what was written, then what it is compared as.
+priv fn terms_of(store: str, term: str) -> Vec<str> needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    if term.len() == 0u64 || term.len() > 200u64 {
+        fail kit.invalid([kit.field_error("term", "invalid", "Give 1 to 200 bytes of words.")])
+    }
+    search_terms_of(store, term, text.locale_chain(kit.Ctx.locale()))?
+}
+
+priv fn pin_at(store: str, term: str) -> SearchPin needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let terms = terms_of(store, term)?
+    let .Some(pin) = find_pin(store, terms)? else { fail kit.not_found() }
+    pin
+}
+
+/// Writes the row of `term`, over the one it already has.
+priv fn keep(store: str, term: str, pinned: Vec<str>, hidden: Vec<str>) -> SearchPin needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let faults = pin_faults(pinned, hidden)
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    let all: Vec<str> = []
+    for id in pinned { all.push(id.clone()) }
+    for id in hidden { all.push(id.clone()) }
+    if count_products(store, all)? != all.len().to_i64() {
+        fail kit.invalid([kit.field_error("pinned", "unknown", "`pinned` or `hidden` names a product ID this shop does not have.")])
+    }
+    let terms = terms_of(store, term)?
+    if terms.len() == 0u64 { fail kit.invalid([kit.field_error("term", "invalid", "Give at least one word.")]) }
+    let under: str = match find_pin(store, terms)? {
+        .Some(held) => held.matched_as.clone(),
+        .None => terms[0u64].clone(),
+    }
+    save_pin(store, under, term, pinned, hidden)?
+    kit.emit("search_pin.updated", "search_pin", under, kit.empty_object())?
+    kit.Ctx.made(under)
+    let .Some(made) = find_pin(store, [under.clone()])? else { fail kit.not_found() }
+    made
+}
+
+/// The reply where only a same word was asked for: the term has no row.
+priv fn word_only(term: str, under: str) -> SearchPin {
+    SearchPin { term: term.clone(), matched_as: under.clone(), pinned: [], hidden: [], created_at: "", updated_at: "" }
+}
+
+pub layer SearchPins.Live: SearchPins needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn search_pins_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<SearchPin> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let given = kit.need_list("search_pins", req, cursor)?
+        try {
+            let parts: Vec<sql.Query> = [sql"s.store_id = $store"]
+            if kit.given_value(given, "q") is .Some(words) {
+                parts.push(sql"(starts_with(lower(s.typed), lower(${words})) or starts_with(s.term, lower(${words})))")
+            }
+            let found = kit.list_page(given, "search_pin s", move parts, limit)?
+            let data: Vec<SearchPin> = []
+            for id in found.ids.split(",") {
+                if id.len() == 0u64 { continue }
+                if find_pin(store, [id.clone()])? is .Some(pin) { data.push(pin) }
+            }
+            kit.List { data, page: found.page.clone() }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn search_pins_get(term: str) -> SearchPin fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try { pin_at(store, term)? } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn search_pins_put(term: str, input: SearchPinInput) -> SearchPin fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try { keep(store, term, input.pinned, input.hidden)? } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn search_pins_delete(term: str) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            let held = pin_at(store, term)?
+            delete_pin(store, held.matched_as)?
+            kit.emit("search_pin.deleted", "search_pin", held.matched_as, kit.empty_object())?
+            kit.Ctx.made(held.matched_as)
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn search_pins_pin(term: str, input: SearchPinAdd) -> SearchPin fails { http.Answered } {
+        let shop = kit.need_scope("write")?
+        if input.pinned.len() == 0u64 && input.same_as is .None {
+            fail kit.invalid([kit.field_error("pinned", "required", "Give `pinned`, `same_as` or both.")])
+        }
+        if input.same_as is .Some(_) { let _ = kit.need_scope("manage")? }
+        let repeat = kit.replay()
+        try {
+            if repeat is .Some(under) {
+                return match find_pin(shop, [under.clone()])? {
+                    .Some(row) => row,
+                    .None => word_only(term, under),
+                }
+            }
+            if input.same_as is .Some(word) {
+                if word.trim().len() == 0u64 || word.len() > 60u64 || term.len() > 60u64 {
+                    fail kit.invalid([kit.field_error("same_as", "invalid", "The term and the word each hold 1 to 60 bytes.")])
+                }
+                // One write of the store's settings at a time.
+                store.lock_store(shop)?
+                // More than one term means the words are already in a list.
+                if terms_of(shop, term)?.len() == 1u64 {
+                    if same_word_lists(shop)? >= 200 {
+                        fail kit.invalid([kit.field_error("same_as", "too_many", "The store has its 200 lists of same words.")])
+                    }
+                    add_same_words(shop, term, word)?
+                    kit.emit("settings.updated", "store", shop, kit.empty_object())?
+                }
+            }
+            let terms = terms_of(shop, term)?
+            let held = find_pin(shop, terms)?
+            if held is .None && input.pinned.len() == 0u64 {
+                // Only a word was asked for: there is no row to write.
+                if terms.len() == 0u64 { fail kit.invalid([kit.field_error("term", "invalid", "Give at least one word.")]) }
+                kit.Ctx.made(terms[0u64])
+                return word_only(term, terms[0u64])
+            }
+            let pinned: Vec<str> = []
+            let hidden: Vec<str> = []
+            if held is .Some(row) {
+                for id in row.pinned { pinned.push(id.clone()) }
+                for id in row.hidden {
+                    if !input.pinned.contains(id) { hidden.push(id.clone()) }
+                }
+            }
+            for id in input.pinned {
+                if !pinned.contains(id) { pinned.push(id.clone()) }
+            }
+            keep(shop, term, pinned, hidden)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+}

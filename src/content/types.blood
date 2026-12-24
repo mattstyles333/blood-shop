@@ -297,6 +297,105 @@ pub enum ReviewStatus {
     Hidden,
 }
 
+/// The shop's reply to a review.
+@derive(std.Json, kit.Shape)
+pub struct ReviewReply {
+    /// What the shop says.
+    @kit.Shape(example: "Thank you, enjoy them.")
+    pub text: str,
+    /// The name it is signed with.
+    @kit.Shape(example: "Alex at the shop")
+    pub by: str,
+    /// When it was last written.
+    @kit.Shape(example: "2026-01-06T09:00:00Z", format: "date-time")
+    pub at: str,
+}
+
+/// A reply as staff write it.
+@derive(std.Json, kit.Shape)
+pub struct ReviewReplyInput {
+    /// 1 to 2000 characters.
+    @kit.Shape(example: "Thank you, enjoy them.")
+    pub text: str,
+    /// The name it is signed with, 1 to 60 characters; the shopper sees it.
+    @kit.Shape(example: "Alex at the shop")
+    pub by: str,
+}
+
+/// A review from another system, without the two words that name it.
+@derive(std.Json, kit.Shape)
+pub struct ReviewRecord {
+    /// The product's handle.
+    @kit.Shape(example: "aviator")
+    pub product: str,
+    /// The name shown with it, 1 to 60 characters.
+    @kit.Shape(example: "Sam")
+    pub author: str,
+    /// 1 to 5.
+    @kit.Shape(example: "5")
+    pub rating: i64,
+    /// A heading.
+    @kit.Shape(example: "Very happy")
+    pub title: Option<str> = .None,
+    /// The text.
+    @kit.Shape(example: "Arrived quickly and fits well.")
+    pub body: str = "",
+    /// Whether the other system saw a purchase.
+    @kit.Shape(example: "true")
+    pub verified: bool = false,
+    /// When it was written there.
+    @kit.Shape(example: "2025-03-01T10:00:00Z", format: "date-time")
+    pub written_at: str,
+}
+
+/// One review of an import.
+@derive(std.Json, kit.Shape)
+pub struct ImportedReview {
+    /// Where it comes from, shown with it: 1 to 60 characters, no `/`.
+    @kit.Shape(example: "trustpilot")
+    pub source: str,
+    /// Its ID there, 1 to 200 characters.
+    @kit.Shape(example: "100004512")
+    pub source_id: str,
+    /// The review.
+    pub review: ReviewRecord,
+}
+
+/// Up to 500 reviews from another system.
+@derive(std.Json, kit.Shape)
+pub struct ReviewImport {
+    /// The reviews.
+    pub reviews: Vec<ImportedReview>,
+}
+
+/// What an import of reviews came to.
+@derive(std.Json, kit.Shape)
+pub struct ReviewImported {
+    /// Reviews made.
+    @kit.Shape(example: "2")
+    pub written: i64,
+    /// Reviews the store already held.
+    @kit.Shape(example: "0")
+    pub unchanged: i64,
+}
+
+/// A photo of a review.
+@derive(std.Json, kit.Shape)
+pub struct ReviewPhoto {
+    @kit.Shape(example: "rvp_01j9z3k4m5n6p7q8r9s0t1v2w3")
+    pub id: str,
+    /// To shoppers an address that needs no key and opens while the review is published; to staff
+    /// the path of `reviews.photo`, which needs theirs.
+    @kit.Shape(example: "https://shop.example.com/media/store_1/rvp_01j9z3k4m5n6p7q8r9s0t1v2w3")
+    pub url: str,
+    /// Pixels, upright.
+    @kit.Shape(example: "1920")
+    pub width: i64,
+    /// Pixels, upright.
+    @kit.Shape(example: "1440")
+    pub height: i64,
+}
+
 /// A customer's review. It carries no email and no surname.
 @derive(std.Json, kit.Shape)
 pub struct Review {
@@ -323,6 +422,13 @@ pub struct Review {
     /// When it was written.
     @kit.Shape(example: "2026-01-05T09:00:00Z", format: "date-time")
     pub created_at: str,
+    /// Where an imported review comes from.
+    @kit.Shape(example: "trustpilot")
+    pub source: Option<str> = .None,
+    /// The shop's reply.
+    pub reply: Option<ReviewReply> = .None,
+    /// Up to three, oldest first.
+    pub photos: Vec<ReviewPhoto> = [],
 }
 
 /// The score of a product over its published reviews.
@@ -396,4 +502,45 @@ pub struct AdminReview {
     /// When it was written.
     @kit.Shape(example: "2026-01-05T09:00:00Z", format: "date-time")
     pub created_at: str,
+    /// Where an imported review comes from.
+    @kit.Shape(example: "trustpilot")
+    pub source: Option<str> = .None,
+    /// Its ID where it comes from.
+    @kit.Shape(example: "100004512")
+    pub source_id: Option<str> = .None,
+    /// The shop's reply.
+    pub reply: Option<ReviewReply> = .None,
+    /// Up to three, oldest first.
+    pub photos: Vec<ReviewPhoto> = [],
+}
+
+fn line_fault(move faults: Vec<engine.ProblemField>, path: str, value: str, most: u64) -> Vec<engine.ProblemField> {
+    let out = faults
+    if value.trim().len() == 0u64 || value.len() > most || has_control(value) {
+        out.push(kit.field_error(path, "invalid", "Use 1 to $most characters."))
+    }
+    out
+}
+
+pub fn reply_faults(input: ReviewReplyInput) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if input.text.trim().len() == 0u64 || input.text.len() > 2000u64 {
+        faults.push(kit.field_error("text", "invalid", "Use 1 to 2000 characters."))
+    }
+    line_fault(move faults, "by", input.by, 60u64)
+}
+
+/// What is wrong with one imported review; `at` leads each path.
+pub fn imported_faults(at: str, source: str, source_id: str, review: ReviewRecord) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    faults = line_fault(move faults, "${at}source", source, 60u64)
+    if source.contains("/") { faults.push(kit.field_error("${at}source", "invalid", "Leave out /.")) }
+    faults = line_fault(move faults, "${at}source_id", source_id, 200u64)
+    faults = line_fault(move faults, "${at}author", review.author, 60u64)
+    if review.author.contains("@") { faults.push(kit.field_error("${at}author", "invalid", "Leave out email addresses.")) }
+    if review.rating < 1 || review.rating > 5 { faults.push(kit.field_error("${at}rating", "invalid", "Give 1 to 5.")) }
+    if review.title is .Some(title) && title.len() > 200u64 { faults.push(kit.field_error("${at}title", "invalid", "Use 200 characters at most.")) }
+    if review.body.len() > 5000u64 { faults.push(kit.field_error("${at}body", "invalid", "Use 5000 characters at most.")) }
+    if !kit.is_moment(review.written_at) { faults.push(kit.field_error("${at}written_at", "invalid", "Give a time as 2025-03-01T10:00:00Z.")) }
+    faults
 }

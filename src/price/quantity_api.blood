@@ -1,0 +1,213 @@
+/// The operations on quantity rules.
+namespace price
+
+/// Quantity rules.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Quantity rules")
+pub service Quantities {
+    /// The store's quantity rules.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    /// List: quantity_rules.
+    /// Refuses: invalid_input.
+    @http.get(path: "/admin/quantity_rules")
+    @http.request(req)
+    fn quantity_rules_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<QuantityRule> fails { http.Answered }
+
+    /// One quantity rule.
+    /// - `key`: your own name for it.
+    /// Refuses: not_found.
+    @http.get(path: "/admin/quantity_rules/{key}")
+    fn quantity_rules_get(key: str) -> QuantityRule fails { http.Answered }
+
+    /// Creates or replaces a quantity rule, for one variant (`sku`) or a whole product (`product`,
+    /// whose variants are then counted together). Allowed numbers are the multiples of `step` from
+    /// `min` to `max`. A basket that breaks it cannot be checked out. Idempotent.
+    /// - `key`: your own name for it.
+    /// Refuses: invalid_input, conflict.
+    @http.put(path: "/admin/quantity_rules/{key}")
+    fn quantity_rules_put(key: str, input: QuantityRuleInput) -> QuantityRule fails { http.Answered }
+
+    /// Removes a quantity rule.
+    /// - `key`: your own name for it.
+    /// Refuses: not_found.
+    @http.delete(path: "/admin/quantity_rules/{key}")
+    fn quantity_rules_delete(key: str) fails { http.Answered }
+}
+
+/// A rule as the request says it: `sku` or `product`, and at least one of `min`, `max`, `step`.
+@derive(std.Json, kit.Shape)
+pub struct QuantityRuleInput {
+    /// A variant's SKU; or give `product`.
+    @kit.Shape(example: "FRAME-52-BLK")
+    pub sku: Option<str> = .None,
+    /// A product's handle; or give `sku`.
+    pub product: Option<str> = .None,
+    /// A price list's code: the rule then counts only for buyers that list is for.
+    pub price_list: Option<str> = .None,
+    @kit.Shape(example: "5")
+    pub min: Option<i64> = .None,
+    pub max: Option<i64> = .None,
+    @kit.Shape(example: "5")
+    pub step: Option<i64> = .None,
+}
+
+/// A quantity rule.
+@derive(std.Json, kit.Shape, sql.Row)
+pub struct QuantityRule {
+    @kit.Shape(example: "case-of-five")
+    pub key: str,
+    pub sku: Option<str>,
+    pub product: Option<str>,
+    pub price_list: Option<str>,
+    pub min: Option<i64>,
+    pub max: Option<i64>,
+    pub step: i64,
+}
+
+priv fn answer_quantities(mut at: http.At<Quantities.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { Quantities.Live } { Quantities.handle(mut at) }
+}
+
+priv fn mount_quantities(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<Quantities.Routes>(mut w, { () -> http.ApiContract => Quantities.contract() }, { () -> Vec<kit.OpDoc> => Quantities.docs() }, []) { mut at => answer_quantities(mut at) }
+}
+
+/// What is wrong with the numbers and the names of a rule.
+pub fn quantity_faults(key: str, input: QuantityRuleInput) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if key.len() == 0u64 || key.len() > 100u64 { faults.push(kit.field_error("key", "invalid", "Use 1 to 100 characters.")) }
+    if input.sku.is_some() == input.product.is_some() { faults.push(kit.field_error("sku", "invalid", "Give `sku` or `product`, one of the two.")) }
+    if input.min.is_none() && input.max.is_none() && input.step.is_none() { faults.push(kit.field_error("min", "required", "Give `min`, `max` or `step`.")) }
+    let step = input.step ?? 1
+    if step < 1 || step > 100000 {
+        faults.push(kit.field_error("step", "invalid", "Use 1 to 100000."))
+        return faults
+    }
+    if input.min is .Some(n) && (n < 1 || n > 1000000 || n % step != 0) { faults.push(kit.field_error("min", "invalid", "Use 1 to 1000000, a multiple of the step.")) }
+    if input.max is .Some(n) && (n < 1 || n > 1000000 || n % step != 0 || n < (input.min ?? 1)) {
+        faults.push(kit.field_error("max", "invalid", "Use a multiple of the step, not below `min`, at most 1000000."))
+    }
+    faults
+}
+
+priv fn rules_found(store: str, mut filters: Vec<sql.Query>, key: sql.Query, order: sql.Query, limit: u64) -> Vec<KeyedRule> needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    filters.push(sql"r.store_id = $store")
+    let wanted = sql.and_all(filters)
+    sql"select r.key, v.sku::text as sku, p.handle as product, l.code as price_list, r.min_quantity::bigint as min,
+            r.max_quantity::bigint as max, r.step::bigint as step, ${key} as sort_key
+        from quantity_rule r
+        left join variant v on v.store_id = r.store_id and v.id = r.variant_id
+        left join product p on p.store_id = r.store_id and p.id = r.product_id
+        left join price_list l on l.store_id = r.store_id and l.id = r.price_list_id
+        where ${wanted} order by ${order} limit $take".query_as<KeyedRule>()?
+}
+
+@derive(sql.Row)
+priv struct KeyedRule {
+    key: str,
+    sku: Option<str>,
+    product: Option<str>,
+    price_list: Option<str>,
+    min: Option<i64>,
+    max: Option<i64>,
+    step: i64,
+    sort_key: str,
+}
+
+priv fn shown_rule(r: KeyedRule) -> QuantityRule {
+    QuantityRule { key: r.key.clone(), sku: r.sku.clone(), product: r.product.clone(), price_list: r.price_list.clone(), min: r.min, max: r.max, step: r.step }
+}
+
+priv fn one_rule(store: str, key: str) -> QuantityRule needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    try {
+        let filters: Vec<sql.Query> = [sql"r.key = $key"]
+        let rows = rules_found(store, mut filters, sql"''", sql"r.key", 1u64)?
+        if rows.len() == 0u64 { fail kit.not_found() }
+        shown_rule(rows[0u64])
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+@derive(sql.Row)
+priv struct RuleTarget {
+    product_id: Option<str>,
+    variant_id: Option<str>,
+    list_id: Option<str>,
+}
+
+priv fn write_rule(store: str, key: str, input: QuantityRuleInput) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
+    let sku: str = input.sku ?? ""
+    let handle: str = input.product ?? ""
+    let list: str = input.price_list ?? ""
+    let target = sql"select (select id from product where store_id = $store and handle = $handle) as product_id,
+            (select id from variant where store_id = $store and sku = $sku) as variant_id,
+            (select id from price_list where store_id = $store and code = $list) as list_id".query_one<RuleTarget>()?
+    let faults: Vec<engine.ProblemField> = []
+    if input.sku is .Some(_) && target.variant_id is .None { faults.push(kit.field_error("sku", "unknown", "No variant has this SKU.")) }
+    if input.product is .Some(_) && target.product_id is .None { faults.push(kit.field_error("product", "unknown", "No product has this handle.")) }
+    if input.price_list is .Some(_) && target.list_id is .None { faults.push(kit.field_error("price_list", "unknown", "No price list has this code.")) }
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    let other = sql"select key from quantity_rule where store_id = $store and key <> $key
+            and product_id is not distinct from ${target.product_id} and variant_id is not distinct from ${target.variant_id}
+            and price_list_id is not distinct from ${target.list_id}".scalar_opt<str>()?
+    if other is .Some(held) { fail kit.refuse("conflict", "The rule `$held` already covers this.") }
+    let step: i64 = input.step ?? 1
+    let _ = sql"insert into quantity_rule (store_id, key, product_id, variant_id, price_list_id, min_quantity, max_quantity, step)
+        values ($store, $key, ${target.product_id}, ${target.variant_id}, ${target.list_id}, ${input.min}, ${input.max}, $step)
+        on conflict (store_id, key) do update set product_id = excluded.product_id, variant_id = excluded.variant_id,
+            price_list_id = excluded.price_list_id, min_quantity = excluded.min_quantity, max_quantity = excluded.max_quantity,
+            step = excluded.step, updated_at = now()".exec()?
+    kit.emit("quantity_rule.changed", "quantity_rule", key, kit.empty_object())?
+}
+
+pub layer Quantities.Live: Quantities needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn quantity_rules_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<QuantityRule> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let given = kit.need_list("quantity_rules", req, cursor)?
+        try {
+            let filters = kit.list_conditions(given)
+            let rows = rules_found(store, mut filters, kit.list_key(given), kit.list_order(given), size + 1u64)?
+            let page = kit.page(move rows, size, |r: KeyedRule| kit.list_cursor(given, r.sort_key, r.key))
+            let data: Vec<QuantityRule> = []
+            for r in page.data { data.push(shown_rule(r)) }
+            kit.List { data, page: kit.PageInfo { next_cursor: page.page.next_cursor.clone(), has_more: page.page.has_more } }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn quantity_rules_get(key: str) -> QuantityRule fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        one_rule(store, key)?
+    }
+
+    fn quantity_rules_put(key: str, input: QuantityRuleInput) -> QuantityRule fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let faults = quantity_faults(key, input)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        try { write_rule(store, key, input)? } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+        kit.Ctx.made(key)
+        one_rule(store, key)?
+    }
+
+    fn quantity_rules_delete(key: str) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        if kit.replay() is .Some(_) { return }
+        try {
+            if sql"delete from quantity_rule where store_id = $store and key = $key".exec()? == 0i64 { fail kit.not_found() }
+            kit.emit("quantity_rule.deleted", "quantity_rule", key, kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+        kit.Ctx.made(key)
+    }
+}

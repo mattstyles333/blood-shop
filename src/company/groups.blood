@@ -1,0 +1,339 @@
+/// Customer groups and own ranges, which only staff write. A price list and a range may name a
+/// group; a range keeps its products and collections from everyone it does not name.
+namespace company
+
+const MOST_NAMED: u64 = 1000u64
+
+/// The body of `PUT /v1/admin/customer_groups/{code}`: the whole group; what is left out is empty.
+@derive(std.Json, kit.Shape)
+pub struct CustomerGroupInput {
+    @kit.Shape(example: "Opticians")
+    pub name: str,
+    /// Company IDs. They count while the company is approved.
+    @kit.Shape(example: "[]")
+    pub companies: Vec<str> = [],
+    /// Customer IDs, for people acting for themselves.
+    @kit.Shape(example: "[]")
+    pub customers: Vec<str> = [],
+    /// Every customer and every company with this tag is in it too, from the moment the tag is set
+    /// until it is removed. Left out: only those named above.
+    @kit.Shape(example: "trade")
+    pub tag: Option<str> = .None,
+}
+
+/// Who is in a group through its tag, beside those it names.
+@derive(std.Json, kit.Shape)
+pub struct TaggedMembers {
+    /// How many customers and companies have the tag.
+    @kit.Shape(example: "0")
+    pub count: i64,
+    /// The first 1000 company IDs, by ID. They count while the company is approved.
+    @kit.Shape(example: "[]")
+    pub companies: Vec<str>,
+    /// The first 1000 customer IDs, by ID.
+    @kit.Shape(example: "[]")
+    pub customers: Vec<str>,
+}
+
+/// A customer group as stored.
+@derive(std.Json, kit.Shape)
+pub struct CustomerGroup {
+    /// The ID events carry. Price lists, ranges and discounts take its `code`.
+    @kit.Shape(example: "cgrp_4f1a")
+    pub id: str,
+    @kit.Shape(example: "opticians")
+    pub code: str,
+    @kit.Shape(example: "Opticians")
+    pub name: str,
+    @kit.Shape(example: "[]")
+    pub companies: Vec<str>,
+    /// Those named one by one, as `companies`.
+    @kit.Shape(example: "[]")
+    pub customers: Vec<str>,
+    /// The tag that puts a customer or a company in it; null for none.
+    @kit.Shape(example: "trade")
+    pub tag: Option<str>,
+    /// Who is in it through `tag`.
+    pub by_tag: TaggedMembers,
+}
+
+/// The body of `PUT /v1/admin/own_ranges/{code}`: the whole range; what is left out is empty.
+@derive(std.Json, kit.Shape)
+pub struct OwnRangeInput {
+    @kit.Shape(example: "Trade only")
+    pub name: str,
+    /// Handles of products.
+    @kit.Shape(example: "[\"trade-lamp\"]")
+    pub products: Vec<str> = [],
+    /// Handles of collections: the collection and every product in it.
+    @kit.Shape(example: "[\"trade\"]")
+    pub collections: Vec<str> = [],
+    /// Company IDs that may see and buy the range while approved.
+    @kit.Shape(example: "[]")
+    pub companies: Vec<str> = [],
+    /// Codes of the customer groups that may see and buy the range.
+    @kit.Shape(example: "[\"opticians\"]")
+    pub groups: Vec<str> = [],
+}
+
+/// An own range as stored.
+@derive(std.Json, kit.Shape)
+pub struct OwnRange {
+    @kit.Shape(example: "trade-only")
+    pub code: str,
+    @kit.Shape(example: "Trade only")
+    pub name: str,
+    /// Handles as they are now: a renamed product stays in the range, a deleted one leaves it.
+    @kit.Shape(example: "[\"trade-lamp\"]")
+    pub products: Vec<str>,
+    /// Handles as they are now, as `products`.
+    @kit.Shape(example: "[\"trade\"]")
+    pub collections: Vec<str>,
+    /// Company IDs.
+    @kit.Shape(example: "[]")
+    pub companies: Vec<str>,
+    /// Codes of customer groups.
+    @kit.Shape(example: "[\"opticians\"]")
+    pub groups: Vec<str>,
+}
+
+/// Faults seen in the code, the name and the sizes of the lists.
+pub fn named_faults(code: str, name: str, lists: Vec<(str, u64)>) -> Vec<engine.ProblemField> {
+    let out: Vec<engine.ProblemField> = []
+    if code.len() == 0u64 || code.len() > 100u64 { out.push(kit.field_error("code", "invalid", "Use 1 to 100 characters.")) }
+    if name.trim().len() == 0u64 || name.len() > 200u64 { out.push(kit.field_error("name", "invalid", "Use 1 to 200 characters.")) }
+    for (field, count) in lists {
+        if count > MOST_NAMED { out.push(kit.field_error(field, "too_many", "Use at most 1000.")) }
+    }
+    out
+}
+
+/// Those the body names.
+priv fn named_members(input: CustomerGroupInput) -> (str, str) {
+    (std.json.encode(input.companies), std.json.encode(input.customers))
+}
+
+@derive(std.Json)
+priv struct Unknown {
+    path: str,
+    message: str,
+}
+
+priv fn refuse_unknown(text: str) fails { http.Answered } {
+    let found: Vec<Unknown> = try { std.json.decode<Vec<Unknown>>(text)? } catch { _ => fail kit.refuse("internal", "The check of the IDs could not be read.") }
+    if found.len() == 0u64 { return }
+    let fields: Vec<engine.ProblemField> = []
+    for u in found { fields.push(kit.field_error(u.path, "invalid", u.message)) }
+    fail kit.invalid(fields)
+}
+
+priv fn unknown_members(store: str, companies: str, customers: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(json_agg(x), '[]')::text from (
+            select 'companies[' || (t.n - 1) || ']' as path, 'No company has the ID `' || left(t.id, 100) || '`.' as message
+                from jsonb_array_elements_text(${companies}::jsonb) with ordinality t(id, n)
+                where not exists (select 1 from company c where c.store_id = $store and c.id = t.id)
+            union all
+            select 'customers[' || (t.n - 1) || ']', 'No customer has this ID.'
+                from jsonb_array_elements_text(${customers}::jsonb) with ordinality t(id, n)
+                where not exists (select 1 from customer c where c.store_id = $store and c.id = t.id)
+        ) x".scalar<str>()?
+}
+
+/// What a range is stored as: the IDs, as JSON lists, behind the names of the body. `unknown`: the
+/// faults for names nothing in the store has.
+@derive(sql.Row)
+priv struct RangeIds {
+    unknown: str,
+    products: str,
+    collections: str,
+    groups: str,
+}
+
+priv fn range_ids(store: str, input: OwnRangeInput) -> RangeIds needs { sql.Db } fails { sql.Error } {
+    let products = std.json.encode(input.products)
+    let collections = std.json.encode(input.collections)
+    let companies = std.json.encode(input.companies)
+    let groups = std.json.encode(input.groups)
+    sql"with p as (select t.name, t.n, x.id from jsonb_array_elements_text(${products}::jsonb) with ordinality t(name, n)
+                left join product x on x.store_id = $store and x.handle = t.name),
+            c as (select t.name, t.n, x.id from jsonb_array_elements_text(${collections}::jsonb) with ordinality t(name, n)
+                left join collection x on x.store_id = $store and x.handle = t.name),
+            g as (select t.name, t.n, x.id from jsonb_array_elements_text(${groups}::jsonb) with ordinality t(name, n)
+                left join customer_group x on x.store_id = $store and x.code = t.name)
+        select (select coalesce(json_agg(f), '[]')::text from (
+                select 'products[' || (n - 1) || ']' as path, 'No product has the handle `' || left(name, 100) || '`.' as message from p where id is null
+                union all
+                select 'collections[' || (n - 1) || ']', 'No collection has the handle `' || left(name, 100) || '`.' from c where id is null
+                union all
+                select 'companies[' || (t.n - 1) || ']', 'No company has the ID `' || left(t.id, 100) || '`.'
+                    from jsonb_array_elements_text(${companies}::jsonb) with ordinality t(id, n)
+                    where not exists (select 1 from company x where x.store_id = $store and x.id = t.id)
+                union all
+                select 'groups[' || (n - 1) || ']', 'No customer group has the code `' || left(name, 100) || '`.' from g where id is null
+            ) f) as unknown,
+            (select coalesce(json_agg(id), '[]')::text from p where id is not null) as products,
+            (select coalesce(json_agg(id), '[]')::text from c where id is not null) as collections,
+            (select coalesce(json_agg(id), '[]')::text from g where id is not null) as groups".query_one<RangeIds>()?
+}
+
+priv fn group_json(store: str, code: str, after: str, limit: u64) -> str needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    sql"select coalesce(json_agg(x order by x.code), '[]')::text from (
+            select g.id, g.code, g.name,
+                (select coalesce(json_agg(m.company_id order by m.company_id), '[]') from customer_group_member m
+                    where m.store_id = g.store_id and m.group_id = g.id and m.company_id is not null) as companies,
+                (select coalesce(json_agg(m.customer_id order by m.customer_id), '[]') from customer_group_member m
+                    where m.store_id = g.store_id and m.group_id = g.id and m.customer_id is not null) as customers,
+                g.tag, json_build_object(
+                    'count', (select count(*) from group_buyer b where b.store_id = g.store_id and b.group_id = g.id and b.by_tag),
+                    'companies', array(select b.buyer from group_buyer b
+                        where b.store_id = g.store_id and b.group_id = g.id and b.by_tag and b.kind = 'company' order by b.buyer limit 1000),
+                    'customers', array(select b.buyer from group_buyer b
+                        where b.store_id = g.store_id and b.group_id = g.id and b.by_tag and b.kind = 'customer' order by b.buyer limit 1000)) as by_tag
+            from customer_group g
+            where g.store_id = $store and ($code = '' or g.code = $code) and g.code > $after
+            order by g.code limit $take
+        ) x".scalar<str>()?
+}
+
+priv fn range_json(store: str, code: str, after: str, limit: u64) -> str needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    sql"select coalesce(json_agg(x order by x.code), '[]')::text from (
+            select r.key as code, r.name,
+                (select coalesce(json_agg(p.handle order by p.handle), '[]') from product p
+                    where p.store_id = r.store_id and p.id = any (r.products)) as products,
+                (select coalesce(json_agg(c.handle order by c.handle), '[]') from collection c
+                    where c.store_id = r.store_id and c.id = any (r.collections)) as collections,
+                r.companies,
+                (select coalesce(json_agg(g.code order by g.code), '[]') from customer_group g
+                    where g.store_id = r.store_id and g.id = any (r.groups)) as groups
+            from own_range r
+            where r.store_id = $store and ($code = '' or r.key = $code) and r.key > $after
+            order by r.key limit $take
+        ) x".scalar<str>()?
+}
+
+priv fn groups_in(text: str) -> Vec<CustomerGroup> fails { sql.Error } {
+    try { std.json.decode<Vec<CustomerGroup>>(text)? } catch { _ => fail sql.Error.Decode }
+}
+
+priv fn ranges_in(text: str) -> Vec<OwnRange> fails { sql.Error } {
+    try { std.json.decode<Vec<OwnRange>>(text)? } catch { _ => fail sql.Error.Decode }
+}
+
+pub fn group_page(store: str, after: str, limit: u64) -> Vec<CustomerGroup> needs { sql.Db } fails { sql.Error } {
+    groups_in(group_json(store, "", after, limit)?)?
+}
+
+pub fn range_page(store: str, after: str, limit: u64) -> Vec<OwnRange> needs { sql.Db } fails { sql.Error } {
+    ranges_in(range_json(store, "", after, limit)?)?
+}
+
+pub fn group_of(code: str, store: str) -> CustomerGroup needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let found = try { groups_in(group_json(store, code, "", 1u64)?)? } catch { e => fail kit.db_error(e) }
+    // An empty code would list instead.
+    if code.len() == 0u64 || found.len() == 0u64 { fail kit.refuse("not_found", "No customer group has this code.") }
+    found[0u64].clone()
+}
+
+pub fn range_of(code: str, store: str) -> OwnRange needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let found = try { ranges_in(range_json(store, code, "", 1u64)?)? } catch { e => fail kit.db_error(e) }
+    if code.len() == 0u64 || found.len() == 0u64 { fail kit.refuse("not_found", "No range has this code.") }
+    found[0u64].clone()
+}
+
+/// Writes the whole group, settles the prices its members now have, and emits where it changed.
+pub fn put_group(store: str, code: str, input: CustomerGroupInput) -> CustomerGroup needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let faults = named_faults(code, input.name, [("companies", input.companies.len()), ("customers", input.customers.len())])
+    let tag: Option<str> = .None
+    if input.tag is .Some(given) {
+        tag = label.tag_of(given)
+        if tag is .None { faults.push(kit.field_error("tag", "invalid", "1 to 64 characters, without a comma.")) }
+    }
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    let (companies, customers) = named_members(input)
+    let name: str = input.name.trim().clone()
+    try {
+        refuse_unknown(unknown_members(store, companies, customers)?)?
+        price.lock_prices(store)?
+        let changed = sql"insert into customer_group (store_id, code, name, tag) values ($store, $code, $name, $tag)
+            on conflict (store_id, code) do update set name = excluded.name, tag = excluded.tag, updated_at = now()
+            where (customer_group.name, customer_group.tag) is distinct from (excluded.name, excluded.tag)".exec()?
+        let id = sql"select id from customer_group where store_id = $store and code = $code for update".scalar<str>()?
+        changed += sql"delete from customer_group_member where store_id = $store and group_id = $id
+            and not (company_id is not null and company_id in (select jsonb_array_elements_text(${companies}::jsonb)))
+            and not (customer_id is not null and customer_id in (select jsonb_array_elements_text(${customers}::jsonb)))".exec()?
+        changed += sql"insert into customer_group_member (store_id, group_id, company_id)
+            select distinct $store, $id, x from jsonb_array_elements_text(${companies}::jsonb) x
+            on conflict do nothing".exec()?
+        changed += sql"insert into customer_group_member (store_id, group_id, customer_id)
+            select distinct $store, $id, x from jsonb_array_elements_text(${customers}::jsonb) x
+            on conflict do nothing".exec()?
+        if changed > 0i64 {
+            price.settle(store)?
+            kit.emit("customer_group.updated", "customer_group", id, kit.empty_object())?
+        }
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+    group_of(code, store)?
+}
+
+/// Price lists and ranges stop naming it. One a discount names stays: without its last group the
+/// discount would be for everyone.
+pub fn delete_group(store: str, code: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    try {
+        price.lock_prices(store)?
+        let found = sql"delete from customer_group where store_id = $store and code = $code returning id".scalar_opt<str>()?
+        let .Some(id) = found else { fail kit.refuse("not_found", "No customer group has this code.") }
+        // After the delete, which waited for a discount being saved with this group; a refusal undoes it.
+        let used = sql"select d.key::text from discount d where d.store_id = $store and $id = any (d.groups) order by d.key limit 1".scalar_opt<str>()?
+        if used is .Some(key) { fail kit.refuse("conflict", "The discount $key is for this group: take the group off it, or delete it, first.") }
+        let _ = sql"update own_range set groups = array_remove(groups, $id), updated_at = now() where store_id = $store and $id = any (groups)".exec()?
+        price.settle(store)?
+        kit.emit("customer_group.deleted", "customer_group", id, kit.empty_object())?
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+pub fn put_range(store: str, code: str, input: OwnRangeInput) -> OwnRange needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let faults = named_faults(code, input.name, [("products", input.products.len()), ("collections", input.collections.len()),
+        ("companies", input.companies.len()), ("groups", input.groups.len())])
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    let name: str = input.name.trim().clone()
+    let companies = std.json.encode(input.companies)
+    try {
+        let RangeIds { unknown, products, collections, groups } = range_ids(store, input)?
+        refuse_unknown(unknown)?
+        let changed = sql"insert into own_range (store_id, key, name, products, collections, companies, groups)
+            values ($store, $code, $name,
+                array(select distinct x from jsonb_array_elements_text(${products}::jsonb) x order by x),
+                array(select distinct x from jsonb_array_elements_text(${collections}::jsonb) x order by x),
+                array(select distinct x from jsonb_array_elements_text(${companies}::jsonb) x order by x),
+                array(select distinct x from jsonb_array_elements_text(${groups}::jsonb) x order by x))
+            on conflict (store_id, key) do update set name = excluded.name, products = excluded.products,
+                collections = excluded.collections, companies = excluded.companies, groups = excluded.groups, updated_at = now()
+            where (own_range.name, own_range.products, own_range.collections, own_range.companies, own_range.groups)
+                is distinct from (excluded.name, excluded.products, excluded.collections, excluded.companies, excluded.groups)".exec()?
+        if changed > 0i64 { kit.emit("own_range.updated", "own_range", code, kit.empty_object())? }
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+    range_of(code, store)?
+}
+
+/// What it held is shown to everyone again, unless another range holds it.
+pub fn delete_range(store: str, code: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    try {
+        let gone = sql"delete from own_range where store_id = $store and key = $code".exec()?
+        if gone == 0i64 { fail kit.refuse("not_found", "No range has this code.") }
+        kit.emit("own_range.deleted", "own_range", code, kit.empty_object())?
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}

@@ -67,6 +67,7 @@ fn new_lines(view: cart.types.Cart, totals: engine.CartTotals) -> Vec<NewLine> {
             configuration: line.configuration.clone(),
             shown: Shown {
                 service: line.service,
+                parts: line.parts.clone(),
                 title: line.title.clone(), variant_title: line.variant_title.clone(), product_title,
                 options: line.options.clone(), image: line.image.clone(), url: line.url.clone(),
                 lead_days: match configured { .Some(lead) => .Some(lead), .None => stocked },
@@ -116,12 +117,13 @@ pub fn write_order(store: str, new: NewOrder) -> str needs { sql.Db } fails { sq
     let at_pay: Vec<cart.types.ShopNote> = []
     for n in new.view.notes { if n.place is cart.types.NotePlace.Pay { at_pay.push(n.clone()) } }
     let kept = std.json.encode(at_pay)
-    let order = sql"insert into orders (store_id, cart_id, cart_version, quote_id, status, customer_id, company_id, email,
+    let order = sql"insert into orders (store_id, cart_id, cart_version, quote_id, status, customer_id, company_id, company_location_id, email,
             phone, first_name, last_name, market_code, currency, tax_inclusive, tax_exempt, duties_unpaid,
             subtotal, discount_total, shipping_total, shipping_tax, tax_total, total, total_is_partial,
             shipping_address, billing_address, shipping_rate, discounts, taxes, po_number, note, attribution,
             marketing_consent, payment_due_at, storefront_id, locale, base_currency, base_rate, express, page_base, notes, delivery_day, dispatch_by)
-        select c.store_id, c.id, c.version, ${new.quote_id}, 'pending_payment', c.customer_id, c.company_id, c.email,
+        select c.store_id, c.id, c.version, ${new.quote_id}, 'pending_payment', c.customer_id, c.company_id,
+            company_location_of(c.store_id, c.company_id, c.customer_id, c.company_location_id), c.email,
             c.phone, c.first_name, c.last_name, m.code, c.currency, ${new.view.tax_included}, ${new.view.tax_exempt},
             ${new.view.duties_unpaid}, ${t.subtotal}, ${t.discount}, ${t.shipping}, ${t.shipping_tax}, ${t.tax}, ${t.total},
             ${new.view.total_is_partial}, c.shipping_address, c.billing_address, ${shipping}::jsonb, ${discounts}::jsonb,
@@ -144,14 +146,14 @@ fn write_lines(store: str, order: str, lines: str) needs { sql.Db } fails { sql.
     let _ = sql"insert into order_line (store_id, order_id, cart_id, cart_line_id, variant_id, sku, title, variant_title,
             handle, image_url, kind, quantity, unit_amount, line_charge_amount, discount_amount, tax_amount,
             tax_rate_ppm, total, configuration, configurator_version_id, configurator_limits, product_facts, reference,
-            position, source, item, custom, shown, gift)
+            position, source, item, custom, shown, gift, free_gift)
         select c.store_id, $order, c.cart_id, c.id, c.variant_id, v.sku, x.title, x.variant_title, p.handle, x.image_url,
-            coalesce(p.kind, 'goods'), x.quantity, x.unit, x.charge, x.discount, x.tax, x.rate, x.total, x.configuration,
+            coalesce(p.kind, c.custom ->> 'kind', 'goods'), x.quantity, x.unit, x.charge, x.discount, x.tax, x.rate, x.total, x.configuration,
             c.configurator_version_id, p.configurator_limits,
             case when p.id is not null then
                 jsonb_build_object('attributes', price_attributes(p.attributes, v.attributes)) end,
             c.reference, x.position, c.source, c.item,
-            c.custom, x.shown, c.gift
+            c.custom, x.shown, c.gift, c.gift_of is not null
         from jsonb_to_recordset(${lines}::jsonb) x(id text, title text, variant_title text, image_url text, quantity int,
                 unit bigint, charge bigint, discount bigint, tax bigint, rate int, total bigint, configuration jsonb,
                 shown jsonb, position int)
@@ -174,6 +176,7 @@ priv fn write_asked(store: str, order: str) needs { sql.Db } fails { sql.Error }
         from order_line l join variant v on v.store_id = l.store_id and v.id = l.variant_id
         join product p on p.store_id = v.store_id and p.id = v.product_id
         where l.store_id = $store and l.order_id = $order and p.intake_required".exec()?
+    write_custom_asked(store, order, "")?
 }
 
 /// `write_asked` for lines added to an order already written: those of these cart lines.
@@ -191,6 +194,19 @@ fn write_asked_for(store: str, order: str, cart_lines: str) needs { sql.Db } fai
         join product p on p.store_id = v.store_id and p.id = v.product_id
         where l.store_id = $store and l.order_id = $order and p.intake_required
             and l.cart_line_id in (select jsonb_array_elements_text(${cart_lines}::jsonb))".exec()?
+    write_custom_asked(store, order, cart_lines)?
+}
+
+/// The same for custom lines, which say it themselves: all of the order's, or those of `cart_lines`.
+priv fn write_custom_asked(store: str, order: str, cart_lines: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into order_need (store_id, order_id, line_id, field, kind, label)
+        select store_id, order_id, id, 'prescription', 'deferred', 'Prescription' from order_line
+        where store_id = $store and order_id = $order and custom ->> 'needs' = 'prescription'
+            and (${cart_lines} = '' or cart_line_id in (select jsonb_array_elements_text(nullif(${cart_lines}, '')::jsonb)))".exec()?
+    let _ = sql"insert into intake (store_id, order_id, line_id, instructions)
+        select store_id, order_id, id, coalesce(custom ->> 'intake_instructions', '') from order_line
+        where store_id = $store and order_id = $order and (custom ->> 'sent_in')::boolean
+            and (${cart_lines} = '' or cart_line_id in (select jsonb_array_elements_text(nullif(${cart_lines}, '')::jsonb)))".exec()?
 }
 
 /// The lines stock is held for: a custom line has no variant and holds none.

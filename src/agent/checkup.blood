@@ -3,6 +3,7 @@ namespace agent
 
 @derive(std.Json)
 pub struct FactStorefront {
+    pub code: str = "",
     pub status: str = "active",
     pub urls: Vec<str> = [],
     pub locales: Vec<str> = [],
@@ -80,6 +81,18 @@ pub struct FactMember {
     pub status: str = "",
 }
 
+@derive(std.Json)
+pub struct FactSending {
+    pub mail: str = "",
+    pub from: str = "",
+    pub webhooks: bool = true,
+}
+
+@derive(std.Json)
+pub struct FactEndpoints {
+    pub data: Vec<std.json.Value> = [],
+}
+
 /// What was read for one storefront.
 pub struct FactCheck {
     pub storefront: str = "main",
@@ -89,6 +102,7 @@ pub struct FactCheck {
     pub taxed: Vec<FactTaxRate> = [],
     pub products: Vec<FactAdminProduct> = [],
     pub price_problems: u64 = 0u64,
+    pub planned_refused: u64 = 0u64,
     pub settings: FactSettings = FactSettings {},
     /// None when the staff could not be read.
     pub staff: Option<Vec<FactMember>> = .None,
@@ -97,8 +111,17 @@ pub struct FactCheck {
     /// Language and how many of its texts are missing or stale, up to 100.
     pub untranslated: Vec<(str, u64)> = [],
     pub sends_mail: bool = true,
+    /// `sending.get`; none when it could not be read.
+    pub sending: Option<FactSending> = .None,
+    pub has_endpoints: bool = false,
     /// The messages given up in the last seven days, 100 at most.
     pub mail_failed: Vec<FactMessage> = [],
+    /// The storefront as `storefronts.get` sent it.
+    pub front_body: str = "",
+    /// The store's own payment accounts that no check was ever asked of.
+    pub unchecked: Vec<str> = [],
+    /// Open market and the handles with no price in it.
+    pub unpriced: Vec<(str, Vec<str>)> = [],
 }
 
 @derive(std.Json)
@@ -107,12 +130,79 @@ pub struct FactMessage {
 }
 
 @derive(std.Json)
+pub struct FactProviders {
+    pub data: Vec<FactProvider> = [],
+}
+
+@derive(std.Json)
+pub struct FactProvider {
+    pub provider: str = "",
+    pub source: str = "",
+}
+
+@derive(std.Json)
+pub struct FactAudit {
+    pub data: Vec<FactAudited> = [],
+}
+
+@derive(std.Json)
+pub struct FactAudited {
+    pub operation: str = "",
+}
+
+@derive(std.Json)
+pub struct FactShown {
+    pub data: Vec<FactShownCard> = [],
+}
+
+@derive(std.Json)
+pub struct FactShownCard {
+    pub handle: str = "",
+    pub price: FactShownPrice = FactShownPrice {},
+}
+
+@derive(std.Json)
+pub struct FactShownPrice {
+    pub status: str = "",
+}
+
+@derive(std.Json)
 pub struct FactMessages {
     pub data: Vec<FactMessage> = [],
 }
 
-priv fn finding(mut out: Vec<CheckupFinding>, code: str, blocks_sale: bool, shopper_sees: str, fix: str) {
-    out.push(CheckupFinding { code: code.clone(), blocks_sale, shopper_sees: shopper_sees.clone(), fix: fix.clone() })
+priv fn finding(mut out: Vec<CheckupFinding>, code: str, blocks_sale: bool, shopper_sees: str, how: str) {
+    out.push(CheckupFinding { code: code.clone(), blocks_sale, shopper_sees: shopper_sees.clone(), how: how.clone() })
+}
+
+/// Gives the last finding the call that settles it. `params` and `body` are JSON; "" is no body.
+priv fn settled_by(mut out: Vec<CheckupFinding>, operation: str, params: str, body: str) {
+    let last: u64 = out.len() - 1u64
+    let sent: Option<kit.Json> = if body.len() > 0u64 { .Some(kit.json(body)) } else { .None }
+    out[last].fix = .Some(CheckupFix { operation: operation.clone(), params: kit.json(params), body: sent })
+}
+
+priv fn kept_field(name: str) -> bool {
+    for one in ["name", "kind", "urls", "locales", "default_market", "sign_up", "settings"] {
+        if one == name { return true }
+    }
+    false
+}
+
+/// The body of `storefronts.put` that keeps the storefront as it is, active and with `markets`.
+/// "" when what was read is not an object.
+priv fn front_put(read: str, markets: Vec<str>) -> str {
+    let value: std.json.Value = try { std.json.decode<std.json.Value>(read)? } catch { _ => std.json.Value.Null }
+    let std.json.Value.Object { keys, values } = value else { return "" }
+    let kept: Vec<str> = []
+    for i in 0u64..keys.len() {
+        let name: str = keys[i].clone()
+        if name == "status" || name == "markets" || !kept_field(name) { continue }
+        kept.push("${std.json.encode(name)}:${std.json.encode(values[i])}")
+    }
+    kept.push("\"status\":\"active\"")
+    kept.push("\"markets\":${std.json.encode(markets)}")
+    "{${comma(kept, 100u64)}}"
 }
 
 priv fn delivered(zones: Vec<FactZone>, country: str) -> bool {
@@ -133,6 +223,8 @@ pub fn checkup(facts: FactCheck, served: Vec<Served>) -> Checkup {
     let found: Vec<CheckupFinding> = []
     if facts.front.status != "active" {
         finding(mut found, "storefront_disabled", true, "Every call of its key is refused.", "PUT /v1/admin/storefronts/{code} with status active")
+        let body = front_put(facts.front_body, facts.front.markets.clone())
+        if body.len() > 0u64 { settled_by(mut found, "storefronts.put", "{\"code\":${std.json.encode(facts.storefront)}}", body) }
     }
     let active = false
     for product in facts.products {
@@ -162,7 +254,21 @@ pub fn checkup(facts: FactCheck, served: Vec<Served>) -> Checkup {
     for market in facts.markets {
         if market.status == "active" && facts.front.markets.contains(market.code.clone()) { selling = true }
     }
-    if !selling { finding(mut found, "no_market", true, "Nothing can be bought: no market of this storefront is active.", "PUT /v1/admin/markets/{code} with status active, and name it in the storefront's markets") }
+    if !selling { finding(mut found, "no_market", true, "Nothing can be bought: no market of this storefront is active.", "PUT /v1/admin/markets/{code} with status active, and name it in the storefront's markets")
+        let named: Vec<str> = facts.front.markets.clone()
+        let added = false
+        for market in facts.markets {
+            if market.status == "active" && !named.contains(market.code.clone()) {
+                named.push(market.code.clone())
+                added = true
+                break
+            }
+        }
+        if added && facts.front.status == "active" {
+            let body = front_put(facts.front_body, named)
+            if body.len() > 0u64 { settled_by(mut found, "storefronts.put", "{\"code\":${std.json.encode(facts.storefront)}}", body) }
+        }
+    }
     let missing: Vec<str> = []
     let untaxed: Vec<str> = []
     for market in facts.markets {
@@ -178,14 +284,24 @@ pub fn checkup(facts: FactCheck, served: Vec<Served>) -> Checkup {
     if untaxed.len() > 0u64 {
         finding(mut found, "no_tax_rate", false, "No tax is charged in ${comma(untaxed, 8u64)}; right only if the shop charges none there.", "PUT /v1/admin/tax_rates")
     }
+    if facts.planned_refused > 0u64 {
+        finding(mut found, "planned_refused", false, "Planned changes refused at their time: ${facts.planned_refused}.", "GET /v1/admin/planned_changes?status=refused says why; plan each again, then DELETE it")
+    }
     if facts.price_problems > 0u64 {
-        finding(mut found, "price_problems", false, "${facts.price_problems} products show no price in lists.", "GET /v1/admin/price_problems, then PUT /v1/admin/price_lists/{code}")
+        finding(mut found, "price_problems", false, "${facts.price_problems} products show no price in lists.", "GET /v1/admin/price_problems says why; the call makes the lists' prices again, a missing price stays yours to set")
+        settled_by(mut found, "price.problems_retry", "{}", "")
     }
     if facts.payment_methods is .Some(methods) && methods.len() == 0u64 {
-        finding(mut found, "no_payment", true, "Nothing can be paid: no way of paying is offered.", "Set PAYMENTS_MODE and the provider's keys on the server")
+        finding(mut found, "no_payment", true, "Nothing can be paid: no way of paying is offered.", "PUT /v1/admin/payment_providers/{provider}, then POST /v1/admin/payment_providers/{provider}/check; the server needs PAYMENTS_MODE sandbox or live")
     }
     if !facts.sends_mail {
-        finding(mut found, "no_mail", false, "No mail arrives: no receipt, order news or sign-in code.", "Set MAIL_MODE to smtp or webhook on the server, with MAIL_FROM")
+        finding(mut found, "no_mail", false, "No mail arrives: no receipt, order news or sign-in code.", "PUT /v1/admin/sending with webhook_url, webhook_secret and from, or set MAIL_MODE on the server")
+    }
+    if facts.sends_mail && facts.sending is .Some(s) && s.from.len() == 0u64 {
+        finding(mut found, "no_sender", false, "No mail arrives: it has no address to come from.", "PUT /v1/admin/sending with from, or set MAIL_FROM on the server")
+    }
+    if facts.has_endpoints && facts.sending is .Some(s) && !s.webhooks {
+        finding(mut found, "webhooks_off", false, "Nothing; but no event reaches your webhook endpoints.", "PUT /v1/admin/sending with webhooks true; a server with webhooks off also needs WEBHOOKS_ENABLED=true")
     }
     if facts.mail_failed.len() > 0u64 {
         let kinds: Vec<str> = []
@@ -193,7 +309,14 @@ pub fn checkup(facts: FactCheck, served: Vec<Served>) -> Checkup {
             if !kinds.contains(message.kind.clone()) { kinds.push(message.kind.clone()) }
         }
         let count: str = if facts.mail_failed.len() < 100u64 { "${facts.mail_failed.len()}" } else { "100 or more" }
-        finding(mut found, "mail_failed", false, "Messages given up in the last seven days: $count (${comma(kinds, 8u64)}).", "GET /v1/admin/messages?status=failed&days=7 says why; see docs/operate.md")
+        finding(mut found, "mail_failed", false, "Messages given up in the last seven days: $count (${comma(kinds, 8u64)}).", "GET /v1/admin/messages?status=failed&days=7 says why; POST /v1/admin/sending/test tries the sender again. No call is given: resending mails the person again and leaves this finding, so whether to is yours to say")
+    }
+    for provider in facts.unchecked {
+        finding(mut found, "payment_unchecked", false, "Perhaps nothing: nobody has checked that $provider takes these keys.", "POST /v1/admin/payment_providers/$provider/check")
+        settled_by(mut found, "payment.providers_check", "{\"provider\":${std.json.encode(provider)}}", "")
+    }
+    for (market, handles) in facts.unpriced {
+        finding(mut found, "no_price", false, "No price in market $market for ${comma(handles, 8u64)}.", "PUT /v1/admin/price_lists/{code} in this market's currency: what they cost is yours to say")
     }
     if facts.front.urls.len() == 0u64 {
         finding(mut found, "no_urls", false, "Links in mails and after payment lead nowhere, and return_url is refused.", "PUT /v1/admin/storefronts/{code} with urls")
@@ -236,14 +359,26 @@ pub struct FactFinding {
     pub code: str = "",
     pub blocks_sale: bool = false,
     pub shopper_sees: str = "",
-    pub fix: str = "",
+    pub how: str = "",
+    pub fix: Option<FactFix> = .None,
+}
+
+@derive(std.Json)
+pub struct FactFix {
+    pub operation: str = "",
+    pub params: kit.Json = kit.Json { text: "{}" },
+    pub body: Option<kit.Json> = .None,
 }
 
 pub fn doctor_lines(checked: FactCheckup) -> Vec<str> {
     let lines: Vec<str> = [if checked.ready { "ready: nothing stops a sale" } else { "not ready to sell" }]
     for f in checked.findings {
         let mark: str = if f.blocks_sale { "STOPS A SALE" } else { "to fix" }
-        lines.push("$mark  ${f.code}: ${f.shopper_sees}\n    fix: ${f.fix}")
+        let call: str = match f.fix {
+            .Some(fix) => "\n    call: ${fix.operation} ${fix.params.text}",
+            .None => "",
+        }
+        lines.push("$mark  ${f.code}: ${f.shopper_sees}\n    fix: ${f.how}$call")
     }
     lines
 }

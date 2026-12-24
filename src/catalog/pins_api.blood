@@ -1,0 +1,101 @@
+/// Pinned and hidden search results: the operations and their types.
+namespace catalog
+
+/// What staff set about the results of one search term.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Pinned search results")
+pub service SearchPins {
+    /// The terms that have pinned or hidden products.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    /// List: search_pins.
+    /// Refuses: bad_request, invalid_input.
+    @http.get(path: "/admin/search_pins")
+    @http.request(req)
+    fn search_pins_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<SearchPin> fails { http.Answered }
+
+    /// What one term pins and hides.
+    /// - `term`: the words, as a shopper would type them.
+    /// Refuses: not_found.
+    @http.get(path: "/admin/search_pins/{term}")
+    fn search_pins_get(term: str) -> SearchPin fails { http.Answered }
+
+    /// Sets what one term pins and hides. Idempotent. The term is cleaned as a search cleans it
+    /// (case, accents, plural) and also applies to searches for a same word. Pinned products come
+    /// first by relevance, in this order, while they can be sold and pass the shopper's filters,
+    /// whether or not they hold the words. Hidden ones leave the results of this term only.
+    /// - `term`: the words, as a shopper would type them.
+    /// Refuses: invalid_input, unknown_field.
+    @http.put(path: "/admin/search_pins/{term}")
+    fn search_pins_put(term: str, input: SearchPinInput) -> SearchPin fails { http.Answered }
+
+    /// Removes what one term pins and hides.
+    /// - `term`: the words, as a shopper would type them.
+    /// Refuses: not_found.
+    @http.delete(path: "/admin/search_pins/{term}")
+    fn search_pins_delete(term: str) fails { http.Answered }
+
+    /// From a search that found nothing to an answer: pins more products under the term, names a
+    /// word that means the same, or both. `same_as` is added to the store's lists of same words
+    /// only when the term is in none, and needs the `manage` scope.
+    /// - `term`: the words, as a shopper would type them.
+    /// Refuses: invalid_input, unknown_field, forbidden, not_found.
+    @http.post(path: "/admin/search_pins/{term}/pin")
+    fn search_pins_pin(term: str, input: SearchPinAdd) -> SearchPin fails { http.Answered }
+}
+
+/// The products pinned and hidden for one term.
+@derive(std.Json, kit.Shape)
+pub struct SearchPin {
+    /// The words as staff wrote them.
+    @kit.Shape(example: "Swim goggles")
+    pub term: str,
+    /// The words as searches are compared with them.
+    @kit.Shape(example: "swim goggl")
+    pub matched_as: str,
+    /// Product IDs, first one first.
+    @kit.Shape(example: "prod_01")
+    pub pinned: Vec<str>,
+    /// Product IDs left out of this term's results.
+    @kit.Shape(example: "prod_02")
+    pub hidden: Vec<str>,
+    /// When the row was first written.
+    @kit.Shape(example: "2026-05-14T09:00:00+00:00")
+    pub created_at: str,
+    /// When it was last written.
+    @kit.Shape(example: "2026-05-14T09:00:00+00:00")
+    pub updated_at: str,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct SearchPinInput {
+    /// Product IDs, first one first; at most 50.
+    @kit.Shape(example: "prod_01")
+    pub pinned: Vec<str> = [],
+    /// Product IDs to leave out; at most 200.
+    @kit.Shape(example: "prod_02")
+    pub hidden: Vec<str> = [],
+}
+
+@derive(std.Json, kit.Shape)
+pub struct SearchPinAdd {
+    /// Product IDs to pin after those already pinned.
+    @kit.Shape(example: "prod_01")
+    pub pinned: Vec<str> = [],
+    /// A word the shop's products use for the same thing, at most 60 bytes.
+    @kit.Shape(example: "goggles")
+    pub same_as: Option<str> = .None,
+}
+
+/// Why one result of a search stands where it does.
+@derive(std.Json, kit.Shape)
+pub struct SearchExplained {
+    @kit.Shape(example: "prod_01")
+    pub product_id: str,
+    /// Its place among the pinned products, from 1; else `null`. The place counts only when the
+    /// results are sorted by relevance.
+    pub pinned: Option<i64> = .None,
+    /// The words of the search it holds, in its own text or a label.
+    @kit.Shape(example: "goggles")
+    pub matched: Vec<str>,
+}

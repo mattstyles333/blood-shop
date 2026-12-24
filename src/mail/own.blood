@@ -1,0 +1,51 @@
+/// What one store sends with: its own sender and switches over the installation's.
+namespace mail
+
+@derive(sql.Row)
+pub struct Own {
+    pub from_address: str,
+    pub reply_to: str,
+    pub webhook_url: str,
+    pub webhook_secret: str,
+    /// 0: the installation's.
+    pub codes_an_hour: i64,
+    /// `on`, `off`, or empty for the installation's.
+    pub webhooks: str,
+}
+
+pub fn own_of(store: str) -> Option<Own> needs { sql.Db } fails { sql.Error } {
+    sql"select from_address, reply_to, webhook_url, webhook_secret, coalesce(codes_an_hour, 0)::bigint as codes_an_hour,
+            coalesce(case when webhooks then 'on' when not webhooks then 'off' end, '') as webhooks
+        from store_sending where store_id = $store".query_opt<Own>()?
+}
+
+/// The installation's transport with a store's settings over it. `secret` is the store's webhook
+/// secret, opened. A store's own webhook sends even where the installation only logs.
+pub fn over(base: Transport, own: Own, secret: str) -> Transport {
+    let out = base.clone()
+    if own.from_address.len() > 0u64 { out.from = own.from_address.clone() }
+    out.reply_to = own.reply_to.clone()
+    if own.codes_an_hour > 0i64 { out.codes_an_hour = own.codes_an_hour }
+    if own.webhook_url.len() > 0u64 {
+        out.mode = Mode.Webhook
+        out.webhook_url = own.webhook_url.clone()
+        out.webhook_secret = secret.clone()
+        out.outside = true
+    }
+    out
+}
+
+/// What a store's mail goes out with now. A secret sealed under another TOKEN_SECRET leaves
+/// the store's mail with no receiver rather than with someone else's.
+pub fn transport_for(base: Transport, store: str) -> Transport needs { sql.Db } fails { sql.Error } {
+    let .Some(own) = own_of(store)? else { return base.clone() }
+    let opened: Result<str, sql.Error> = try { kit.unseal(base.seal, own.webhook_secret)? }
+    match opened {
+        .Ok(secret) => over(base, own, secret),
+        .Err(_) => {
+            let out = over(base, own, "")
+            out.webhook_url = ""
+            out
+        },
+    }
+}

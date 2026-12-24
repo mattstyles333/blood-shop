@@ -1,0 +1,293 @@
+/// The tables of exports and bulk changes (`0103_bulk.sql`).
+namespace bulk
+
+@derive(sql.Row)
+pub struct ExportRow {
+    pub id: str,
+    pub store_id: str,
+    pub key_id: str,
+    pub resource: str,
+    pub filter: str,
+    pub format: str,
+    pub private: bool,
+    pub status: str,
+    pub reason: Option<str>,
+    pub token: str,
+    pub cursor: str,
+    pub pages: i64,
+    pub rows: i64,
+    pub bytes: i64,
+    pub created_at: str,
+    pub finished_at: Option<str>,
+    pub expires_at: Option<str>,
+}
+
+priv fn export_select(filter: sql.Query) -> sql.Query {
+    sql"select e.id, e.store_id, e.key_id, e.resource, e.filter, e.format, e.private,
+            e.status, e.reason, e.token, e.cursor, e.pages, e.rows, e.bytes, to_jsonb(e.created_at) #>> '{}' as created_at,
+            to_jsonb(e.finished_at) #>> '{}' as finished_at, to_jsonb(e.expires_at) #>> '{}' as expires_at
+        from export e where ${filter}"
+}
+
+pub fn insert_export(store: str, key: str, resource: str, filter: str, format: str, private: bool) -> str needs { sql.Db } fails { sql.Error } {
+    sql"insert into export (store_id, key_id, resource, filter, format, private)
+        values ($store, $key, $resource, $filter, $format, $private) returning id".scalar<str>()?
+}
+
+pub fn find_export(store: str, id: str) -> Option<ExportRow> needs { sql.Db } fails { sql.Error } {
+    export_select(sql"e.store_id = $store and e.id = $id").query_opt<ExportRow>()?
+}
+
+/// The export a download link opens: its secret is the whole proof, and it ends with the export.
+pub fn export_by_token(token: str) -> Option<ExportRow> needs { sql.Db } fails { sql.Error } {
+    export_select(sql"e.token = $token and e.status = 'done' and e.expires_at > now()").query_opt<ExportRow>()?
+}
+
+pub fn export_lines(store: str, id: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(string_agg(lines, '' order by seq), '') from export_part where store_id = $store and export_id = $id".scalar<str>()?
+}
+
+/// Takes the export that has waited longest, for half a minute.
+pub fn claim_export() -> Option<ExportRow> needs { sql.Db } fails { sql.Error } {
+    let found: Option<str> = sql"update export set claimed_until = now() + interval '30 seconds'
+        where id = (select id from export where status = 'waiting' and claimed_until < now()
+            order by claimed_until, id limit 1 for no key update skip locked)
+        returning id".scalar_opt<str>()?
+    let .Some(id) = found else { return .None }
+    export_select(sql"e.id = $id").query_opt<ExportRow>()?
+}
+
+/// Keeps one page, only while the export still stands where the page was read from.
+pub fn keep_page(job: ExportRow, lines: str, count: i64, next: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let size: i64 = lines.len().to_i64()
+    let moved = sql"update export set cursor = $next, pages = pages + 1, rows = rows + $count, bytes = bytes + $size,
+            claimed_until = now() + interval '30 seconds'
+        where store_id = ${job.store_id} and id = ${job.id} and pages = ${job.pages} and status = 'waiting'".exec()?
+    if moved == 0 { return false }
+    let _ = sql"insert into export_part (export_id, store_id, seq, lines) values (${job.id}, ${job.store_id}, ${job.pages}, $lines)".exec()?
+    true
+}
+
+pub fn end_export(store: str, id: str, status: str, reason: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update export set status = $status, reason = nullif($reason, ''), finished_at = now(),
+            expires_at = now() + interval '24 hours'
+        where store_id = $store and id = $id and status = 'waiting'".exec()?
+}
+
+/// Gives the export back, to be taken again at once.
+pub fn release_export(store: str, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update export set claimed_until = '-infinity' where store_id = $store and id = $id".exec()?
+}
+
+/// Exports past their end and bulk changes 30 days old, a batch at a time.
+pub fn purge_bulk() -> u64 needs { sql.Db } fails { sql.Error } {
+    let exports = sql"delete from export where id in (select id from export where expires_at < now() limit 100)".exec()?
+    let changes = sql"delete from bulk_change where id in (select id from bulk_change
+        where created_at < now() - interval '30 days' and status <> 'running' limit 20)".exec()?
+    std.num.max(exports + changes, 0i64).to_u64()
+}
+
+@derive(sql.Row)
+pub struct ChangeRow {
+    pub id: str,
+    pub store_id: str,
+    pub key_id: str,
+    pub resource: str,
+    pub filter: str,
+    pub changes: str,
+    pub undo_of: Option<str>,
+    pub status: str,
+    pub reason: Option<str>,
+    pub cursor: str,
+    pub listed: bool,
+    pub created_at: str,
+    pub finished_at: Option<str>,
+    pub total: i64,
+    pub checked: i64,
+    pub forecast_refused: i64,
+    pub done: i64,
+    pub unchanged: i64,
+    pub refused: i64,
+    pub changed: i64,
+}
+
+priv fn change_select(filter: sql.Query) -> sql.Query {
+    sql"select c.id, c.store_id, c.key_id, c.resource, c.filter, c.changes, c.undo_of, c.status, c.reason, c.cursor, c.listed,
+            to_jsonb(c.created_at) #>> '{}' as created_at, to_jsonb(c.finished_at) #>> '{}' as finished_at,
+            n.total, n.checked, n.forecast_refused, n.done, n.unchanged, n.refused, n.changed
+        from bulk_change c cross join lateral (
+            select count(*)::bigint as total, count(*) filter (where r.checked)::bigint as checked,
+                count(r.forecast)::bigint as forecast_refused,
+                count(*) filter (where r.status = 'done')::bigint as done,
+                count(*) filter (where r.status = 'unchanged')::bigint as unchanged,
+                count(*) filter (where r.status = 'refused')::bigint as refused,
+                count(*) filter (where r.status = 'changed')::bigint as changed
+            from bulk_row r where r.store_id = c.store_id and r.change_id = c.id) n
+        where ${filter}"
+}
+
+pub fn insert_change(store: str, key: str, resource: str, filter: str, changes: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"insert into bulk_change (store_id, key_id, resource, filter, changes)
+        values ($store, $key, $resource, $filter, $changes) returning id".scalar<str>()?
+}
+
+/// The named rows of a change: a change by IDs has nothing to list.
+pub fn insert_refs(store: str, id: str, refs: Vec<str>) needs { sql.Db } fails { sql.Error } {
+    let array: str = std.json.encode(refs)
+    let _ = sql"insert into bulk_row (change_id, store_id, ref)
+        select $id, $store, v.ref from jsonb_array_elements_text(${array}::jsonb) with ordinality v(ref, n) order by v.n
+        on conflict (change_id, ref) do nothing".exec()?
+    let _ = sql"update bulk_change set listed = true where store_id = $store and id = $id".exec()?
+}
+
+/// The undo of a change: the rows it wrote, each against what it left behind.
+pub fn insert_undo(store: str, key: str, of: str) -> str needs { sql.Db } fails { sql.Error } {
+    let id = sql"insert into bulk_change (store_id, key_id, resource, changes, undo_of, listed)
+        select store_id, $key, resource, changes, id, true from bulk_change where store_id = $store and id = $of
+        returning id".scalar<str>()?
+    let _ = sql"insert into bulk_row (change_id, store_id, ref, before, fingerprint)
+        select $id, store_id, ref, before, after_fingerprint from bulk_row
+        where store_id = $store and change_id = $of and status = 'done' and before is not null order by seq".exec()?
+    id
+}
+
+pub fn find_change(store: str, id: str) -> Option<ChangeRow> needs { sql.Db } fails { sql.Error } {
+    change_select(sql"c.store_id = $store and c.id = $id").query_opt<ChangeRow>()?
+}
+
+pub fn claim_change() -> Option<ChangeRow> needs { sql.Db } fails { sql.Error } {
+    let found: Option<str> = sql"update bulk_change set claimed_until = now() + interval '30 seconds'
+        where id = (select id from bulk_change where status in ('preparing', 'running') and claimed_until < now()
+            order by claimed_until, id limit 1 for no key update skip locked)
+        returning id".scalar_opt<str>()?
+    let .Some(id) = found else { return .None }
+    change_select(sql"c.id = $id").query_opt<ChangeRow>()?
+}
+
+pub fn renew_change(store: str, id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"update bulk_change set claimed_until = now() + interval '30 seconds'
+        where store_id = $store and id = $id and status in ('preparing', 'running') returning status".scalar_opt<str>()?
+}
+
+pub fn release_change(store: str, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update bulk_change set claimed_until = '-infinity' where store_id = $store and id = $id".exec()?
+}
+
+pub fn keep_listed(store: str, id: str, refs: Vec<str>, next: str) needs { sql.Db } fails { sql.Error } {
+    let array: str = std.json.encode(refs)
+    let _ = sql"insert into bulk_row (change_id, store_id, ref)
+        select $id, $store, v.ref from jsonb_array_elements_text(${array}::jsonb) with ordinality v(ref, n) order by v.n
+        on conflict (change_id, ref) do nothing".exec()?
+    let _ = sql"update bulk_change set cursor = $next, listed = ($next = '') where store_id = $store and id = $id".exec()?
+}
+
+pub fn count_rows(store: str, id: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select count(*)::bigint from bulk_row where store_id = $store and change_id = $id".scalar<i64>()?
+}
+
+/// Ends a change, or makes a prepared one ready, unless it was cancelled meanwhile.
+pub fn set_status(store: str, id: str, from: str, to: str, reason: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update bulk_change set status = $to, reason = nullif($reason, ''), claimed_until = '-infinity',
+            finished_at = case when $to in ('done', 'failed', 'cancelled') then now() end
+        where store_id = $store and id = $id and status = $from".exec()?
+}
+
+@derive(sql.Row)
+pub struct Todo {
+    pub seq: i64,
+    pub ref: str,
+    pub fingerprint: Option<str>,
+    pub before: Option<str>,
+    pub starts: i64,
+}
+
+pub fn next_unchecked(store: str, id: str) -> Option<Todo> needs { sql.Db } fails { sql.Error } {
+    sql"select seq, ref, fingerprint, before, starts::bigint as starts from bulk_row
+        where store_id = $store and change_id = $id and not checked order by seq limit 1".query_opt<Todo>()?
+}
+
+/// The next row to change, locked until the transaction ends: it is never done twice.
+pub fn lock_next(store: str, id: str) -> Option<Todo> needs { sql.Db } fails { sql.Error } {
+    sql"select seq, ref, fingerprint, before, starts::bigint as starts from bulk_row
+        where store_id = $store and change_id = $id and status is null order by seq limit 1 for update".query_opt<Todo>()?
+}
+
+/// What a preview keeps of a row: what it read and whether the change would be refused. An undo
+/// keeps the `before` and fingerprint it came with.
+pub fn keep_forecast(store: str, id: str, seq: i64, read: str, fingerprint: str, forecast: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update bulk_row set checked = true,
+            before = coalesce(before, nullif($read, '')),
+            fingerprint = coalesce(fingerprint, case when $fingerprint <> '' then md5($fingerprint) end),
+            forecast = nullif($forecast, '')
+        where store_id = $store and change_id = $id and seq = $seq".exec()?
+}
+
+pub fn same_fingerprint(text: str, held: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select md5($text) = $held".scalar<bool>()?
+}
+
+pub fn count_start(store: str, id: str, seq: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update bulk_row set starts = starts + 1 where store_id = $store and change_id = $id and seq = $seq".exec()?
+}
+
+pub fn uncount_start(store: str, id: str, seq: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update bulk_row set starts = greatest(starts - 1, 0) where store_id = $store and change_id = $id and seq = $seq".exec()?
+}
+
+pub fn cancel_change(store: str, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update bulk_change set status = 'cancelled', claimed_until = '-infinity', finished_at = now()
+        where store_id = $store and id = $id and status in ('preparing', 'ready', 'running')".exec()?
+}
+
+pub fn settle(store: str, id: str, seq: i64, status: str, problem: str, after: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update bulk_row set status = $status, problem = nullif($problem, ''),
+            after_fingerprint = case when $after <> '' then md5($after) end
+        where store_id = $store and change_id = $id and seq = $seq".exec()?
+}
+
+/// The audit row of one record a bulk change wrote: a call from inside leaves none of its own.
+/// `actor` is the key or member of staff, `request` what the row names as its request.
+pub fn audit_row(store: str, actor: str, operation: str, resource: str, ref: str, fields: Vec<str>, request: str) needs { sql.Db } fails { sql.Error } {
+    let changed: str = std.json.encode(fields)
+    let subject: str = if ref.contains("@") { "" } else { ref.clone() }
+    let _ = sql"insert into audit_entry (store_id, actor_kind, actor_id, actor_name, operation, subject_type, subject_id, changed, request_id)
+        select $store, case when m.id is null then 'key' else 'staff' end, $actor,
+            coalesce(a.name, nullif(m.name, ''), m.email::text, ''), $operation, $resource, $subject,
+            array(select jsonb_array_elements_text(${changed}::jsonb)), $request
+        from (select 1) one
+            left join api_key a on a.store_id = $store and a.id = $actor
+            left join staff m on m.store_id = $store and m.id = $actor".exec()?
+}
+
+@derive(sql.Row)
+pub struct ListedRow {
+    pub seq: i64,
+    pub ref: str,
+    pub before: Option<str>,
+    pub forecast: Option<str>,
+    pub status: Option<str>,
+    pub problem: Option<str>,
+}
+
+pub fn rows_after(store: str, id: str, wanted: str, after: i64, take: i64) -> Vec<ListedRow> needs { sql.Db } fails { sql.Error } {
+    sql"select seq, ref, before, forecast, status, problem from bulk_row
+        where store_id = $store and change_id = $id and seq > $after
+            and ($wanted = '' or status = $wanted or ($wanted = 'would_be_refused' and forecast is not null))
+        order by seq limit $take".query_as<ListedRow>()?
+}
+
+/// For a person's erasure: every export file of the store goes, since any may name them, and so
+/// do the values kept of records that hold people's details. Such a row can no longer be undone.
+pub fn forget(store: str, email: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from export where store_id = $store".exec()?
+    let _ = sql"update bulk_row set before = null, forecast = null, problem = null
+        where store_id = $store and change_id in (select id from bulk_change
+            where store_id = $store and resource in ('customers', 'companies', 'gift_cards', 'jobs'))".exec()?
+    // A record named by the person's address.
+    let _ = sql"update bulk_row set ref = 'erased ' || seq where store_id = $store and lower(ref) = lower(nullif($email, ''))".exec()?
+    // Not of a change still listing its records: an emptied filter would select them all.
+    let _ = sql"update bulk_change set filter = '{}', reason = null
+        where store_id = $store and resource in ('customers', 'companies', 'gift_cards', 'jobs') and (listed or status in ('failed', 'cancelled'))".exec()?
+    let _ = sql"update bulk_change set changes = '{}'
+        where store_id = $store and resource in ('customers', 'companies', 'gift_cards', 'jobs') and status in ('done', 'failed', 'cancelled')".exec()?
+}

@@ -84,8 +84,11 @@ pub fn member_condition(store: str, c: AdminCollection) -> sql.Query {
     sql"(p.id in (select product_id from collection_product where store_id = $store and collection_id = $id) or $by_rule)"
 }
 
-pub fn visible_condition(store: str, storefront: str) -> sql.Query {
-    sql"p.store_id = $store and p.status = 'active' and (p.all_storefronts or exists (select 1 from product_storefront ps
+/// `product p` is one this storefront shows to a buyer from whom `hidden` (`Hidden.products`) is
+/// kept.
+pub fn visible_condition(store: str, storefront: str, hidden: str) -> sql.Query {
+    let open = open_condition(sql"p.id", hidden)
+    sql"$open and p.store_id = $store and p.status = 'active' and (p.all_storefronts or exists (select 1 from product_storefront ps
         where ps.store_id = $store and ps.product_id = p.id and ps.storefront_id = $storefront))"
 }
 
@@ -163,9 +166,9 @@ priv fn id_json(collections: Vec<AdminCollection>) -> str {
 }
 
 /// How many products of the storefront each collection holds; none is listed for an empty one.
-pub fn collection_counts(store: str, storefront: str, collections: Vec<AdminCollection>) -> Vec<CountRow> needs { sql.Db } fails { sql.Error } {
+pub fn collection_counts(store: str, storefront: str, hidden: str, collections: Vec<AdminCollection>) -> Vec<CountRow> needs { sql.Db } fails { sql.Error } {
     if collections.len() == 0u64 { return [] }
-    counted_members(store, id_json(collections), visible_condition(store, storefront)).query_as<CountRow>()?
+    counted_members(store, id_json(collections), visible_condition(store, storefront, hidden)).query_as<CountRow>()?
 }
 
 /// The IDs among `collections` that hold the product.

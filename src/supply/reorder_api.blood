@@ -1,0 +1,186 @@
+/// What to order again.
+namespace supply
+
+/// Which variants run short, how many to order of whom, and the drafts for it. Units free in every
+/// active place count together, with what is on order, on the way between places and in drafts.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Order again")
+pub service Reorders {
+    /// Variants at their point to order again or below, by SKU, with how many to order and of whom.
+    /// A point or quantity not set by hand is worked out: what sold in the last `days` days, spread
+    /// over the supplier's longest lead days (point) and over `cover_days` (quantity). Every row
+    /// shows the numbers used. Only active variants whose stock is counted.
+    /// - `days`: days of sales to look at, 1 to 365, default 90.
+    /// - `cover_days`: days a worked-out quantity should last, 1 to 365, default 30.
+    /// - `supplier`: only what would be ordered of the supplier with this ID.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    /// Refuses: invalid_input.
+    @http.get(path: "/admin/reorder")
+    fn reorder_list(days: Option<i64>, cover_days: Option<i64>, supplier: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<ReorderAdvice> fails { http.Answered }
+
+    /// Makes a draft purchase order for each supplier of everything the list shows as short, in
+    /// that supplier's currency; more than 500 lines make a second draft. Needs `Idempotency-Key`.
+    /// Units in drafts count as coming, so pressing again orders nothing twice. What gets no order
+    /// is named in `left_out`. Nothing is sent to a supplier.
+    /// Refuses: invalid_input.
+    @http.post(path: "/admin/reorder/orders")
+    fn reorder_orders(input: ReorderInput) -> ReorderRun fails { http.Answered }
+
+    /// One variant's point and quantity to order again, whether it is short or not.
+    /// - `sku`: the variant's SKU.
+    /// - `days`: days of sales to look at, 1 to 365, default 90.
+    /// - `cover_days`: days a worked-out quantity should last, 1 to 365, default 30.
+    /// Refuses: not_found, invalid_input.
+    @http.get(path: "/admin/reorder/rules/{sku}")
+    fn reorder_rules_get(sku: str, days: Option<i64>, cover_days: Option<i64>) -> ReorderAdvice fails { http.Answered }
+
+    /// Sets a variant's point, its quantity or both by hand. What is left out is worked out from
+    /// sales. Idempotent.
+    /// - `sku`: the variant's SKU.
+    /// Refuses: not_found, invalid_input.
+    @http.put(path: "/admin/reorder/rules/{sku}")
+    fn reorder_rules_put(sku: str, input: ReorderRuleInput) -> ReorderAdvice fails { http.Answered }
+
+    /// Takes back what was set by hand: both are worked out from sales again.
+    /// - `sku`: the variant's SKU.
+    /// Refuses: not_found.
+    @http.delete(path: "/admin/reorder/rules/{sku}")
+    fn reorder_rules_delete(sku: str) fails { http.Answered }
+}
+
+/// A point and a quantity set by hand; at least one.
+@derive(std.Json, kit.Shape)
+pub struct ReorderRuleInput {
+    /// Order again when this many units or fewer are free or coming, 0 to 1000000.
+    @kit.Shape(example: "20")
+    pub point: Option<i64> = .None,
+    /// Units to order each time, 1 to 1000000.
+    @kit.Shape(example: "50")
+    pub quantity: Option<i64> = .None,
+}
+
+/// Whom to order a variant of. The preferred supplier, or the only active one that sells it.
+@derive(std.Json, kit.Shape)
+pub struct ReorderSupplier {
+    @kit.Shape(example: "supp_01")
+    pub id: str,
+    @kit.Shape(example: "Northern Cases Ltd")
+    pub name: str,
+    @kit.Shape(example: "NC-100")
+    pub supplier_sku: str,
+    @kit.Shape(example: "GBP")
+    pub currency: str,
+    /// Minor units of `currency`, up to four decimals.
+    @kit.Shape(example: "212.5")
+    pub unit_cost_decimal: str,
+    /// Units in a pack: only whole packs are suggested.
+    @kit.Shape(example: "10")
+    pub pack_size: i64,
+    /// Fewest units it takes.
+    @kit.Shape(example: "50")
+    pub min_quantity: i64,
+}
+
+/// Whether to order a variant again, how many, and every number that says so.
+@derive(std.Json, kit.Shape)
+pub struct ReorderAdvice {
+    @kit.Shape(example: "CASE-BLACK")
+    pub sku: str,
+    @kit.Shape(example: "Case, Black")
+    pub title: str,
+    /// True when `available`, `incoming`, `on_the_way` and `in_drafts` together are at `point` or below.
+    @kit.Shape(example: "true")
+    pub short: bool,
+    /// Units to order now, 0 when not short. A quantity set by hand, as often as needed to get
+    /// above the point; else enough for `point` plus `quantity`. Then at least the supplier's
+    /// smallest quantity, in whole packs.
+    @kit.Shape(example: "20")
+    pub suggested: i64,
+    /// `suggested` times the unit cost in minor units of the supplier's currency; null without a supplier.
+    @kit.Shape(example: "4250")
+    pub suggested_cost: Option<i64>,
+    @kit.Shape(example: "5")
+    pub point: i64,
+    /// `set` by hand or worked out from `sales`: `sold` x `lead_days` / `days`, rounded up.
+    @kit.Shape(example: "sales")
+    pub point_from: str,
+    @kit.Shape(example: "15")
+    pub quantity: i64,
+    /// `set` by hand or worked out from `sales`: `sold` x `cover_days` / `days`, rounded up.
+    @kit.Shape(example: "sales")
+    pub quantity_from: str,
+    /// Units free in the active places, below 0 when more is promised than there is.
+    @kit.Shape(example: "3")
+    pub available: i64,
+    /// Units still to arrive on sent purchase orders.
+    @kit.Shape(example: "0")
+    pub incoming: i64,
+    /// Units on the way between two places.
+    @kit.Shape(example: "0")
+    pub on_the_way: i64,
+    /// Units on purchase orders that are still drafts.
+    @kit.Shape(example: "0")
+    pub in_drafts: i64,
+    /// Units in orders placed in the last `days` days, without cancelled ones. Returns are not
+    /// taken off.
+    @kit.Shape(example: "45")
+    pub sold: i64,
+    @kit.Shape(example: "90")
+    pub days: i64,
+    /// Longest days from ordering to arrival.
+    @kit.Shape(example: "10")
+    pub lead_days: i64,
+    /// `supplier`, or `assumed` when it gives none or there is none: then 14.
+    @kit.Shape(example: "supplier")
+    pub lead_days_from: str,
+    @kit.Shape(example: "30")
+    pub cover_days: i64,
+    pub supplier: Option<ReorderSupplier>,
+    /// Why there is no `supplier`: `no_supplier` (no active one sells it) or `none_preferred`
+    /// (several do and none is preferred).
+    @kit.Shape(example: "no_supplier")
+    pub supplier_missing: Option<str>,
+}
+
+/// What to make drafts of.
+@derive(std.Json, kit.Shape)
+pub struct ReorderInput {
+    /// Days of sales to look at, 1 to 365.
+    @kit.Shape(example: "90")
+    pub days: i64 = 90,
+    /// Days a worked-out quantity should last, 1 to 365.
+    @kit.Shape(example: "30")
+    pub cover_days: i64 = 30,
+    /// Only what is ordered of this supplier.
+    @kit.Shape(example: "supp_01")
+    pub supplier_id: Option<str> = .None,
+    /// Code of the location the goods arrive at; the default one when left out.
+    @kit.Shape(example: "main")
+    pub location: Option<str> = .None,
+}
+
+/// A short variant that got no order.
+@derive(std.Json, kit.Shape)
+pub struct ReorderLeftOut {
+    @kit.Shape(example: "CASE-RED")
+    pub sku: str,
+    /// Units that would have been ordered.
+    @kit.Shape(example: "12")
+    pub quantity: i64,
+    /// `no_supplier` or `none_preferred`.
+    @kit.Shape(example: "no_supplier")
+    pub reason: str,
+    @kit.Shape(example: "No active supplier sells it. Say who does with PUT /v1/admin/suppliers/{id}/items/{sku}.")
+    pub message: str,
+}
+
+/// The drafts one call made. A repeat with the same key answers with the same ones, as they are now.
+@derive(std.Json, kit.Shape)
+pub struct ReorderRun {
+    @kit.Shape(example: "rorun_01")
+    pub id: str,
+    /// One for each supplier, by its name. Never added up: currencies may differ.
+    pub orders: Vec<PurchaseOrder>,
+    pub left_out: Vec<ReorderLeftOut>,
+}

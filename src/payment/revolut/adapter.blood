@@ -18,6 +18,12 @@ priv struct NewOrder {
     redirect_url: Option<str> = .None,
     expire_pending_after: Option<str> = .None,
     metadata: Option<RevolutVia> = .None,
+    capture_mode: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct NewCapture {
+    amount: i64,
 }
 
 @derive(std.Json)
@@ -100,9 +106,10 @@ fn revolut_create(ask: CreateAsk) -> Found needs { sql.Db, Desk, std.sys.Clock }
     // The provider's page is what an order is for unless the page draws the way of paying.
     let in_page: bool = Desk.settings().revolut_public_key.len() > 0u64 && ask.method is .Some(code) && !(code is cart.types.PaymentCode.Page)
     let body = std.json.encode(NewOrder {
-        metadata: if in_page { .Some(RevolutVia { via: "sheet" }) } else { .None },
+        metadata: if in_page { .Some(RevolutVia { via: if ask.field { "field" } else { "sheet" } }) } else { .None },
         amount: ask.amount, currency: ask.currency.clone(), redirect_url: ask.return_url.clone(), expire_pending_after: expiry,
         merchant_order_data: RevolutReference { reference: .Some(ask.payment_id.clone()) },
+        capture_mode: if ask.later { .Some("manual") } else { .None },
     })
     found_of(order_of(ask_revolut("POST", "/api/orders", body, "", false, started)?)?)
 }
@@ -135,8 +142,26 @@ fn revolut_close(ref: str) -> Found needs { Desk, std.sys.Clock } fails { Provid
     }
     let .Some(order) = get_order(ref, started)? else { fail unsure_of(404u16) }
     let found = found_of(order)
-    if found.said == .NeedsAction { fail unsure_of(status) }
+    if found.said == .NeedsAction || found.said is Said.Authorised { .. } { fail unsure_of(status) }
     found
+}
+
+/// Takes held money, once: Revolut gives the rest back with it. It answers a repeat of the same
+/// sum with the order as it is and refuses another sum, so a lost answer is simply asked again.
+fn revolut_capture(ask: CaptureAsk) needs { Desk, std.sys.Clock } fails { ProviderError } {
+    let started = std.sys.Clock.now()
+    if !is_ref(ask.payment_ref) { fail unsure_of(0u16) }
+    let status: u16 = 0u16
+    try {
+        let text = ask_revolut("POST", "/api/orders/${ask.payment_ref}/capture", std.json.encode(NewCapture { amount: ask.amount }), ask.key, false, started)?
+        if order_of(text)?.state == "completed" { return }
+        status = 200u16
+    } catch {
+        ProviderError { status: said } => { status = said },
+    }
+    let .Some(now) = get_order(ask.payment_ref, started)? else { fail unsure_of(status) }
+    // `completed` here is another sum than ours: ours would have been answered.
+    fail ProviderError { refused: now.state == "cancelled" || now.state == "failed" || (now.state != "processing" && capture_refused(status)), status }
 }
 
 /// Revolut takes the key for refunds, so a resend does not give money back twice.

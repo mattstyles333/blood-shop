@@ -1,0 +1,118 @@
+/// Every query of ordering again. Each one filters by the store.
+namespace supply
+
+@derive(sql.Row)
+pub struct ReorderRow {
+    pub sku: str,
+    pub title: str,
+    pub point_set: Option<i64>,
+    pub quantity_set: Option<i64>,
+    pub available: i64,
+    pub incoming: i64,
+    pub on_the_way: i64,
+    pub in_drafts: i64,
+    pub sold: i64,
+    /// Active suppliers that sell it.
+    pub sellers: i64,
+    pub supplier_id: Option<str>,
+    pub supplier_name: Option<str>,
+    pub supplier_sku: Option<str>,
+    pub currency: Option<str>,
+    pub unit_cost_e4: Option<i64>,
+    pub pack_size: Option<i64>,
+    pub min_quantity: Option<i64>,
+    pub lead_max: Option<i64>,
+}
+
+/// The numbers of the variants that may be short, by SKU; [[reorder_plan]] decides. With `only`,
+/// that one SKU, short or not. A variant with no rule, no sales and nothing owed is never short.
+pub fn reorder_rows(store: str, days: i64, only: Option<str>) -> Vec<ReorderRow> needs { sql.Db } fails { sql.Error } {
+    let assumed = LEAD_DAYS_ASSUMED
+    sql"with sale as (
+            select l.variant_id, sum(l.quantity - l.cancelled_quantity)::bigint as units
+            from orders o join order_line l on l.store_id = o.store_id and l.order_id = o.id
+            where o.store_id = $store and o.status <> 'cancelled' and o.placed_at >= now() - make_interval(days => ${days}::int)
+                and l.variant_id is not null
+            group by l.variant_id
+        ), shelf as (
+            select s.variant_id, sum(s.on_hand - s.reserved)::bigint as units
+            from stock s join location l on l.store_id = s.store_id and l.id = s.location_id and l.status = 'active'
+            where s.store_id = $store group by s.variant_id
+        ), bought as (
+            select n.variant_id,
+                coalesce(sum(greatest(n.quantity - n.received, 0)) filter (where p.status <> 'draft'), 0)::bigint as incoming,
+                coalesce(sum(n.quantity) filter (where p.status = 'draft'), 0)::bigint as in_drafts
+            from purchase_order p join purchase_order_line n on n.store_id = p.store_id and n.purchase_order_id = p.id
+            where p.store_id = $store and p.status in ('draft', 'ordered', 'part_received') and n.variant_id is not null
+            group by n.variant_id
+        ), moving as (
+            select n.variant_id, sum(n.quantity - n.arrived - n.damaged - n.missing)::bigint as units
+            from transfer t join transfer_line n on n.store_id = t.store_id and n.transfer_id = t.id
+            where t.store_id = $store and t.status in ('on_the_way', 'part_arrived')
+            group by n.variant_id
+        ), offer as (
+            select i.variant_id, i.supplier_id, s.name, i.supplier_sku, s.currency, i.unit_cost_e4, i.pack_size, i.min_quantity,
+                s.lead_max, i.preferred, count(*) over (partition by i.variant_id) as sellers
+            from supplier_item i join supplier s on s.store_id = i.store_id and s.id = i.supplier_id and s.status = 'active'
+            where i.store_id = $store
+        ), known as (
+            select v.sku::text as sku, case when coalesce(v.title, '') = '' then p.title else p.title || ', ' || v.title end as title,
+                r.point::bigint as point_set, r.quantity::bigint as quantity_set, coalesce(shelf.units, 0) as available,
+                coalesce(bought.incoming, 0) as incoming, coalesce(moving.units, 0) as on_the_way,
+                coalesce(bought.in_drafts, 0) as in_drafts, coalesce(sale.units, 0) as sold,
+                (select count(*) from offer x where x.variant_id = v.id)::bigint as sellers,
+                o.supplier_id, o.name as supplier_name, o.supplier_sku, o.currency, o.unit_cost_e4, o.pack_size::bigint as pack_size,
+                o.min_quantity::bigint as min_quantity, o.lead_max::bigint as lead_max
+            from variant v join product p on p.store_id = v.store_id and p.id = v.product_id
+                left join reorder_rule r on r.store_id = v.store_id and r.variant_id = v.id
+                left join sale on sale.variant_id = v.id
+                left join shelf on shelf.variant_id = v.id
+                left join bought on bought.variant_id = v.id
+                left join moving on moving.variant_id = v.id
+                left join offer o on o.variant_id = v.id and (o.preferred or o.sellers = 1)
+            where v.store_id = $store and v.stock_policy <> 'untracked'
+                and case when ${only}::text is not null then v.sku = ${only}
+                    else v.status = 'active' and p.status = 'active' end
+        )
+        select * from known where ${only}::text is not null
+            or ((point_set is not null or quantity_set is not null or sold > 0 or available < 0)
+                and available + incoming + on_the_way + in_drafts
+                    <= coalesce(point_set, sold * coalesce(lead_max, $assumed::bigint) / ${days}::bigint + 1))
+        order by sku".query_as<ReorderRow>()?
+}
+
+pub fn write_rule(store: str, variant: str, input: ReorderRuleInput) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into reorder_rule (store_id, variant_id, point, quantity)
+        values ($store, $variant, ${input.point}::int, ${input.quantity}::int)
+        on conflict (store_id, variant_id) do update set point = excluded.point, quantity = excluded.quantity, updated_at = now()".exec()?
+}
+
+pub fn delete_rule(store: str, variant: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"delete from reorder_rule where store_id = $store and variant_id = $variant".exec()? > 0i64
+}
+
+/// Two presses take turns, so the second sees the drafts of the first.
+pub fn lock_reorder(store: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"select count(pg_advisory_xact_lock(hashtextextended(${store} || '|reorder', 0)))".scalar<i64>()?
+}
+
+pub fn insert_run(store: str, left_out: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"insert into reorder_run (store_id, left_out) values ($store, ${left_out}::jsonb) returning id".scalar<str>()?
+}
+
+pub fn mark_run(store: str, run: str, order: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update purchase_order set reorder_run_id = $run where store_id = $store and id = $order".exec()?
+}
+
+pub fn run_left_out(store: str, run: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select left_out::text from reorder_run where store_id = $store and id = $run".scalar_opt<str>()?
+}
+
+pub fn run_orders(store: str, run: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    sql"select id from purchase_order where store_id = $store and reorder_run_id = $run order by number".query_as<RunOrder>()?.map { r => r.id.clone() }
+}
+
+@derive(sql.Row)
+pub struct RunOrder {
+    pub id: str,
+}

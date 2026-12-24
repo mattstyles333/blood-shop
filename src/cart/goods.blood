@@ -29,6 +29,18 @@ pub struct LineRow {
     pub lapsed: bool,
     /// What a gift card line carries, as JSON; empty for none.
     pub gift: str = "",
+    /// The gift discount that added this line; no shopper wrote it.
+    pub gift_of: Option<str> = .None,
+    /// Set on a part line of a bundle.
+    pub bundle: Option<LineBundle> = .None,
+}
+
+/// What makes a line a part of a bundle.
+pub struct LineBundle {
+    pub key: str,
+    pub group: str,
+    /// Units of this part in one bundle.
+    pub per: i64,
 }
 
 /// What can be said about the thing a line buys.
@@ -47,10 +59,14 @@ pub struct Good {
     pub url: Option<str>,
     pub collection_ids: Vec<str>,
     pub custom_groups: Vec<str>,
+    /// How the shop says the price of one unit is made up; a custom line only.
+    pub parts: Vec<CustomPart> = [],
     pub tax_class: str,
     pub weight_g: i64,
     /// The shopper sends an item in first, so no delivery time can be said.
     pub sent_in: bool,
+    /// A custom line whose prescription is asked for after the order.
+    pub needs_rx: bool = false,
     /// Work on something, not a thing on a shelf: no stock word is said of it.
     pub service: bool,
     pub ships: bool,
@@ -110,19 +126,22 @@ priv struct VariantRow {
 }
 
 /// The request's price context, turned into the cart's (its company and currency).
-priv fn price_context(move company: Option<str>, move currency: str) -> price.Context needs { kit.Ctx } fails { http.Answered } {
-    price.cart_context(price.context()?, company, currency)
+priv fn price_context(has_group_lists: bool, move company: Option<str>, move customer: Option<str>, move currency: str) -> price.Context needs { kit.Ctx } fails { http.Answered } {
+    let priced_for = price.with_own_lists(has_group_lists, customer)
+    price.cart_context(price.context()?, company, priced_for, currency)
 }
 
-priv fn variants(store: str, storefront: str, ids: Vec<str>) -> Map<str, VariantRow> needs { sql.Db } fails { sql.Error } {
+priv fn variants(store: str, storefront: str, hidden: str, ids: Vec<str>) -> Map<str, VariantRow> needs { sql.Db } fails { sql.Error } {
     let out: Map<str, VariantRow> = Map.new()
     if ids.len() == 0u64 { return out }
     let wanted = std.json.encode(ids)
+    let open = catalog.open_condition(sql"p.id", hidden)
     let rows = sql"select v.id, v.sku::text as sku, v.title, v.options::text as options, v.weight_g::bigint as weight_g, v.stock_policy,
             p.id as product_id, p.handle, p.title as product_title, p.kind, p.tax_class, p.requires_configuration,
             p.intake_required, p.gift_amounts::text as gift_amounts,
             p.lead_min_days::bigint as lead_min_days, p.lead_max_days::bigint as lead_max_days,
-            (v.status = 'active' and p.status = 'active' and (p.all_storefronts or exists (select 1 from product_storefront ps
+            (v.status = 'active' and p.status = 'active'
+                and $open and (p.all_storefronts or exists (select 1 from product_storefront ps
                 where ps.store_id = v.store_id and ps.product_id = p.id and ps.storefront_id = $storefront))) as shown,
             m.id as image_id, m.url as image_url, m.alt as image_alt, m.kind as image_kind, m.role as image_role,
             m.width::bigint as image_width, m.height::bigint as image_height,
@@ -139,11 +158,11 @@ priv fn variants(store: str, storefront: str, ids: Vec<str>) -> Map<str, Variant
 
 /// The collections named in `wanted` that hold each product: what a discount may be limited to.
 /// Working out every collection of a shop would be the slowest read of a cart.
-priv fn collections_of(store: str, storefront: str, product_ids: Vec<str>, wanted: Set<str>) -> Map<str, Vec<str>> needs { sql.Db } fails { sql.Error } {
+priv fn collections_of(store: str, storefront: str, hidden: str, product_ids: Vec<str>, wanted: Set<str>) -> Map<str, Vec<str>> needs { sql.Db } fails { sql.Error } {
     let out: Map<str, Vec<str>> = Map.new()
     if product_ids.len() == 0u64 || wanted.len() == 0u64 { return out }
     let held: Vec<catalog.AdminCollection> = []
-    for c in catalog.shown_collections(store, storefront)? {
+    for c in catalog.shown_collections(store, storefront, hidden)? {
         if wanted.contains(c.id) { held.push(c.clone()) }
     }
     for row in catalog.collections_of_products(store, product_ids, held)? {
@@ -212,6 +231,12 @@ priv struct CustomFields {
     url: Option<str> = .None,
     options: Vec<cart.types.LineOption> = [],
     groups: Vec<str> = [],
+    kind: str = "goods",
+    lead_days: Option<CustomLead> = .None,
+    parts: Vec<CustomPart> = [],
+    needs: Option<str> = .None,
+    sent_in: bool = false,
+    intake_instructions: str = "",
 }
 
 priv fn custom_good(row: LineRow, sees: bool) -> Good fails { sql.Error } {
@@ -219,6 +244,10 @@ priv fn custom_good(row: LineRow, sees: bool) -> Good fails { sql.Error } {
     let fields: CustomFields = try { std.json.decode<CustomFields>(text)? } catch { _ => fail sql.Error.Decode }
     let image: Option<cart.types.Media> = match fields.image {
         .Some(url) => .Some(cart.types.Media { url: url.clone(), alt: fields.title.clone(), kind: cart.types.MediaKind.Image }),
+        .None => .None,
+    }
+    let lead: Option<engine.LeadRange> = match fields.lead_days {
+        .Some(l) => lead_of(.Some(l.min), .Some(l.max)),
         .None => .None,
     }
     Good {
@@ -236,20 +265,29 @@ priv fn custom_good(row: LineRow, sees: bool) -> Good fails { sql.Error } {
         custom_groups: fields.groups.clone(),
         tax_class: fields.tax_class.clone(),
         weight_g: fields.weight_g,
-        sent_in: false,
-        service: false,
-        ships: fields.ships,
+        parts: if sees { fields.parts.clone() } else { [] },
+        sent_in: fields.sent_in,
+        needs_rx: fields.needs is .Some(_),
+        service: fields.kind == "service",
+        ships: fields.ships || fields.sent_in,
         unit: if sees { row.custom_unit } else { .None },
         line_charge: if sees { .Some(0) } else { .None },
         compare_at: if sees { row.custom_compare_at } else { .None },
         on_request: false,
         unpriced: false,
         configuration: .None,
-        availability: .None,
+        availability: custom_availability(fields.kind, lead),
         free: .None,
-        lead_days: .None,
+        lead_days: lead,
         ladder: [],
     }
+}
+
+/// Said only where there is something to say: a custom line has no shelf.
+priv fn custom_availability(kind: str, lead: Option<engine.LeadRange>) -> Option<cart.types.Availability> {
+    if kind != "made_to_order" && lead is .None { return .None }
+    let status = if kind == "made_to_order" { cart.types.AvailabilityStatus.MadeToOrder } else { cart.types.AvailabilityStatus.InStock }
+    .Some(cart.types.Availability { status, lead_days: lead })
 }
 
 priv fn amount_of(money: Option<cart.types.Money>) -> Option<i64> {
@@ -289,15 +327,17 @@ priv fn option_names(store: str, products: str) -> Vec<OptionName> needs { sql.D
 
 /// Every line of a cart. The caller has let the holder in, and has called `kit.need_market`,
 /// `kit.need_locale` and `kit.need_cart_currency`.
-pub fn read(move company: Option<str>, move currency: str, storefront: str, cart_id: str, lines: Vec<LineRow>, ladders: bool, limited_to: Set<str>, shown: bool) -> Goods needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
-    let ctx = price_context(move company, move currency)?
+pub fn read(head: HeadRow, cart_id: str, lines: Vec<LineRow>, ladders: bool, limited_to: Set<str>, shown: bool) -> Goods needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let HeadRow { company_id: company, customer_id: customer, currency, storefront_id: storefront, .. } = head.clone()
+    let kept = catalog.hidden_for_basket(kit.Ctx.caller().store_id ?? "", head.has_ranges, company.clone(), customer.clone())?
+    let ctx = price_context(head.has_group_lists, move company, customer.clone(), move currency)?
     if shown { ctx.sees = true }
     let store = ctx.store_id.clone()
     let ids: Vec<str> = []
     for line in lines {
         if line.variant_id is .Some(id) { ids.push(id.clone()) }
     }
-    let found = variants(store, storefront, ids)?
+    let found = variants(store, storefront, kept.products.clone(), ids)?
 
     let wanted: Vec<price.Wanted> = []
     let priced: Vec<str> = []
@@ -323,7 +363,7 @@ pub fn read(move company: Option<str>, move currency: str, storefront: str, cart
     for f in configurator.cart_files_of(store, cart_id)? { uploads.insert(f.id.clone(), f.content_type.clone()) }
     let private = files.read_cart_answers(store, cart_id)?
     let product_words = text.overlay(store, text.Kind.Product, products, ctx.locale)?
-    let collections = collections_of(store, storefront, products, limited_to)?
+    let collections = collections_of(store, storefront, kept.collections.clone(), products, limited_to)?
     // A line says an option and its value as the product names them, not by their codes.
     let names: Map<str, (str, str)> = Map.new()
     for r in option_names(store, std.json.encode(products))? { names.insert("${r.product_id}.${r.code}.${r.value}", (r.option_label.clone(), r.value_label.clone())) }
@@ -479,6 +519,7 @@ pub fn read(move company: Option<str>, move currency: str, storefront: str, cart
         }
         by_line.insert(line.id.clone(), move good)
     }
+    price_bundles(store, ctx.currency, lines, prices, mut by_line)?
     Goods { sees: ctx.sees, by_line }
 }
 
@@ -541,6 +582,30 @@ pub fn kept_for(variant: str, move kept: Vec<files.Answer>) -> Vec<files.Answer>
     still_asked(doc, kept)
 }
 
+/// The configurator document of a variant named by ID or SKU: false when the shop sells no such
+/// variant, and no document when it has none that reads.
+pub fn lens_doc(variant_id: Option<str>, sku: Option<str>) -> (bool, Option<engine.configure.Doc>) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let store = kit.need_store()?
+    let variant: str = match variant_id {
+        .Some(v) => v.clone(),
+        .None => {
+            let code: str = (sku ?? "").clone()
+            let skus: Vec<str> = [code.clone()]
+            let found = ids_of_skus(store, skus)?
+            match found.get_view_str(code) {
+                .Some(v) => v.to_owned(),
+                .None => "",
+            }
+        },
+    }
+    let ids: Vec<str> = [variant.clone()]
+    let setups = configurator.product_setups(store, ids)?
+    let .Some(found) = setups.get_view_str(variant) else { return (false, .None) }
+    let setup: configurator.Setup = found.to_owned()
+    let doc: Option<engine.configure.Doc> = try { .Some(engine.configure.parse(setup.doc)?) } catch { _ => .None }
+    (true, doc)
+}
+
 /// What a write asks a line to become.
 pub struct Wish {
     /// The variant by ID, or by `sku`.
@@ -593,8 +658,10 @@ priv fn fault(path: str, code: str, message: str) -> engine.ProblemField {
 
 /// Checks every wish at once, in a fixed number of queries. Anything that cannot be bought here,
 /// or answers that are wrong or missing, is a fault, and then nothing is picked.
-pub fn pick(move company: Option<str>, move currency: str, storefront: str, cart_id: str, wishes: Vec<Wish>) -> Picks needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
-    let ctx = price_context(move company, move currency)?
+pub fn pick(head: HeadRow, cart_id: str, wishes: Vec<Wish>) -> Picks needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let HeadRow { company_id: company, customer_id: customer, currency, storefront_id: storefront, .. } = head.clone()
+    let kept = catalog.hidden_for_basket(kit.Ctx.caller().store_id ?? "", head.has_ranges, company.clone(), customer.clone())?
+    let ctx = price_context(head.has_group_lists, move company, customer.clone(), move currency)?
     let store = ctx.store_id.clone()
     let skus: Vec<str> = []
     for w in wishes {
@@ -616,7 +683,7 @@ pub fn pick(move company: Option<str>, move currency: str, storefront: str, cart
     for id in ids {
         if id.len() > 0u64 { known.push(id.clone()) }
     }
-    let found = variants(store, storefront, known)?
+    let found = variants(store, storefront, kept.products.clone(), known)?
 
     let wanted: Vec<price.Wanted> = []
     for i in 0u64..wishes.len() { wanted.push(price.Wanted { variant_id: ids[i].clone(), quantity: wishes[i].quantity }) }
@@ -708,7 +775,7 @@ pub fn pick(move company: Option<str>, move currency: str, storefront: str, cart
 
 /// A cart line's entered answers with their rows ready to draw.
 pub fn entered_rows(store: str, line_id: str, move found: files.LineAnswers) -> files.LineAnswers needs { sql.Db, kit.Ctx } fails { sql.Error } {
-    configurator.with_rows(store, line_id, false, move found)?
+    custom_rows(configurator.with_rows(store, line_id, false, move found)?)
 }
 
 /// Where the cart shops and with what prices.
@@ -719,12 +786,15 @@ pub struct Shelf {
     base_currency: str,
     tax_inclusive: bool,
     company_id: Option<str>,
+    has_ranges: bool,
+    has_group_lists: bool,
 }
 
 pub fn shelf_of(head: HeadRow) -> Shelf {
     Shelf {
         storefront_id: head.storefront_id.clone(), market_id: head.market_id.clone(), currency: head.currency.clone(),
         base_currency: head.base_currency.clone(), tax_inclusive: head.tax_inclusive, company_id: head.company_id.clone(),
+        has_ranges: head.has_ranges, has_group_lists: head.has_group_lists,
     }
 }
 
@@ -735,10 +805,11 @@ pub fn suggested(mut view: cart.types.Cart, shelf: Shelf, include: Option<str>) 
     let now = kit.Ctx.caller().now.clone()
     try {
         let ids: Vec<str> = []
-        for row in catalog.goes_with_ids(store, shelf.storefront_id, view.id)? { ids.push(row.id.clone()) }
+        let kept = if shelf.has_ranges { catalog.hidden_here_now(store)? } else { catalog.nothing_kept() }
+        for row in catalog.goes_with_ids(store, shelf.storefront_id, kept.products, view.id)? { ids.push(row.id.clone()) }
         let at = price.Context {
             store_id: store.clone(), market_id: shelf.market_id.clone(), currency: shelf.currency.clone(),
-            base_currency: shelf.base_currency.clone(), tax_inclusive: shelf.tax_inclusive, company: shelf.company_id.clone(),
+            base_currency: shelf.base_currency.clone(), tax_inclusive: shelf.tax_inclusive, company: shelf.company_id.clone(), customer: price.with_own_lists(shelf.has_group_lists, kit.Ctx.caller().customer_id.clone()),
             sees: !view.prices_hidden, locale: view.locale.clone(), now,
         }
         // One variant and nothing to choose: it can be added where it is named.
@@ -797,4 +868,128 @@ pub fn chosen_amount(gift: str, allowed: Vec<catalog.GiftAmount>, currency: str)
         if a.currency == currency && amount >= a.min && amount <= a.max { return .Some(amount) }
     }
     .None
+}
+
+/// The products kept from who asks, as a JSON list of IDs; `[]` for staff.
+pub fn kept_from_caller(store: str) -> str needs { kit.Ctx, sql.Db } fails { sql.Error } {
+    catalog.hidden_to_caller(store)?
+}
+
+/// The quantity rules that count for this buyer on the things in a cart.
+pub struct Limits {
+    pub rows: Vec<price.QuantityRow> = [],
+}
+
+pub fn quantity_limits(store: str, head: HeadRow, now: str, products: Vec<str>, variants: Vec<str>) -> Limits needs { sql.Db } fails { sql.Error } {
+    let buyer: Option<str> = if head.company_id.is_some() { head.company_id.clone() } else { price.with_own_lists(head.has_group_lists, head.customer_id.clone()) }
+    Limits { rows: price.quantity_rows(store, head.market_id.clone(), buyer, now, products, variants)? }
+}
+
+/// The one rule a line of this variant counts under.
+pub fn limit_of(limits: Limits, product: str, variant: str) -> Option<price.QuantityRow> {
+    price.quantity_rule_for(limits.rows, product, variant)
+}
+
+/// The allowed numbers either side of one that is not allowed.
+pub fn limit_near(quantity: i64, min: Option<i64>, max: Option<i64>, step: i64) -> Option<(Option<i64>, Option<i64>)> {
+    price.quantity_near(quantity, min, max, step)
+}
+
+/// A bundle that can be added.
+pub struct BundleOffer {
+    pub title: str,
+    pub parts: Vec<catalog.BundlePart>,
+}
+
+pub fn bundle_for_sale(store: str, key: str) -> Option<BundleOffer> needs { sql.Db } fails { sql.Error } {
+    let .Some(found) = catalog.bundle_named(store, key)? else { return .None }
+    if found.status != "active" { return .None }
+    .Some(BundleOffer { title: found.title.clone(), parts: found.parts.clone() })
+}
+
+/// Gives each part line of a bundle its share of the bundle's price, in place of its own price:
+/// the share per unit, and the pennies that do not divide as the line's once-only charge. What a
+/// configurator adds over the part's list price stays on top. A group that no longer matches its
+/// bundle, or has a part that cannot be bought, cannot be bought at all.
+priv fn price_bundles(store: str, currency: str, lines: Vec<LineRow>, list: Map<str, kit.Price>, mut by_line: Map<str, Good>) needs { sql.Db } fails { sql.Error } {
+    let done: Set<str> = Set.new()
+    for first in lines {
+        let .Some(bundle) = first.bundle else { continue }
+        if done.contains(bundle.group) { continue }
+        done.insert(bundle.group.clone())
+        let members: Vec<LineRow> = []
+        for line in lines {
+            if line.bundle is .Some(other) && other.group == bundle.group { members.push(line.clone()) }
+        }
+        let found = catalog.bundle_named(store, bundle.key)?
+        let count: i64 = first.quantity / bundle.per
+        let whole = true
+        let weights: Vec<i64> = []
+        let sum: i64 = 0
+        let taken: Set<u64> = Set.new()
+        for line in members {
+            let .Some(held) = by_line.get_view_str(line.id) else {
+                whole = false
+                continue
+            }
+            let good: Good = held.to_owned()
+            let per: i64 = match line.bundle { .Some(b) => b.per, .None => 1 }
+            if !good.sellable || good.unpriced || line.quantity != per * count { whole = false }
+            // Each line stands for a part of the bundle as it is now.
+            if found is .Some(def) {
+                let matched = false
+                for p in 0u64..def.parts.len() {
+                    let part = def.parts[p].clone()
+                    if !matched && !taken.contains(p) && part.quantity == per && part.skus.contains((good.sku ?? "").clone()) {
+                        taken.insert(p)
+                        matched = true
+                    }
+                }
+                if !matched { whole = false }
+            }
+            let each: i64 = match list.get_view_str(line.id) {
+                .Some(price) => amount_of(price.to_owned().unit) ?? 0,
+                .None => 0,
+            }
+            weights.push(each * line.quantity)
+            sum += each * line.quantity
+        }
+        let total: i64 = 0
+        match found {
+            .Some(def) => {
+                if def.status != "active" || def.parts.len() != members.len() { whole = false }
+                if def.percent_off_bp is .Some(bp) {
+                    total = bundle_after_percent(sum, bp)
+                } else {
+                    let own: Option<i64> = .None
+                    for price in def.prices { if price.currency == currency { own = .Some(price.amount) } }
+                    match own {
+                        .Some(amount) => total = amount * count,
+                        .None => whole = false,
+                    }
+                }
+            },
+            .None => whole = false,
+        }
+        let shares = if whole { bundle_shares(total, weights) } else { [] }
+        for i in 0u64..members.len() {
+            let line = members[i].clone()
+            let .Some(held) = by_line.get_view_str(line.id) else { continue }
+            let good: Good = held.to_owned()
+            if !whole {
+                good.sellable = false
+            } else if good.unit is .Some(configured) {
+                let each: i64 = match list.get_view_str(line.id) {
+                    .Some(price) => amount_of(price.to_owned().unit) ?? 0,
+                    .None => 0,
+                }
+                let unit: i64 = shares[i] / line.quantity + configured - each
+                good.unit = .Some(if unit > 0 { unit } else { 0 })
+                good.line_charge = .Some((good.line_charge ?? 0) + shares[i] % line.quantity)
+                good.compare_at = .None
+                good.ladder = []
+            }
+            by_line.insert(line.id.clone(), move good)
+        }
+    }
 }

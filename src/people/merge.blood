@@ -1,0 +1,173 @@
+/// One person with two accounts: everything of one moves to the other.
+namespace people
+
+/// What `from` has: what a merge moves.
+priv fn counts(store: str, from: str) -> MergedCounts needs { sql.Db } fails { sql.Error } {
+    let found = sql"with me as (select email from customer where store_id = $store and id = $from)
+        select
+            (select count(*) from orders where store_id = $store and (customer_id = $from or customer_id is null and company_id is null and email = (select email from me))) as orders,
+            (select count(*) from quote where store_id = $store and (customer_id = $from or customer_id is null and company_id is null and email = (select email from me))) as quotes,
+            (select count(*) from cart where store_id = $store and customer_id = $from) as carts,
+            (select count(*) from address where store_id = $store and customer_id = $from) as addresses,
+            (select count(*) from company_member where store_id = $store and customer_id = $from) as companies,
+            (select count(*) from review where store_id = $store and customer_id = $from) as reviews,
+            (select count(*) from past_order where store_id = $store and email = (select email from me)) as past_orders,
+            (select count(*) from customer_session where store_id = $store and customer_id = $from) as sessions_ended".query_opt<MergedCounts>()?
+    let .Some(out) = found else { fail sql.Error.Decode }
+    out
+}
+
+priv fn credit_of(store: str, from: str) -> Vec<MergedCredit> needs { sql.Db } fails { sql.Error } {
+    sql"select currency, balance as amount from credit_account where store_id = $store and customer_id = $from and balance > 0 order by currency".query_as<MergedCredit>()?
+}
+
+/// The address of a customer a merge takes, or the refusal.
+priv fn address_to_merge(store: str, id: str) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
+    let found = sql"select coalesce(email::text, '') from customer where store_id = $store and id = $id and status <> 'deleted'".scalar_opt<str>()?
+    let .Some(email) = found else { fail kit.refuse("conflict", "Customer $id is deleted or merged already.") }
+    email
+}
+
+/// Locks in the order of contract section 7: quotes, carts, orders, companies, customers, credit
+/// accounts, each in ID order.
+priv fn hold_both(store: str, from: str, into: str, email: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"select count(*) from (select id from quote where store_id = $store and (customer_id in ($from, $into) or customer_id is null and email = nullif($email, '')::citext)
+        order by id for no key update) x".scalar<i64>()?
+    let _ = sql"select count(*) from (select id from cart where store_id = $store and (customer_id in ($from, $into) or customer_id is null and email = nullif($email, '')::citext)
+        order by id for no key update) x".scalar<i64>()?
+    let _ = sql"select count(*) from (select id from orders where store_id = $store and (customer_id in ($from, $into) or customer_id is null and email = nullif($email, '')::citext)
+        order by id for no key update) x".scalar<i64>()?
+    let _ = sql"select count(*) from (select id from company where store_id = $store and id in
+            (select company_id from company_member where store_id = $store and customer_id in ($from, $into))
+        order by id for no key update) x".scalar<i64>()?
+    // Stronger than a write needs: nothing new may point at the one who goes.
+    let _ = sql"select count(*) from (select id from customer where store_id = $store and id in ($from, $into) order by id for update) x".scalar<i64>()?
+    let _ = sql"select count(*) from (select id from credit_account where store_id = $store and customer_id in ($from, $into) order by id for no key update) x".scalar<i64>()?
+}
+
+/// Store credit: an account in a currency the other lacks changes hands; otherwise its entries
+/// move into theirs, and the balances with them, so that each still equals its entries.
+priv fn move_credit(store: str, from: str, into: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"set local bloodshop.merge = 'on'".exec()?
+    let _ = sql"update credit_account a set customer_id = $into where a.store_id = $store and a.customer_id = $from
+        and not exists (select 1 from credit_account b where b.store_id = $store and b.customer_id = $into and b.currency = a.currency)".exec()?
+    let _ = sql"update credit_entry e set account_id = b.id from credit_account a join credit_account b
+            on b.store_id = a.store_id and b.currency = a.currency and b.customer_id = $into
+        where a.store_id = $store and a.customer_id = $from and e.store_id = $store and e.account_id = a.id".exec()?
+    let _ = sql"update credit_account b set balance = b.balance + a.balance from credit_account a
+        where b.store_id = $store and b.customer_id = $into and a.store_id = $store and a.customer_id = $from and a.currency = b.currency".exec()?
+    let _ = sql"update credit_account set balance = 0 where store_id = $store and customer_id = $from".exec()?
+    let _ = sql"set local bloodshop.merge = 'off'".exec()?
+}
+
+priv fn move_all(store: str, from: str, into: str) needs { sql.Db } fails { sql.Error } {
+    let email = sql"select coalesce(email::text, '') from customer where store_id = $store and id = $from".scalar<str>()?
+    let new_email = sql"select coalesce(email::text, '') from customer where store_id = $store and id = $into".scalar<str>()?
+    join_guest_records(store, email, into)?
+    // Sessions first: one that acts for a company hangs on the membership.
+    let _ = sql"delete from customer_session where store_id = $store and customer_id = $from".exec()?
+    // Outside an admin role, the tighter order limit stands.
+    let _ = sql"insert into company_member (store_id, company_id, customer_id, role, order_limit)
+            select store_id, company_id, $into, role, order_limit from company_member where store_id = $store and customer_id = $from
+        on conflict on constraint company_member_pkey do update set role = case
+            when 'admin' in (company_member.role, excluded.role) then 'admin'
+            when 'buyer' in (company_member.role, excluded.role) then 'buyer' else 'viewer' end,
+            order_limit = case
+            when company_member.role = 'admin' and excluded.role <> 'admin' then company_member.order_limit
+            when excluded.role = 'admin' and company_member.role <> 'admin' then excluded.order_limit
+            else least(company_member.order_limit, excluded.order_limit) end".exec()?
+    let _ = sql"update company_invite set invited_by = $into where store_id = $store and invited_by = $from".exec()?
+    let _ = sql"delete from company_member where store_id = $store and customer_id = $from".exec()?
+    let _ = sql"update order_list set customer_id = $into where store_id = $store and customer_id = $from".exec()?
+    let _ = sql"insert into customer_group_member (store_id, group_id, customer_id)
+            select store_id, group_id, $into from customer_group_member where store_id = $store and customer_id = $from
+        on conflict do nothing".exec()?
+    let _ = sql"delete from customer_group_member where store_id = $store and customer_id = $from".exec()?
+    let _ = sql"update cart_approval set requested_by = $into where store_id = $store and requested_by = $from".exec()?
+    let _ = sql"update cart_approval set decided_by = $into where store_id = $store and decided_by = $from".exec()?
+    let _ = sql"update quote set customer_id = $into, updated_at = now() where store_id = $store and customer_id = $from".exec()?
+    let _ = sql"update cart set customer_id = $into, updated_at = now() where store_id = $store and customer_id = $from".exec()?
+    let _ = sql"update orders set customer_id = $into, updated_at = now() where store_id = $store and customer_id = $from".exec()?
+    move_credit(store, from, into)?
+    // Mail follows, and a code used once stays used: what carried the old address takes the new one.
+    if email.len() > 0u64 && new_email.len() > 0u64 {
+        let _ = sql"update quote set email = $new_email, updated_at = now() where store_id = $store and customer_id = $into and email = $email::citext".exec()?
+        let _ = sql"update cart set email = $new_email, version = version + 1, updated_at = now()
+            where store_id = $store and customer_id = $into and status = 'open' and email = $email::citext".exec()?
+        let _ = sql"update orders set email = $new_email, updated_at = now() where store_id = $store and customer_id = $into and email = $email::citext".exec()?
+    }
+    // The defaults of the one who stays stand.
+    let _ = sql"update address set customer_id = $into,
+            is_default_shipping = is_default_shipping and not exists (select 1 from address where store_id = $store and customer_id = $into and is_default_shipping),
+            is_default_billing = is_default_billing and not exists (select 1 from address where store_id = $store and customer_id = $into and is_default_billing)
+        where store_id = $store and customer_id = $from".exec()?
+    let _ = sql"update review set customer_id = $into where store_id = $store and customer_id = $from".exec()?
+    let _ = sql"update discount_use set customer_email = nullif($new_email, '')::citext where store_id = $store and customer_email = nullif($email, '')::citext".exec()?
+    let _ = sql"update past_order set email = nullif($new_email, '')::citext where store_id = $store and email = nullif($email, '')::citext".exec()?
+    let _ = sql"delete from stock_alert a where a.store_id = $store and a.email = nullif($email, '')::citext and a.status = 'waiting'
+        and exists (select 1 from stock_alert b where b.store_id = $store and b.variant_id = a.variant_id and b.email = nullif($new_email, '')::citext and b.status = 'waiting')".exec()?
+    let _ = sql"update stock_alert set email = nullif($new_email, '')::citext where store_id = $store and email = nullif($email, '')::citext".exec()?
+    // Labels: tags add up; where both have a field or a system's ID, the one who stays keeps theirs.
+    let _ = sql"update tag t set record_id = $into where t.store_id = $store and t.record_kind = 'customer' and t.record_id = $from
+        and not exists (select 1 from tag x where x.store_id = $store and x.record_kind = 'customer' and x.record_id = $into and x.tag = t.tag)".exec()?
+    let _ = sql"update field_value t set record_id = $into where t.store_id = $store and t.record_kind = 'customer' and t.record_id = $from
+        and not exists (select 1 from field_value x where x.store_id = $store and x.record_kind = 'customer' and x.record_id = $into and x.name = t.name)".exec()?
+    let _ = sql"update external_id t set record_id = $into where t.store_id = $store and t.record_kind = 'customer' and t.record_id = $from
+        and not exists (select 1 from external_id x where x.store_id = $store and x.record_kind = 'customer' and x.record_id = $into and x.system = t.system)".exec()?
+    let _ = sql"delete from tag where store_id = $store and record_kind = 'customer' and record_id = $from".exec()?
+    let _ = sql"delete from field_value where store_id = $store and record_kind = 'customer' and record_id = $from".exec()?
+    let _ = sql"delete from external_id where store_id = $store and record_kind = 'customer' and record_id = $from".exec()?
+    // Their mail history goes with them, for an export and an erasure.
+    let _ = sql"update message set subject_id = $into where store_id = $store and subject_type = 'customer' and subject_id = $from".exec()?
+    let _ = sql"delete from sign_in_code where store_id = $store and (customer_id = $from or email = nullif($email, '')::citext)".exec()?
+    // Blanks are filled; consent is never widened, and a later no of the one who goes stands.
+    let _ = sql"update customer t set first_name = coalesce(nullif(t.first_name, ''), f.first_name), last_name = coalesce(nullif(t.last_name, ''), f.last_name),
+            phone = coalesce(nullif(t.phone, ''), f.phone), locale = coalesce(t.locale, f.locale), profile = f.profile || t.profile,
+            marketing_consent = t.marketing_consent and not (not f.marketing_consent and f.consented_at is not null and f.consented_at > coalesce(t.consented_at, '-infinity')),
+            updated_at = now()
+        from customer f where t.store_id = $store and t.id = $into and f.store_id = $store and f.id = $from".exec()?
+    let _ = sql"update customer set merged_into = $into where store_id = $store and merged_into = $from".exec()?
+    let _ = sql"update customer set email = null, first_name = null, last_name = null, phone = null, locale = null, profile = '{}',
+            marketing_consent = false, status = 'deleted', merged_into = $into, updated_at = now()
+        where store_id = $store and id = $from".exec()?
+}
+
+pub fn merge(store: str, into: str, input: CustomerMerge) -> CustomerMerged needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let from: str = input.from_id.clone()
+    if from == into { fail kit.invalid([kit.field_error("from_id", "invalid", "Name another customer.")]) }
+    let none = MergedCounts { orders: 0, quotes: 0, carts: 0, addresses: 0, companies: 0, reviews: 0, past_orders: 0, sessions_ended: 0 }
+    // A repeat moves nothing more.
+    if kit.replay() is .Some(_) {
+        kit.Ctx.made(into)
+        return CustomerMerged { customer_id: into.clone(), from_id: from, dry_run: input.dry_run, moved: none, credit: [] }
+    }
+    refuse_merged(store, into)?
+    let _ = current(store, from)?
+    try {
+        let email = address_to_merge(store, from)?
+        let new_email = address_to_merge(store, into)?
+        if !input.dry_run {
+            let first = sql"select least(lower(${email}), lower(${new_email}))".scalar<str>()?
+            let second = sql"select greatest(lower(${email}), lower(${new_email}))".scalar<str>()?
+            lock_email(store, first)?
+            lock_email(store, second)?
+            hold_both(store, from, into, email)?
+            // Read again under the locks.
+            if address_to_merge(store, from)? != email || address_to_merge(store, into)? != new_email {
+                fail kit.refuse("conflict", "A customer changed just now. Try again.")
+            }
+        }
+        let moved = counts(store, from)?
+        let credit = credit_of(store, from)?
+        if !input.dry_run {
+            move_all(store, from, into)?
+            kit.emit("customer.merged", "customer", into, kit.json("{\"from_id\":${std.json.encode(from)}}"))?
+            kit.emit("customer.updated", "customer", from, kit.empty_object())?
+        }
+        kit.Ctx.made(into)
+        CustomerMerged { customer_id: into.clone(), from_id: from.clone(), dry_run: input.dry_run, moved, credit }
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}

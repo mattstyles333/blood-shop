@@ -124,7 +124,7 @@ The table needs a `store_id` column, and its constraints names.
   change for an operation named in `own_tx`. The one exception is `products.list`, which remembers
   the facet counts of an unfiltered list (`catalog_counts`). That is safe: one statement, a cache
   that any server can make again, written under the number read before counting, and replaced only
-  by a newer number.
+  by a newer number. `products.list` also counts a storefront search that found nothing (`search_miss`, one upsert), for the report.
 - A statement, a lock wait and an idle transaction are each cut off (`STATEMENT_TIMEOUT_MS` 10000,
   `LOCK_TIMEOUT_MS` 3000, `IDLE_TX_TIMEOUT_MS` 30000) and answer 503. `migrate` has no limit.
 - A constraint in a refusal is this request's own: each worker has its own connections.
@@ -133,7 +133,8 @@ The table needs a `store_id` column, and its constraints names.
   `query.blood`, `path.blood`); write nothing per operation. An unknown field names the closest one
   and what the object takes; a wrong kind or word says what is expected; a missing field gives its
   kind and example; up to 20 faults come at once. An unknown query parameter is refused (`locale`,
-  `utm_*` and `_` pass everywhere). A wrong path or method names the operation that is there. No
+  `utm_*` and `_` pass everywhere). A wrong path or method names the operation that is there, or
+  the one that shares its words, and else `/llms.txt`; a publishable key is told of no staff path. No
   message repeats a value the caller sent. A
   field a product leaves to another operation says which (`src/kit/teach_elsewhere.blood`; the
   server does not start when a row of that table is out of date), and a wrong rule shows a whole
@@ -144,6 +145,11 @@ The table needs a `store_id` column, and its constraints names.
 - `/openapi.json` comes from the service and its types. The operation ID is the function name
   with the first `_` turned into `.` (`notes_list` is `notes.list`). The first doc line is the
   summary; a line ``- `name`: text`` describes that parameter.
+- A request example is made of the `@kit.Shape(example: …)` of its fields, and must be a body the
+  server takes. Of two fields where one is wanted, give only one an example and name the other in
+  its text. `tools/generate.sh` refuses an example that does not fit its type, or is empty.
+  `PK=… SK=… blood run tools.hostile.main -- <base URL> --examples` sends them all and lists what is
+  refused; only a record the store does not have should be left.
 - A body over 1 MiB (or the operation's `max_body:`) answers 413.
 - A JSON number too large for 64-bit floating point (`1e400`) is refused anywhere in a body
   (`src/kit/number.blood`).
@@ -545,6 +551,7 @@ The rules:
 ## Webhooks
 
 `kit.emit` queues the deliveries in the statement that writes the event; a domain does nothing.
+(`kit.emit_for` is the same where the store is at hand and no request is.)
 It does so only on connections of a server with `WEBHOOKS_ENABLED=true` (they carry
 `bloodshop.webhooks = on`), so a command line tool that writes queues none.
 
@@ -586,6 +593,9 @@ What a receiver is told:
   event, whatever webhooks did.
 - `GET /v1/admin/webhooks/{id}` shows `failing_since`, the last response code and how many wait,
   failed and, of those, `expired` by age. Finished deliveries are dropped after 30 days.
+- `GET /v1/admin/webhooks/{id}/deliveries` lists what was queued, with tries and reply code;
+  `POST …/deliveries/{event_id}/redeliver` queues one again, and `POST …/webhooks/{id}/test` sends
+  a `webhook.test` event to that endpoint alone.
 - `DELETE` removes the queue in batches. If it does not finish, send it again.
 
 **Through the proxy** a host that is not in `EGRESS_HOSTS` is answered 403, and counts as a failed
@@ -694,7 +704,7 @@ field with a default, or an `Option`, may be left out of a request. Field attrib
 `@kit.Shape(example: "uk", format: "email", minimum: 0, maximum: 100)`; they describe and do not
 validate, so check the value in `logic`.
 A field with `@std.Json(omit_empty: true)` also takes `@kit.Shape(omit_empty: true)`, or the document
-says a response always has it.
+says a response always has it. `tools/omitted.sh` refuses one mark without the other on push.
 
 - Raw bytes in: `@http.raw_body(body)` with `body: [u8]`. A form: `@http.form(input)` with a type
   that derives `http.Query` as well. A file or HTML out: return `http.Response`.
@@ -729,7 +739,7 @@ Answers come in the order asked. `ctx.sees` false (the market's `price_access`) 
 with no number from every call, and `engine.KeyPrice.Hidden` for every configurator key.
 
 **Sort and filter a product list** by the same stored value `price.products` returns, through
-`price_listed(store, market, currency, company, sees, now)`. A product without a row is unpriced
+`price.listed(ctx)`, a piece of SQL to stand after `from` or `join`. A product without a row is unpriced
 (or `sign_in` when `ctx.sees` is false). It gives no amount to a caller who may not see prices, so
 order and filters cannot leak one. Never read `price_from` itself.
 
@@ -738,9 +748,9 @@ products you already have, call `price.products`; in your own SQL restrict with
 `product_id = any(array(...))`, which uses the index, not `in (select ...)`, which does not.
 
 ```sql
+-- let listed = price.listed(ctx)
 select p.id, f.status, f.amount from product p
-left join price_listed($store, $market, $currency, ${ctx.company}, ${ctx.sees}, ${ctx.now}::timestamptz) f
-    on f.product_id = p.id
+left join $listed f on f.product_id = p.id
 where p.store_id = $store and (f.amount >= $min or $min::bigint is null)
 order by f.amount nulls last, p.id
 ```
@@ -1103,6 +1113,15 @@ after the later of `quote.ended_at` and the cart's last write, never while `requ
 `offered`; an order's `private_retention_days` (store setting, 730) after `cancelled_at` or
 `completed_at`.
 
+### Saved prescriptions
+
+A signed-in customer keeps up to 20 (`saved_prescription`, `src/files/rx*.blood`): typed values or
+a file, private like an answer. Lists carry no values; a staff read needs `private` and is recorded.
+`prescription_id` on `carts.add_lines` or `carts.update_line` fills the lens form of the line, which
+is then checked like anything typed. `prescription_rules` says how old an eye test may be: words
+only, unless the shop set `refuse`. They go with the person, or after `private_retention_days`
+without use.
+
 ## Companies
 
 `src/company/` owns every company table (`company`, `company_member`, `company_invite`, company
@@ -1220,9 +1239,61 @@ themselves, so a viewer or somebody with only a link cannot order on account in 
   member with an `order_limit` orders in the company's currency only (contract section 12) is the
   cart's and checkout's to enforce: `memberships` gives `order_limit` and `currency`.
 
+### Branches and quantity rules
+
+A company may have branches (`/v1/admin/companies/{id}/locations`): a delivery address, an invoice
+address, days to pay and a VAT number of its own, and the members who buy for it. A member named on
+any branch buys for those only; a member named on none, for any. The SQL function
+`company_location_of` is the one answer to "which branch is this for": the one chosen where the
+buyer may, else their first by name where they are tied, else none. Choosing a branch
+(`company_location_id` on a cart) writes its addresses into the cart. Days to pay are the branch's,
+else the company's; the currency and the credit limit stay the company's, so the limit counts every
+branch together. A company without branches is as it was. Company admins do not manage branches.
+
+A tax ID of a company or branch is checked in the background with HMRC or VIES
+(`src/company/tax_check*`). A database trigger queues it whenever the number changes, so no caller
+has to. The answer is shown; it changes no tax and blocks nothing.
+
+Quantity rules (`/v1/admin/quantity_rules/{key}`) set a minimum, maximum and step for a variant or a
+product, for all or for the buyers of a price list. One rule counts per line: a list's before
+everyone's, the higher list first, then a variant's before its product's; a product's rule counts its
+lines together (`src/price/quantity.blood`). A broken rule is a basket blocker with the nearest
+allowed numbers; adding a line is not refused. Product reads do not show the rules yet.
+
+### Order lists
+
+A signed-in person keeps named lists (`/v1/me/order_lists`): variant, quantity and their own
+reference, never a price. A list is their own, or `shared` in the company acted for: its viewers
+read it, its buyers and admins change it, and only the person who made it shares it or takes it
+back. At most 200 lines a list, 100 of a person's own and 100 shared in a company.
+
+`…/{id}/cart` puts a list into the basket named (with its `Cart-Token`) or into a new one, through
+the same code as ordering again (`src/cart/refill.blood`): what cannot be bought (not on sale, out
+of stock, an answer such as a prescription is needed) is named in `unavailable` and the rest goes
+in. `/v1/me/orders/{id}/order_list` makes a list from an order; custom lines cannot be in one.
+Staff read a company's shared lists (`/v1/admin/companies/{id}/order_lists`). Erasing a person
+removes their own lists; a shared one stays with the company, without them. A company that is not
+approved (suspended or rejected) reaches none of its lists.
+
+## Safe to change together, safe to rehearse
+
+Nothing here is written per record (`src/app/guard.blood`, rules in `src/kit/version.blood`).
+
+- A staff `GET` whose path also takes a `PATCH`, `PUT` or `DELETE` answers an `ETag`, made from the
+  reply (without a query string). Such a write takes `If-Match`: the server holds an advisory lock on
+  the record, reads it through that `GET` in the write's transaction and answers 412
+  `precondition_failed` with the present `ETag` and the fields that changed. So give a record staff
+  can change a single `GET` on the same path (a list, with `limit` or `cursor`, gives no version).
+  When that read refuses or finds nothing, the write with `If-Match` is refused. An `own_tx` write refuses `If-Match`.
+- `?dry_run=true` runs the handler and never commits. It is taken on every `DELETE` and on any write
+  of the resources in `kit.REHEARSED`; never on an `own_tx` write. **A handler of those must do
+  nothing outside its database transaction.**
+- On `PUT`, `PATCH` and `DELETE` a handler need not ask `kit.replay()`: the server keeps the reply,
+  encrypted, for the key's 24 hours. A replayed answer has `Idempotency-Replayed: true`.
+
 ## Idempotency keys
 
-The server takes `Idempotency-Key` on every POST made with a key, except sign-in, `configure`, MCP
+The server takes `Idempotency-Key` on every POST, PUT, PATCH and DELETE made with a key, except sign-in, `configure`, MCP
 (`kit.takes_key`) and a POST whose doc comment says `Reads only.`. A key is 16 to 200 visible ASCII
 characters; a header that is empty or not that is 422, never ignored. A handler that makes something
 does two things:
@@ -1236,7 +1307,7 @@ kit.Ctx.made(id)                                       // in the transaction tha
 - The row is completed in that same transaction (the server's, or the `kit.tx` of an `own_tx`
   operation), so the work and the key are saved together or not at all. A repeat gets `.Some(id)`,
   runs the access checks again and builds the reply from the resource as it is now; a holder token
-  in it is the same as before. No key, reply body or token is stored, only hashes.
+  in it is the same as before. For a POST no key, reply body or token is stored, only hashes.
 - **Every POST that takes a key does both**, also one that only acts on a resource. It names what it
   made: a refund names the refund, not the order.
 - In a wrapped handler, one that did not ask or named nothing is answered `internal` and rolled back.
@@ -1269,6 +1340,10 @@ kit.Ctx.made(id)                                       // in the transaction tha
 Rows older than 24 hours are no longer used. The runner's `purge_idempotency` job deletes them.
 
 ## Mail
+
+A shop may word a mail itself (`PUT /v1/admin/mail_wordings/{kind}/{locale}`): subject, a paragraph
+under the title and one at the end. A new kind names its `{fields}` in `mail.wording_fields`; a
+secret is never one.
 
 A mail that tells of a change is queued in the transaction that makes the change. It holds IDs,
 never a code, link or private answer; the words are made when it is sent.
@@ -1508,9 +1583,74 @@ that is the order shown. A `stock` line is `POST /stock` under the level's lock,
 `on_hand` already is that. Other resources without a `PUT` fail with the call to use. The
 `warnings` of a written line's reply are kept on its result; an `unchanged` line has none.
 
+## Exports and bulk change (`src/bulk`)
+
+Both work on any admin list through the store's own operations, run by the job that runs imports
+(`bulk.turn`), as the key or person that started them.
+
+- An export takes the list's own query parameters in `filter`, so a new filter needs nothing here.
+  A list that `read` alone may not see is added to the check in `exports_create`.
+- A bulk change needs a `GET` and a `PATCH` or `PUT` of one record with `write`, and a record
+  named by its path alone: pages and menus, named by handle and storefront, are refused. A field
+  goes into `set` only as the `GET` answers it at the top level; where the two shapes differ (a
+  gift card's `status`) the row is refused.
+- Preview runs each write in a transaction it takes back. The run locks the row, compares what the
+  record reads as with the preview, writes and marks in one transaction.
+- A `PUT` sends the record as read, without the members it answers `unknown_field` for. The write
+  is refused when any field not in `set` then reads otherwise. So a `GET` shape that drops
+  something its `PUT` would clear is refused, not lost.
+- A record a bulk change wrote has an audit row with the change's ID as its request.
+- A customer's erasure deletes the store's export files and the kept values of customers,
+  companies and gift cards (`bulk.forget`).
+
+## Planned changes (`src/planned`)
+
+One call of a listed operation (`plannable` in `logic.blood`) kept until its time and run by the job
+of the bulk changes, as the key or person that planned it.
+
+- Planning tries the call with `dry_run` in a transaction of its own (`rehearse_plan` in
+  `src/app/inside.blood`), so a new operation in the list must take `dry_run`. What it refuses is the
+  answer.
+- When due, the change and its mark are one transaction: what is refused then is rolled back alone,
+  and stays `refused` with the reason, an event and a finding in the checkup.
+- Changes of one record (store, resource and `params`) are made in the order of `at`, then `id`: `claim`
+  passes over one while an earlier one is still `planned`.
+- A try the database does not finish counts in `busy_tries`, one that takes the server down in `starts`;
+  `given_up` in `logic.blood` says when either ends it as `refused`.
+- The audit row has the plan's ID as its request.
+
 ## What an agent reads: the guide, the blueprint, the checkup and MCP
 
 - `GET /llms.txt` and `/v1/guide` (Markdown), `/v1/blueprint`, `/v1/admin/checkup` and `bloodshop doctor <store>`. Pure text in `src/agent`; `src/app/agent.blood` gathers the facts by running operations with the caller's key.
 - A guide names only operations in `Operations.list()`, so a new operation appears when it is served.
 - `POST /mcp` (`src/app/mcp.blood`, `src/agent/mcp.blood`): stateless Streamable HTTP, 2026-07-28 and the `initialize` handshake. Tool names are operation IDs with underscores; schemas come from the OpenAPI document. A `pk_` key sees storefront tools, an `sk_` key the admin tools its scopes allow, and every call has HTTP's own scope check.
-- Operations with raw bytes (files, imports) and webhooks are not tools.
+- A secret key's `tools/list` is the ten common calls plus `find_operations`, `describe_operation` and `call_operation` (`agent.COMMON`, `mcp_tools.blood`); `?areas=catalog,orders` or `?areas=all` lists tools of their own. Rights are still checked where the operation runs.
+- Files: a body that is a file is the argument `file`, `{filename, mime, base64}` or `{url}` (secret key only, public https), up to 5 MB (`src/app/mcp_files.blood`); PDF, CSV and pictures come back as resource blobs or text.
+- Resources `bloodshop://store/{llms.txt,blueprint,settings}` and the prompt `build_shop_front`.
+- Webhooks that providers send are not tools.
+
+## Lists
+
+Describe a list once, in `src/kit/lists.blood`: its fields (name, kind of value, condition and one
+line of help) and its sorts. The operation says `List: <name>.` in its doc comment and takes
+`limit`, `cursor` and `@http.request(req)`; the parameters then appear in `/openapi.json`, the SDK
+and the agent tools, and a wrong name or value is refused with the ones there are.
+
+The area reads it with `kit.need_list("<name>", req, cursor)?`. `kit.list_conditions` writes the
+ordinary conditions and the page's; push the `Own` ones and the store's onto them and join with
+`sql.and_all`. Select `kit.list_key` for the cursor, order by `kit.list_order`, and give
+`kit.list_cursor` to `kit.page`. Every filter needs an index.
+
+## Test clock
+
+`POST /v1/admin/test_clock/advance` makes a test shop's rows older; `now()` stays as it is. A new
+table needs nothing when it has `store_id` or a foreign key to a table that has it: every
+`timestamptz` and `date` column of it moves. To keep a table or column, add it with its reason to
+`exceptions()` in `src/clock/logic.blood`; `tools/clock` (push hook) fails on a table it cannot
+place. Moments written inside JSON, and tokens that carry their own end, do not move.
+
+## Tags, own fields, outside IDs
+
+`src/label` holds them for every domain: name a new record's operations in `labelled_operation`
+and dispatch writes the `tags`, `fields` and `external_ids` sent, adds them to the reply and answers
+`?external=system:id`. A list takes `?tag=` and `?field=` with one `label_fields` line.
