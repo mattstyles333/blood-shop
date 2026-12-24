@@ -6386,6 +6386,11 @@ export interface OrderCredit {
   due_with_credit: Money | null;
 }
 
+export interface DeliveryRefund {
+  amount: Money;
+  included: boolean;
+}
+
 /** Where a refund goes (contract section 19, `refunds[]`). */
 export type RefundTarget = "original" | "store_credit";
 
@@ -6453,6 +6458,8 @@ export interface Return {
   refunded: Money | null;
   /** What its units are worth of what was charged; for the shop only. */
   worth: Money | null;
+  /** The delivery charge `orders.refund {return_id, delivery: true}` would add; for the shop only. */
+  delivery: Money | null;
   /** An exchange: what the shopper asked for instead, and once approved what goes out. */
   replace_with: Replacement[];
   /** The sums of an approved exchange. */
@@ -6614,6 +6621,8 @@ export interface Order {
   refunded: Money | null;
   /** After a refund: what the order still costs, which is what the shop holds once all due is sent. */
   kept: Money | null;
+  /** Of a wholly returned order: the delivery charge and whether the refunds hold it. */
+  delivery_refund: DeliveryRefund | null;
   refunds: Refund[];
   shipments: Shipment[];
   returns: Return[];
@@ -7028,6 +7037,11 @@ export interface ReturnSummary {
   worth: Money;
   /** What was paid back for it. */
   refunded: Money;
+  /**
+   * The delivery charge `orders.refund {return_id, delivery: true}` would add: on the received
+   * return that brought back the last of everything sent, while the charge is not refunded.
+   */
+  delivery: Money | null;
 }
 
 export interface ReturnSummaryList {
@@ -7309,6 +7323,8 @@ export interface RefundInput {
   amount?: number | null;
   /** A received return: pays its `worth` less its `refunded`; `amount` beside it says less. */
   return_id?: string | null;
+  /** Beside `return_id`: also give back the delivery charge the return carries. */
+  delivery?: boolean | null;
   /** Units not shipped to take off the order. */
   lines?: RefundLine[] | null;
   /** `goods` or `payment`. */

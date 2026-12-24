@@ -109,6 +109,7 @@ priv struct ReturnShare {
     counts: bool,
     refunded: i64,
     noted: i64,
+    delivery: i64,
 }
 
 /// What one return of an order comes to, in minor units of the order's currency.
@@ -134,7 +135,8 @@ pub fn return_sums(store: str, order: str) -> Vec<ReturnSum> needs { sql.Db } fa
             (r.noted_on_account + coalesce((select sum(f.amount) from refund f
                 where f.store_id = r.store_id and f.return_id = r.id and f.status <> 'failed'), 0))::bigint as refunded,
             (r.noted_on_account + coalesce((select sum(f.note) from refund f
-                where f.store_id = r.store_id and f.return_id = r.id), 0))::bigint as noted
+                where f.store_id = r.store_id and f.return_id = r.id), 0))::bigint as noted,
+            r.delivery
         from return_request r
         join return_line l on l.store_id = r.store_id and l.return_id = r.id
         join order_line o on o.store_id = l.store_id and o.id = l.order_line_id
@@ -146,10 +148,80 @@ pub fn return_sums(store: str, order: str) -> Vec<ReturnSum> needs { sql.Db } fa
         if out.len() > 0u64 && out[out.len() - 1u64].id == row.id {
             out[out.len() - 1u64].share += share
         } else {
-            out.push(ReturnSum { id: row.id.clone(), received: row.received, share, refunded: row.refunded, noted: row.noted })
+            // Delivery refunded with a return is part of what it is worth from then on.
+            out.push(ReturnSum { id: row.id.clone(), received: row.received, share: share + row.delivery, refunded: row.refunded, noted: row.noted })
         }
     }
     out
+}
+
+@derive(sql.Row)
+priv struct DeliveryRow {
+    charged: i64,
+    total: i64,
+    refunded: i64,
+    paid: i64,
+    currency: str,
+}
+
+@derive(sql.Row)
+priv struct UnitsRow {
+    ordered: i64,
+    shipped: i64,
+    returned: i64,
+}
+
+priv fn delivery_of(store: str, order: str) -> Option<DeliveryRow> needs { sql.Db } fails { sql.Error } {
+    sql"select (o.shipping_total + case when o.tax_inclusive then 0 else o.shipping_tax end)::bigint as charged,
+            o.total, o.refunded_total as refunded, o.currency,
+            coalesce((select sum(r.delivery) from return_request r where r.store_id = o.store_id and r.order_id = o.id), 0)::bigint as paid
+        from orders o where o.store_id = $store and o.id = $order".query_opt<DeliveryRow>()?
+}
+
+priv fn all_came_back(store: str, order: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select (quantity - cancelled_quantity)::bigint as ordered, shipped_quantity::bigint as shipped,
+            returned_quantity::bigint as returned
+        from order_line where store_id = $store and order_id = $order".query_as<UnitsRow>()?
+    let lines: Vec<(i64, i64, i64)> = []
+    for r in rows { lines.push((r.ordered, r.shipped, r.returned)) }
+    everything_back(lines)
+}
+
+/// The return that brought the last of everything back, and the delivery charge still to give
+/// back with it.
+pub fn delivery_back(store: str, order: str) -> Option<(str, i64)> needs { sql.Db } fails { sql.Error } {
+    let .Some(d) = delivery_of(store, order)? else { return .None }
+    if d.charged <= d.paid || !all_came_back(store, order)? { return .None }
+    let last = sql"select r.id from return_request r
+        join return_line l on l.store_id = r.store_id and l.return_id = r.id
+        where r.store_id = $store and r.order_id = $order and l.units_before is not null
+        order by r.created_at desc, r.id desc limit 1".query_opt<LastReturn>()?
+    let .Some(found) = last else { return .None }
+    let goods_due: i64 = 0i64
+    for sum in return_sums(store, order)? {
+        if sum.id == found.id { goods_due = std.num.max(sum.share - std.num.max(sum.noted, sum.refunded), 0i64) }
+    }
+    let amount = delivery_left(d.charged, d.paid, charge_left(store, order, d.currency)?, goods_due)
+    if amount <= 0i64 { return .None }
+    .Some((found.id.clone(), amount))
+}
+
+/// For the buyer of a wholly returned order with a delivery charge: the charge, and whether the
+/// refunds hold it.
+pub fn delivery_told(store: str, order: str) -> Option<(i64, bool)> needs { sql.Db } fails { sql.Error } {
+    let .Some(d) = delivery_of(store, order)? else { return .None }
+    if d.charged <= 0i64 || !all_came_back(store, order)? { return .None }
+    let in_full: bool = d.paid > 0i64
+    for sum in return_sums(store, order)? {
+        if sum.received && sum.refunded < sum.share { in_full = false }
+    }
+    let .Some(included) = delivery_included(d.charged, d.total, d.refunded, in_full) else { return .None }
+    .Some((d.charged, included))
+}
+
+@derive(sql.Row)
+priv struct LastReturn {
+    id: str,
 }
 
 /// What a return is worth: its share, and never above what it got plus what is left of the charge.
@@ -178,6 +250,9 @@ pub struct ReturnSummary {
     pub worth: cart.types.Money,
     /// What was paid back for it.
     pub refunded: cart.types.Money,
+    /// The delivery charge `orders.refund {return_id, delivery: true}` would add: on the received
+    /// return that brought back the last of everything sent, while the charge is not refunded.
+    pub delivery: Option<cart.types.Money> = .None,
 }
 
 @derive(sql.Row)
@@ -211,10 +286,14 @@ pub fn return_page(store: str, status: str, after: str, take: i64) -> Vec<Return
             worth = return_worth(sum, left)
             refunded = sum.refunded
         }
+        let delivery: Option<cart.types.Money> = match delivery_back(store, r.order_id)? {
+            .Some(found) => if found.0 == r.id { .Some(kit.money(found.1, r.currency, r.locale)) } else { .None },
+            .None => .None,
+        }
         out.push(ReturnSummary {
             id: r.id.clone(), order_id: r.order_id.clone(), order_number: r.order_number.clone(), status: r.status.clone(),
             reason: r.reason.clone(), note: r.note.clone(), created_at: r.created_at.clone(),
-            worth: kit.money(worth, r.currency, r.locale), refunded: kit.money(refunded, r.currency, r.locale),
+            worth: kit.money(worth, r.currency, r.locale), refunded: kit.money(refunded, r.currency, r.locale), delivery,
         })
     }
     out
