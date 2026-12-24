@@ -1541,7 +1541,7 @@ that is the order shown. A `stock` line is `POST /stock` under the level's lock,
 - A secret key's `tools/list` is the ten common calls plus `find_operations`, `describe_operation` and `call_operation` (`agent.COMMON`, `mcp_tools.blood`); `?areas=catalog,orders` or `?areas=all` lists tools of their own. Rights are still checked where the operation runs.
 - Files: a body that is a file is the argument `file`, `{filename, mime, base64}` or `{url}` (secret key only, public https), up to 5 MB (`src/app/mcp_files.blood`); PDF, CSV and pictures come back as resource blobs or text.
 - Resources `bloodshop://store/{llms.txt,blueprint,settings}` and the prompt `build_shop_front`.
-- Operations with raw bytes (files, imports) and webhooks are not tools.
+- Webhooks that providers send are not tools.
 
 ## Lists
 

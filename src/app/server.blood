@@ -845,11 +845,12 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
                 let res = kit.problem_response(kit.problem("invalid_key", "Send Authorization: Bearer with a key of this store."))
                 return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
             }
-            // Counted with the other large bodies.
+            // One with a file in it counts as an upload: the others' share for one address is smaller
+            // than it. A smaller one counts with the other large bodies.
             let bytes: u64 = if chunked { transport_cap(MCP_BODY) } else { declared }
             if bytes <= UNCOUNTED { return http.ExchangeHeadVerdict.Proceed }
             let now: u64 = std.sys.Clock.now() / 1000000u64
-            let new = Hold { slot: meta.conn_id.slot, request: meta.request_id, bytes, until_ms: now + REQUEST_MS + 5000u64, upload: false, client, import: false }
+            let new = Hold { slot: meta.conn_id.slot, request: meta.request_id, bytes, until_ms: now + REQUEST_MS + 5000u64, upload: bytes > OTHER_PER_CLIENT, client, import: false }
             let fits: bool = std.sync.Shared.with_mutex(bodies, |mut held: Vec<Hold>| -> bool { admit(mut held, new, now) })
             if fits { return http.ExchangeHeadVerdict.Proceed }
             let res = kit.problem_response(kit.problem("unavailable", "Too many large requests at once: wait, then try again.")).with_header("Retry-After", "2")

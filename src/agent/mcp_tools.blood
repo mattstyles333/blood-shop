@@ -15,21 +15,16 @@ pub fn title_of(summary: str) -> str {
     if first.ends_with(".") { (std.bytes.to_str(bytes[0u64..bytes.len - 1u64]) ?? "").clone() } else { first }
 }
 
-/// A write that can take away or overwrite what was there: every `PUT` and `DELETE`, and a `POST`
-/// or `PATCH` whose name or title says so.
-pub fn is_destructive(method: str, id: str, title: str, reads_only: bool) -> bool {
+/// Every write but a `POST` that only adds: one named `create`, and not the import, which runs
+/// `PUT`s. A hint says `false` only where nothing can be overwritten, charged or taken away.
+pub fn is_destructive(method: str, id: str, reads_only: bool) -> bool {
     if reads_only || method == "GET" { return false }
-    if method == "PUT" || method == "DELETE" || method == "PATCH" { return true }
-    let said: str = lowered("$id $title")
-    for word in ["cancel", "delete", "remove", "erase", "refund", "revoke", "archive", "close", "release", "replace", "merge", "disable", "reject", "waive", "hide", "takes back", "change", "end_", "suspend", "edit"] {
-        if said.contains(word) { return true }
-    }
-    false
+    method != "POST" || id == "imports.create" || !(id.ends_with(".create") || id.ends_with("_create"))
 }
 
 pub fn annotations(op: ToolOp) -> str {
     let reads: bool = op.reads_only || op.method == "GET"
-    let destroys: bool = is_destructive(op.method, op.id, title_of(op.summary), op.reads_only)
+    let destroys: bool = is_destructive(op.method, op.id, op.reads_only)
     let again: bool = reads || op.method == "PUT" || op.method == "DELETE"
     hints(reads, destroys, again)
 }
