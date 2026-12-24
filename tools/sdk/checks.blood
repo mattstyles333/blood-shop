@@ -86,3 +86,89 @@ pub fn check_document(doc: tools.json.Json, problem_source: str) -> Vec<str> {
 priv fn add_once(mut all: Vec<str>, one: str) {
     if !all.contains(one) { all.push(one.clone()) }
 }
+
+/// Query names written after a `/v1/…` path in prose (`GET /v1/products?limit=24`) that the
+/// operation does not take: the server refuses them. A page of the storefront (`/cart?cart=`)
+/// has no `/v1` and is not read.
+pub fn prose_faults(doc: tools.json.Json, at: str, prose: str) -> Vec<str> {
+    let problems: Vec<str> = []
+    let parts: Vec<str> = []
+    for part in prose.split("/v1/") { parts.push(part.clone()) }
+    for i in 1u64..parts.len() {
+        let rest: str = parts[i].clone()
+        let end: u64 = 0u64
+        let inside: i64 = 0i64
+        while end < rest.len() {
+            let c = rest.byte(end)
+            if c == '<' || c == '{' { inside += 1i64 }
+            if c == '>' || c == '}' { inside -= 1i64 }
+            if c == '?' || c == '`' || c == '"' || c == '\\' || c == ')' || c == '\n' || (c == ' ' && inside <= 0i64) { break }
+            end += 1u64
+        }
+        if end >= rest.len() || rest.byte(end) != '?' { continue }
+        let stop: u64 = end + 1u64
+        while stop < rest.len() {
+            let c = rest.byte(stop)
+            if c == ' ' || c == '`' || c == '"' || c == '\\' || c == ')' || c == '\n' { break }
+            stop += 1u64
+        }
+        let path: str = "/v1/${rest[0u64..end]}"
+        let verb = verb_before(parts[i - 1u64])
+        let taken: Vec<str> = []
+        let known = false
+        for op in tools.json.members(entry(doc, "paths")) {
+            if !same_path(op.key, path) { continue }
+            for m in tools.json.members(op.value) {
+                if !verb.is_empty() && std.text.ascii_upper_str(m.key) != verb { continue }
+                known = true
+                for p in tools.json.items(entry(m.value, "parameters")) {
+                    if tools.json.text(.Some(entry(p, "in"))) == "query" { taken.push(tools.json.text(.Some(entry(p, "name")))) }
+                }
+            }
+        }
+        if !known {
+            add_once(mut problems, "$at: `$path?…` names no operation")
+            continue
+        }
+        let query: str = rest[end + 1u64..stop].clone()
+        for pair in query.split("&") {
+            let name: str = ""
+            for piece in pair.split("=") { name = piece.clone(); break }
+            if !plain_name(name) { continue }
+            if !taken.contains(name) && !taken.any({ t => t.starts_with("$name[") }) {
+                add_once(mut problems, "$at: `$path` takes no query `$name`")
+            }
+        }
+    }
+    problems
+}
+
+/// Whether this is a written-out name; `filter[<code>]`, `…` and the like are not.
+priv fn plain_name(name: str) -> bool {
+    if name.is_empty() { return false }
+    for i in 0u64..name.len() {
+        let b = name.byte(i)
+        if !(std.text.is_ascii_lower(b) || b == '_') { return false }
+    }
+    true
+}
+
+priv fn verb_before(text: str) -> str {
+    for verb in ["GET", "POST", "PATCH", "PUT", "DELETE"] {
+        if text.ends_with("$verb ") || text.ends_with("$verb SHOP") { return verb.clone() }
+    }
+    ""
+}
+
+/// `/v1/carts/<id>` is `/v1/carts/{id}`.
+priv fn same_path(declared: str, written: str) -> bool {
+    let a: Vec<str> = []
+    for s in declared.split("/") { a.push(s.clone()) }
+    let b: Vec<str> = []
+    for s in written.split("/") { b.push(s.clone()) }
+    if a.len() != b.len() { return false }
+    for i in 0u64..a.len() {
+        if a[i] != b[i] && !(a[i].starts_with("{") && !b[i].is_empty()) { return false }
+    }
+    true
+}
