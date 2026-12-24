@@ -197,14 +197,21 @@ pub layer AccountsApi.Live: AccountsApi needs { sql.Db, sql.pg.Pg, kit.Ctx, Desk
     }
 
     fn payment_providers_check(provider: str) -> ProviderCheck fails { http.Answered } {
-        let _ = kit.need_scope("manage")?
+        let store = kit.need_scope("manage")?
         known(provider)?
         let stripe: bool = provider == "stripe"
         let path: str = if stripe { "/v1/payment_intents?limit=1" } else { "/api/orders?limit=1" }
         let call = WireCall { method: "GET", path, body: "", key: "", timeout_ms: DEADLINE_MS, stripe }
         if !Desk.enter() { fail kit.refuse("busy", "Too many calls to providers are waiting. Try again.") }
         defer Desk.leave()
-        match Desk.send(call) {
+        let reply = Desk.send(call)
+        // The record of changes keeps only calls that wrote or locked a row: so that a check shows.
+        try {
+            let _ = sql"select id from payment_account where store_id = $store and provider = $provider and replaced_at is null for update".scalar_opt<str>()?
+        } catch {
+            e => fail kit.db_error(e),
+        }
+        match reply {
             .Some(reply) => if reply.status >= 200u16 && reply.status < 300u16 {
                 ProviderCheck { ok: true, detail: "The provider accepts the secret key." }
             } else {

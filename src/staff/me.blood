@@ -1,0 +1,83 @@
+/// Runs `GET /v1/admin/me` and `GET /v1/problems`.
+namespace staff
+
+/// The publishable key's areas, under `/v1/`: whether it reads and writes. Carts, orders and
+/// quotes also want their holder token, and `me` a customer token.
+priv const SHOPPER: [(str, bool); 8] = [("store", false), ("products", false), ("collections", false), ("pages", false), ("carts", true), ("orders", true), ("quotes", true), ("me", true)]
+
+priv fn answer_me(mut at: http.At<Me.Routes>) -> http.Response needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { Me.Live } { Me.handle(mut at) }
+}
+
+/// Adds them to the server.
+pub fn mount_me(mut w: kit.Walk) needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<Me.Routes>(mut w, { () -> http.ApiContract => Me.contract() }, { () -> Vec<kit.OpDoc> => Me.docs() }, []) { mut at => answer_me(mut at) }
+}
+
+priv fn areas(secret: bool, scopes: Vec<str>) -> Vec<MyArea> {
+    let out: Vec<MyArea> = []
+    if !secret {
+        for (name, writes) in SHOPPER { out.push(MyArea { area: name.clone(), read: true, write: writes }) }
+        return out
+    }
+    for resource in kit.MANAGED { out.push(area(resource, scopes)) }
+    for resource in kit.WRITTEN { out.push(area(resource, scopes)) }
+    out
+}
+
+priv fn may(path: str, reads: bool, scopes: Vec<str>) -> bool {
+    match kit.admin_scope(path, reads) {
+        .Some(scope) => scopes.contains(scope),
+        .None => false,
+    }
+}
+
+priv fn area(resource: str, scopes: Vec<str>) -> MyArea {
+    let path: str = "/v1/admin/$resource"
+    MyArea { area: resource.clone(), read: may(path, true, scopes), write: may(path, false, scopes) }
+}
+
+pub layer Me.Live: Me needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn admin_me() -> Myself fails { http.Answered } {
+        let who = kit.Ctx.caller()
+        let person: bool = who.staff_session.len() > 0u64
+        let installation: bool = who.scopes.contains("installation")
+        let kind: str = if installation { "installation" } else if person { "staff" } else if who.kind == kit.Kind.Publishable { "publishable" } else { "secret" }
+        let store: Option<str> = .None
+        let mode: str = "test"
+        match who.store_id {
+            .Some(id) => try {
+                store = .Some(handle_of(id)?)
+                if payment.store_settings(payment.Desk.settings(), id)?.mode is payment.Mode.Live { mode = "live" }
+            } catch {
+                e => fail kit.db_error(e)
+            },
+            .None => (),
+        }
+        let front: Option<str> = match kit.Ctx.storefront() {
+            .Some(found) => .Some(found.code.clone()),
+            .None => .None,
+        }
+        Myself {
+            kind: kind.clone(),
+            store,
+            storefront: front,
+            mode: mode.clone(),
+            scopes: who.scopes.clone(),
+            name: if person { .Some(who.actor_name.clone()) } else { .None },
+            role: if person { .Some(who.staff_role.clone()) } else { .None },
+            limits: MyLimits { page_size_default: kit.page_limit(.None), page_size_max: kit.page_limit(.Some(1000000u64)), body_bytes: kit.MAX_BODY },
+            areas: areas(who.kind == kit.Kind.Secret && !installation, who.scopes),
+        }
+    }
+
+    fn problems_list() -> Problems fails { http.Answered } {
+        let _ = kit.need_store()?
+        let data: Vec<ProblemKind> = []
+        for code in kit.code_names() {
+            let p = kit.problem(code, "")
+            data.push(ProblemKind { code: code.clone(), status: p.status.to_u64(), meaning: p.title.clone(), way_out: p.fix.clone() })
+        }
+        Problems { data }
+    }
+}
