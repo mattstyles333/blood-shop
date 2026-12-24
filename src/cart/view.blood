@@ -23,6 +23,7 @@ pub struct Head {
     pub marketing_consent: bool,
     pub use_credit: bool,
     pub shipping_rate_code: Option<str>,
+    pub delivery_day: Option<str>,
     pub expires_at: str,
 }
 
@@ -79,6 +80,7 @@ pub enum Trouble {
     AddressInvalid
     NotDeliverable
     ShippingOptionMissing
+    DeliveryDayGone
     TaxRateMissing
     CompanyNotApproved
     OrderLimit
@@ -98,7 +100,7 @@ pub enum Trouble {
 
 pub fn every_trouble() -> Vec<Trouble> {
     [Trouble.CartEmpty, Trouble.CheckoutClosed, Trouble.MarketClosed, Trouble.CurrencyClosed, Trouble.EmailMissing, Trouble.AddressMissing,
-        Trouble.AddressInvalid, Trouble.NotDeliverable, Trouble.ShippingOptionMissing, Trouble.TaxRateMissing,
+        Trouble.AddressInvalid, Trouble.NotDeliverable, Trouble.ShippingOptionMissing, Trouble.DeliveryDayGone, Trouble.TaxRateMissing,
         Trouble.CompanyNotApproved, Trouble.OrderLimit, Trouble.SignInRequired, Trouble.CartCompleted, Trouble.CartQuoted, Trouble.CartExpired, Trouble.ExpressOrder, Trouble.TooLarge,
         Trouble.Unavailable, Trouble.LineLapsed, Trouble.OutOfStock,
         Trouble.Unpriced, Trouble.ConfigurationInvalid, Trouble.PriceChanged]
@@ -125,6 +127,7 @@ pub fn trouble_row(t: Trouble) -> TroubleRow {
         .AddressInvalid => row("shipping_address_invalid", "carts.update", "shipping_address"),
         .NotDeliverable => row("not_deliverable", "carts.update", "shipping_address"),
         .ShippingOptionMissing => row("shipping_option_missing", "carts.update", "shipping_option"),
+        .DeliveryDayGone => row("delivery_day_gone", "carts.update", "delivery_day"),
         .TaxRateMissing => row("tax_rate_missing", "carts.update", "shipping_address"),
         .CompanyNotApproved => row("company_not_approved", "companies.approve", ""),
         .OrderLimit => row("order_limit", "carts.update", "currency"),
@@ -641,6 +644,8 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
     }
     if !company_ready { blockers.push(next_of(.CompanyNotApproved, locale, .None)) }
 
+    let chosen_day: Option<str> = .None
+    let dispatch_by: Option<str> = .None
     let options: Vec<cart.types.ShippingOption> = []
     let discounts: Vec<cart.types.Discount> = []
     let taxes: Vec<cart.types.Tax> = []
@@ -678,6 +683,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
             let min_days: Option<i64> = .None
             let max_days: Option<i64> = .None
             let place: Option<cart.types.Place> = .None
+            let choose: Option<i64> = .None
             for text in f.rules.rates {
                 // A place to collect from is not of the address's zone.
                 if text.code != o.code || (text.place is .None && zone != .Some(text.zone.clone())) { continue }
@@ -687,6 +693,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
                 min_days = text.min_days
                 max_days = text.max_days
                 place = text.place.clone()
+                choose = text.choose_days
             }
             let arrives: Option<cart.types.Arrives> = match f.dispatch {
                 .Some(week) => if on_request || needs_confirmation || o.amount is .None { .None } else {
@@ -703,6 +710,34 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
                 min_days = .None
                 max_days = .None
             }
+            let days: Vec<str> = []
+            let no_days: Option<str> = .None
+            if choose is .Some(count) && o.amount is .Some(_) && !on_request && !needs_confirmation && !f.hidden {
+                match f.dispatch {
+                    .None => { no_days = .Some("no_dispatch") },
+                    .Some(week) => match (longest, max_days) {
+                        (.Some(lead), .Some(transit)) if !sent_in => {
+                            for d in engine.delivery_days(week.clone(), f.today, f.time, lead, transit, count) {
+                                days.push(d.day.clone())
+                                if o.selected && f.head.delivery_day == .Some(d.day.clone()) {
+                                    chosen_day = .Some(d.day.clone())
+                                    dispatch_by = .Some(d.dispatch_by.clone())
+                                }
+                            }
+                        },
+                        _ => { no_days = .Some("time_unknown") },
+                    },
+                }
+            }
+            if o.selected && choose is .Some(_) && f.head.delivery_day is .Some(_) && chosen_day is .None {
+                let gone = next_of(.DeliveryDayGone, locale, .None)
+                let soonest: Vec<str> = []
+                for d in days {
+                    if soonest.len() < 3u64 { soonest.push(d.clone()) }
+                }
+                if !soonest.is_empty() { gone.message = "${gone.message} ${std.text.join(soonest, ", ")}" }
+                blockers.push(move gone)
+            }
             // Delivery nobody has priced yet: staff confirm the order before anything is paid.
             if o.selected && o.amount is .None && !f.hidden {
                 on_request = true
@@ -713,6 +748,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
                 name,
                 description,
                 status: if o.amount is .None && !f.hidden { cart.types.ShippingStatus.OnRequest } else { cart.types.ShippingStatus.Priced },
+                days, no_days,
                 amount: ink.of(o.amount),
                 min_days,
                 max_days,
@@ -912,6 +948,8 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         delivery_from,
         approval: f.approval.clone(),
         quote: f.quote.clone(),
+        delivery_day: chosen_day,
+        dispatch_by,
     }
     with_order(move view, f.order)
 }

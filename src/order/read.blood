@@ -168,21 +168,42 @@ priv struct KeptNotes {
     notes: str,
 }
 
-/// When what is left should leave: the longest lead of the lines, in the shop's working days.
-priv fn expected_dispatch(store: str, order: str, zone: str, lines: Vec<cart.types.Line>) -> Option<str> needs { sql.Db } fails { sql.Error } {
+@derive(sql.Row)
+priv struct ChosenDay {
+    day: Option<str>,
+    dispatch_by: Option<str>,
+}
+
+/// Stores the day an order should leave, for staff to filter and sort by. A chosen day keeps the
+/// one it was placed with.
+pub fn keep_dispatch_by(store: str, order: str) needs { sql.Db, kit.Ctx } fails { sql.Error } {
+    let zone = kit.Ctx.zone()
+    let lead = sql"select coalesce(max((shown->'lead_days'->>'max')::int), 0)::bigint from order_line
+        where store_id = $store and order_id = $order".scalar<i64>()?
+    let .Some(day) = leaves_on(store, order, zone, lead)? else { return }
+    let _ = sql"update orders set dispatch_by = ${day}::date
+        where store_id = $store and id = $order and delivery_day is null".exec()?
+}
+
+priv fn leaves_on(store: str, order: str, zone: str, lead: i64) -> Option<str> needs { sql.Db } fails { sql.Error } {
     let .Some(row) = dispatch_start(store, order, zone)? else { return .None }
     let .Some(day) = row.day else { return .None }
     let .Some(time) = row.time else { return .None }
     let .Some(text) = row.dispatch else { return .None }
     let kept: store.DispatchSettings = decoded<store.DispatchSettings>(text)?
+    let week = engine.Dispatch { cutoff: kept.cutoff.clone(), days: kept.days.clone(), delivery_days: kept.delivery_days.clone(), closed: kept.closed.clone() }
+    engine.dispatch_date(week, day, time, lead)
+}
+
+/// When what is left should leave: the longest lead of the lines, in the shop's working days.
+priv fn expected_dispatch(store: str, order: str, zone: str, lines: Vec<cart.types.Line>) -> Option<str> needs { sql.Db } fails { sql.Error } {
     let longest: u32 = 0u32
     for line in lines {
         if line.lead_days is .Some(lead) {
             if lead.max > longest { longest = lead.max }
         }
     }
-    let week = engine.Dispatch { cutoff: kept.cutoff.clone(), days: kept.days.clone(), delivery_days: kept.delivery_days.clone(), closed: kept.closed.clone() }
-    engine.dispatch_date(week, day, time, longest.to_i64())
+    leaves_on(store, order, zone, longest.to_i64())?
 }
 
 /// An order as staff's writes answer with it. The route has checked the key.
@@ -297,7 +318,10 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
             })
         }
     }
-    out.expected_dispatch = expected_dispatch(store, out.id, zone, out.lines)?
+    let chosen = sql"select to_char(delivery_day, 'YYYY-MM-DD') as day, to_char(dispatch_by, 'YYYY-MM-DD') as dispatch_by
+        from orders where store_id = $store and id = ${out.id}".query_one<ChosenDay>()?
+    out.delivery_day = chosen.day.clone()
+    out.expected_dispatch = if chosen.day is .Some(_) { chosen.dispatch_by.clone() } else { expected_dispatch(store, out.id, zone, out.lines)? }
     if head.company_id is .Some(_) {
         if cart.approval_people(store, out.id)? is .Some((asked, placed)) {
             out.requested_by = .Some(asked.clone())

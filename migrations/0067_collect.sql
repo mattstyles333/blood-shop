@@ -10,3 +10,8 @@ ALTER TABLE shipping_rate
 
 -- When a parcel to be collected was said to be waiting (orders.ready).
 ALTER TABLE shipment ADD COLUMN ready_at timestamptz;
+
+-- A day the shopper chooses (`choose_day`), and the last day the parcel may leave to keep it.
+ALTER TABLE shipping_rate ADD COLUMN choose_days integer CHECK (choose_days BETWEEN 1 AND 60);
+ALTER TABLE cart ADD COLUMN delivery_day text;
+ALTER TABLE orders ADD COLUMN delivery_day date, ADD COLUMN dispatch_by date;

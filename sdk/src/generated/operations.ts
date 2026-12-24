@@ -971,7 +971,7 @@ export interface Shop {
      */
     waive_need(id: string, need: string, body: NeedWaiveInput, options?: CallOptions): Promise<Order>;
     /**
-     * Orders, newest first.
+     * Orders, newest first; with `sort=dispatch_by`, those with a day to leave, soonest first.
      *
      * `GET /v1/admin/orders`. Needs the secret key.
      * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
@@ -993,6 +993,10 @@ export interface Shop {
       limit?: number;
       /** `page.next_cursor` of the page before. */
       cursor?: string;
+      /** only orders to leave on or before this day, `YYYY-MM-DD`. */
+      dispatch_by_to?: string;
+      /** `created` (default) or `dispatch_by`. */
+      sort?: string;
     }, options?: CallOptions): Promise<StaffOrderRowList>;
     /**
      * One order with its money.

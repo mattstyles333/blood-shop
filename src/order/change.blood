@@ -360,6 +360,7 @@ pub fn change_order(store: str, order: str, input: ChangeInput) -> (str, ChangeS
     let rate_json: Option<str> = .None
     let address: Option<str> = .None
     let collected: bool = false
+    let lost_day: Option<str> = .None
     if moving || more.len() > 0u64 {
         let found = order_cart(store, o, head.storefront_id.clone())?
         added = cart_lines_for(store, o, order, found.clone(), more)?
@@ -375,7 +376,13 @@ pub fn change_order(store: str, order: str, input: ChangeInput) -> (str, ChangeS
         } else if moving && at.shipping_address is .None {
             fail refuse("Give the shipping_address to send it to.")
         }
+        let day: Option<str> = sql"select to_char(delivery_day, 'YYYY-MM-DD') from orders
+            where store_id = $store and id = $order and delivery_day is not null".scalar_opt<str>()?
+        at.delivery_day = day.clone()
         let (view, totals) = priced_change(store, o, at, lines.clone(), off.clone(), added.clone())?
+        // A promised day is checked again only when what it rests on changes.
+        let other_way: bool = input.shipping_option is .Some(code) && code != (head.rate_code ?? "")
+        if day is .Some(d) && (other_way || added.len() > 0u64) && view.delivery_day is .None { lost_day = .Some(d.clone()) }
         new = added_lines(view, totals, added.clone(), head.inclusive)?
         if address is .Some(_) || input.shipping_option is .Some(_) { check_same_tax(lines.clone(), view, totals)? }
         if moving {
@@ -409,6 +416,10 @@ pub fn change_order(store: str, order: str, input: ChangeInput) -> (str, ChangeS
             and l.cancelled_quantity = l.quantity".exec()?
         taken += f.value
         summary_lines.push("Taken off: ${f.units} x ${f.title}")
+    }
+    if lost_day is .Some(d) {
+        let _ = sql"update orders set delivery_day = null where store_id = $store and id = $order".exec()?
+        summary_lines.push("The chosen day $d can no longer be kept and is taken off the order.")
     }
     let subtotal: i64 = 0
     let added_tax: i64 = 0
@@ -459,6 +470,7 @@ pub fn change_order(store: str, order: str, input: ChangeInput) -> (str, ChangeS
     let id = sql"insert into order_change (store_id, order_id, note, summary) values ($store, $order, $note, ${kept}::jsonb) returning id".scalar<str>()?
     if o.status == "pending_payment" && !head.on_terms && owed <= 0 { confirm_paid(store, order)? }
     after_ledger(store, order)?
+    keep_dispatch_by(store, order)?
     kit.emit("order.changed", "order", order, kit.empty_object())?
     tell_buyer(store, order, mail.Kind.OrderChanged, order)?
     (id, summary)

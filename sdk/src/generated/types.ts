@@ -3158,6 +3158,15 @@ export interface RuleReadyDays {
   max: number;
 }
 
+/** How many days a shopper may choose from. */
+export interface RuleChooseDay {
+  /**
+   * 1 to 60.
+   * @example 10
+   */
+  days: number;
+}
+
 /** One way of delivering within a zone. */
 export interface RuleZoneRate {
   /**
@@ -3234,6 +3243,11 @@ export interface RuleZoneRate {
    * `min_days` and `max_days`.
    */
   ready_days: RuleReadyDays | null;
+  /**
+   * Lets the shopper choose a day: `days` of them are offered, soonest first. Needs
+   * `settings.dispatch`, and `max_days` (or `ready_days`).
+   */
+  choose_day: RuleChooseDay | null;
 }
 
 /** One way of delivering within a zone. */
@@ -3312,6 +3326,11 @@ export interface RuleZoneRateInput {
    * `min_days` and `max_days`.
    */
   ready_days?: RuleReadyDays | null;
+  /**
+   * Lets the shopper choose a day: `days` of them are offered, soonest first. Needs
+   * `settings.dispatch`, and `max_days` (or `ready_days`).
+   */
+  choose_day?: RuleChooseDay | null;
 }
 
 /** A group of destinations and the rates that serve it. */
@@ -5787,6 +5806,17 @@ export interface ShippingOption {
    * dispatch days.
    */
   ready: Arrives | null;
+  /**
+   * The days the shopper may choose, `YYYY-MM-DD`, soonest first (`carts.update`
+   * `delivery_day`); only where the rate offers a choice.
+   */
+  days: string[];
+  /**
+   * Why a rate that offers a choice of day lists none: `no_dispatch` (the shop keeps no
+   * working week) or `time_unknown` (something is still needed from the buyer, or the time to
+   * make or send it is not known).
+   */
+  no_days: string | null;
 }
 
 /** What a provider's script needs in the browser (contract section 18, `payment_setup[]`). */
@@ -6281,6 +6311,10 @@ export interface Cart {
   drawer: string | null;
   /** Products that go with what is in the cart; only with `include=goes_with`. */
   goes_with: Suggestion[];
+  /** The day the shopper chose, `YYYY-MM-DD`, while it can still be kept. */
+  delivery_day: string | null;
+  /** The last day the parcel may leave to keep `delivery_day`. */
+  dispatch_by: string | null;
 }
 
 /** The reply of `carts.create`. */
@@ -6302,6 +6336,11 @@ export interface CartPatch {
   billing_address?: AddressInput | null;
   /** A `shipping_options[].code`. */
   shipping_option?: string | null;
+  /**
+   * One of the chosen option's `days[]`, `YYYY-MM-DD`; `""` for no particular day. Changing
+   * `shipping_option` forgets it.
+   */
+  delivery_day?: string | null;
   /** Replaces the typed codes. */
   discount_codes?: string[] | null;
   /** Replaces the code from a link; `null` takes it off. */
@@ -6729,6 +6768,11 @@ export interface Order {
   expected_dispatch: string | null;
   /** What the shopper was shown at `pay`, as it was, then the shop's notes for `order`. */
   notes: ShopNote[];
+  /**
+   * The day the shopper chose for delivery or collection, `YYYY-MM-DD`; say it in place of a
+   * span of dates.
+   */
+  delivery_day: string | null;
 }
 
 export interface OrderList {
@@ -7209,6 +7253,16 @@ export interface StaffOrderRow {
   total: number;
   /** @example "2026-01-05T10:00:00+00:00" */
   created_at: string;
+  /**
+   * The day the buyer chose, `YYYY-MM-DD`.
+   * @example "2026-01-09"
+   */
+  delivery_day: string | null;
+  /**
+   * The day it should leave to keep what was promised, `YYYY-MM-DD`.
+   * @example "2026-01-07"
+   */
+  dispatch_by: string | null;
 }
 
 export interface StaffOrderRowList {

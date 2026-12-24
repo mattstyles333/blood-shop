@@ -8621,6 +8621,9 @@
              "ready_days": {
               "min": 1,
               "max": 2
+             },
+             "choose_day": {
+              "days": 10
              }
             }
            ]
@@ -8737,6 +8740,9 @@
            "ready_days": {
             "min": 1,
             "max": 2
+           },
+           "choose_day": {
+            "days": 10
            }
           }
          ]
@@ -8867,6 +8873,9 @@
            "ready_days": {
             "min": 1,
             "max": 2
+           },
+           "choose_day": {
+            "days": 10
            }
           }
          ]
@@ -25033,8 +25042,8 @@
      }
     ],
     "operationId": "orders.list",
-    "summary": "Orders, newest first.",
-    "description": "Orders, newest first.",
+    "summary": "Orders, newest first; with `sort=dispatch_by`, those with a day to leave, soonest first.",
+    "description": "Orders, newest first; with `sort=dispatch_by`, those with a day to leave, soonest first.",
     "tags": [
      "orders"
     ],
@@ -25111,6 +25120,24 @@
        "type": "string"
       },
       "description": "`page.next_cursor` of the page before."
+     },
+     {
+      "name": "dispatch_by_to",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "only orders to leave on or before this day, `YYYY-MM-DD`."
+     },
+     {
+      "name": "sort",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "`created` (default) or `dispatch_by`."
      }
     ],
     "responses": {
@@ -25133,7 +25160,9 @@
            "hold": null,
            "currency": "GBP",
            "total": 1,
-           "created_at": "2026-01-05T10:00:00+00:00"
+           "created_at": "2026-01-05T10:00:00+00:00",
+           "delivery_day": "2026-01-09",
+           "dispatch_by": "2026-01-07"
           }
          ],
          "page": {
@@ -39802,6 +39831,22 @@
      "max"
     ]
    },
+   "RuleChooseDay": {
+    "type": "object",
+    "description": "How many days a shopper may choose from.",
+    "additionalProperties": false,
+    "properties": {
+     "days": {
+      "type": "integer",
+      "format": "int64",
+      "example": 10,
+      "description": "1 to 60."
+     }
+    },
+    "required": [
+     "days"
+    ]
+   },
    "RuleZoneRate": {
     "type": "object",
     "description": "One way of delivering within a zone.",
@@ -39942,6 +39987,17 @@
        }
       ],
       "description": "For `collect` only: working days from the order until it can be collected, in place of\n`min_days` and `max_days`."
+     },
+     "choose_day": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/RuleChooseDay"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Lets the shopper choose a day: `days` of them are offered, soonest first. Needs\n`settings.dispatch`, and `max_days` (or `ready_days`)."
      }
     },
     "required": [
@@ -39959,7 +40015,8 @@
      "position",
      "kind",
      "place",
-     "ready_days"
+     "ready_days",
+     "choose_day"
     ]
    },
    "RuleZoneRateInput": {
@@ -40102,6 +40159,17 @@
        }
       ],
       "description": "For `collect` only: working days from the order until it can be collected, in place of\n`min_days` and `max_days`."
+     },
+     "choose_day": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/RuleChooseDay"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Lets the shopper choose a day: `days` of them are offered, soonest first. Needs\n`settings.dispatch`, and `max_days` (or `ready_days`)."
      }
     },
     "required": [
@@ -45971,6 +46039,24 @@
        }
       ],
       "description": "For `collect`: the two dates between which it can be collected. Only where the shop set\ndispatch days."
+     },
+     "days": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "The days the shopper may choose, `YYYY-MM-DD`, soonest first (`carts.update`\n`delivery_day`); only where the rate offers a choice."
+     },
+     "no_days": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Why a rate that offers a choice of day lists none: `no_dispatch` (the shop keeps no\nworking week) or `time_unknown` (something is still needed from the buyer, or the time to\nmake or send it is not known)."
      }
     },
     "required": [
@@ -45985,7 +46071,9 @@
      "selected",
      "kind",
      "place",
-     "ready"
+     "ready",
+     "days",
+     "no_days"
     ]
    },
    "PaymentSetup": {
@@ -48078,6 +48166,28 @@
        "$ref": "#/components/schemas/Suggestion"
       },
       "description": "Products that go with what is in the cart; only with `include=goes_with`."
+     },
+     "delivery_day": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "The day the shopper chose, `YYYY-MM-DD`, while it can still be kept."
+     },
+     "dispatch_by": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "The last day the parcel may leave to keep `delivery_day`."
      }
     },
     "required": [
@@ -48129,7 +48239,9 @@
      "notices",
      "notes",
      "drawer",
-     "goes_with"
+     "goes_with",
+     "delivery_day",
+     "dispatch_by"
     ]
    },
    "CartCreated": {
@@ -48237,6 +48349,17 @@
        }
       ],
       "description": "A `shipping_options[].code`."
+     },
+     "delivery_day": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "One of the chosen option's `days[]`, `YYYY-MM-DD`; `\"\"` for no particular day. Changing\n`shipping_option` forgets it."
      },
      "discount_codes": {
       "anyOf": [
@@ -49986,6 +50109,17 @@
        "$ref": "#/components/schemas/ShopNote"
       },
       "description": "What the shopper was shown at `pay`, as it was, then the shop's notes for `order`."
+     },
+     "delivery_day": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "The day the shopper chose for delivery or collection, `YYYY-MM-DD`; say it in place of a\nspan of dates."
      }
     },
     "required": [
@@ -50040,7 +50174,8 @@
      "payment_methods",
      "payment_setup",
      "expected_dispatch",
-     "notes"
+     "notes",
+     "delivery_day"
     ]
    },
    "OrderList": {
@@ -51601,6 +51736,30 @@
      "created_at": {
       "type": "string",
       "example": "2026-01-05T10:00:00+00:00"
+     },
+     "delivery_day": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "example": "2026-01-09",
+      "description": "The day the buyer chose, `YYYY-MM-DD`."
+     },
+     "dispatch_by": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "example": "2026-01-07",
+      "description": "The day it should leave to keep what was promised, `YYYY-MM-DD`."
      }
     },
     "required": [
@@ -51613,7 +51772,9 @@
      "hold",
      "currency",
      "total",
-     "created_at"
+     "created_at",
+     "delivery_day",
+     "dispatch_by"
     ]
    },
    "StaffOrderRowList": {

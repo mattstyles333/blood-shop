@@ -75,7 +75,7 @@ priv fn waiting_at_place(o: cart.types.Order) -> bool {
     o.shipments.any({ s => s.ready_at is .Some(_) })
 }
 
-priv fn collect_from(lang: cart.words.Lang, p: cart.types.Place) -> cart.html.Html {
+priv fn collect_from(lang: cart.words.Lang, p: cart.types.Place, day: Option<str>) -> cart.html.Html {
     let out: Vec<cart.html.Html> = [
         cart.html.el("b", [], [cart.html.text(cart.words.word(lang, .CollectFrom))]),
         cart.html.el("br", [], []),
@@ -87,11 +87,15 @@ priv fn collect_from(lang: cart.words.Lang, p: cart.types.Place) -> cart.html.Ht
             out.push(cart.html.text(said))
         }
     }
+    if day is .Some(d) {
+        out.push(cart.html.el("br", [], []))
+        out.push(cart.html.text(day_said(lang, d.clone(), true, .None)))
+    }
     cart.html.el("p", [cart.html.attr("class", "address")], out)
 }
 
 priv fn delivery_to(lang: cart.words.Lang, v: OrderView) -> cart.html.Html {
-    if collected_at(v.order) is .Some(place) { return collect_from(lang, place) }
+    if collected_at(v.order) is .Some(place) { return collect_from(lang, place, v.order.delivery_day.clone()) }
     let .Some(a) = v.order.shipping_address else { return cart.html.none() }
     let out: Vec<cart.html.Html> = [
         cart.html.el("b", [], [cart.html.text(cart.words.word(lang, .ShipTo))]),
@@ -101,7 +105,8 @@ priv fn delivery_to(lang: cart.words.Lang, v: OrderView) -> cart.html.Html {
     if v.order.shipping_option is .Some(s) {
         out.push(cart.html.el("br", [], []))
         out.push(cart.html.text(s.name))
-        if arrival(lang, s.arrives, s.min_days, s.max_days, v.today.clone()) is .Some(when) {
+        let chosen: Option<str> = match v.order.delivery_day.clone() { .Some(d) => .Some(day_said(lang, d, false, .None)), .None => arrival(lang, s.arrives, s.min_days, s.max_days, v.today.clone()) }
+        if chosen is .Some(when) {
             out.push(cart.html.el("br", [], []))
             out.push(cart.html.text(when))
         }
@@ -329,7 +334,7 @@ priv fn return_form(lang: cart.words.Lang, site: Site, v: OrderView) -> cart.htm
 priv fn ways_on(lang: cart.words.Lang, site: Site, v: OrderView) -> cart.html.Html {
     let out: Vec<cart.html.Html> = []
     // A collected order is not sent: its own words say when to come.
-    if collected_at(v.order.clone()) is .None && (v.order.fulfilment_status == .Unfulfilled || v.order.fulfilment_status == .InProgress) {
+    if v.order.delivery_day is .None && collected_at(v.order.clone()) is .None && (v.order.fulfilment_status == .Unfulfilled || v.order.fulfilment_status == .InProgress) {
         if v.order.expected_dispatch is .Some(d) {
             out.push(para(cart.words.filled(lang, .SendsOn, [("d", cart.words.date(lang, d.clone(), .None))])))
         }

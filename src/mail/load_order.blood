@@ -102,6 +102,8 @@ priv struct Placed {
     partial: bool,
     po: Option<str>,
     invoiced: bool,
+    day: Option<str>,
+    collected: bool,
 }
 
 @derive(sql.Row)
@@ -141,6 +143,7 @@ priv fn sold_facts(store: str, order: str, address: str, secret: str, live: bool
                     and p.provider is distinct from 'store_credit') as paid,
             order_owed(o.store_id, o.id, o.currency) as due,
             o.total_is_partial as partial, o.po_number as po,
+            to_char(o.delivery_day, 'YYYY-MM-DD') as day, coalesce(o.shipping_rate->>'kind' = 'collect', false) as collected,
             exists (select 1 from invoice i where i.store_id = o.store_id and i.order_id = o.id and i.kind = 'invoice') as invoiced
         from orders o where o.store_id = $store and o.id = $order and o.status <> 'cancelled'".query_opt<Placed>()?
     let .Some(o) = found else { return Loaded.Stale }
@@ -189,6 +192,7 @@ priv fn sold_facts(store: str, order: str, address: str, secret: str, live: bool
         number: o.number.clone(), page: page_of(store, order, secret)?, currency: o.currency.clone(), items: move lines, sums,
         credit_used: .Some(o.credit_used), paid: .Some(o.paid), due: .Some(o.due), ship_to: move ship_to,
         po: o.po.clone(), invoiced: o.invoiced,
+        day: match o.day.clone() { .Some(d) => .Some((d, o.collected)), .None => .None },
     } }, address.clone())
 }
 
