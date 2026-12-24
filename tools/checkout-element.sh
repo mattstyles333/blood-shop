@@ -22,6 +22,10 @@ build() { # name, entry, further arguments
         --define:process.env.NODE_ENV='"production"' --legal-comments=none --log-level=warning --outfile="$out/$name" "$@"
     pack "$name"
 }
-build checkout-app.js app.tsx --loader:.css=text
+# One stylesheet out of the imports of `ui.css`; as text, esbuild would take that file as it stands.
+styles=$(mktemp -d)
+trap 'rm -rf "$styles"' EXIT
+"$esbuild" "$pkg/src/ui/ui.css" --bundle --minify --log-level=warning --outfile="$styles/bundled.css"
+build checkout-app.js app.tsx --loader:.css=text "--alias:checkout-styles=$styles/bundled.css"
 hash=$(sha256sum "$out/checkout-app.js" | cut -d' ' -f1)
 build checkout-ui.js loader.ts --external:./app.tsx --define:CHUNK="\"/checkout-ui/$hash.js\""

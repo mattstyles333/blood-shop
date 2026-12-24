@@ -9,7 +9,7 @@ import { forget, saved } from "../../../../sdk/src/cart/net.ts";
 import { useStore } from "../react/index.ts";
 import type { Store } from "../core/types.ts";
 import { variables } from "../ui/brand.ts";
-import css from "../ui/ui.css";
+import css from "checkout-styles";
 import { BloodShop, CheckoutPage, useWords } from "../ui/index.ts";
 
 export type Kind = "checkout";
