@@ -9113,6 +9113,19 @@ export interface Blueprint {
   checks: string[];
 }
 
+/** A call that settles a finding. */
+export interface CheckupFix {
+  /**
+   * The operation's ID in /openapi.json.
+   * @example "price.problems_retry"
+   */
+  operation: string;
+  /** Its path and query parameters. */
+  params: JsonValue;
+  /** Its body, when it takes one. */
+  body: JsonValue;
+}
+
 export interface CheckupFinding {
   /** @example "no_delivery" */
   code: string;
@@ -9124,10 +9137,12 @@ export interface CheckupFinding {
    */
   shopper_sees: string;
   /**
-   * The call that fixes it.
-   * @example "PUT /v1/admin/shipping_zones/{name}"
+   * What to do, in words; with no `fix`, why only a person can.
+   * @example "PUT /v1/admin/shipping_zones/{name} with these countries and a rate: what delivery costs is yours to say."
    */
-  fix: string;
+  how: string;
+  /** The exact call that settles it; null when only a person can. */
+  fix: CheckupFix | null;
 }
 
 /** What is missing before a storefront can sell. */
@@ -10186,6 +10201,74 @@ export interface NewApiKey {
 export interface AuditEntryList {
   data: AuditEntry[];
   page: PageInfo;
+}
+
+/** The sizes a request is held to. There is no general limit of requests a minute. */
+export interface MyLimits {
+  page_size_default: number;
+  page_size_max: number;
+  /** Of a JSON body; some uploads take more, as /openapi.json says. */
+  body_bytes: number;
+}
+
+/** One part of the shop. */
+export interface MyArea {
+  /**
+   * The name in the path: after `/v1/admin/`, or after `/v1/` for a publishable key.
+   * @example "products"
+   */
+  area: string;
+  read: boolean;
+  write: boolean;
+}
+
+/** What a key or session is. */
+export interface Myself {
+  /**
+   * `publishable`, `secret`, `staff` or `installation`.
+   * @example "secret"
+   */
+  kind: string;
+  /** The store's handle; none for an installation key. */
+  store: string | null;
+  /** The storefront's code; none for an installation key. */
+  storefront: string | null;
+  /**
+   * `live` when new payments take real money, else `test`.
+   * @example "test"
+   */
+  mode: string;
+  /** @example ["read","write"] */
+  scopes: string[];
+  /** A member of staff's name (their address when they have none). */
+  name: string | null;
+  /** A member of staff's role. */
+  role: string | null;
+  limits: MyLimits;
+  /** For each part of the shop, what may be read and written. */
+  areas: MyArea[];
+}
+
+/** One refusal. */
+export interface ProblemKind {
+  /** @example "invalid_state" */
+  code: string;
+  status: number;
+  /**
+   * The `title` of the refusal.
+   * @example "Invalid state"
+   */
+  meaning: string;
+  /**
+   * The `fix` of the refusal, unless the call that refused says more.
+   * @example "Read it again and use a call its status leaves open."
+   */
+  way_out: string;
+}
+
+/** The refusals. */
+export interface Problems {
+  data: ProblemKind[];
 }
 
 /** What the installation is doing. */
