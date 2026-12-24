@@ -7,11 +7,12 @@ namespace mail
 pub service Api {
     /// The queued, sent, failed and skipped messages, newest first. A sign-in mail is never here.
     /// - `status`: `queued`, `sent`, `failed` or `skipped`; left out, all.
+    /// - `subject_id`: only those about this order, shipment or other subject.
     /// - `days`: only those of the last so many days, 1 to 365; left out, all.
     /// - `limit`: page size, 1 to 100, default 20.
     /// - `cursor`: `page.next_cursor` of the page before.
     @http.get(path: "/messages")
-    fn messages_list(status: Option<str>, days: Option<u64>, limit: Option<u64>, cursor: Option<str>) -> kit.List<MessageView> fails { http.Answered }
+    fn messages_list(status: Option<str>, subject_id: Option<str>, days: Option<u64>, limit: Option<u64>, cursor: Option<str>) -> kit.List<MessageView> fails { http.Answered }
 
     /// The mail that would go out now for one subject. Sends nothing and stores nothing.
     /// Reads only.
@@ -19,6 +20,52 @@ pub service Api {
     /// Refuses: not_found, invalid_input.
     @http.post(path: "/mail_previews")
     fn mail_preview(input: PreviewInput) -> Preview fails { http.Answered }
+
+    /// Queues a copy of a mail that was sent, failed or skipped. It is written from what is true
+    /// now: a mail whose news or link no longer holds is skipped as `stale`. Sign-in mails are
+    /// never stored, so none can be sent again.
+    /// - `id`: the message's ID.
+    /// Refuses: not_found, invalid_state.
+    @http.post(path: "/messages/{id}/resend")
+    fn messages_resend(id: str) -> MessageView fails { http.Answered }
+
+    /// The shop's own wording, by mail and language, with the `{fields}` each mail takes. A mail
+    /// with none set is listed once, with an empty `locale`.
+    @http.get(path: "/mail_wordings")
+    fn mail_wordings_list() -> kit.List<MailWording> fails { http.Answered }
+
+    /// Sets the shop's words for one mail in one language. A mail in `de-AT` takes `de-AT`, else
+    /// `de`. The shop's notes are printed as before.
+    /// - `kind`: the mail, as `GET /mail_wordings` lists it.
+    /// - `locale`: BCP 47.
+    /// Refuses: not_found, invalid_input.
+    @http.put(path: "/mail_wordings/{kind}/{locale}")
+    fn mail_wordings_put(kind: str, locale: str, input: Wording) -> MailWording fails { http.Answered }
+
+    /// Goes back to the release's own words.
+    /// - `kind`: the mail.
+    /// - `locale`: BCP 47, as it was set.
+    @http.delete(path: "/mail_wordings/{kind}/{locale}")
+    fn mail_wordings_delete(kind: str, locale: str) fails { http.Answered }
+}
+
+/// The shop's words for one mail in one language.
+@derive(std.Json, kit.Shape)
+pub struct MailWording {
+    @kit.Shape(example: "order_paid")
+    pub kind: str,
+    /// Empty when the mail has no wording.
+    @kit.Shape(example: "de")
+    pub locale: str,
+    @kit.Shape(example: "Order {number} is paid")
+    pub subject: str,
+    @kit.Shape(example: "Thank you for choosing {shop}.")
+    pub opening: str,
+    @kit.Shape(example: "Questions? Reply to this mail.")
+    pub closing: str,
+    /// What may be written in braces in this mail.
+    @kit.Shape(example: "[\"shop\",\"number\"]")
+    pub fields: Vec<str>,
 }
 
 /// One message of the outbox.

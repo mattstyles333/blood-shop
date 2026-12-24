@@ -681,11 +681,58 @@ priv fn noted(body: Vec<Part>, notes: Vec<cart.types.ShopNote>) -> Vec<Part> {
     out
 }
 
+priv fn po_of(facts: Facts) -> Option<str> {
+    match facts {
+        Facts.OrderPlaced { order } => order.po.clone(),
+        Facts.OrderPaid { order } => order.po.clone(),
+        Facts.OrderChanged { order } => order.po.clone(),
+        Facts.OrderConfirmed { order, .. } => order.po.clone(),
+        Facts.Shipped { po, .. } => po.clone(),
+        Facts.Refunded { refund } => refund.po.clone(),
+        Facts.Order { told } => told.po.clone(),
+        _ => .None,
+    }
+}
+
+priv fn company_of(facts: Facts) -> str {
+    match facts {
+        Facts.Invite { company, .. } => company.clone(),
+        Facts.CompanyApproved { company } => company.clone(),
+        Facts.ApprovalAsked { company, .. } => company.clone(),
+        Facts.ApprovalDeclined { company, .. } => company.clone(),
+        _ => "",
+    }
+}
+
+/// Puts the shop's own words in: its subject over ours, its opening under the title, its closing
+/// at the end.
+priv fn worded(shop: Shop, locale: str, facts: Facts, subject: str, body: Vec<Part>) -> (str, Vec<Part>) {
+    let own = shop.words.clone()
+    let values: Vec<(str, str)> = [("shop", clean(shop.name, 100u64)), ("number", clean(number_of(facts), 40u64)), ("company", clean(company_of(facts), 100u64))]
+    let head: str = subject.clone()
+    if own.subject.len() > 0u64 {
+        head = fill(own.subject, values)
+        // The buyer's own books match a mail by their number, so it stays.
+        if po_of(facts) is .Some(po) && po.trim().len() > 0u64 {
+            let said: str = say(locale, "your_reference", [("reference", clean(po, 60u64))])
+            head = "$head, $said"
+        }
+    }
+    let parts: Vec<Part> = []
+    for i in 0u64..body.len() {
+        parts.push(body[i].clone())
+        if i == 0u64 && own.opening.len() > 0u64 { parts.push(Part.Para(clean(fill(own.opening, values), 2000u64))) }
+    }
+    if own.closing.len() > 0u64 { parts.push(Part.Para(clean(fill(own.closing, values), 2000u64))) }
+    (head, parts)
+}
+
 /// The mail of `facts` in the language of `locale` (a BCP 47 tag), for this storefront.
 pub fn render(shop: Shop, locale: str, facts: Facts) -> Mail {
     let most: u64 = 100u64
     loop {
-        let (subject, body, why) = content(shop, locale, facts.clone(), most)
+        let (ours, plain, why) = content(shop, locale, facts.clone(), most)
+        let (subject, body) = worded(shop, locale, facts.clone(), ours, plain)
         let parts: Vec<Part> = noted(body, shop.notes.clone())
         let html: str = html_of(shop, locale, subject, parts, why, escaped(clean(number_of(facts), 40u64)))
         if html.len() <= HTML_LIMIT || most == 0u64 {

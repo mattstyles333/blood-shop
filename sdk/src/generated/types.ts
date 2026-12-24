@@ -8045,6 +8045,52 @@ export interface Preview {
   html: string;
 }
 
+/** The shop's words for one mail in one language. */
+export interface MailWording {
+  /** @example "order_paid" */
+  kind: string;
+  /**
+   * Empty when the mail has no wording.
+   * @example "de"
+   */
+  locale: string;
+  /** @example "Order {number} is paid" */
+  subject: string;
+  /** @example "Thank you for choosing {shop}." */
+  opening: string;
+  /** @example "Questions? Reply to this mail." */
+  closing: string;
+  /**
+   * What may be written in braces in this mail.
+   * @example ["shop","number"]
+   */
+  fields: string[];
+}
+
+export interface MailWordingList {
+  data: MailWording[];
+  page: PageInfo;
+}
+
+/** Empty parts are left as the release has them. */
+export interface Wording {
+  /**
+   * Replaces the subject.
+   * @example "Order {number} is paid"
+   */
+  subject?: string;
+  /**
+   * A paragraph under the title.
+   * @example "Thank you for choosing {shop}."
+   */
+  opening?: string;
+  /**
+   * A paragraph at the end, before the shop's notes.
+   * @example "Questions? Reply to this mail."
+   */
+  closing?: string;
+}
+
 /** Asks for stock mail. */
 export interface StockAlertInput {
   /**

@@ -1272,6 +1272,10 @@ Rows older than 24 hours are no longer used. The runner's `purge_idempotency` jo
 
 ## Mail
 
+A shop may word a mail itself (`PUT /v1/admin/mail_wordings/{kind}/{locale}`): subject, a paragraph
+under the title and one at the end. A new kind names its `{fields}` in `mail.wording_fields`; a
+secret is never one.
+
 A mail that tells of a change is queued in the transaction that makes the change. It holds IDs,
 never a code, link or private answer; the words are made when it is sent.
 
