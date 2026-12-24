@@ -1351,7 +1351,10 @@ export interface Shop {
      * @param note_id the note, `notes[].id`.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
-    delete_note(id: string, note_id: string, options?: CallOptions): Promise<StaffOrder>;
+    delete_note(id: string, note_id: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<StaffOrder>;
     /**
      * On terms: keeps what a failed refund left as the company's credit.
      *
@@ -3463,7 +3466,10 @@ export interface Shop {
      * @param code its code.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
-    delete(code: string, options?: CallOptions): Promise<void>;
+    delete(code: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<void>;
   };
   messages: {
     /**
@@ -4489,7 +4495,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     ship: {"method":"POST","path":"/v1/admin/orders/{id}/ship","body":"json","idempotent":true},
     ready: {"method":"POST","path":"/v1/admin/orders/{id}/shipments/{shipment_id}/ready","idempotent":true},
     deliver: {"method":"POST","path":"/v1/admin/orders/{id}/shipments/{shipment_id}/deliver","idempotent":true},
-    edit_shipment: {"method":"PATCH","path":"/v1/admin/orders/{id}/shipments/{shipment_id}","body":"json"},
+    edit_shipment: {"method":"PATCH","path":"/v1/admin/orders/{id}/shipments/{shipment_id}","body":"json","idempotent":true},
     cancel_shipment: {"method":"POST","path":"/v1/admin/orders/{id}/shipments/{shipment_id}/cancel","idempotent":true},
     track_shipment: {"method":"POST","path":"/v1/admin/orders/{id}/shipments/{shipment_id}/events","body":"json","idempotent":true},
     intake: {"method":"POST","path":"/v1/admin/orders/{id}/intake","body":"json","idempotent":true},
@@ -4505,8 +4511,8 @@ export const operations: Record<string, Record<string, Operation>> = {
     hold: {"method":"POST","path":"/v1/admin/orders/{id}/hold","body":"json","idempotent":true},
     release_hold: {"method":"POST","path":"/v1/admin/orders/{id}/release_hold","body":"json","idempotent":true},
     note: {"method":"POST","path":"/v1/admin/orders/{id}/note","body":"json","idempotent":true},
-    edit_note: {"method":"PATCH","path":"/v1/admin/orders/{id}/notes/{note_id}","body":"json"},
-    delete_note: {"method":"DELETE","path":"/v1/admin/orders/{id}/notes/{note_id}"},
+    edit_note: {"method":"PATCH","path":"/v1/admin/orders/{id}/notes/{note_id}","body":"json","idempotent":true},
+    delete_note: {"method":"DELETE","path":"/v1/admin/orders/{id}/notes/{note_id}","query":true,"idempotent":true},
     waive_refund: {"method":"POST","path":"/v1/admin/orders/{id}/needs/refund_due/waive","idempotent":true},
   },
   companies: {
@@ -4722,8 +4728,8 @@ export const operations: Record<string, Record<string, Operation>> = {
   carriers: {
     list: {"method":"GET","path":"/v1/admin/carriers","query":true},
     get: {"method":"GET","path":"/v1/admin/carriers/{code}"},
-    put: {"method":"PUT","path":"/v1/admin/carriers/{code}","body":"json"},
-    delete: {"method":"DELETE","path":"/v1/admin/carriers/{code}","response":"none"},
+    put: {"method":"PUT","path":"/v1/admin/carriers/{code}","body":"json","idempotent":true},
+    delete: {"method":"DELETE","path":"/v1/admin/carriers/{code}","query":true,"idempotent":true,"response":"none"},
   },
   messages: {
     list: {"method":"GET","path":"/v1/admin/messages","query":true},
