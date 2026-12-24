@@ -2099,6 +2099,8 @@ export interface Shop {
      * The cart, priced now.
      * drawer's HTML, `goes_with` the products that go with what is in it; several as
      * `pricing,drawer`.
+     * there: its prices, problems and codes, without the address. Nothing changes; send
+     * `carts.update` with `market` to move it.
      *
      * `GET /v1/carts/{id}`. Any key of the store. Needs the cart token. Also reads the customer token.
      * @param id the cart.
@@ -2108,6 +2110,8 @@ export interface Shop {
     get(id: string, query?: {
       /** `pricing` adds what the browser needs to total the cart itself, `drawer` the */
       include?: string;
+      /** the code of another market of the storefront, to see the cart as it would be */
+      market?: string;
     }, options?: CallOptions): Promise<Cart>;
     /**
      * Changes any of the cart's own fields, in one write.

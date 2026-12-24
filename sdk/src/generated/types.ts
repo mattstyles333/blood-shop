@@ -4255,6 +4255,11 @@ export interface Next {
   line_id: string | null;
   /** Operation that fixes it, for example `carts.update`. */
   operation: string;
+  /**
+   * On `not_deliverable`: the codes of this storefront's other markets that deliver to the
+   * address's country, best first. Send `carts.update` with one as `market`.
+   */
+  markets: string[];
 }
 
 /** One answered step, as shown back to a shopper or staff. */
