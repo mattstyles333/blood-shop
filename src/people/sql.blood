@@ -38,32 +38,64 @@ pub fn find_customer(store: str, id: str) -> Option<Customer> needs { sql.Db } f
     }
 }
 
-/// Newest first; `after` is the last ID of the page before, empty for the first.
-pub fn customers_before(store: str, email: str, search: str, after: str, limit: u64) -> Vec<Customer> needs { sql.Db } fails { sql.Error } {
-    let take = limit.to_i64()
+@derive(sql.Row)
+priv struct ListedCustomer {
+    id: str,
+    email: Option<str>,
+    first_name: Option<str>,
+    last_name: Option<str>,
+    phone: Option<str>,
+    marketing_consent: bool,
+    profile: kit.Json,
+    status: str,
+    created_at: str,
+    sort_key: str,
+}
+
+/// A page of the store's customers, filtered and sorted as `kit.list_of("customers")` describes.
+pub fn listed_customers(store: str, given: kit.Given, size: u64) -> kit.List<Customer> needs { sql.Db } fails { sql.Error } {
+    let take = (size + 1u64).to_i64()
+    let parts = kit.list_conditions(given)
+    parts.push(sql"c.store_id = $store")
+    for (name, value) in given.values {
+        let v: str = value.clone()
+        match name {
+            "email" => parts.push(sql"c.email = ${v}::citext"),
+            "company" => parts.push(sql"c.id in (select customer_id from company_member where store_id = $store and company_id = $v)"),
+            "q" => parts.push(customer_search(store, v)),
+            "search" => parts.push(customer_search(store, v)),
+            _ => {},
+        }
+    }
+    let wanted = sql.and_all(parts)
+    let key = kit.list_key(given)
+    let order = kit.list_order(given)
+    let rows = sql"select c.id, c.email::text as email, c.first_name, c.last_name, c.phone, c.marketing_consent,
+            c.profile::text as profile, c.status, to_jsonb(c.created_at) #>> '{}' as created_at, ${key} as sort_key
+        from customer c where ${wanted} order by ${order} limit $take".query_as<ListedCustomer>()?
+    let page = kit.page(move rows, size, |r: ListedCustomer| kit.list_cursor(given, r.sort_key, r.id))
+    let data: Vec<Customer> = []
+    for r in page.data {
+        data.push(customer_of(CustomerRow {
+            id: r.id.clone(), email: r.email.clone(), first_name: r.first_name.clone(), last_name: r.last_name.clone(),
+            phone: r.phone.clone(), marketing_consent: r.marketing_consent, profile: r.profile.clone(),
+            status: r.status.clone(), created_at: r.created_at.clone(),
+        }))
+    }
+    kit.List { data, page: kit.PageInfo { next_cursor: page.page.next_cursor.clone(), has_more: page.page.has_more } }
+}
+
+priv fn customer_search(store: str, q: str) -> sql.Query {
+    let search: str = q.trim().clone()
     // Starts compare byte by byte, which the `text_pattern_ops` indexes answer in any plan.
     let digits: str = phone_start(search)
-    let rows = if search.len() == 0u64 {
-        sql"select id, email::text as email, first_name, last_name, phone, marketing_consent, profile::text as profile, status,
-                to_jsonb(created_at) #>> '{}' as created_at
-            from customer where store_id = $store and (${email} = '' or email = ${email}::citext) and (${after} = '' or id < $after)
-            order by id desc limit $take".query_as<CustomerRow>()?
-    } else {
-        sql"select id, email::text as email, first_name, last_name, phone, marketing_consent, profile::text as profile, status,
-                to_jsonb(created_at) #>> '{}' as created_at
-            from customer where store_id = $store and (${email} = '' or email = ${email}::citext) and (${after} = '' or id < $after)
-                and id in (select id from customer where store_id = $store
-                        and lower(email::text) ~>=~ lower($search) and lower(email::text) ~<~ (lower($search) || chr(1114111))
-                    union select id from customer where store_id = $store
-                        and lower(last_name) ~>=~ lower($search) and lower(last_name) ~<~ (lower($search) || chr(1114111))
-                    union select id from customer where store_id = $store and $digits <> ''
-                        and regexp_replace(phone, '[^0-9+]', '', 'g') ~>=~ $digits
-                        and regexp_replace(phone, '[^0-9+]', '', 'g') ~<~ ($digits || chr(1114111)))
-            order by id desc limit $take".query_as<CustomerRow>()?
-    }
-    let out: Vec<Customer> = []
-    for r in rows { out.push(customer_of(r)) }
-    out
+    sql"c.id in (select id from customer where store_id = $store
+            and lower(email::text) ~>=~ lower($search) and lower(email::text) ~<~ (lower($search) || chr(1114111))
+        union select id from customer where store_id = $store
+            and lower(last_name) ~>=~ lower($search) and lower(last_name) ~<~ (lower($search) || chr(1114111))
+        union select id from customer where store_id = $store and $digits <> ''
+            and regexp_replace(phone, '[^0-9+]', '', 'g') ~>=~ $digits
+            and regexp_replace(phone, '[^0-9+]', '', 'g') ~<~ ($digits || chr(1114111)))"
 }
 
 /// The customer who has this address.

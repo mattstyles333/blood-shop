@@ -1516,3 +1516,15 @@ that is the order shown. A `stock` line is `POST /stock` under the level's lock,
 - A guide names only operations in `Operations.list()`, so a new operation appears when it is served.
 - `POST /mcp` (`src/app/mcp.blood`, `src/agent/mcp.blood`): stateless Streamable HTTP, 2026-07-28 and the `initialize` handshake. Tool names are operation IDs with underscores; schemas come from the OpenAPI document. A `pk_` key sees storefront tools, an `sk_` key the admin tools its scopes allow, and every call has HTTP's own scope check.
 - Operations with raw bytes (files, imports) and webhooks are not tools.
+
+## Lists
+
+Describe a list once, in `src/kit/lists.blood`: its fields (name, kind of value, condition and one
+line of help) and its sorts. The operation says `List: <name>.` in its doc comment and takes
+`limit`, `cursor` and `@http.request(req)`; the parameters then appear in `/openapi.json`, the SDK
+and the agent tools, and a wrong name or value is refused with the ones there are.
+
+The area reads it with `kit.need_list("<name>", req, cursor)?`. `kit.list_conditions` writes the
+ordinary conditions and the page's; push the `Own` ones and the store's onto them and join with
+`sql.and_all`. Select `kit.list_key` for the cursor, order by `kit.list_order`, and give
+`kit.list_cursor` to `kit.page`. Every filter needs an index.
