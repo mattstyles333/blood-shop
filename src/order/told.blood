@@ -20,6 +20,9 @@ pub struct CancelFacts {
     pub held: bool = false,
     /// Any of its jobs has left the workshop's first stage.
     pub begun: bool = false,
+    /// Some of the money came by hand (`orders.mark_paid`): only staff can send that back, and a
+    /// refund of it is noted as sent the moment it is made.
+    pub by_hand: bool = false,
     /// The caller only looks at the company's orders.
     pub viewer: bool = false,
 }
@@ -27,13 +30,15 @@ pub struct CancelFacts {
 /// Narrower than what `orders.cancel` takes: that goes on until something is sent, but once work has
 /// begun the shopper talks to the shop.
 pub fn cancel_is_offered(f: CancelFacts) -> bool {
-    if f.held || f.begun || f.viewer { return false }
+    if f.held || f.begun || f.by_hand || f.viewer { return false }
     (f.status == .PendingPayment || f.status == .Confirmed) && f.fulfilment == .Unfulfilled
 }
 
 priv fn cancel_offered(store: str, o: cart.types.Order) -> bool needs { sql.Db, kit.Ctx } fails { sql.Error } {
     let begun = sql"select exists (select 1 from work_job j join work_history h on h.store_id = j.store_id and h.job_id = j.id
         where j.store_id = $store and j.order_id = ${o.id} group by j.id having count(*) > 1)".scalar<bool>()?
+    let by_hand = sql"select exists (select 1 from payment where store_id = $store and order_id = ${o.id}
+        and provider = 'manual' and status = 'paid')".scalar<bool>()?
     let viewer: bool = match kit.Ctx.caller().company { .Some(m) => o.company.is_some() && m.role is kit.Role.Viewer, .None => false }
-    cancel_is_offered(CancelFacts { status: o.status, fulfilment: o.fulfilment_status, held: o.being_checked, begun, viewer })
+    cancel_is_offered(CancelFacts { status: o.status, fulfilment: o.fulfilment_status, held: o.being_checked, begun, by_hand, viewer })
 }
