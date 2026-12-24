@@ -43,7 +43,7 @@ pub fn flow_checkout(store: str, order: str, use_credit: Option<bool>, expected_
 /// is refused while the live payment is still open. Nothing is written; `flow_pay` checks again.
 pub fn before_close_pay(store: str, order: str, use_credit: bool, expected_due: Option<i64>) -> str needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered, engine.BadMoneyInput } {
     let o = lock_rows(store, order)?
-    if o.hold != .None || o.status != "pending_payment" { return "unchanged" }
+    if o.hold != .None || (o.status != "pending_payment" && !changed_after_payment(store, order)?) { return "unchanged" }
     let due = credit.owed(store, order, o.currency)?
     if use_credit {
         if kit.signed_in() is .Some(who) {
@@ -81,7 +81,11 @@ pub fn flow_pay(store: str, order: str, closed: str, use_credit: bool, expected_
     if expected_due is .Some(expected) {
         if expected != due { fail kit.refuse("price_changed", "What is left to pay has changed.") }
     }
-    if due == 0 { confirm_paid(store, order)? } else { provider_payment(store, order, due, o.currency, provider)? }
+    if due == 0 {
+        if o.status == "pending_payment" { confirm_paid(store, order)? }
+    } else {
+        provider_payment(store, order, due, o.currency, provider)?
+    }
     after_ledger(store, order)?
     "applied $applied due $due"
 }
@@ -98,9 +102,10 @@ priv fn provider_payment(store: str, order: str, amount: i64, currency: str, pro
 /// when staff asked. False: something moved, so write nothing and answer with the current state.
 /// True: the closed payment is now `cancelled`. An order on account is `confirmed`: always false.
 priv fn still_as_closed(store: str, order: str, o: OrderNow, closed: str, seen: str) -> bool needs { sql.Db } fails { sql.Error } {
-    if o.status != "pending_payment" { return false }
+    let changed = changed_after_payment(store, order)?
+    if o.status != "pending_payment" && !(changed && credit.owed(store, order, o.currency)? > 0) { return false }
     let moved = sql"select exists (select 1 from payment where store_id = $store and order_id = $order
-            and provider <> 'store_credit' and status = 'paid' and id <> all(string_to_array($seen, ',')))
+            and provider <> 'store_credit' and status = 'paid' and not $changed and id <> all(string_to_array($seen, ',')))
         or exists (select 1 from payment where store_id = $store and order_id = $order
             and status in ('created', 'requires_action', 'authorised') and id <> $closed)".scalar<bool>()?
     if moved { return false }
@@ -118,6 +123,7 @@ priv fn spent_credit(store: str, order: str) -> bool needs { sql.Db } fails { sq
 /// `late_payment` hold does not stop it: a revival asks about money, not about the hold.
 priv fn may_revive(store: str, order: str) -> bool needs { sql.Db } fails { sql.Error } {
     sql"select o.status = 'cancelled' and coalesce(o.hold, 'late_payment') = 'late_payment'
+            and not exists (select 1 from order_change x where x.store_id = o.store_id and x.order_id = o.id)
             and coalesce(o.cancel_reason, '') not in ('shopper', 'staff')
             and c.status <> 'completed' and c.version = o.cart_version
             and not exists (select 1 from orders n where n.store_id = o.store_id and n.cart_id = o.cart_id
@@ -207,8 +213,13 @@ pub fn arrived_late(store: str, order: str, o: OrderNow, payment: str, currency:
 pub fn flow_capture(store: str, order: str, payment: str, amount: i64, currency: str) -> str needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
     let o = lock_rows(store, order)?
     if !record_capture(store, order, payment, amount, currency)? { return "already recorded" }
+    // The rest of a changed order: it is confirmed already. More than it asked for is late money.
+    let rest: bool = o.hold == .None && currency == o.currency && changed_after_payment(store, order)?
+        && credit.owed(store, order, o.currency)? >= 0
     let said: str = if o.status == "pending_payment" {
         apply_capture(store, order, o, currency)?
+    } else if rest {
+        "paid"
     } else {
         arrived_late(store, order, o, payment, currency)?
     }
@@ -223,9 +234,10 @@ pub fn flow_mark_paid(store: str, order: str, amount: i64) -> str needs { sql.Db
     if amount <= 0 { fail kit.refuse("invalid_input", "Say an amount above 0.") }
     if o.status == "awaiting_confirmation" { fail kit.refuse("invalid_state", "Confirm the order first.") }
     let terms = on_terms(store, order)?
-    if !terms && (o.status == "confirmed" || o.status == "completed") { fail kit.refuse("invalid_state", "Nothing is owed here.") }
+    let rest: bool = changed_after_payment(store, order)? && credit.owed(store, order, o.currency)? > 0
+    if !terms && !rest && (o.status == "confirmed" || o.status == "completed") { fail kit.refuse("invalid_state", "Nothing is owed here.") }
     // The provider is asked to close it first; the stand-in has none to ask.
-    if o.status == "pending_payment" {
+    if o.status == "pending_payment" || rest {
         let _ = sql"update payment set status = 'cancelled' where store_id = $store and order_id = $order
             and status in ('created', 'requires_action', 'authorised')".exec()?
     }
@@ -237,7 +249,7 @@ pub fn flow_mark_paid(store: str, order: str, amount: i64) -> str needs { sql.Db
     if !terms {
         if o.status == "pending_payment" {
             let _ = apply_capture(store, order, o, o.currency)?
-        } else {
+        } else if !rest {
             let _ = arrived_late(store, order, o, id, o.currency)?
         }
     }
