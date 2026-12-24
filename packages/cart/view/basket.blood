@@ -81,6 +81,20 @@ priv fn beside_sign_in(c: cart.types.Cart) -> cart.types.Cart {
     out
 }
 
+/// A line's problem, with the item it is about.
+priv fn named(c: cart.types.Cart, line: str, message: str) -> str {
+    for l in c.lines {
+        if l.id == line { return "${l.title}: $message" }
+    }
+    message.clone()
+}
+
+/// Whether something left out of the total is left out because its price is on request.
+priv fn asks_price(c: cart.types.Cart) -> bool {
+    c.shipping_options.any({ o => o.selected && o.status is .OnRequest })
+        || c.lines.any({ l => l.total is .None && !l.problems.any({ p => p.code == "unpriced" || p.code == "unavailable" || p.code == "line_lapsed" }) })
+}
+
 /// The wallets this cart can be paid with straight away.
 pub fn express_slot(c: cart.types.Cart) -> Slot {
     let codes: Vec<cart.types.PaymentCode> = []
@@ -99,7 +113,7 @@ priv fn blocked(lang: cart.words.Lang, c: cart.types.Cart) -> cart.html.Html {
     let items: Vec<cart.html.Html> = []
     for b in waits {
         let inside: cart.html.Html = match b.line_id {
-            .Some(id) => cart.html.el("a", [cart.html.attr("href", "#line-$id")], [cart.html.text(b.message)]),
+            .Some(id) => cart.html.el("a", [cart.html.attr("href", "#line-$id")], [cart.html.text(named(c, id, b.message))]),
             .None => cart.html.text(b.message),
         }
         items.push(cart.html.el("li", [], [inside]))
@@ -231,7 +245,7 @@ pub fn basket_page(lang: cart.words.Lang, site: Site, v: BasketView) -> str {
         body.push(code_box(lang, site, v, "code"))
         body.push(credit_of(lang, site, c))
     }
-    if c.total_is_partial && !c.prices_hidden { body.push(notice(.Neutral, .None, [para(cart.words.word(lang, .PartialMsg))])) }
+    if c.total_is_partial && !c.prices_hidden && asks_price(c) { body.push(notice(.Neutral, .None, [para(cart.words.word(lang, .PartialMsg))])) }
     if go {
         body.push(recap(lang, cart_sums(c)))
         body.push(onward(lang, site, c, "only-sm"))
