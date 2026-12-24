@@ -6507,6 +6507,8 @@ export interface Quantity {
 
 /** One parcel (contract section 19). */
 export interface Shipment {
+  /** What `orders.ready` and `orders.deliver` name it by. */
+  id: string;
   carrier: string | null;
   tracking_number: string | null;
   tracking_url: string | null;
