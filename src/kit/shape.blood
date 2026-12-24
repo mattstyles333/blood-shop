@@ -16,7 +16,7 @@ pub struct SchemaDef {
     pub name: str,
     /// The schema as a request body: what has a default or is an `Option` may be left out.
     pub json: str,
-    /// The schema as a response, where every field is always sent; empty when it equals `json`.
+    /// The schema as a response, where every field not marked `omit_empty` is sent; empty when it equals `json`.
     pub response: str = "",
     pub props: Vec<Prop>,
 }
@@ -28,13 +28,15 @@ pub struct SchemaNode {
     pub target: str = "",
     /// Whether the key may be left out of a request.
     pub optional: bool = false,
+    /// The field's key is left out of a response when empty.
+    pub omitted: bool = false,
     pub defs: Vec<SchemaDef> = [],
     /// Set for a body that is not JSON: its media type.
     pub media: str = "",
 }
 
 /// The JSON Schema of `Self`. Derive it; hand-write it only for a type with its own wire form.
-@deriver(kit.derive_shape, attrs: kit.ShapeAttrs, uses: [kit.schema_field, kit.schema_object, kit.schema_enum, kit.schema_seen, kit.schema_ref, std.json.encode])
+@deriver(kit.derive_shape, attrs: kit.ShapeAttrs, uses: [kit.schema_field, kit.schema_object, kit.schema_enum, kit.schema_seen, kit.schema_ref, kit.schema_omitted, std.json.encode])
 pub trait Shape {
     /// `seen` holds the full paths of the structs already described, so a type may contain itself.
     fn shape(mut seen: Vec<str>) -> SchemaNode
@@ -47,6 +49,9 @@ pub struct ShapeAttrs {
     pub format: str = "",
     pub minimum: i64 = 0,
     pub maximum: i64 = 0,
+    /// Set beside `@std.Json(omit_empty: true)`, which this deriver cannot see: the response then
+    /// lists the field as optional and never null.
+    pub omit_empty: bool = false,
 }
 
 /// A schema with no name of its own.
@@ -170,10 +175,32 @@ priv fn with_keywords(json: str, extra: str) -> str {
     "$head$extra}"
 }
 
+/// Used by the deriver: a field marked `omit_empty`.
+pub fn schema_omitted(move node: SchemaNode) -> SchemaNode {
+    node.omitted = true
+    node
+}
+
+/// The schema of a value that is there: an `Option`'s without its `null`.
+priv fn present(json: str) -> str {
+    let head: str = "{\"anyOf\":["
+    let tail: str = ",{\"type\":\"null\"}]}"
+    if !json.starts_with(head) || !json.ends_with(tail) { return json.clone() }
+    let bytes: [u8] = json
+    std.bytes.to_str(bytes[head.len()..bytes.len - tail.len()]) ?? json.clone()
+}
+
+/// One property: the node's schema with the field's keywords.
+priv fn property(json: str, extra: str) -> str {
+    // A bare `$$ref` takes no siblings in every reader, so only that case is wrapped.
+    if json.starts_with("{\"$$ref\"") && extra.len() > 0u64 { "{\"allOf\":[$json]$extra}" } else { with_keywords(json, extra) }
+}
+
 /// Used by the deriver: registers the object `name` and returns a `$$ref` to it.
 pub fn schema_object(name: str, doc: str, move fields: Vec<SchemaField>) -> SchemaNode {
     let props: Vec<Prop> = []
     let body: str = ""
+    let answered: str = ""
     let required: str = ""
     let always: str = ""
     let defs: Vec<SchemaDef> = []
@@ -182,13 +209,14 @@ pub fn schema_object(name: str, doc: str, move fields: Vec<SchemaField>) -> Sche
         let extra: str = f.extra.clone()
         if f.example.len() > 0u64 { extra.push(",\"example\":${example_json(f.example, f.node)}") }
         if f.doc.len() > 0u64 { extra.push(",\"description\":${std.json.encode(f.doc)}") }
-        let inline: str = f.node.json.clone()
-        // A bare `$$ref` takes no siblings in every reader, so only that case is wrapped.
-        let is_ref = inline.starts_with("{\"$$ref\"")
-        let value: str = if is_ref && extra.len() > 0u64 { "{\"allOf\":[$inline]$extra}" } else { with_keywords(inline, extra) }
-        body.push("${std.json.encode(f.name)}:$value")
-        if always.len() > 0u64 { always.push(",") }
-        always.push(std.json.encode(f.name))
+        body.push("${std.json.encode(f.name)}:${property(f.node.json, extra)}")
+        if answered.len() > 0u64 { answered.push(",") }
+        let sent: str = if f.node.omitted { present(f.node.json) } else { f.node.json.clone() }
+        answered.push("${std.json.encode(f.name)}:${property(sent, extra)}")
+        if !f.node.omitted {
+            if always.len() > 0u64 { always.push(",") }
+            always.push(std.json.encode(f.name))
+        }
         if !f.defaulted && !f.node.optional {
             if required.len() > 0u64 { required.push(",") }
             required.push(std.json.encode(f.name))
@@ -200,7 +228,8 @@ pub fn schema_object(name: str, doc: str, move fields: Vec<SchemaField>) -> Sche
     let head: str = "{\"type\":\"object\"$about,\"additionalProperties\":false,\"properties\":{$body}"
     let req: str = if required.len() > 0u64 { ",\"required\":[$required]" } else { "" }
     let all: str = if always.len() > 0u64 { ",\"required\":[$always]" } else { "" }
-    let response: str = if all == req { "" } else { "$head$all}" }
+    let reply: str = "{\"type\":\"object\"$about,\"additionalProperties\":false,\"properties\":{$answered}$all}"
+    let response: str = if reply == "$head$req}" { "" } else { reply }
     defs.push(SchemaDef {
         name: name.clone(),
         json: "$head$req}",
@@ -284,7 +313,7 @@ pub fn literal_schema(json: str) -> SchemaNode { plain_schema("{\"const\":$json}
 priv fn keywords(attrs: Vec<std.meta.AttrArg>) -> str fails { std.meta.Refused } {
     let out: str = ""
     for a in attrs {
-        if a.key == "example" { continue }
+        if a.key == "example" || a.key == "omit_empty" { continue }
         match a.value {
             std.meta.AttrValue.Str { value } => {
                 if a.key != "format" {
@@ -320,13 +349,16 @@ priv fn plan_shape(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
             let mk_object = std.meta.declared_use(s, "kit.schema_object")?
             let is_seen = std.meta.declared_use(s, "kit.schema_seen")?
             let mk_ref = std.meta.declared_use(s, "kit.schema_ref")?
+            let mk_omitted = std.meta.declared_use(s, "kit.schema_omitted")?
             let seen = std.meta.param(mut b, 0u32)
             let items: Vec<std.meta.Expr> = []
             for f in fields {
                 let dflt = std.meta.bool_lit(mut b, !(f.default is std.meta.Default.Required))
                 let extra: str = keywords(f.attrs.clone())?
                 let example: str = example_of(f.attrs.clone())?
-                items.push(quote { $mk_field($(f.name), $(f.doc), $dflt, $extra, $example, $tr.shape::<$(f.ty)>(mut $seen)) })
+                let node = quote { $tr.shape::<$(f.ty)>(mut $seen) }
+                let node = if std.meta.attr_bool(f.attrs.clone(), "omit_empty")? { quote { $mk_omitted($node) } } else { node }
+                items.push(quote { $mk_field($(f.name), $(f.doc), $dflt, $extra, $example, $node) })
             }
             let again = std.meta.param(mut b, 0u32)
             quote {
