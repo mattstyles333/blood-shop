@@ -112,6 +112,20 @@ priv fn purchase_event(name: str, id: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, s
     kit.emit("purchase_order.$name", "purchase_order", id, kit.empty_object())?
 }
 
+/// Makes a draft from a checked input and gives its ID.
+pub fn start_draft(store: str, input: PurchaseOrderInput) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    let (currency, location) = draft_terms(store, input)?
+    // The number is the last lock taken; until then the row holds one no order can have.
+    let id = sql"insert into purchase_order (store_id, number, supplier_id, location_id, currency, delivery_cost, expected_on, reference, notes)
+        values ($store, -txid_current(), ${input.supplier_id}, $location, $currency, ${input.delivery_cost}, ${input.expected_on}::date,
+            ${input.reference}, ${input.notes}) returning id".scalar<str>()?
+    write_lines(store, id, input.supplier_id, input.lines.clone())?
+    let number = next_purchase_number(store)?
+    let _ = sql"update purchase_order set number = $number where store_id = $store and id = $id".exec()?
+    purchase_event("created", id)?
+    id
+}
+
 /// Locks the order and refuses any status but those listed, comma separated.
 priv fn held_purchase(store: str, id: str, states: str, words: str) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered, sql.Error } {
     let .Some(status) = lock_purchase(store, id)? else { fail kit.not_found() }
@@ -206,16 +220,7 @@ pub layer Purchases.Live: Purchases needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.
         let faults = order_faults(input)
         if faults.len() > 0u64 { fail kit.invalid(faults) }
         let made: str = try {
-            let (currency, location) = draft_terms(store, input)?
-            // The number is the last lock taken; until then the row holds one no order can have.
-            let id = sql"insert into purchase_order (store_id, number, supplier_id, location_id, currency, delivery_cost, expected_on, reference, notes)
-                values ($store, -txid_current(), ${input.supplier_id}, $location, $currency, ${input.delivery_cost}, ${input.expected_on}::date,
-                    ${input.reference}, ${input.notes}) returning id".scalar<str>()?
-            write_lines(store, id, input.supplier_id, input.lines.clone())?
-            let number = next_purchase_number(store)?
-            let _ = sql"update purchase_order set number = $number where store_id = $store and id = $id".exec()?
-            purchase_event("created", id)?
-            id
+            start_draft(store, input)?
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),
