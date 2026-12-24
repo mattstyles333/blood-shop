@@ -27,6 +27,18 @@ pub const WRITTEN: [str; 49] = [
     "stock", "stock_alerts", "stock_movements", "tax_rates", "translations", "uploads",
 ]
 
+/// Admin resources that only an installation key reaches, and nothing else takes it.
+pub const INSTALLATION: [str; 2] = ["installation", "stores"]
+
+pub fn installation_path(path: str) -> bool {
+    if !admin_path(path) { return false }
+    let resource = resource_of(path)
+    for one in INSTALLATION {
+        if one == resource { return true }
+    }
+    false
+}
+
 pub fn resource_of(path: str) -> str {
     let n: u64 = 0u64
     for part in path.split("/") {
@@ -43,6 +55,7 @@ pub fn resource_of(path: str) -> str {
 pub fn admin_scope(path: str, reads: bool) -> Option<str> {
     let resource = resource_of(path)
     if resource == "session" { return .Some("read") }
+    if installation_path(path) { return .Some("installation") }
     for one in MANAGED {
         if one == resource { return .Some(if reads { "read" } else { "manage" }) }
     }
@@ -65,6 +78,8 @@ pub fn role_scopes(role: str) -> Vec<str> {
 /// The code that refuses a caller on this route, before the handler runs. `reads` is whether the
 /// method is GET or HEAD.
 pub fn route_refusal(path: str, reads: bool, kind: Kind, scopes: Vec<str>) -> Option<str> {
+    // An installation key has no store: it reaches the installation's operations only.
+    if scopes.contains("installation") && !installation_path(path) && !keyless(path) { return .Some("forbidden") }
     if admin_path(path) && !keyless(path) {
         return match kind {
             Kind.Secret => match admin_scope(path, reads) {
