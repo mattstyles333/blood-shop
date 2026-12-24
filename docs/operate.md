@@ -388,6 +388,29 @@ answers 200 when the database is reachable.
 
 Logs: `docker compose logs app`, JSON lines without request bodies or tokens, 5 files of 10 MB.
 
+## A store's own sender and switches
+
+A store sends with the server's `MAIL_*` settings until it sets its own with a key that has
+`manage`. Until then its mail comes from the server's `MAIL_FROM` under the store's name, with its
+contact address for replies; it never takes another store's sender.
+
+```sh
+curl -s -X PUT "$SHOP/v1/admin/sending" -H "Authorization: Bearer $SK" -H 'Content-Type: application/json' \
+  -d '{"from":"orders@shop.example.com","webhook_url":"https://mail.example.com/in","webhook_secret":"..."}'
+curl -s -X POST "$SHOP/v1/admin/sending/test" -H "Authorization: Bearer $SK" -H 'Content-Type: application/json' \
+  -d '{"to":"you@example.com"}'
+```
+
+A store's receiver is called as `MAIL_WEBHOOK_URL` is, signed with its own secret, over HTTPS on a
+public address, and it sends even where the server has `MAIL_MODE=log`. With Docker Compose its
+host must also be in `EGRESS_HOSTS`. A store has no SMTP setting of its own. `webhooks: false`
+stops calls to the store's endpoints; a server with `WEBHOOKS_ENABLED=false` calls none whatever
+the store says. `GET /v1/admin/checkup` names what is missing.
+
+Releases before this one know none of these settings: after a rollback to one, every store sends
+with the server's. Likewise they know no store's own payment keys, so payments taken with those are
+settled at the provider.
+
 ## Outgoing calls
 
 `egress` listens on `egress:3128`, inside the stack only. It takes plain HTTP and calls a listed
@@ -412,7 +435,7 @@ sets its own, by API or in the console:
 
 | Call | What it does |
 |---|---|
-| `PUT /v1/admin/payment_providers/{stripe or revolut}` | `public_key`, `secret_key`, `webhook_secret`, `mode` (`test` or `live`), `methods`. What is left out is kept. `capture` takes only `automatic`. |
+| `PUT /v1/admin/payment_providers/{stripe or revolut}` | `public_key`, `secret_key`, `webhook_secret`, `mode` (`test` or `live`), `methods`, and for Revolut `card_form` (`widget` or `field`; never set, it follows `REVOLUT_CARD_FORM`). What is left out is kept. `capture` takes only `automatic`. |
 | `GET /v1/admin/payment_providers` | Where each provider's settings come from, the last four characters of the secrets and when they were set. |
 | `POST /v1/admin/payment_providers/{provider}/check` | Asks the provider for a list of one payment, which proves the secret key and charges nothing. |
 | `DELETE /v1/admin/payment_providers/{provider}` | Back to the installation's settings. |
@@ -420,8 +443,12 @@ sets its own, by API or in the console:
 
 - A store with any account of its own uses only its own accounts, not the installation's keys.
 - The webhook at the provider points at the same `/v1/webhooks/{provider}` of this server.
-- A payment already under way, and its refunds, keep the keys it began with. Do not revoke old
-  keys at the provider until those are over.
+- A payment already under way, a payment session, and their refunds, keep the keys they began
+  with. Do not revoke old keys at the provider until those are over. A basket whose session was
+  opened on the old keys gets a new one on the new keys the next time it asks. If the old key is
+  already revoked (401 or 403), that session ends as `unreadable` (event
+  `payment.session_unreadable`, listed by `GET /v1/admin/payment_sessions`): check at the
+  provider whether it took money.
 - Live needs `PAYMENTS_MODE=live`. Going live, and any change on a server in that mode, needs the
   owner or a secret key with the scope `payments`. On such a server a store that sets test keys
   takes test money: its orders are confirmed and nothing is paid.
@@ -465,7 +492,7 @@ list: try them with a report-only policy first; in sandbox the first is
 - `connect-src`: `https://merchant.revolut.com https://assets.revolut.com https://pay.google.com https://google.com`
 
 **A card field under our Pay button.** `REVOLUT_CARD_FORM=field` (`widget`, the default, keeps the
-embedded checkout). The page then asks `payment_sessions.create` for a Revolut order before there
+embedded checkout); a store with its own keys may choose for itself with `card_form`. The page then asks `payment_sessions.create` for a Revolut order before there
 is a shop order, draws Revolut's card field with its token, and `carts.checkout` binds that order
 to the new one (`docs/payment-adapters.md`). Leave it at `widget` until your checkout page does
 that and the walk below has passed. Money Revolut takes in such an order while no shop order stands

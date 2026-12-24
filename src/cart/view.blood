@@ -217,6 +217,58 @@ priv fn shown(amount: Option<i64>, currency: str, locale: str) -> Option<cart.ty
     }
 }
 
+/// What an offer of units still asks for.
+priv fn offer_wanted(d: engine.RefusedDiscount, locale: str) -> Option<str> {
+    let .Some(n) = d.missing_units else { return .None }
+    let free: bool = match d.kind { .Some(kind) => kind is .QuantityFree, .None => false }
+    let key: cart.words.Key = if free { .OfferAddFree } else { .OfferAdd }
+    .Some(cart.words.filled(cart.words.Lang.of(locale), key, [("n", "$n")]))
+}
+
+/// What an offer of units gives, or what its next step would.
+priv fn offer_said(f: Facts, d: engine.AppliedDiscount, locale: str) -> Option<str> {
+    let lang = cart.words.Lang.of(locale)
+    match d.kind {
+        .Gift => .Some(cart.words.word(lang, .OfferGift)),
+        .QuantityFree => {
+            let off: i64 = 10000
+            let apart = false
+            for known in f.rules.discounts {
+                if known.id == d.id {
+                    off = known.off_bp
+                    apart = !known.gets.is_empty()
+                }
+            }
+            if apart {
+                .Some(cart.words.word(lang, .OfferReward))
+            } else if off == 10000 {
+                .Some(cart.words.word(lang, .OfferFree))
+            } else {
+                .Some(cart.words.filled(lang, .OfferLess, [("v", percent_said(off))]))
+            }
+        },
+        .TierPercent => {
+            let .Some(n) = d.next_units else { return .None }
+            let .Some(v) = d.next_value else { return .None }
+            .Some(cart.words.filled(lang, .OfferNextPercent, [("n", "$n"), ("v", percent_said(v))]))
+        },
+        .TierAmount => {
+            let .Some(n) = d.next_units else { return .None }
+            if f.hidden { return .None }
+            let .Some(v) = shown(d.next_value, f.head.currency.clone(), locale) else { return .None }
+            .Some(cart.words.filled(lang, .OfferNextAmount, [("n", "$n"), ("v", v.display.clone())]))
+        },
+        _ => .None,
+    }
+}
+
+/// 1250 basis points as "12.5".
+priv fn percent_said(bp: i64) -> str {
+    let whole = bp / 100
+    let part = bp % 100
+    if part == 0 { "$whole" } else if part % 10 == 0 { "$whole.${part / 10}" } else if part < 10 { "$whole.0$part" } else { "$whole.$part" }
+}
+
 priv fn reason_of(r: engine.DiscountRefusal) -> cart.types.DiscountReason {
     match r {
         .NotFound => cart.types.DiscountReason.NotFound,
@@ -258,6 +310,7 @@ priv fn engine_facts(f: Facts) -> engine.CartFacts {
             weight_g: good.weight_g,
             ships: good.ships,
             voucher: good.voucher,
+            gift_of: line.gift_of.clone(),
         })
     }
     let codes: Vec<str> = []
@@ -703,6 +756,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
             .Some(cart.types.ProductRef { handle: good.handle.clone(), title: good.product_title.clone() })
         }
         lines.push(cart.types.Line {
+            free_gift: line.gift_of.is_some(),
             id: line.id.clone(),
             sku: good.sku.clone(),
             variant_id: line.variant_id.clone(),
@@ -884,7 +938,9 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
             if (l.discount ?? 0) > 0 { discounted.push(l.id.clone()) }
         }
         for d in t.discounts {
+            let note: Option<str> = offer_said(f, d, locale)
             discounts.push(cart.types.Discount {
+                note,
                 code: d.code.clone(),
                 title: d.title.clone(),
                 source: source_of(f.codes, d.code),
@@ -909,7 +965,9 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
                 },
                 .None => .None,
             }
+            let note: Option<str> = offer_wanted(d, locale)
             let said = cart.types.Discount {
+                note,
                 code: d.code.clone(),
                 title: (d.title ?? (d.code ?? "")).clone(),
                 source: source_of(f.codes, d.code),

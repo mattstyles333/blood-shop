@@ -7,11 +7,20 @@ fn money_pick(mut t: std.Tape, n: u64) -> i64 {
 }
 
 fn money_random_discount(mut t: std.Tape, id: str, scale: u64) -> Discount {
-    let kind: DiscountKind = match t.pick(4) { 0 => .Percent, 1 => .Amount, 2 => .FreeShipping, _ => .QuantityFree }
-    let value: i64 = match kind { .Percent => money_pick(mut t, 10001), .Amount => money_pick(mut t, scale * 3), .FreeShipping => 0, .QuantityFree => 1 + money_pick(mut t, 3) }
+    let kind: DiscountKind = match t.pick(7) { 0 => .Percent, 1 => .Amount, 2 => .FreeShipping, 3 => .QuantityFree, 4 => .TierPercent, 5 => .TierAmount, _ => .Gift }
+    let value: i64 = match kind { .Percent => money_pick(mut t, 10001), .Amount => money_pick(mut t, scale * 3), .QuantityFree | .Gift => 1 + money_pick(mut t, 3), .FreeShipping | .TierPercent | .TierAmount => 0 }
     let d = money_off(id, kind, value)
     d.combines = t.pick(3) != 0
-    if kind is .QuantityFree { d.min_quantity = .Some(1 + money_pick(mut t, 4)) }
+    if kind is .QuantityFree {
+        d.min_quantity = .Some(1 + money_pick(mut t, 4))
+        if t.pick(2) == 1 { d.off_bp = money_pick(mut t, 10001) }
+        if t.pick(4) == 3 { d.gets = ["l${t.pick(5)}"] }
+    }
+    if kind is .TierPercent || kind is .TierAmount {
+        let most: u64 = if kind is .TierPercent { 10001 } else { scale * 3 }
+        let at = 1 + money_pick(mut t, 3)
+        d.tiers = [Tier { quantity: at, value: money_pick(mut t, most) }, Tier { quantity: at + 1 + money_pick(mut t, 3), value: money_pick(mut t, most) }]
+    }
     if t.pick(3) == 2 { d.applies_to = ["l${t.pick(3)}", "l${t.pick(5)}"] }
     d
 }
@@ -37,6 +46,13 @@ fn money_random_cart(mut t: std.Tape) -> CartFacts {
     c.zones = money_delivery(money_pick(mut t, scale), free)
     for i in 0..t.pick(5) {
         c.discounts.push(money_random_discount(mut t, "d$i", scale))
+    }
+    for d in c.discounts {
+        if d.kind is .Gift && t.pick(3) != 0 {
+            let gift = money_item("g${d.id}", money_pick(mut t, scale), 1, classes[t.pick(4)])
+            gift.gift_of = .Some(d.id.clone())
+            c.lines.push(gift)
+        }
     }
     c
 }
