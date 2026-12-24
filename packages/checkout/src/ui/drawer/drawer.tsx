@@ -4,12 +4,14 @@
  */
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useCart, useCheckout, useStore } from "../../react/index.ts";
-import type { BasketLine, Line, Notice as CartNotice } from "../../core/types.ts";
+import type { BasketLine, Cart, Line, Notice as CartNotice } from "../../core/types.ts";
 import { useParts } from "../context.ts";
 import { chosen, Picture } from "../parts/lines.tsx";
 import { deliveryLine } from "../page/summary.tsx";
 import { useShell } from "../shop.tsx";
 import { useWords } from "../words.ts";
+
+type Discount = Cart["discounts"][number];
 
 export interface BasketDrawerProps {
   /** Give both to open it from a basket button of your own. Left out, it keeps this itself. */
@@ -66,7 +68,7 @@ function Basket({ checkoutUrl = "/checkout", onCheckout, changeHref, close }: Om
   const faults = Object.fromEntries(status.missing.filter((each) => each.lineId).map((each) => [each.lineId!, each.message]));
   const onRequest = lines.some((row) => row.line && !row.line.total);
   const amount = full?.total_is_partial || onRequest || !cart.totals ? null : ((cart.totals.due ?? cart.totals.total)?.display ?? null);
-  const saved = full?.discounts.filter((each) => each.code) ?? [];
+  const codes = full?.discounts.filter((each) => each.code) ?? [];
   const automatic = full?.discounts.filter((each) => each.source === "automatic") ?? [];
 
   // The button pressed goes with what it removed: focus stays in the panel.
@@ -78,24 +80,39 @@ function Basket({ checkoutUrl = "/checkout", onCheckout, changeHref, close }: Om
 
   // Unsent changes live only in this page: leave once the server has them, and not if it refused one.
   const [going, setGoing] = useState<number | null>(null);
+  const offline = useOffline() || cart.offline;
+  // A press while offline is answered at the button, spoken anew each time, and lets go of it.
+  const [refused, setRefused] = useState(0);
   useEffect(() => {
-    if (going === null || cart.saving || !cart.amountsCurrent) return;
+    if (going === null) return;
+    if (offline) {
+      setGoing(null);
+      setRefused((times) => times + 1);
+      return;
+    }
+    if (cart.saving || !cart.amountsCurrent) return;
     setGoing(null);
     if (notices.length > going) return;
     if (onCheckout) onCheckout();
     else location.assign(checkoutUrl);
-  }, [going, cart.saving, cart.amountsCurrent]);
+  }, [going, offline, cart.saving, cart.amountsCurrent]);
+
+  // A code is said once, with what it saves or why it does not, and Remove beside it.
+  const code = (each: Discount) => (
+    <p key={each.code} className={each.applied ? "bsc-saves" : "bsc-unsaved"}>
+      <span>{each.applied ? (each.amount?.amount ? say("ck.saves", { code: each.code!, x: each.amount.display }) : `${each.code}: ${each.title}`) : each.message?.includes(each.code!) ? each.message : `${each.code}: ${each.message ?? ""}`}</span>
+      <button type="button" className="bsc-link" onClick={() => (cart.removeCode(each.code!), stay())}>
+        {say("remove")}
+        <span className="bsc-sr"> {each.code}</span>
+      </button>
+    </p>
+  );
 
   return (
     <div className="bsc-drawer" ref={root}>
       <div className="bsc-drawer-logo">{logo ? <img className="bsc-logo" src={logo.url} alt={logo.alt || store!.name} width={logo.width} height={logo.height} /> : <p className="bsc-logo">{store?.name}</p>}</div>
-      {(cart.offline || notices.length > 0) && (
+      {notices.length > 0 && (
         <div className="bsc-drawer-notices">
-          {cart.offline && (
-            <Notice tone="bad" title={say("sync.offline.h")}>
-              <p>{say("sync.offline")}</p>
-            </Notice>
-          )}
           {notices.map((each: CartNotice) => (
             <Notice key={`${each.place}${each.ref}${each.code}`} tone="bad" role="alert">
               <p>{each.message || say(OWN[each.code] ?? "broke.msg")}</p>
@@ -138,34 +155,18 @@ function Basket({ checkoutUrl = "/checkout", onCheckout, changeHref, close }: Om
                 <p key={each.title} className="bsc-offer">
                   {each.title} <Money value={each.amount.display} current={cart.amountsCurrent} />
                 </p>
-              ) : each.message ? (
+              ) : each.note ? (
                 <p key={each.title} className="bsc-offer">
-                  {each.message}
+                  {each.note}
                 </p>
               ) : null,
             )}
-            {full?.notes
-              .filter((each) => each.place === "basket")
-              .map((each) => (
-                <p key={each.key} className="bsc-offer">
-                  {each.title && <strong>{each.title} </strong>}
-                  {each.text}
-                </p>
-              ))}
             {full?.notices.map((each) => (
               <p key={each.code} className="bsc-offer">
                 {each.message}
               </p>
             ))}
-            {saved.map((each) => (
-              <p key={each.code} className="bsc-code-on">
-                <span>{each.applied ? each.code : `${each.code}: ${each.message ?? ""}`}</span>
-                <button type="button" className="bsc-link" onClick={() => (cart.removeCode(each.code!), stay())}>
-                  {say("remove")}
-                  <span className="bsc-sr"> {each.code}</span>
-                </button>
-              </p>
-            ))}
+            <div aria-live="polite">{codes.filter((each) => !each.applied).map(code)}</div>
             {(full?.gift_cards ?? []).map((each) => (
               <p key={each.id} className="bsc-code-on">
                 <span>
@@ -184,18 +185,25 @@ function Basket({ checkoutUrl = "/checkout", onCheckout, changeHref, close }: Om
                 <span>{say("credit.have", { x: full.credit.available.display })}</span>
               </label>
             )}
+            {full?.notes
+              .filter((each) => each.place === "basket")
+              .map((each) => (
+                <p key={each.key} className="bsc-offer bsc-soft">
+                  {each.title && <strong>{each.title} </strong>}
+                  {each.text}
+                </p>
+              ))}
           </div>
           <div className="bsc-drawer-foot" style={{ marginBottom: bottomInset || undefined }}>
             <div aria-live="polite">
-              {saved.map((each) =>
-                each.applied && each.amount ? (
-                  <p key={each.code} className="bsc-saves">
-                    {say("ck.saves", { code: each.code!, x: each.amount.display })}
-                  </p>
-                ) : null,
-              )}
+              {codes.filter((each) => each.applied).map(code)}
               {full && <p className="bsc-when">{deliveryLine(full, say)}</p>}
             </div>
+            {offline && (
+              <Notice key={refused} tone="bad" role={refused ? "alert" : "status"} title={say("sync.offline.h")}>
+                <p>{say("sync.offline")}</p>
+              </Notice>
+            )}
             <button type="button" className="bsc-button" data-old={cart.amountsCurrent ? undefined : ""} aria-busy={going !== null} onClick={() => setGoing(notices.length)}>
               {amount ? say("ck.check.out", { x: amount }) : say("checkout")}
             </button>
@@ -207,11 +215,35 @@ function Basket({ checkoutUrl = "/checkout", onCheckout, changeHref, close }: Om
   );
 }
 
+/** The browser itself knows it has no network, before any call has failed. */
+function useOffline(): boolean {
+  const [off, setOff] = useState(() => !navigator.onLine);
+  useEffect(() => {
+    const look = () => setOff(!navigator.onLine);
+    addEventListener("online", look);
+    addEventListener("offline", look);
+    return () => {
+      removeEventListener("online", look);
+      removeEventListener("offline", look);
+    };
+  }, []);
+  return off;
+}
+
 function Row({ row, one, fault, href, onRemove }: { row: BasketLine; one: boolean; fault: string | undefined; href: string | null; onRemove(): void }) {
   const say = useWords();
   const { Money } = useParts();
   const cart = useCart();
+  const { set } = useCheckout();
   const line = row.line;
+  const problems = line?.problems ?? [];
+  const moved = problems.some((each) => each.code === "price_changed");
+  const short = problems.some((each) => each.code === "out_of_stock");
+  const most = line?.max_quantity ?? null;
+  const was = line?.was?.unit && line.unit ? say("price.moved", { was: line.was.unit.display, now: line.unit.display }) : "";
+  // A price that moved is said by its two amounts, not a second time by the server's sentence.
+  const wrong = moved && was ? problems.find((each) => each.code !== "price_changed")?.message : (fault ?? problems[0]?.message);
+  const named = <span className="bsc-sr"> {row.title}</span>;
   const image = line?.image;
   const name = line?.title ?? row.title;
   // A product with one variant often names it as itself.
@@ -228,11 +260,23 @@ function Row({ row, one, fault, href, onRemove }: { row: BasketLine; one: boolea
         {variant && <p>{variant}</p>}
         {summary && <p className="bsc-soft">{summary}</p>}
         {line?.reference && <p className="bsc-soft">{line.reference}</p>}
-        {line?.was?.unit && line.unit && <p className="bsc-warn">{say("price.moved", { was: line.was.unit.display, now: line.unit.display })}</p>}
-        {fault && (
+        {was && <p className="bsc-warn">{was}</p>}
+        {wrong && (
           <p className="bsc-error" role="alert">
-            {fault}
+            {wrong}
           </p>
+        )}
+        {moved && (
+          <button type="button" className="bsc-fix" onClick={() => void set({})}>
+            {say("ck.price.keep")}
+            {named}
+          </button>
+        )}
+        {short && most !== null && most > 0 && most < row.quantity && (
+          <button type="button" className="bsc-fix" onClick={() => cart.setQuantity(row.id, most)}>
+            {say("ck.stock.take", { n: most })}
+            {named}
+          </button>
         )}
         {href && (
           <a className="bsc-link" href={href}>
@@ -246,7 +290,7 @@ function Row({ row, one, fault, href, onRemove }: { row: BasketLine; one: boolea
               −
             </button>
             <output>{row.quantity}</output>
-            <button type="button" aria-label={say("qty.more")} onClick={() => cart.setQuantity(row.id, row.quantity + 1)}>
+            <button type="button" aria-label={say("qty.more")} aria-disabled={most !== null && row.quantity >= most} onClick={() => (most === null || row.quantity < most) && cart.setQuantity(row.id, row.quantity + 1)}>
               +
             </button>
           </div>
@@ -263,7 +307,8 @@ function Row({ row, one, fault, href, onRemove }: { row: BasketLine; one: boolea
 function CodeField() {
   const say = useWords();
   const { Field } = useParts();
-  const { applyCode } = useCart();
+  const { applyCode, cart } = useCart();
+  const [typed, setTyped] = useState("");
   const [open, setOpen] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -277,7 +322,7 @@ function CodeField() {
   }, [open]);
   if (!open)
     return (
-      <button ref={add} type="button" className="bsc-quiet bsc-code-add" onClick={() => setOpen(true)}>
+      <button ref={add} type="button" className="bsc-link bsc-code-add" onClick={() => setOpen(true)}>
         {say("ck.code.add")}
       </button>
     );
@@ -286,15 +331,18 @@ function CodeField() {
     const code = String(new FormData(event.currentTarget).get("code") ?? "").trim();
     if (!code || busy) return;
     setBusy(true);
+    setTyped(code.toUpperCase());
     const result = await applyCode(code);
     setBusy(false);
     taken.current = result.ok;
     setOpen(!result.ok);
     setError(result.ok ? "" : (result.fields.code ?? result.message));
   };
+  // A refused code the basket holds is said once, at its own row with Remove.
+  const listed = cart?.discounts.some((each) => !each.applied && each.code?.toUpperCase() === typed);
   return (
     <form className="bsc-code" onSubmit={send} noValidate>
-      <Field label={say("code.label")} name="code" autoFocus autoCapitalize="characters" autoComplete="off" spellCheck={false} error={error || undefined} />
+      <Field label={say("code.label")} name="code" autoFocus autoCapitalize="characters" autoComplete="off" spellCheck={false} error={(!listed && error) || undefined} />
       <button type="submit" className="bsc-quiet" aria-busy={busy}>
         {say("code.apply")}
       </button>
