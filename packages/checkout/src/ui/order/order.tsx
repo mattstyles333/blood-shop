@@ -81,7 +81,7 @@ export function OrderPage({ order: asked, fresh }: OrderPageProps) {
         <Bought order={order} use={use} />
         <Sums order={order} use={use} />
         <Return order={order} use={use} />
-        <Cancel order={order} use={use} />
+        <Cancel order={order} use={use} onDone={() => head.current?.focus()} />
         <Contact />
       </div>
     </div>
@@ -280,7 +280,7 @@ function Return({ order, use }: { order: Order; use: UseOrder }) {
 }
 
 /** Cancel the whole order: offered while the server says it may be, and asked twice. */
-function Cancel({ order, use }: { order: Order; use: UseOrder }) {
+function Cancel({ order, use, onDone }: { order: Order; use: UseOrder; onDone: () => void }) {
   const say = useWords();
   const [open, setOpen] = useState(false);
   const [error, setError] = useState("");
@@ -303,7 +303,9 @@ function Cancel({ order, use }: { order: Order; use: UseOrder }) {
     setError("");
     const result = await use.cancel();
     setBusy(false);
-    if (!result.ok) setError(result.code === "internal" || result.code === "unavailable" ? say("broke.msg") : result.message || say("broke.msg"));
+    // The button is gone with the offer: the headline says what became of the order.
+    if (result.ok) onDone();
+    else setError(result.code === "internal" || result.code === "unavailable" ? say("broke.msg") : result.message || say("broke.msg"));
   };
   return (
     <section>
