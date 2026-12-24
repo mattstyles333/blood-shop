@@ -44,9 +44,9 @@ function Drawer({ checkoutUrl }: { checkoutUrl: string }) {
   // What `cart.js` was asked to add and the shop has not answered: it keeps it and goes on trying.
   const [unsent, setUnsent] = useState<"offline" | "down" | null>(null);
   const say = useWords();
-  const { refresh, lineSaved } = useCart();
-  const latest = useRef({ refresh, lineSaved });
-  latest.current = { refresh, lineSaved };
+  const { refresh, lineSaved, count } = useCart();
+  const latest = useRef({ refresh, lineSaved, count });
+  latest.current = { refresh, lineSaved, count };
   useEffect(() => {
     show = () => setOpen(true);
     // One change is told up to three ways: by its own event, by one that asks to open, and to every
@@ -74,16 +74,26 @@ function Drawer({ checkoutUrl }: { checkoutUrl: string }) {
       waiting = undefined;
       setUnsent(null);
     };
+    // `cart.js` counts what it keeps unsent and this basket does not. What it turned down at once
+    // (more than there is) it neither counts nor tells. Not loaded yet, it has the press waiting.
+    const held = () => {
+      const shown = document.querySelector("shop-cart")?.shadowRoot?.querySelector("[data-count]")?.textContent;
+      return !shown || !(Number(shown) <= latest.current.count);
+    };
+    const wait = () => {
+      answered();
+      waiting = setTimeout(() => held() && unanswered(), ADD_WAIT);
+    };
     const unanswered = () => setUnsent(navigator.onLine ? "down" : "offline");
     const asked = (cart: CartJs) => {
-      answered();
-      waiting = setTimeout(unanswered, ADD_WAIT);
+      wait();
       // Where its own file cannot be had nothing is kept, and it says so at the button.
       const lost = () => document.querySelector("[data-shop-lost]") && answered();
       void cart.ready().then(lost, lost);
       if (!navigator.onLine) unanswered();
     };
-    const unplugged = () => waiting !== undefined && unanswered();
+    const unplugged = () => waiting !== undefined && held() && unanswered();
+    const plugged = () => waiting !== undefined && wait();
     // An order's question answered says `shop:added` too.
     const added = (event: Event) => {
       wire();
@@ -104,7 +114,7 @@ function Drawer({ checkoutUrl }: { checkoutUrl: string }) {
       const { cart } = shop;
       const { add, open: before, close } = cart;
       const unheard = [
-        cart.on("added", () => (answered(), changed(), openLast())),
+        cart.on("added", () => (wait(), changed(), openLast())),
         cart.on("refused", (said) => (answered(), setRefusal(said?.fields?.[0]?.message ?? said?.detail ?? ""))),
       ];
       Object.assign(cart, { add: (item: unknown) => (add(item), asked(shop)), open: async () => opened(), close: () => setOpen(false) });
@@ -120,6 +130,7 @@ function Drawer({ checkoutUrl }: { checkoutUrl: string }) {
     document.addEventListener("load", wire, true);
     document.addEventListener("click", pressed, true);
     addEventListener("offline", unplugged);
+    addEventListener("online", plugged);
     document.addEventListener("shop:added", added);
     document.addEventListener("shop:open-cart", opened);
     return () => {
@@ -127,6 +138,7 @@ function Drawer({ checkoutUrl }: { checkoutUrl: string }) {
       off?.();
       clearTimeout(waiting);
       removeEventListener("offline", unplugged);
+      removeEventListener("online", plugged);
       document.removeEventListener("load", wire, true);
       document.removeEventListener("click", pressed, true);
       document.removeEventListener("shop:added", added);
