@@ -355,7 +355,7 @@ export function createStore(options: Options) {
       ended = false;
       while (state.queue.length || state.stale) {
         const at = time;
-        if (state.stale && !unanswered && !(await read())) {
+        if (state.stale && !(unanswered && state.queue.length && state.cart) && !(await read())) {
           await pause(wait);
           wait = Math.min(wait * 2, longest());
           continue;
@@ -369,6 +369,7 @@ export function createStore(options: Options) {
           else {
             drop(state.queue, "check_orders");
             state.queue = [];
+            unanswered = false;
             note("cart", "check_orders");
           }
           continue;
@@ -700,12 +701,16 @@ export function createStore(options: Options) {
     time++;
     kept.set("customer", reply.token);
     if (reply.cart) {
+      // Mostly the same basket: a write without an answer is then asked again as it was.
+      if (reply.cart.id !== kept.get("id")) {
+        unanswered = false;
+        for (const write of state.queue) renew(write, "-c");
+      }
+      lastSeen = null;
       kept.set("id", reply.cart.id);
       kept.set("token", reply.cart.token);
       state.cart = null;
       state.changed = null;
-      unanswered = false;
-      for (const write of state.queue) renew(write, "-c");
     }
     state.customer = reply.customer;
     state.codeSentTo = null;
