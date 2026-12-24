@@ -217,6 +217,7 @@ export function createStore(options: Options) {
       if (at !== time) return true;
       if (lost(problem)) {
         state.offline = true;
+        emit();
         return false;
       }
       // Gone, or another person's: start afresh.
