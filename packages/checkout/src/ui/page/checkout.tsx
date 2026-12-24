@@ -1,7 +1,7 @@
 /** The checkout on one page: the dark summary, then what is typed, then Pay. */
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { useCart, useCheckout, useOrder, usePayment, useStore } from "../../react/index.ts";
-import type { Notice as CartNotice } from "../../core/types.ts";
+import type { Notice as CartNotice, ShippingOption } from "../../core/types.ts";
 import { useParts } from "../context.ts";
 import { OrderPage } from "../order/order.tsx";
 import { useShell } from "../shop.tsx";
@@ -30,6 +30,17 @@ const OWN: Record<string, string> = {
 /** How long a press waits for what is typed to be saved before it is dropped. */
 const PRESS_WAIT = 15_000;
 const sentence = (notice: CartNotice, say: Said) => notice.message || say(OWN[notice.code] ?? "broke.msg");
+
+/**
+ * The way of delivery the page takes by itself: the cheapest that comes to the shopper, one they
+ * collect only where there is no other kind, the first in the list on a tie. None without a price.
+ */
+function cheapest(options: ShippingOption[]) {
+  const sent = options.filter((each) => each.kind !== "collect");
+  let best: ShippingOption | undefined;
+  for (const each of sent.length ? sent : options) if (each.amount && (!best?.amount || each.amount.amount < best.amount.amount)) best = each;
+  return best;
+}
 
 /** The shape of the page while the basket is read. */
 export function Skeleton() {
@@ -165,10 +176,11 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
     stoppedBefore.current = stopped;
   }, [stopped]);
 
-  // With nothing chosen and one way to send it, the server's choice stands; with a choice of several, the first.
+  // With nothing chosen and one way to send it, the server's choice stands; with several, the cheapest.
   useEffect(() => {
-    const first = shippingOptions[0];
-    if (!first || cart.saving || shippingOptions.some((each) => each.selected)) return;
+    if (cart.saving || shippingOptions.some((each) => each.selected)) return;
+    const first = cheapest(shippingOptions);
+    if (!first) return;
     // Asked once for each state of the basket: a refused choice is not sent again and again.
     const ask = `${first.code}@${cart.cart?.version}`;
     if (auto.current === ask) return;
