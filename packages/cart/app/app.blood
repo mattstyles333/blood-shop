@@ -167,7 +167,7 @@ priv struct Turn {
     /// The kept ones, which `id` and `token` are not while another basket is visited.
     own: str,
     own_token: str,
-    /// The kept `stuck`: the move last refused, as `id market locale`, so it is not asked again.
+    /// The kept `stuck`: the move that did not take, as [[stuck_at]] writes it.
     stuck: str,
     /// The cart and the `page_base` it was last told, as `id base`.
     kept_base: str,
@@ -175,6 +175,8 @@ priv struct Turn {
     last: str,
     /// What the discount code in this page's address does.
     landed: str,
+    /// The notices of this visit not to be said again: `code:X` and `order:ID`.
+    told: str,
     /// The attempts kept of products bought from a wallet's sheet.
     records: Vec<cart.wallet.Held>,
     work: Vec<web.Effect>,
@@ -243,14 +245,18 @@ priv fn parsed(text: str) -> std.json.Value {
     try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => std.json.Value.Null }
 }
 
-priv fn moved_to(a: App, id: str) -> str { "$id ${a.tag_market} ${a.tag_locale}" }
+/// A move that did not take, and where the basket stood when that was answered. It holds only
+/// while the basket still stands there: a basket moved since is always brought back.
+priv fn stuck_at(id: str, market: str, locale: str, standing: std.json.Value) -> str {
+    "$id $market $locale ${web.part(standing, "market")} ${web.part(standing, "locale")}"
+}
 
 /// The body of the `carts.update` that brings an open basket to the tag's market and language.
-/// None when it is there, is an order's, or the same move was refused (`stuck`).
+/// None when it is there, is an order's, or this move from here did not take (`stuck`).
 pub fn move_body(cart: str, market: str, locale: str, stuck: str) -> Option<str> {
     let c: std.json.Value = parsed(cart)
     if web.part(c, "status") != "open" || (c.get_view("open_order") is .Some(o) && !web.part(o, "id").is_empty()) { return .None }
-    if !elsewhere(c, market, locale) || stuck == "${web.part(c, "id")} $market $locale" { return .None }
+    if !elsewhere(c, market, locale) || stuck == stuck_at(web.part(c, "id"), market, locale, c) { return .None }
     let body: Vec<str> = ["\"version\":${web.whole(c, "version")}"]
     if !market.is_empty() { body.push("\"market\":${std.json.encode(market)}") }
     if !locale.is_empty() { body.push("\"locale\":${std.json.encode(locale)}") }
@@ -288,20 +294,21 @@ priv fn move_reply(mut a: App, mut t: Turn, id: str, status: i64, text: str) {
         let was: str = subtotal(parsed(a.cart))
         let now: str = subtotal(got)
         let name: str = word(a, "market")
-        if !was.is_empty() && !now.is_empty() && was != now && !name.is_empty() {
+        // A total that leaves out what cannot be bought here is no price to compare: the line says so.
+        if !was.is_empty() && !now.is_empty() && was != now && !name.is_empty() && !text.contains("\"code\":\"unpriced\"") {
             let said: str = word(a, "moved").replace("{country}", name).replace("{new}", now).replace("{old}", was)
             notice(mut a, "moved", said)
         }
         t.work.push(.Tell("changed"))
         // A language the shop does not have is not asked for on every page.
-        if elsewhere(got, a.tag_market, a.tag_locale) { t.work.push(.Keep { key: "stuck", value: moved_to(a, asked) }) }
+        if elsewhere(got, a.tag_market, a.tag_locale) { t.work.push(.Keep { key: "stuck", value: stuck_at(asked, a.tag_market, a.tag_locale, got) }) }
     } else if web.part(got, "code") == "version" {
         // Changed meanwhile: looked at again after the next read.
         a.due = true
         a.fresh_cart = false
     } else if status >= 400i64 && status < 500i64 && status != 408i64 && status != 429i64 {
         notice(mut a, "move_refused", web.part(got, "detail"))
-        t.work.push(.Keep { key: "stuck", value: moved_to(a, asked) })
+        t.work.push(.Keep { key: "stuck", value: stuck_at(asked, a.tag_market, a.tag_locale, parsed(a.cart)) })
     }
     let _ = feed(mut a, mut t, .Refresh)
 }
@@ -637,6 +644,25 @@ priv fn open(mut a: App, mut t: Turn) {
     a.open = true
     t.work.push(.Show { at: ".drawer", open: true })
     t.work.push(.Focus(HEAD))
+}
+
+priv fn tell(mut t: Turn, word: str) {
+    if was_told(t.told, word) { return }
+    t.told = "${t.told} $word".trim().clone()
+    t.work.push(.Stash { key: "told", value: t.told.clone() })
+}
+
+priv fn drop_landed(mut t: Turn) {
+    if t.landed.is_empty() { return }
+    t.landed = ""
+    t.work.push(.Forget("landed"))
+}
+
+/// The shopper has turned to something else: what stands beside the button goes. A placed order is
+/// only left unsaid for this visit; its Close is what ends it.
+priv fn hush(mut t: Turn) {
+    drop_landed(mut t)
+    if last_order(t.last) is .Some(v) { tell(mut t, "order:${web.part(v, "id")}") }
 }
 
 priv fn has(m: web.Message, outer: str, inner: str) -> bool {
@@ -1038,11 +1064,18 @@ priv fn picture(a: App, t: Turn) -> (str, str) {
             }
             p.shown = true
             p.vat = settled
+            // What cannot be bought here has no amount to say: its own sentence says why.
+            let gone: Vec<str> = []
+            let dead: bool = if s.server is .Some(c) {
+                for l in c.lines { if cart.view.unbuyable(l.clone()) { gone.push(l.id.clone()) } }
+                cart.view.none_buyable(c.clone())
+            } else { false }
             for l in v.lines {
                 p.units += l.quantity
                 let ids: Vec<str> = [l.id.clone()]
                 for x in l.aliases { ids.push(x.clone()) }
-                p.lines.push(PaintLine { ids: ids, quantity: l.quantity, total: cell(a, l.total, currency, locale) })
+                let total: Cell = if gone.any({ id => id == l.id }) { Cell.Is("") } else { cell(a, l.total, currency, locale) }
+                p.lines.push(PaintLine { ids: ids, quantity: l.quantity, total: total })
             }
             for row in v.adding {
                 p.units += row.item.quantity
@@ -1069,6 +1102,12 @@ priv fn picture(a: App, t: Turn) -> (str, str) {
                 p.sums.push(("total", cell(a, total, currency, locale)))
                 p.sums.push(("due", cell(a, due, currency, locale)))
                 p.sums.push(("recap", cell(a, if web.has(a.html, "data-amount=\"due\"") { due } else { total }, currency, locale)))
+                if dead {
+                    for i in 0u64..p.sums.len() {
+                        let name: str = p.sums[i].0.clone()
+                        if name == "subtotal" || name == "tax" || name == "total" || name == "due" || name == "recap" { p.sums[i] = (name, Cell.Is("—")) }
+                    }
+                }
             }
         }
         for n in s.notices {
@@ -1228,7 +1267,7 @@ pub fn update(state: str, m: web.Message) -> str {
     }
     let t = Turn {
         now: m.now, online: m.online, seed: m.seed.clone(),
-        own: m.kept("id") ?? "", own_token: m.kept("token") ?? "", stuck: m.kept("stuck") ?? "", kept_base: m.kept("base") ?? "", last: m.kept("last_order") ?? "", landed: m.kept("landed") ?? "", id: m.kept("id") ?? "", token: m.kept("token") ?? "", customer: m.kept("customer") ?? "",
+        own: m.kept("id") ?? "", own_token: m.kept("token") ?? "", stuck: m.kept("stuck") ?? "", kept_base: m.kept("base") ?? "", last: m.kept("last_order") ?? "", landed: m.kept("landed") ?? "", told: m.kept("told") ?? "", id: m.kept("id") ?? "", token: m.kept("token") ?? "", customer: m.kept("customer") ?? "",
         records: records(m),
         work: [],
     }
@@ -1297,6 +1336,7 @@ pub fn update(state: str, m: web.Message) -> str {
         },
         "toggle" => {
             a.open = web.yes(m.body, "open")
+            if a.open { hush(mut t) }
             t.work.push(.Focus(if a.open { HEAD } else { "[data-basket]" }))
         },
         "reply" => {
@@ -1306,9 +1346,16 @@ pub fn update(state: str, m: web.Message) -> str {
             if id == "drawer" { drawer_reply(mut a, mut t, status, body) }
             else if id == "disc" {
                 if status == 200i64 {
-                    t.landed = body.replace("\n", " ")
-                    t.work.push(.Stash { key: "landed", value: t.landed.clone() })
-                    t.work.push(.Emit { name: "discount", detail: t.landed.clone() })
+                    let came: str = body.replace("\n", " ")
+                    let word: str = "code:${web.part(parsed(came), "code")}"
+                    // Said once a visit, not on every page that names the same code.
+                    if !was_told(t.told, word) {
+                        tell(mut t, word)
+                        t.landed = came.clone()
+                        t.work.push(.Stash { key: "landed", value: came.clone() })
+                        t.work.push(.Wait { name: "news", ms: NEWS_MS })
+                    }
+                    t.work.push(.Emit { name: "discount", detail: came })
                 }
             }
             else if id == "code" { let _ = feed(mut a, mut t, .Refresh) }
@@ -1335,6 +1382,7 @@ pub fn update(state: str, m: web.Message) -> str {
         "timer" => {
             let name: str = web.part(m.body, "name")
             if name == "drawer" { ask_drawer(mut a, mut t) }
+            else if name == "news" { drop_landed(mut t) }
             else if name == "read" { read_order(a, mut t) }
             else if name.starts_with("wallet ") { wallet_timer(mut a, mut t, name[7u64..name.len()].clone()) }
             else {
@@ -1342,6 +1390,8 @@ pub fn update(state: str, m: web.Message) -> str {
                 settle(mut a, mut t, false)
             }
         },
+        // A press elsewhere on the page.
+        "away" => hush(mut t),
         "online" => {
             if a.drawerless() {
                 a.tries = 0i64
@@ -1389,7 +1439,8 @@ pub fn update(state: str, m: web.Message) -> str {
             t.work.push(.Say("$spoken$total"))
         }
         // What `cart.css` hangs the colours and the font on.
-        let beside: str = news(t.last, t.landed, a.texts)
+        let order: str = match last_order(t.last) { .Some(v) => "order:${web.part(v, "id")}", .None => "" }
+        let beside: str = news(if was_told(t.told, order) { "" } else { t.last.clone() }, t.landed, a.texts)
         drawn = .Some("<div class=\"sc\">$html$beside</div>")
     }
     if a.machine.is_some() && (!saved(a) || t.now - a.heard < WATCH || a.pressed > 0i64) {

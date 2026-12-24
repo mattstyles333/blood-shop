@@ -115,7 +115,7 @@ test "a basket is left when it is there, is not open, or the move was refused" {
     let uk: str = "{\"id\":\"cart_1\",\"version\":3,\"status\":\"open\",\"market\":\"uk\",\"locale\":\"en-GB\"}"
     assert move_body(uk, "", "", "") is .None
     assert move_body(uk, "uk", "en", "") is .None
-    assert move_body(uk, "eu", "fr", "cart_1 eu fr") is .None
+    assert move_body(uk, "eu", "fr", "cart_1 eu fr uk en-GB") is .None
     assert move_body(uk.replace("\"open\"", "\"completed\""), "eu", "fr", "") is .None
 }
 
@@ -125,4 +125,30 @@ test "a visited basket is neither waited for nor told the page's base" {
     assert move_awaited(own) && !move_awaited(visit)
     assert base_to_tell(own, "cart_1", "") == .Some("/fr") && base_to_tell(visit, "cart_2", "") is .None
     assert base_to_tell(own, "cart_1", "cart_1 /fr") is .None
+}
+
+test "a language the shop lacks is not asked for again, but a basket moved away since is brought back" {
+    // The shop has no en-US: the move to `us` answers in en-GB.
+    let there: str = "{\"id\":\"cart_1\",\"version\":4,\"status\":\"open\",\"market\":\"us\",\"locale\":\"en-GB\"}"
+    let kept: str = stuck_at("cart_1", "us", "en-US", parsed(there))
+    assert move_body(there, "us", "en-US", kept) is .None
+    let away: str = there.replace("\"us\"", "\"uk\"")
+    assert move_body(away, "us", "en-US", kept) == .Some("{\"version\":4,\"market\":\"us\",\"locale\":\"en-US\"}")
+    // A refused move leaves the basket where it was, and is not repeated on the next page.
+    assert move_body(away, "us", "en-US", stuck_at("cart_1", "us", "en-US", parsed(away))) is .None
+    // What was kept before this rule matches nothing.
+    assert !(move_body(there, "us", "en-US", "cart_1 us en-US") is .None)
+}
+
+priv fn code_answer(state: str, kept: str) -> (str, str) {
+    told(state, "{\"type\":\"reply\",\"id\":\"disc\",\"status\":200,\"body\":\"{\\\"code\\\":\\\"SAVE10\\\",\\\"status\\\":\\\"available\\\"}\",\"now\":4,\"online\":true,\"seed\":\"33333333333333333333333333333333\",\"kept\":$kept}")
+}
+
+test "a code is said once a visit, for a while, and goes at a press elsewhere" {
+    let (state, first) = code_answer(started("{}"), "{}")
+    assert first.contains("[\"wait\",\"news\",8000]") && first.contains("code:SAVE10")
+    let (_, again) = code_answer(state.clone(), "{\"told\":\"code:SAVE10\"}")
+    assert !again.contains("[\"wait\",\"news\"") && again.contains("discount")
+    let (_, away) = told(state, "{\"type\":\"away\",\"now\":5,\"online\":true,\"seed\":\"44444444444444444444444444444444\",\"kept\":{\"landed\":\"{}\",\"told\":\"code:SAVE10\"}}")
+    assert away.contains("landed")
 }

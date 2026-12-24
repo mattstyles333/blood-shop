@@ -10,6 +10,12 @@ pub enum Unpriced {
     Waiting
 }
 
+/// Whether the line has no price here at all, which is not a price on request.
+pub fn unbuyable(l: cart.types.Line) -> bool { l.problems.any({ p => p.code == "unpriced" }) }
+
+/// Whether nothing in the cart can be bought for want of a price.
+pub fn none_buyable(c: cart.types.Cart) -> bool { !c.lines.is_empty() && !c.lines.any({ l => !unbuyable(l.clone()) }) }
+
 /// Why this cart's amounts are null.
 pub fn why_unpriced(c: cart.types.Cart) -> Unpriced {
     if !c.prices_hidden { return Unpriced.OnRequest }
@@ -55,7 +61,7 @@ pub fn line(lang: cart.words.Lang, v: LineView) -> cart.html.Html {
     let more: Vec<cart.html.Html> = []
     if moved(lang, l) is .Some(m) { more.push(flag_line(m)) }
     // A line with no price cannot be bought: its stock says nothing.
-    if l.availability is .Some(a) && !l.problems.any({ p => p.code == "unpriced" }) {
+    if l.availability is .Some(a) && !unbuyable(l.clone()) {
         if a.status == cart.types.AvailabilityStatus.OutOfStock || a.status == cart.types.AvailabilityStatus.Unavailable {
             more.push(flag_line(cart.words.word(lang, .SoldMsg)))
         } else if ready_in(lang, l) is .Some(t) {
@@ -134,7 +140,7 @@ priv fn entered(lang: cart.words.Lang, typed: Vec<(str, Vec<(str, str)>)>, id: s
 
 /// A line that has no price is not one the shop prices on request: nothing is said for it.
 priv fn price_said(lang: cart.words.Lang, l: cart.types.Line, why: Unpriced) -> str {
-    if priced(l) is .None && l.problems.any({ p => p.code == "unpriced" }) { return "" }
+    if priced(l) is .None && unbuyable(l.clone()) { return "" }
     written(lang, priced(l), why)
 }
 
@@ -180,7 +186,7 @@ priv fn moved(lang: cart.words.Lang, l: cart.types.Line) -> Option<str> {
 /// A line with a lead time of its own says that, whatever is on the shelf for the frame. An order's
 /// line says it until it is sent. A service has no stock word.
 priv fn ready_in(lang: cart.words.Lang, l: cart.types.Line) -> Option<str> {
-    if l.service { return .None }
+    if l.service || unbuyable(l.clone()) { return .None }
     let chosen: Option<engine.LeadRange> = match l.configuration {
         .Some(c) => c.lead_days,
         .None => .None,

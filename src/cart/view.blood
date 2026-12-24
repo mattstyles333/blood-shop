@@ -8,6 +8,8 @@ pub struct Head {
     pub status: cart.types.CartStatus,
     pub version: i64,
     pub market: str,
+    /// What the market is called, for a sentence about it.
+    pub market_name: str = "",
     pub currency: str,
     pub locale: str,
     pub storefront: str,
@@ -160,6 +162,15 @@ pub fn next_of(t: Trouble, locale: str, move line_id: Option<str>) -> engine.Nex
     let field: Option<str> = if r.field.len() == 0u64 { .None } else { .Some(r.field.clone()) }
     let message: str = text.say(locale, r.code) ?? r.code.clone()
     engine.Next { code: r.code.clone(), message, field, line_id, operation: r.operation.clone() }
+}
+
+/// The blocker of a line with no price in the basket's market, which it names.
+pub fn not_sold(market: str, locale: str, move line_id: Option<str>) -> engine.Next {
+    let next: engine.Next = next_of(.Unpriced, locale, line_id)
+    if !market.is_empty() {
+        if text.say(locale, "unpriced_in") is .Some(said) { next.message = said.replace("{x}", market) }
+    }
+    next
 }
 
 priv fn shown(amount: Option<i64>, currency: str, locale: str) -> Option<cart.types.Money> {
@@ -536,7 +547,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         if !good.sellable {
             problems.push(next_of(if line.source == "custom" { Trouble.LineLapsed } else { Trouble.Unavailable }, locale, id.clone()))
         } else if good.unpriced {
-            problems.push(next_of(.Unpriced, locale, id.clone()))
+            problems.push(not_sold(f.head.market_name, locale, id.clone()))
         }
         let of_variant: i64 = match line.variant_id {
             .Some(variant) => held.lookup_str(variant) ?? line.quantity,
@@ -544,7 +555,8 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         }
         if short_of_stock(good.free, of_variant) { problems.push(next_of(.OutOfStock, locale, id.clone())) }
         if good.configuration is .Some(c) {
-            if !c.valid || !c.complete {
+            // A line that cannot be bought here is only removed: nothing is left to answer.
+            if !good.unpriced && (!c.valid || !c.complete) {
                 for p in c.problems {
                     let n = p.clone()
                     n.line_id = id.clone()
@@ -563,8 +575,11 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
             .Some(c) => !c.confirm_pd.is_empty() || c.summary.any({ row => row.deferred }),
             .None => false,
         }
-        longest = engine.longest_lead(longest, engine.line_lead(good.lead_days, made(good.availability), put_off))
-        work = engine.longest_lead(work, engine.line_lead(good.lead_days, made(good.availability), false))
+        // What cannot be bought here is not waited for.
+        if !good.unpriced {
+            longest = engine.longest_lead(longest, engine.line_lead(good.lead_days, made(good.availability), put_off))
+            work = engine.longest_lead(work, engine.line_lead(good.lead_days, made(good.availability), false))
+        }
         let private_later: bool = match good.configuration {
             .Some(c) => !c.confirm_pd.is_empty() || c.summary.any({ row => row.deferred && row.private }),
             .None => false,

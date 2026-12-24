@@ -13,6 +13,8 @@ pub struct Sums {
     pub partial: bool = false,
     /// The items whose price is not in the sum, to name them.
     pub missing: Vec<str> = [],
+    /// Nothing can be bought here: there is no sum to say.
+    pub dead: bool = false,
     /// The cheapest delivery while there is no address.
     pub delivery_from: Option<cart.types.DeliveryFrom> = .None,
     /// There is something to deliver: without, no delivery row.
@@ -81,6 +83,7 @@ pub fn withheld(all: Vec<cart.types.WithheldMethod>) -> Vec<cart.html.Html> {
 
 /// The sum that matters now: its label and its words. Only `Due` reads as money to pay.
 pub fn sum(lang: cart.words.Lang, s: Sums) -> (str, str) {
+    if s.dead { return (taxed(s, cart.words.word(lang, total_key(s))), "—") }
     let credit_used: bool = used(s) > 0i64
     // After a refund, "paid" is what the shop still holds, by card, store credit and gift cards together.
     if given_back(s.clone()) is .Some(back) {
@@ -132,6 +135,10 @@ pub fn tax_hint(lang: cart.words.Lang, s: Sums) -> str {
     }
     if s.duties_unpaid { parts.push(cart.words.word(lang, .Duties)) }
     std.text.join(parts, " ")
+}
+
+priv fn summed(lang: cart.words.Lang, s: Sums, amount: Option<cart.types.Money>) -> str {
+    if s.dead { "—" } else { written(lang, amount_said(s, amount), s.why) }
 }
 
 /// A sum that leaves something out and comes to nothing has no price in it at all.
@@ -222,8 +229,7 @@ pub fn from_said(lang: cart.words.Lang, price: cart.types.Money, min_days: Optio
 pub fn totals(lang: cart.words.Lang, s: Sums) -> cart.html.Html {
     let rows: Vec<cart.html.Html> = []
     let subtotal: cart.words.Key = if s.tax_included { .Subtotal } else { .SubtotalEx }
-    let goods: Option<cart.types.Money> = amount_said(s, s.totals.subtotal.clone())
-    rows.push(row("", cart.words.word(lang, subtotal), "subtotal", written(lang, goods, s.why)))
+    rows.push(row("", cart.words.word(lang, subtotal), "subtotal", summed(lang, s, s.totals.subtotal.clone())))
     for part in discount_rows(lang, s) { rows.push(part.clone()) }
     let delivery: cart.words.Key = if s.tax_included { .Delivery } else { .DeliveryEx }
     let carriage: str = match s.totals.shipping {
@@ -236,9 +242,9 @@ pub fn totals(lang: cart.words.Lang, s: Sums) -> cart.html.Html {
             .None => cart.words.word(lang, .DelivLater),
         },
     }
-    if s.send { rows.push(delivery_row(cart.words.word(lang, delivery), carriage, s.totals.shipping is .Some(_))) }
+    if s.send && !s.dead { rows.push(delivery_row(cart.words.word(lang, delivery), carriage, s.totals.shipping is .Some(_))) }
     if !s.tax_included && !untaxed(s) {
-        rows.push(row("", cart.words.word(lang, .Tax), "tax", written(lang, amount_said(s, s.totals.tax.clone()), s.why)))
+        rows.push(row("", cart.words.word(lang, .Tax), "tax", summed(lang, s, s.totals.tax.clone())))
     }
     let back: Option<cart.types.Money> = given_back(s.clone())
     let paid_otherwise: bool = used(s) > 0i64 && s.settle != .Stated
