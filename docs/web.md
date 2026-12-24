@@ -58,8 +58,9 @@ nothing until a `start`.
 
 What the host does around a restart:
 
-- A write with an `Idempotency-Key` whose answer the app had not read keeps that key: the same
-  method, address and body sent again get the server's first answer, and nothing is done twice.
+- A write with an `Idempotency-Key` whose answer the app had not read is kept: the same method,
+  address and body (whatever `version` it names) sent again goes with the first key and body, so
+  the server gives its first answer and nothing is done twice.
 - A reply to a request of the instance before is dropped, and its timers are cleared.
 - The `restart` listeners are called, so `cart.js` rejects the page's pending `token()`, `use()` and
   wallet `pay()`.

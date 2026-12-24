@@ -286,7 +286,7 @@ export function start(config) {
       const lost = Number(state.split(" ")[1]);
       state = "";
       age++;
-      for (const { sig, key } of unheard) again.set(sig, key);
+      for (const write of unheard) again.set(write.sig, write);
       unheard.clear();
       Object.values(waits).forEach(clearTimeout);
       for (const fn of listeners.restart ?? []) fn();
@@ -386,12 +386,14 @@ export function start(config) {
     const born = age;
     let write;
     if (headers["Idempotency-Key"]) {
-      // The same write once more after a restart takes its old key: the server answers, it does not redo.
-      const sig = `${method} ${url} ${body}`;
-      const key = again.get(sig) ?? headers["Idempotency-Key"];
+      // The same write once more after a restart goes as it went: the server answers it and does not
+      // redo it. The `version` it names does not count: the app has read a newer one since.
+      const sig = `${method} ${url} ${body.replace(/"version":\d+,?/, "")}`;
+      write = again.get(sig) ?? { sig, key: headers["Idempotency-Key"], body };
       again.delete(sig);
-      headers["Idempotency-Key"] = key;
-      unheard.add((write = { sig, key }));
+      headers["Idempotency-Key"] = write.key;
+      body = write.body;
+      unheard.add(write);
     }
     const stop = new AbortController();
     const timer = setTimeout(() => stop.abort(), limit);
