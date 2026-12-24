@@ -173,6 +173,8 @@ pub struct RefundAsk {
     pub units: i64 = 0,
     /// A received return to pay for, or "".
     pub return_id: str = "",
+    /// Beside `return_id`: its delivery charge too.
+    pub delivery: bool = false,
     /// `amount` beside `lines` or `return_id`.
     pub less: Option<i64> = .None,
     pub money: bool = true,
@@ -209,6 +211,7 @@ pub fn flow_refund(store: str, order: str, ask: RefundAsk) -> str needs { sql.Db
     // A card refund of this return that failed left its credit note standing: it is sent again
     // without another.
     let resend: bool = false
+    if ask.delivery && ask.return_id == "" { fail kit.refuse("invalid_input", "`delivery` goes with `return_id`.") }
     if ask.return_id != "" {
         if lines || purpose != "" || !ask.money || (ask.cur != "" && ask.cur != o.currency) {
             fail kit.refuse("invalid_input", "`return_id` goes alone, or with `amount`, `to`, `payment_id` or `reference`.")
@@ -220,8 +223,19 @@ pub fn flow_refund(store: str, order: str, ask: RefundAsk) -> str needs { sql.Db
         let .Some(back) = found else { fail kit.not_found() }
         if !back.received { fail kit.refuse("invalid_state", "Receive the return first.") }
         let due = refund_due(store, order, o.currency)?
-        let (again, cap) = payable(back.share, back.noted, back.refunded, charge_left(store, order, o.currency)?, due)
+        let carriage: i64 = 0i64
+        if ask.delivery {
+            let found = delivery_back(store, order)?
+            if found is .Some(d) && d.0 == ask.return_id { carriage = d.1 }
+            if carriage == 0i64 { fail kit.refuse("invalid_state", "No delivery charge is left to refund with this return.") }
+        }
+        let (again, cap) = payable(back.share + carriage, back.noted, back.refunded, charge_left(store, order, o.currency)?, due)
         resend = again
+        // What failed goes again first: it has its credit note, delivery would need another.
+        if resend && carriage > 0i64 { fail kit.refuse("invalid_state", "Send the failed refund again first, without `delivery`.") }
+        if carriage > 0i64 {
+            let _ = sql"update return_request set delivery = delivery + $carriage where store_id = $store and id = ${ask.return_id}".exec()?
+        }
         if cap <= 0 { fail kit.refuse("invalid_state", "This return has been paid back.") }
         amount = ask.less ?? cap
         if amount <= 0 || amount > cap { fail kit.refuse("invalid_input", "`amount` is above 0 and no more than the return is still worth.") }

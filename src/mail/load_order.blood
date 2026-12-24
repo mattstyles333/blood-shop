@@ -481,6 +481,7 @@ pub fn refunded_facts(store: str, refund: str, address: str, secret: str) -> Loa
             join payment p on p.store_id = r.store_id and p.id = r.payment_id
         where r.store_id = $store and r.id = $refund and r.status = 'done'".query_opt<SentBack>()?
     let .Some(r) = found else { return Loaded.Stale }
+    let told = order.delivery_told(store, r.order_id.clone())?
     let order: str = r.order_id.clone()
     let to: RefundTo = if !r.gift_card.is_empty() { RefundTo.GiftCard }
         else if r.provider == "store_credit" { RefundTo.StoreCredit }
@@ -488,6 +489,7 @@ pub fn refunded_facts(store: str, refund: str, address: str, secret: str) -> Loa
         else { RefundTo.Card }
     Loaded.Ready(Facts.Refunded { refund: RefundFacts {
         number: r.number.clone(), page: page_of(store, order, secret)?, currency: r.currency.clone(), parts: [(to, r.amount)], po: r.po.clone(), credit_note: r.credit_note, gift_card: r.gift_card.clone(),
+        delivery_told: told,
     } }, address.clone())
 }
 
@@ -538,14 +540,35 @@ pub fn account_credited_facts(store: str, entry: str, address: str, secret: str)
     news(store, r.clone(), .Credited, [], address, secret)?
 }
 
+/// A return the shopper has just asked for. Once staff answer, their mail says it all.
+pub fn asked_back_facts(store: str, id: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    return_mail(store, id, .Asked, address, secret)?
+}
+
 /// A return as staff answered it, or once its goods are back (`back`).
 pub fn return_facts(store: str, id: str, back: bool, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    return_mail(store, id, if back { .Received } else { .Answered }, address, secret)?
+}
+
+/// Which mail about a return is read.
+@derive(Copy, std.Eq)
+priv enum ReturnStage {
+    Asked,
+    Answered,
+    Received,
+}
+
+priv fn return_mail(store: str, id: str, stage: ReturnStage, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let back: bool = stage == .Received
     let found = sql"select o.id as order_id, coalesce(o.number::text, '') as number, o.po_number as po,
             r.status, 0::bigint as amount, o.currency, false as credit_note, false as refunding
         from return_request r join orders o on o.store_id = r.store_id and o.id = r.order_id
         where r.store_id = $store and r.id = $id".query_opt<NewsRow>()?
     let .Some(r) = found else { return Loaded.Stale }
-    let what: News = if back {
+    let what: News = if stage == .Asked {
+        if r.status != "requested" { return Loaded.Stale }
+        News.ReturnAsked
+    } else if back {
         if r.status != "received" && r.status != "closed" { return Loaded.Stale }
         News.ReturnReceived
     } else if r.status == "approved" {
@@ -561,7 +584,7 @@ pub fn return_facts(store: str, id: str, back: bool, address: str, secret: str) 
         from return_line q join order_line l on l.store_id = q.store_id and l.id = q.order_line_id
             join orders o on o.store_id = l.store_id and o.id = l.order_id
         where q.store_id = $store and q.return_id = $id order by l.position, l.id".query_as<ItemRow>()?
-    let said: Option<str> = if back { .None } else {
+    let said: Option<str> = if stage != .Answered { .None } else {
         sql"select message from return_request where store_id = $store and id = $id and message is not null".scalar_opt<str>()?
     }
     match news(store, r.clone(), what, rows, address, secret)? {
