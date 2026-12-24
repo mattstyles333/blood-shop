@@ -31,6 +31,27 @@ fn send_code(d: Desk, email: str) -> Reply needs { sql.Db, kit.Operations } fail
     Reply { html: cart.view.code_page(cart.words.Lang.of(c.locale), at, view) }
 }
 
+/// The same from an order's page: the order stays, and no basket is touched.
+fn order_code(d: Desk, email: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let reply = call(d, "auth.request_code", [], object([("email", text(email))]), .None)
+    if !ok(reply) { return order_sign_in(d, email.clone(), false, refusal(reply), reply.status)? }
+    order_sign_in(d, email.clone(), true, cart.view.Refusal {}, 200u16)?
+}
+
+fn order_signed_in(d: Desk, form: Vec<(str, str)>) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let email: str = value(form, "email")
+    if value(form, "do") == "resend" { return order_code(d, email)? }
+    let members: Vec<(str, str)> = [("email", text(email)), ("code", text(value(form, "code").trim().clone()))]
+    // Without the basket's token: signing in from an order takes none of it along.
+    let bare = Desk { v: d.v.clone(), secret: d.secret.clone(), cart_token: "", order_token: d.order_token.clone() }
+    let reply = call(bare, "auth.sign_in", [], object(members), .None)
+    if read<Signed>(reply) is .Some(signed) {
+        keep_session(d.v, signed.token)?
+        return redirect("${base_path(d.v.storefront_id)}/order")
+    }
+    order_sign_in(d, email.clone(), true, refusal(reply), reply.status)?
+}
+
 @derive(std.Json)
 priv struct Signed {
     token: str,
@@ -522,8 +543,8 @@ pub fn act(d: Desk, page: str, form: Vec<(str, str)>, files: Vec<Upload>, public
         "payment.ended" => inline_ended(d, form)?,
         "express.start" => express_start(d, form),
         "express.told" => express_told(d, form, public_url)?,
-        "auth.request_code" => send_code(d, value(form, "email").trim().clone())?,
-        "auth.sign_in" => sign_in(d, form)?,
+        "auth.request_code" => if step == "order" { order_code(d, value(form, "email").trim().clone())? } else { send_code(d, value(form, "email").trim().clone())? },
+        "auth.sign_in" => if step == "order" { order_signed_in(d, form)? } else { sign_in(d, form)? },
         "orders.pay" => if sent(form, "inline") { inline_order(d, form, public_url)? } else { pay_order(d, form, public_url)? },
         "orders.cancel" => cancel_order(d)?,
         "orders.answer" => answer(d, form, files)?,
