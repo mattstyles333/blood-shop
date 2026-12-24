@@ -192,7 +192,7 @@ pub fn read_for_staff(id: str) -> cart.types.Order needs { payment.Desk, sql.Db,
     try {
         let found = head_of(store, id, zone)?
         let .Some(head) = found else { fail kit.not_found() }
-        shown_order(store, head, zone)?
+        shown_order(store, head, zone, true)?
     } catch {
         http.Answered { answer } => fail http.Answered { answer },
         e => fail kit.db_error(e),
@@ -279,6 +279,21 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
     }
     out.needs = move needs
     out.notes = notes_shown(store, head.id, out)?
+    // After the notes: an unpaid order is not a question about what was bought.
+    if !staff && sees && out.status is cart.types.OrderStatus.PendingPayment {
+        let unpaid: Option<str> = match out.payment {
+            .Some(p) => if p.next == .Some(cart.types.PaymentNext.PayAgain) { .Some((p.message ?? "").clone()) } else { .None },
+            .None => .None,
+        }
+        if unpaid is .Some(said) {
+            out.needs.push(cart.types.Need {
+                code: "payment_needed",
+                message: said.clone(),
+                operation: "orders.pay",
+                status: cart.types.NeedStatus.Open,
+            })
+        }
+    }
     out.expected_dispatch = expected_dispatch(store, out.id, zone, out.lines)?
     if head.company_id is .Some(_) {
         if cart.approval_people(store, out.id)? is .Some((asked, placed)) {
