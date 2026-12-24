@@ -511,10 +511,8 @@ export interface Shop {
      * Refuses: `unavailable` (503 Unavailable). Retry shortly.
      */
     create(body: Blob | ArrayBuffer | Uint8Array<ArrayBuffer>, query: {
-      /** the cart's ID, with its `Cart-Token`; or send `order`. */
-      cart?: string;
-      /** the order's ID, with its `Order-Token`. */
-      order?: string;
+      cart_id?: string;
+      order_id?: string;
       /** what the file is for, usually the configurator step's ID. */
       purpose: string;
       /** its name; path and odd characters are dropped. */
@@ -533,10 +531,8 @@ export interface Shop {
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     delete(id: string, query?: {
-      /** the cart's ID, with its `Cart-Token`; or send `order`. */
-      cart?: string;
-      /** the order's ID, with its `Order-Token`. */
-      order?: string;
+      cart_id?: string;
+      order_id?: string;
     }, options?: CallOptions): Promise<FileInfo>;
     /**
      * Downloads a file. Needs the `private` scope; the read is recorded first. Two at a time from
@@ -569,12 +565,11 @@ export interface Shop {
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
      */
     company(query?: {
-      /** which one; left out, the one acted for, else the first by name. */
-      company?: string;
+      company_id?: string;
     }, options?: CallOptions): Promise<MyCompany>;
     /**
      * Chooses who the session acts for: one of the person's approved companies, or themselves.
-     * The open cart in hand (`cart`, with its `Cart-Token`) moves to the chosen company when it is
+     * The open cart in hand (`cart_id`, with its `Cart-Token`) moves to the chosen company when it is
      * this person's or nobody's and acts for no company yet. A company's cart never moves.
      *
      * `POST /v1/me/company/select`. Any key of the store. Needs the customer token. Also reads the cart token.
@@ -596,26 +591,25 @@ export interface Shop {
     /**
      * Sets a member's role and order limit; both are replaced.
      *
-     * `PUT /v1/me/company/members/{customer}`. Any key of the store. Needs the customer token.
-     * @param customer the member's customer ID.
+     * `PUT /v1/me/company/members/{customer_id}`. Any key of the store. Needs the customer token.
+     * @param customer_id the member's customer ID.
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
      * Refuses: `last_admin` (409 Last admin of a company). Make another member an admin first.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
-    set_member(customer: string, body: MemberChange, options?: CallOptions): Promise<CompanyMember>;
+    set_member(customer_id: string, body: MemberChange, options?: CallOptions): Promise<CompanyMember>;
     /**
      * Takes a member out of the company. Only admins remove others; anyone may remove themself.
      * The last admin of a company with other members cannot go. The member loses its prices,
      * carts and terms on their next call.
      *
-     * `DELETE /v1/me/company/members/{customer}`. Any key of the store. Needs the customer token.
-     * @param customer the member's customer ID.
+     * `DELETE /v1/me/company/members/{customer_id}`. Any key of the store. Needs the customer token.
+     * @param customer_id the member's customer ID.
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
      * Refuses: `last_admin` (409 Last admin of a company). Make another member an admin first.
      */
-    remove_member(customer: string, query?: {
-      /** when leaving a company you do not act for; else the one acted for. */
-      company?: string;
+    remove_member(customer_id: string, query?: {
+      company_id?: string;
     }, options?: CallOptions): Promise<void>;
     /**
      * Joins the company an invite is for.
@@ -929,24 +923,24 @@ export interface Shop {
      * where, when and with what to come. `orders.ship` makes the parcel first and sends no mail
      * for such an order; `orders.deliver` then means collected. Saying it again changes nothing.
      *
-     * `POST /v1/admin/orders/{id}/shipments/{shipment}/ready`. Needs the secret key.
+     * `POST /v1/admin/orders/{id}/shipments/{shipment_id}/ready`. Needs the secret key.
      * @param id the order.
-     * @param shipment the parcel, `shipments[].id`.
+     * @param shipment_id the parcel, `shipments[].id`.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
-    ready(id: string, shipment: string, options?: CallOptions): Promise<Order>;
+    ready(id: string, shipment_id: string, options?: CallOptions): Promise<Order>;
     /**
      * Says a parcel has arrived, and tells the buyer. Saying it again changes nothing. For a
      * collected order it says collected, with no mail.
      *
-     * `POST /v1/admin/orders/{id}/shipments/{shipment}/deliver`. Needs the secret key.
+     * `POST /v1/admin/orders/{id}/shipments/{shipment_id}/deliver`. Needs the secret key.
      * @param id the order.
-     * @param shipment the parcel, `shipments[].id`.
+     * @param shipment_id the parcel, `shipments[].id`.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
-    deliver(id: string, shipment: string, options?: CallOptions): Promise<Order>;
+    deliver(id: string, shipment_id: string, options?: CallOptions): Promise<Order>;
     /**
      * Moves the service job of a line on: `received`, `in_work`, `ready`, `returned`.
      *
@@ -1175,24 +1169,24 @@ export interface Shop {
      * Sets a member's role and order limit; both are replaced. This is how a company whose only
      * admin has gone gets a new one.
      *
-     * `PUT /v1/admin/companies/{id}/members/{customer}`. Needs the secret key.
+     * `PUT /v1/admin/companies/{id}/members/{customer_id}`. Needs the secret key.
      * @param id the company.
-     * @param customer the member's customer ID.
+     * @param customer_id the member's customer ID.
      * Refuses: `last_admin` (409 Last admin of a company). Make another member an admin first.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
-    set_member(id: string, customer: string, body: MemberChange, options?: CallOptions): Promise<CompanyMember>;
+    set_member(id: string, customer_id: string, body: MemberChange, options?: CallOptions): Promise<CompanyMember>;
     /**
      * Takes a member out of a company, its last admin too: the company then needs one
      * (`no_admin`). The member's sessions stop acting for it; its carts, quotes and orders stay
      * with it.
      *
-     * `DELETE /v1/admin/companies/{id}/members/{customer}`. Needs the secret key.
+     * `DELETE /v1/admin/companies/{id}/members/{customer_id}`. Needs the secret key.
      * @param id the company.
-     * @param customer the member's customer ID.
+     * @param customer_id the member's customer ID.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
-    remove_member(id: string, customer: string, options?: CallOptions): Promise<void>;
+    remove_member(id: string, customer_id: string, options?: CallOptions): Promise<void>;
     /**
      * Approves a company; its admins are mailed. Its members get its prices from their next call.
      *
@@ -1246,32 +1240,32 @@ export interface Shop {
     /**
      * Replaces a company's address.
      *
-     * `PUT /v1/admin/companies/{id}/addresses/{address}`. Needs the secret key.
+     * `PUT /v1/admin/companies/{id}/addresses/{address_id}`. Needs the secret key.
      * @param id the company.
-     * @param address the address ID.
+     * @param address_id the address ID.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
-    set_address(id: string, address: string, body: AddressBookEntry, options?: CallOptions): Promise<SavedAddress>;
+    set_address(id: string, address_id: string, body: AddressBookEntry, options?: CallOptions): Promise<SavedAddress>;
     /**
      * Removes a company's address. A default it held passes to another of its addresses.
      *
-     * `DELETE /v1/admin/companies/{id}/addresses/{address}`. Needs the secret key.
+     * `DELETE /v1/admin/companies/{id}/addresses/{address_id}`. Needs the secret key.
      * @param id the company.
-     * @param address the address ID.
+     * @param address_id the address ID.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
-    remove_address(id: string, address: string, options?: CallOptions): Promise<void>;
+    remove_address(id: string, address_id: string, options?: CallOptions): Promise<void>;
     /**
      * Takes back an invite that has not been accepted; taking it back again changes nothing.
      *
-     * `DELETE /v1/admin/companies/{id}/invites/{invite}`. Needs the secret key.
+     * `DELETE /v1/admin/companies/{id}/invites/{invite_id}`. Needs the secret key.
      * @param id the company.
-     * @param invite the invite ID.
+     * @param invite_id the invite ID.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
-    revoke_invite(id: string, invite: string, options?: CallOptions): Promise<void>;
+    revoke_invite(id: string, invite_id: string, options?: CallOptions): Promise<void>;
   };
   locations: {
     /**
@@ -1350,8 +1344,7 @@ export interface Shop {
     list(query?: {
       /** only this SKU. */
       sku?: string;
-      /** only this order's ID. */
-      order?: string;
+      order_id?: string;
       /** page size, 1 to 100, default 20. */
       limit?: number;
       /** `page.next_cursor` of the page before. */
@@ -2714,13 +2707,13 @@ export interface Shop {
      * The document as a PDF, or with `Accept: text/html` as a page to print. The holder of the
      * order's `Order-Token`, its customer and members of its company may read it, as `orders.get`.
      *
-     * `GET /v1/orders/{id}/documents/{document}`. Any key of the store. Also reads the order or customer token.
+     * `GET /v1/orders/{id}/documents/{document_id}`. Any key of the store. Also reads the order or customer token.
      * @param id the order.
-     * @param document the document's ID, from the order's `documents`.
+     * @param document_id the document's ID, from the order's `documents`.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
      */
-    get(id: string, document: string, options?: CallOptions): Promise<Response>;
+    get(id: string, document_id: string, options?: CallOptions): Promise<Response>;
     /**
      * Invoices and credit notes, newest first. Days are of the store's time zone.
      *
@@ -2960,8 +2953,8 @@ export const operations: Record<string, Record<string, Operation>> = {
     company: {"method":"GET","path":"/v1/me/company","query":true,"tokens":["customer"],"needs":[["customer"]]},
     select_company: {"method":"POST","path":"/v1/me/company/select","body":"json","tokens":["cart","customer"],"needs":[["customer"]],"idempotent":true},
     add_member: {"method":"POST","path":"/v1/me/company/members","body":"json","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
-    set_member: {"method":"PUT","path":"/v1/me/company/members/{customer}","body":"json","tokens":["customer"],"needs":[["customer"]]},
-    remove_member: {"method":"DELETE","path":"/v1/me/company/members/{customer}","query":true,"tokens":["customer"],"needs":[["customer"]],"response":"none"},
+    set_member: {"method":"PUT","path":"/v1/me/company/members/{customer_id}","body":"json","tokens":["customer"],"needs":[["customer"]]},
+    remove_member: {"method":"DELETE","path":"/v1/me/company/members/{customer_id}","query":true,"tokens":["customer"],"needs":[["customer"]],"response":"none"},
     accept_invite: {"method":"POST","path":"/v1/me/invites/{id}/accept","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
     decline_invite: {"method":"POST","path":"/v1/me/invites/{id}/decline","tokens":["customer"],"needs":[["customer"]],"idempotent":true,"response":"none"},
     revoke_invite: {"method":"DELETE","path":"/v1/me/invites/{id}","tokens":["customer"],"needs":[["customer"]],"response":"none"},
@@ -2991,8 +2984,8 @@ export const operations: Record<string, Record<string, Operation>> = {
     line_answers: {"method":"GET","path":"/v1/orders/{id}/lines/{line_id}/answers","tokens":["order","customer"],"needs":[["order"],["customer"]]},
     reorder: {"method":"POST","path":"/v1/orders/{id}/reorder","tokens":["order","customer"],"needs":[["order"],["customer"]],"idempotent":true},
     ship: {"method":"POST","path":"/v1/admin/orders/{id}/ship","body":"json","idempotent":true},
-    ready: {"method":"POST","path":"/v1/admin/orders/{id}/shipments/{shipment}/ready","idempotent":true},
-    deliver: {"method":"POST","path":"/v1/admin/orders/{id}/shipments/{shipment}/deliver","idempotent":true},
+    ready: {"method":"POST","path":"/v1/admin/orders/{id}/shipments/{shipment_id}/ready","idempotent":true},
+    deliver: {"method":"POST","path":"/v1/admin/orders/{id}/shipments/{shipment_id}/deliver","idempotent":true},
     intake: {"method":"POST","path":"/v1/admin/orders/{id}/intake","body":"json","idempotent":true},
     answer_need: {"method":"POST","path":"/v1/admin/orders/{id}/needs/{need}/answer","body":"json","idempotent":true},
     waive_need: {"method":"POST","path":"/v1/admin/orders/{id}/needs/{need}/waive","body":"json","idempotent":true},
@@ -3015,17 +3008,17 @@ export const operations: Record<string, Record<string, Operation>> = {
     get: {"method":"GET","path":"/v1/admin/companies/{id}"},
     update: {"method":"PATCH","path":"/v1/admin/companies/{id}","body":"json"},
     invite: {"method":"POST","path":"/v1/admin/companies/{id}/invites","body":"json","idempotent":true},
-    set_member: {"method":"PUT","path":"/v1/admin/companies/{id}/members/{customer}","body":"json"},
-    remove_member: {"method":"DELETE","path":"/v1/admin/companies/{id}/members/{customer}","response":"none"},
+    set_member: {"method":"PUT","path":"/v1/admin/companies/{id}/members/{customer_id}","body":"json"},
+    remove_member: {"method":"DELETE","path":"/v1/admin/companies/{id}/members/{customer_id}","response":"none"},
     approve: {"method":"POST","path":"/v1/admin/companies/{id}/approve","idempotent":true},
     reject: {"method":"POST","path":"/v1/admin/companies/{id}/reject","idempotent":true},
     suspend: {"method":"POST","path":"/v1/admin/companies/{id}/suspend","idempotent":true},
     terms: {"method":"PUT","path":"/v1/admin/companies/{id}/terms","body":"json"},
     addresses: {"method":"GET","path":"/v1/admin/companies/{id}/addresses"},
     add_address: {"method":"POST","path":"/v1/admin/companies/{id}/addresses","body":"json","idempotent":true},
-    set_address: {"method":"PUT","path":"/v1/admin/companies/{id}/addresses/{address}","body":"json"},
-    remove_address: {"method":"DELETE","path":"/v1/admin/companies/{id}/addresses/{address}","response":"none"},
-    revoke_invite: {"method":"DELETE","path":"/v1/admin/companies/{id}/invites/{invite}","response":"none"},
+    set_address: {"method":"PUT","path":"/v1/admin/companies/{id}/addresses/{address_id}","body":"json"},
+    remove_address: {"method":"DELETE","path":"/v1/admin/companies/{id}/addresses/{address_id}","response":"none"},
+    revoke_invite: {"method":"DELETE","path":"/v1/admin/companies/{id}/invites/{invite_id}","response":"none"},
   },
   locations: {
     list: {"method":"GET","path":"/v1/admin/locations","query":true},
@@ -3206,7 +3199,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     size: {"method":"GET","path":"/media/{store}/{key}/{name}/{width}","response":"raw"},
   },
   documents: {
-    get: {"method":"GET","path":"/v1/orders/{id}/documents/{document}","tokens":["order","customer"],"needs":[["order"],["customer"]],"response":"raw"},
+    get: {"method":"GET","path":"/v1/orders/{id}/documents/{document_id}","tokens":["order","customer"],"needs":[["order"],["customer"]],"response":"raw"},
     list: {"method":"GET","path":"/v1/admin/documents","query":true},
     list_csv: {"method":"GET","path":"/v1/admin/documents.csv","query":true,"response":"raw"},
     issue: {"method":"POST","path":"/v1/admin/orders/{id}/documents","idempotent":true},
