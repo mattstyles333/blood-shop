@@ -105,7 +105,8 @@ export function usePayment(order?: { id: string; token?: string }): UsePayment {
   const { store, snapshot } = useShopStore();
   const id = order?.id;
   const token = order?.token;
-  const busy = snapshot.payment.busy;
+  // Asked again when a press of the basket's ends: an order page is not taken up during one.
+  const busy = snapshot.payment.busy || snapshot.status.step === "confirming";
   useEffect(() => {
     if (!id) return;
     store.payFor({ id, ...(token && { token }) });

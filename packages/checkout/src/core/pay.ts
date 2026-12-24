@@ -163,8 +163,10 @@ export function paying(store: StoreParts) {
       const outcome = options.testOutcome?.();
       const body = { payment_method: code, return_url: returnUrl(), expected_due: due.amount, ...(chosen?.provider === "test" && outcome && { test_outcome: outcome }) };
       const call = { ...orderCall(order.id), idempotencyKey: random() };
-      // Paying an order leaves the basket as it is.
+      // Paying an order leaves the basket as it is, unless it is the order made of this basket:
+      // kept, because a bank's page may come in between.
       kept.set("beside", order.id);
+      if (state.cart?.open_order?.id === order.id) kept.set("own", order.id);
       event({ type: "payment_tried", method: code, total: order.totals.total });
       for (let wait = 1000; ; wait *= 2) {
         try {
@@ -385,7 +387,7 @@ export function paying(store: StoreParts) {
     undraw();
     Object.assign(now, { busy: false, confirming: false, declined: false, message: null });
     // A product bought by a wallet beside the basket leaves the basket as it is.
-    if (kept.get("beside") !== order.id) store.leaveCart();
+    if (kept.get("beside") !== order.id || kept.get("own") === order.id) store.leaveCart();
     store.tell();
     emit();
   }
