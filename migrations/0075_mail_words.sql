@@ -9,3 +9,7 @@ CREATE TABLE mail_wording (
     updated_at timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT mail_wording_pkey PRIMARY KEY (store_id, kind, locale)
 );
+
+-- Query: events about one record (GET /v1/admin/events?subject_id=), and the check that a quote's
+-- end was already written.
+CREATE INDEX event_subject_idx ON event (store_id, subject_id, seq);

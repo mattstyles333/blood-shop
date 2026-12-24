@@ -2640,18 +2640,26 @@ export interface Shop {
      * The queued, sent, failed and skipped messages, newest first. A sign-in mail is never here.
      *
      * `GET /v1/admin/messages`. Needs the secret key.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     list(query?: {
-      /** `queued`, `sent`, `failed` or `skipped`; left out, all. */
-      status?: string;
-      /** only those about this order, shipment or other subject. */
-      subject_id?: string;
       /** only those of the last so many days, 1 to 365; left out, all. */
       days?: number;
       /** page size, 1 to 100, default 20. */
       limit?: number;
       /** `page.next_cursor` of the page before. */
       cursor?: string;
+      /** Only these. One or several of `queued`, `sent`, `failed`, `skipped`, comma separated. */
+      status?: string;
+      /** Only mails of these kinds, such as `order_paid`, comma separated. */
+      kind?: string;
+      /** Only those about this order, shipment or other subject. */
+      subject_id?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
     }, options?: CallOptions): Promise<MessageViewList>;
     /**
      * Queues a copy of a mail that was sent, failed or skipped. It is written from what is true
