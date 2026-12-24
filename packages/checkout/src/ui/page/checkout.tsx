@@ -1,6 +1,7 @@
 /** The checkout on one page: the dark summary, then what is typed, then Pay. */
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { useCart, useCheckout, useOrder, usePayment, useStore } from "../../react/index.ts";
+import { hasField } from "../../core/adapters.ts";
 import type { Notice as CartNotice } from "../../core/types.ts";
 import { useParts } from "../context.ts";
 import { OrderPage } from "../order/order.tsx";
@@ -147,7 +148,9 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
     // Changed elsewhere since the press: that is said, and the next press is for it.
     if (cart.changed && cart.changed.at !== press.seen) {
       // Another tab's unpaid order took the card field away: ended now, so the next press can pay.
-      if (cart.cart?.open_order && payment.fieldsState === "none") payment.change();
+      const way = payment.methods.find((each) => each.code === payment.method);
+      const field = way?.code === "card" && way.kind !== "page" && hasField(cart.cart?.payment_setup.find((each) => each.provider === way.provider));
+      if (field && cart.cart?.open_order && payment.fieldsState === "none") payment.change();
       return;
     }
     const wrong = form.current?.querySelector<HTMLElement>('[aria-invalid="true"]');
