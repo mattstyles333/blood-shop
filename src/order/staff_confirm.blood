@@ -30,8 +30,11 @@ priv struct ConfirmRow {
 pub fn confirm_order(store: str, order: str, input: ConfirmInput) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered, engine.BadMoneyInput, engine.TaxRateMissing, std.Overflow } {
     let o = lock_rows(store, order)?
     if o.status != "awaiting_confirmation" { fail kit.refuse("invalid_state", "This order does not wait for confirmation.") }
-    let head = sql"select coalesce(shipping_address->>'country', billing_address->>'country', '') as country,
-            coalesce(shipping_address->>'region', '') as region, tax_inclusive as inclusive, tax_exempt as exempt,
+    // What is collected is taxed where it is collected.
+    let head = sql"select coalesce(case when shipping_rate->>'kind' = 'collect' then shipping_rate->'place'->'address'->>'country' end,
+                shipping_address->>'country', billing_address->>'country', '') as country,
+            coalesce(case when shipping_rate->>'kind' = 'collect' then shipping_rate->'place'->'address'->>'region'
+                else shipping_address->>'region' end, '') as region, tax_inclusive as inclusive, tax_exempt as exempt,
             (total_is_partial and shipping_rate is not null and shipping_total = 0) as rate_on_request,
             shipping_total, shipping_tax, taxes::text as taxes, locale,
             (select c.terms_days::bigint from company c where c.store_id = orders.store_id and c.id = orders.company_id

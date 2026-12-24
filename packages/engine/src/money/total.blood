@@ -25,13 +25,16 @@ priv struct Basis {
     not_deliverable: bool,
 }
 
-/// Where the chosen rate is collected, when it is one to collect.
-priv fn chosen_place(facts: CartFacts) -> Option<Destination> {
+/// Where the chosen way to collect is, while these goods can still go that way: a rate the
+/// basket has outgrown is not collected from.
+pub fn chosen_place(facts: CartFacts) -> Option<Destination> fails { std.Overflow, BadMoneyInput } {
     let .Some(code) = facts.selected_rate else { return .None }
-    for zone in facts.zones {
-        for rate in zone.rates {
-            if rate.code == code && rate.currency == facts.currency && rate.collect is .Some(place) { return .Some(place.clone()) }
-        }
+    let weight: i64 = 0
+    for line in facts.lines {
+        if line.ships { weight = weight.checked_add(line.weight_g.checked_mul(line.quantity)?)? }
+    }
+    for rate in collections(facts.zones.view_of(), facts.currency, weight)? {
+        if rate.code == code && rate.collect is .Some(place) { return .Some(place.clone()) }
     }
     .None
 }
@@ -47,7 +50,7 @@ pub fn net_of(amount: i64, rate_ppm: i64) -> i64 fails { std.Overflow, BadMoneyI
 /// and delivery price at its own rate.
 priv fn basis_of(facts: CartFacts) -> Basis fails { std.Overflow, BadMoneyInput, TaxRateMissing } {
     // What the shopper collects is taxed where they collect it.
-    let taxed_at: Option<Destination> = match chosen_place(facts) {
+    let taxed_at: Option<Destination> = match chosen_place(facts)? {
         .Some(place) => .Some(place),
         .None => facts.destination.clone(),
     }
@@ -79,7 +82,7 @@ priv fn basis_of(facts: CartFacts) -> Basis fails { std.Overflow, BadMoneyInput,
     if ships && !facts.hidden && facts.destination is .Some(to) {
         offered = shipping(facts.zones.view_of(), to, facts.currency, weight)?
     }
-    let not_deliverable = ships && !facts.hidden && facts.destination.is_some() && offered.is_empty() && chosen_place(facts).is_none()
+    let not_deliverable = ships && !facts.hidden && facts.destination.is_some() && offered.is_empty() && chosen_place(facts)?.is_none()
     if ships && !facts.hidden {
         for rate in collections(facts.zones.view_of(), facts.currency, weight)? { offered.push(rate.clone()) }
     }
@@ -271,7 +274,7 @@ priv fn price_with(facts: CartFacts, basis: Basis, chosen: [u64]) -> CartTotals 
         total: total,
         total_is_partial: unknown || basis.goods.len() < facts.lines.len(),
         shipping_on_request: unknown,
-        tax_estimated: facts.destination.is_none() && chosen_place(facts).is_none(),
+        tax_estimated: facts.destination.is_none() && chosen_place(facts)?.is_none(),
         tax_exempt: facts.tax_exempt,
         delivery_options: options,
         selected_rate: selected,

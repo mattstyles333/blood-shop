@@ -185,15 +185,6 @@ priv fn destination_of(address: Option<cart.types.Address>) -> Option<engine.Des
     .Some(engine.Destination { country: a.country.clone(), r#region: a.r#region.clone(), postcode: a.postcode.clone() })
 }
 
-/// Where the chosen way of delivery is collected, when the shopper collects.
-priv fn collected_at(f: Facts) -> Option<cart.types.PlaceAddress> {
-    let .Some(code) = f.head.shipping_rate_code else { return .None }
-    for text in f.rules.rates {
-        if text.code == code && text.place is .Some(place) { return .Some(place.address.clone()) }
-    }
-    .None
-}
-
 priv fn engine_facts(f: Facts) -> engine.CartFacts {
     let lines: Vec<rules.RuleLine> = []
     for line in f.lines {
@@ -467,10 +458,10 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
     let locale: str = f.head.locale.clone()
     let ink = Ink { hidden: f.hidden, currency: currency.clone(), locale: locale.clone() }
     let facts = engine_facts(f)
-    let collecting: Option<cart.types.PlaceAddress> = collected_at(f)
+    let collecting: Option<engine.Destination> = try { engine.chosen_place(facts.clone())? } catch { _ => .None }
     // Where tax falls: the place of a collected basket, else the address.
     let taxed_at: Option<engine.Destination> = match collecting {
-        .Some(at) => .Some(engine.Destination { country: at.country.clone(), r#region: at.r#region.clone(), postcode: at.postcode.clone() }),
+        .Some(at) => .Some(at.clone()),
         .None => facts.destination.clone(),
     }
     // The rates a missing class is totalled at stay in `facts`, so the browser gets the same total.
@@ -741,7 +732,10 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
                 for d in days {
                     if soonest.len() < 3u64 { soonest.push(cart.words.date(cart.words.Lang.of(locale), d.clone(), .None)) }
                 }
-                if !soonest.is_empty() { gone.message = "${gone.message} ${std.text.join(soonest, ", ")}" }
+                if !soonest.is_empty() {
+                    let next: str = text.say(locale, "delivery_day_next") ?? ""
+                    gone.message = "${gone.message} $next ${std.text.join(soonest, ", ")}"
+                }
                 blockers.push(move gone)
             }
             // Delivery nobody has priced yet: staff confirm the order before anything is paid.
