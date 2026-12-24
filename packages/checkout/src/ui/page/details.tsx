@@ -161,50 +161,74 @@ export function Address({ draft, fault }: Said) {
   /** The search had no answer: said at the field that took what was typed. */
   const [unfound, setUnfound] = useState("");
   const [works, setWorks] = useState<boolean>();
+  /** Searching for another address. The one there stays, and is shown, until the new one is chosen. */
+  const [looking, setLooking] = useState(false);
   const byHand = (focus: string) => {
     setWanted(focus);
     setPicked(false);
+    setLooking(false);
     setUnfound("");
     setManual(true);
   };
+  /** An answer can come late: somebody typing elsewhere by then is left there. */
+  const here = () => {
+    const at = document.activeElement;
+    return !at || at === document.body || at.getAttribute("name") === "address-search";
+  };
   const noAnswer = (typed: string) => {
-    const into = POSTCODE.test(typed.trim()) ? "postcode" : "line1";
-    draft.change(into, typed);
-    byHand(into);
+    const into = !looking && POSTCODE.test(typed.trim()) ? "postcode" : "line1";
+    // Never put into another address: half of each would be sent.
+    if (!looking) draft.change(into, typed);
+    byHand(here() ? into : "");
     setWorks((was) => was ?? false);
     setUnfound(into);
   };
   const again = () => {
-    draft.fill({ company: "", line1: "", line2: "", city: "", region: "", postcode: "" });
     setWanted("search");
+    setPicked(false);
+    setLooking(whole);
     setManual(false);
   };
   const take = (address: Partial<AddressInput>) => {
-    const served = !address.country || countries.some((each) => each.code === address.country);
-    // Every field of the address is set, so that nothing of an earlier one is left.
     const { company, line1, line2, city, region, postcode, country } = address;
-    draft.fill({ company, line1, line2, city, region, postcode, ...(served && country && { country }) });
-    setPicked(true);
-    // A country the shop does not send to is not taken over in silence.
-    if (!served) byHand("line1");
+    // Where the shop does not send to: not taken as an address of the country shown.
+    if (country && !countries.some((each) => each.code === country)) return noAnswer(line1!);
+    // Every field of the address is set, so that nothing of an earlier one is left.
+    draft.fill({ company, line1, line2, city, region, postcode, ...(country && { country }) });
+    setPicked(here());
+    setLooking(false);
   };
 
   if (!land) return <div className="bsc-bone" />;
   const rest = land.fields.filter((each) => each.name !== "first_name" && each.name !== "last_name");
   const whole = !!draft.value("line1") && rest.every((each) => (!each.required || draft.value(each.name as Key)) && !fault(each.name));
   const abroad = !!draft.home && land.code !== draft.home;
+  const box = (
+    <AddressBox
+      country={land.code}
+      error={looking ? undefined : fault("line1") && say("ck.address.pick")}
+      required={!looking}
+      autoFocus={wanted === "search"}
+      onFound={() => setWorks(true)}
+      onPicked={take}
+      onManual={(typed) => (typed ? noAnswer(typed) : byHand("line1"))}
+    />
+  );
   if (whole && !manual)
     return (
-      <AddressShown
-        parts={[signIn.customer && draft.value("name"), ...WRITTEN.map((key) => draft.value(key)), abroad && land.name]}
-        focus={picked}
-        onChange={() => byHand("line1")}
-      />
+      <>
+        <AddressShown
+          parts={[signIn.customer && draft.value("name"), ...WRITTEN.map((key) => draft.value(key)), abroad && land.name]}
+          focus={picked}
+          onChange={() => byHand("line1")}
+        />
+        {looking && box}
+      </>
     );
   const searching = !!searchAddress && !manual && !abroad && !draft.value("line1");
 
   // Not offered where it has never answered: it may be switched off.
-  const back = !!searchAddress && !abroad && works !== false;
+  const back = !!searchAddress && !abroad && works !== false && (whole || !draft.value("line1"));
   const folded = rest.filter((each) => FOLDED[each.name] && !each.required && !draft.value(each.name as Key) && !opened[each.name]);
   // On a phone, company and second line are one link, so that the form ends higher.
   const both = ["company", "line2"].every((name) => folded.some((each) => each.name === name));
@@ -243,14 +267,7 @@ export function Address({ draft, fault }: Said) {
   return (
     <>
       {searching ? (
-        <AddressBox
-          country={land.code}
-          error={fault("line1") && say("ck.address.pick")}
-          autoFocus={wanted === "search"}
-          onFound={() => setWorks(true)}
-          onPicked={take}
-          onManual={(typed) => (typed ? noAnswer(typed) : byHand("line1"))}
-        />
+        box
       ) : (
         rest.filter((each) => !folded.includes(each)).map(field)
       )}

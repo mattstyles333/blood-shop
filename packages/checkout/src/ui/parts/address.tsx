@@ -16,6 +16,8 @@ const REST = 200;
 export interface AddressBoxProps {
   country: string;
   error: string | undefined;
+  /** Not while a complete address stands above it. */
+  required: boolean;
   autoFocus: boolean;
   /** The search had an answer: it is there. */
   onFound(): void;
@@ -24,7 +26,7 @@ export interface AddressBoxProps {
   onManual(typed?: string): void;
 }
 
-export function AddressBox({ country, error, autoFocus, onFound, onPicked, onManual }: AddressBoxProps) {
+export function AddressBox({ country, error, required, autoFocus, onFound, onPicked, onManual }: AddressBoxProps) {
   const say = useWords();
   const { Field } = useParts();
   const { searchAddress, pickAddress } = useCheckout();
@@ -113,7 +115,7 @@ export function AddressBox({ country, error, autoFocus, onFound, onPicked, onMan
         autoCorrect="off"
         spellCheck={false}
         autoFocus={autoFocus}
-        required
+        required={required}
         placeholder={say("ck.address.hint")}
         value={text}
         error={error}
