@@ -2,7 +2,7 @@
 import { useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { useCart } from "../src/react/index.ts";
-import { BloodShop, CheckoutPage } from "../src/ui/index.ts";
+import { BloodShop, CheckoutPage, OrderPage } from "../src/ui/index.ts";
 
 const query = new URLSearchParams(location.search);
 
@@ -21,7 +21,13 @@ function Starter() {
 
 createRoot(document.getElementById("root")!).render(
   <BloodShop url={query.get("url")!} publishableKey={query.get("key")!} testOutcome={() => query.get("outcome") ?? "paid"} {...(query.get("locale") && { locale: query.get("locale")! })}>
-    <Starter />
-    <CheckoutPage />
+    {query.has("order") ? (
+      <OrderPage order={{ id: query.get("order")!, token: query.get("token")! }} />
+    ) : (
+      <>
+        <Starter />
+        <CheckoutPage />
+      </>
+    )}
   </BloodShop>,
 );
