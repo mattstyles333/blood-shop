@@ -84,7 +84,7 @@ A basket button, a drawer and live totals. Options: [sdk/README.md](sdk/README.m
 
 ## Build from source
 
-Install Blood 0.0.19 as in [docs/setup.md](docs/setup.md), then:
+Install Blood 0.0.22 as in [docs/setup.md](docs/setup.md), then:
 
 ```sh
 blood pkg fetch    # download the pinned packages

@@ -1,12 +1,12 @@
 # Running Blood Shop
 
-**Read this first.** Blood Shop is written in Blood 0.0.19, a pre-alpha language. The compiler,
+**Read this first.** Blood Shop is written in Blood 0.0.22, a pre-alpha language. The compiler,
 its standard library and its TLS and Postgres packages are young and unaudited, and they change
 without backward compatibility. For you that means:
 
 - A fault can stop the whole server process (a panic or a failed overflow check is not caught).
   Docker starts it again; requests in flight are lost.
-- A newer Blood will not build this code unchanged. The image pins 0.0.19 by checksum.
+- A newer Blood will not build this code unchanged. The image pins 0.0.22 by checksum.
 - TLS never runs inside the server: Caddy does it, in and out.
 - Do not put money or personal data you cannot afford to lose behind it without your own review.
 
