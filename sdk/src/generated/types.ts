@@ -38,11 +38,15 @@ export interface Money {
 
 /** The sums of a cart, order or quote (contract sections 7 and 15). */
 export interface Totals {
+  /** The goods before discount. Null when no line has a price yet, never 0. */
   subtotal: Money | null;
   discount: Money | null;
   shipping: Money | null;
   tax: Money | null;
-  /** What the goods cost. */
+  /**
+   * What the goods cost. Null when no line has a price yet; with only some priced, the sum of
+   * what is known (`total_is_partial`). A line given for nothing is a price.
+   */
   total: Money | null;
   /** What is left to pay; on an order, what is owed now. */
   due: Money | null;
@@ -7345,8 +7349,11 @@ export interface CheckoutInput {
   version: number;
   /** Left out: the first online method offered. */
   payment_method?: PaymentCode | null;
-  /** The total the button showed, in minor units. */
-  expected_total: number;
+  /**
+   * The total the button showed, in minor units. Needed, except while `totals.total` is null
+   * (no line has a price yet), when it is not compared.
+   */
+  expected_total?: number | null;
   /** Pay with store credit first. */
   use_credit?: boolean | null;
   /** What the button showed as left to pay; needed with `use_credit`. */
@@ -7818,7 +7825,8 @@ export interface StaffOrderRow {
   hold: string | null;
   /** @example "GBP" */
   currency: string;
-  total: number;
+  /** Minor units. Null when no line of the order has a price yet, never 0. */
+  total: number | null;
   /** @example "2026-01-05T10:00:00+00:00" */
   created_at: string;
   /**

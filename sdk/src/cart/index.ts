@@ -49,7 +49,8 @@ export interface Purchase {
   shipping_address: Record<string, unknown>;
   billing_address?: Record<string, unknown>;
   shipping_option: string;
-  expected_total: number;
+  /** Left out only while `totals.total` is null. */
+  expected_total?: number;
   return_url?: string;
   /** `test` provider only: `widget` waits for its sheet. */
   test_outcome?: string;
