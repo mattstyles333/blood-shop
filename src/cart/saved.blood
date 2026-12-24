@@ -1,0 +1,43 @@
+/// A saved prescription put on a line: it becomes the answer of the product's lens form, and the
+/// line is then checked and priced like any other.
+namespace cart
+
+priv fn no_form(message: str) -> http.Answered {
+    kit.invalid([kit.field_error("prescription_id", "not_applicable", message)])
+}
+
+/// `sent` (the answers as one object, or empty) with the lens form filled from the saved one.
+pub fn with_saved(cart_id: str, variant_id: Option<str>, sku: Option<str>, sent: str, saved: str) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
+    let used = files.use_saved(saved)?
+    let (there, doc) = lens_doc(variant_id, sku)?
+    // An unknown variant is left for the check of the line to refuse.
+    if !there { return sent.clone() }
+    let .Some(d) = doc else { fail no_form("This product takes no prescription.") }
+    for step in d.steps {
+        if !step.optical { continue }
+        if used.values.len() > 0u64 {
+            let asks_pd: bool = step.fields.any({ f => f.id == "pd" || f.id == "right_pd" })
+            let values: str = if asks_pd { used.values.clone() } else { files.without_pd(used.values) }
+            // A photo answered before belongs to another prescription: it does not stand beside this one.
+            let filled: str = with_member(sent, step.id, values)?
+            return if step.read_from.len() == 0u64 { filled } else { with_member(filled, step.read_from, "null")? }
+        }
+        if step.read_from.len() == 0u64 { fail no_form("This product takes no photo of a prescription.") }
+        let file: str = files.saved_file_on_cart(saved, cart_id)?
+        let filled: str = with_member(sent, step.read_from, std.json.encode(file))?
+        return with_member(filled, step.id, "{\"defer\":true}")?
+    }
+    fail no_form("This product takes no prescription.")
+}
+
+priv fn with_member(object: str, name: str, value: str) -> str fails { http.Answered } {
+    let held: Map<str, kit.Json> = try {
+        std.json.decode<Map<str, kit.Json>>(if object.len() == 0u64 { "{}" } else { object.clone() })?
+    } catch {
+        _ => fail kit.invalid([kit.field_error("answers", "invalid", "Send the answers as an object.")]),
+    }
+    let members: Vec<str> = []
+    held.for_each { key, kept => if key != name { members.push("${std.json.encode(key)}:${kept.text}") } }
+    members.push("${std.json.encode(name)}:$value")
+    "{${std.text.join(members, ",")}}"
+}
