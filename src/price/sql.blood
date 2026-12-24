@@ -50,7 +50,7 @@ pub fn variant_rows(ctx: Context, ids: Vec<str>) -> (Vec<SourceRow>, Exchange) n
     let market = ctx.market_id.clone()
     let currency = ctx.currency.clone()
     let base = ctx.base_currency.clone()
-    let company = ctx.company.clone()
+    let company = buyer(ctx)
     let now = ctx.now.clone()
     let found = sql"select p.variant_id as item, l.code as list, l.priority::bigint as priority, l.audience = 'companies' as for_companies,
             p.currency, p.min_quantity::bigint as min_quantity, p.amount, p.compare_at, p.on_request,
@@ -62,9 +62,7 @@ pub fn variant_rows(ctx: Context, ids: Vec<str>) -> (Vec<SourceRow>, Exchange) n
             and p.currency in ($currency, case when $currency = $base or c.rate is not null then $base else $currency end)
             and l.market_id = $market and l.status = 'active'
             and (l.starts_at is null or l.starts_at <= ${now}::timestamptz) and (l.ends_at is null or ${now}::timestamptz < l.ends_at)
-            and (l.audience = 'everyone' or exists (select 1 from price_list_company m
-                join company co on co.store_id = m.store_id and co.id = m.company_id and co.status = 'approved'
-                where m.store_id = l.store_id and m.price_list_id = l.id and m.company_id = ${company}))
+            and (l.audience = 'everyone' or l.id = any(string_to_array(price_book($store, $market, ${company}), ',')))
         order by l.code, p.variant_id, p.min_quantity".query_as<RowFound>()?
     let rate: str = ""
     let round_to: i64 = 1
@@ -105,7 +103,7 @@ pub fn listed_rows(ctx: Context, product_ids: Vec<str>) -> Vec<ListedRow> needs 
     let store = ctx.store_id.clone()
     let market = ctx.market_id.clone()
     let currency = ctx.currency.clone()
-    let company = ctx.company.clone()
+    let company = buyer(ctx)
     let now = ctx.now.clone()
     sql"select product_id, status, amount, compare_at, min_quantity::bigint as min_quantity
         from price_listed($store, $market, $currency, ${company}, ${ctx.sees}, ${now}::timestamptz)
@@ -138,7 +136,7 @@ pub fn config_rows_many(ctx: Context, configurator_ids: Vec<str>) -> Map<str, Co
     let market = ctx.market_id.clone()
     let currency = ctx.currency.clone()
     let base = ctx.base_currency.clone()
-    let company = ctx.company.clone()
+    let company = buyer(ctx)
     let now = ctx.now.clone()
     let found = sql"select one.cid as configurator, coalesce(p.price_key, '') as item, coalesce(l.code, '') as list, coalesce(l.priority, 0)::bigint as priority,
             coalesce(l.audience = 'companies', false) as for_companies, coalesce(p.currency, '') as currency, 1::bigint as min_quantity,
@@ -150,9 +148,7 @@ pub fn config_rows_many(ctx: Context, configurator_ids: Vec<str>) -> Map<str, Co
             on l.store_id = $store and l.market_id = $market and l.status = 'active' and p.configurator_id = one.cid
             and p.currency in ($currency, case when $currency = $base or c.rate is not null then $base else $currency end)
             and (l.starts_at is null or l.starts_at <= ${now}::timestamptz) and (l.ends_at is null or ${now}::timestamptz < l.ends_at)
-            and (l.audience = 'everyone' or exists (select 1 from price_list_company m
-                join company co on co.store_id = m.store_id and co.id = m.company_id and co.status = 'approved'
-                where m.store_id = l.store_id and m.price_list_id = l.id and m.company_id = ${company}))
+            and (l.audience = 'everyone' or l.id = any(string_to_array(price_book($store, $market, ${company}), ',')))
         order by 1, 3, 2".query_as<ConfigFound>()?
     let rates: Map<str, (str, i64, i64)> = Map.new()
     let rows: Map<str, Vec<SourceRow>> = Map.new()

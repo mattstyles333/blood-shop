@@ -1,0 +1,100 @@
+/// Changes to products, collections and price lists that wait for their time.
+namespace planned
+
+/// One planned change.
+@derive(sql.Row, std.Json, kit.Shape)
+pub struct PlannedChange {
+    @kit.Shape(example: "plan_01")
+    pub id: str,
+    /// When it is made, RFC 3339.
+    @kit.Shape(example: "2027-01-01T00:00:00Z")
+    pub at: str,
+    /// `products.put`, `products.delete`, `collections.put`, `collections.delete`,
+    /// `price.lists_put` or `price.lists_delete`.
+    @kit.Shape(example: "products.put")
+    pub operation: str,
+    /// The operation's path parameters: `handle`, or `code` for a price list.
+    pub params: kit.Json,
+    /// The body as written; none for a delete.
+    pub body: Option<kit.Json>,
+    /// Staff's own words.
+    @kit.Shape(example: "New year prices")
+    pub note: str,
+    /// `planned`, `done`, `refused` or `cancelled`.
+    @kit.Shape(example: "planned")
+    pub status: str,
+    /// The problem the operation answered at its time, when `refused`.
+    pub refusal: Option<kit.Json>,
+    /// The ID of the API key or member of staff it runs as.
+    @kit.Shape(example: "key_01")
+    pub planned_by: str,
+    @kit.Shape(example: "2026-12-24T09:00:00Z")
+    pub created_at: str,
+    @kit.Shape(example: "2026-12-24T09:00:00Z")
+    pub updated_at: str,
+    /// When it was made, refused or cancelled.
+    pub finished_at: Option<str>,
+}
+
+/// The body that plans a change or rewrites a plan.
+@derive(std.Json, kit.Shape)
+pub struct PlannedChangeInput {
+    /// RFC 3339, in the future.
+    @kit.Shape(example: "2027-01-01T00:00:00Z")
+    pub at: str,
+    /// `products.put`, `products.delete`, `collections.put`, `collections.delete`,
+    /// `price.lists_put` or `price.lists_delete`. A variant changes with its product.
+    @kit.Shape(example: "products.put")
+    pub operation: str,
+    /// The operation's path parameters: `{"handle":"sun-frame"}`, or `{"code":"sale"}` for a price list.
+    pub params: kit.Json,
+    /// The body the operation takes, kept as written; left out for a delete. A `put` writes the
+    /// whole record, so what others change on it before `at` is overwritten.
+    pub body: Option<kit.Json> = .None,
+    /// Staff's own words, at most 500 characters.
+    @kit.Shape(example: "New year prices")
+    pub note: str = "",
+}
+
+/// Planned changes.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1/admin", summary: "Planned changes")
+pub service PlannedApi {
+    /// Planned changes, newest first.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    ///
+    /// List: planned_changes.
+    /// Refuses: invalid_input, bad_request.
+    @http.get(path: "/planned_changes")
+    @http.request(req)
+    fn planned_changes_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<PlannedChange> fails { http.Answered }
+
+    /// One planned change.
+    /// - `id`: its ID.
+    /// Refuses: not_found.
+    @http.get(path: "/planned_changes/{id}")
+    fn planned_changes_get(id: str) -> PlannedChange fails { http.Answered }
+
+    /// Plans a change. It is tried now and taken back: what the operation itself would refuse is
+    /// refused here with the operation's own problem. At `at` it is made as whoever planned it. A key
+    /// revoked by then, or a record that no longer allows it, leaves it `refused` with the reason.
+    /// Events: `planned_change.done` and `planned_change.refused`.
+    /// Refuses: invalid_input, not_found, conflict.
+    @http.post(path: "/planned_changes", max_body: 33554432)
+    fn planned_changes_create(input: PlannedChangeInput) -> PlannedChange fails { http.Answered }
+
+    /// Rewrites a change that is still `planned`, tried again as when it was planned; it then runs
+    /// as whoever rewrote it.
+    /// - `id`: its ID.
+    /// Refuses: invalid_input, not_found, conflict, invalid_state.
+    @http.put(path: "/planned_changes/{id}", max_body: 33554432)
+    fn planned_changes_put(id: str, input: PlannedChangeInput) -> PlannedChange fails { http.Answered }
+
+    /// Cancels a change that is still `planned`, or clears a `refused` one from the checkup. It stays
+    /// listed as `cancelled`.
+    /// - `id`: its ID.
+    /// Refuses: not_found, invalid_state.
+    @http.delete(path: "/planned_changes/{id}")
+    fn planned_changes_delete(id: str) fails { http.Answered }
+}

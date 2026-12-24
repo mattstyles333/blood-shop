@@ -414,7 +414,7 @@ priv fn sent_header(req: http.Request, name: str) -> Option<str> {
 
 /// One request against its own database connections: who is calling, whether they may, whether
 /// the body fits, then the handler.
-priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str, behind_proxy: bool, counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, request: u64, sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>) -> Done needs { sql.Db, sql.pg.Pg, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
+priv fn dispatch(plans: Vec<Plan>, plan: Plan, mut req: http.Request, secret: str, id: str, behind_proxy: bool, counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, request: u64, sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>) -> Done needs { sql.Db, sql.pg.Pg, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
     try {
         let session: str = sent_header(req, "customer-token") ?? ""
         let api_key: str = ""
@@ -429,7 +429,8 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str, behind
             .None => .Some(anonymous(id)?),
         }
         let .Some(who) = who else { return if api_key.starts_with("st_") { ended_session() } else { refused_key() } }
-        serve_as(plan, mut req, who, api_key, .Own, secret, behind_proxy, counts, request, sending, .None)?
+        let unplanned = rehearse_plan(plans, plan.operation, req, who, api_key, .Own, secret, counts, request, sending)
+        serve_as(plan, mut req, who, api_key, .Own, secret, behind_proxy, counts, request, sending, .None, unplanned)?
     } catch {
         e => broken(e),
     }
@@ -485,16 +486,17 @@ priv fn broken(e: sql.Error) -> Done needs { sql.pg.Pg, std.sys.Stdio } {
 }
 
 /// THE core of a request, over HTTP and from inside: everything once the caller is known.
-priv fn serve_as(plan: Plan, mut req: http.Request, move who: kit.Caller, api_key: str, txn: kit.Txn, secret: str, behind_proxy: bool, counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, request: u64, sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>, outer_client: Option<str>) -> Done needs { sql.Db, sql.pg.Pg, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } fails { sql.Error } {
+/// `unplanned` is what `rehearse_plan` refused, answered in the handler's place.
+priv fn serve_as(plan: Plan, mut req: http.Request, move who: kit.Caller, api_key: str, txn: kit.Txn, secret: str, behind_proxy: bool, counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, request: u64, sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>, outer_client: Option<str>, move unplanned: Option<http.Response>) -> Done needs { sql.Db, sql.pg.Pg, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } fails { sql.Error } {
     let store: str = (who.store_id ?? "").clone()
-    if store.len() == 0u64 { return serve_scoped(plan, mut req, who, api_key, txn, secret, behind_proxy, counts, request, sending, outer_client)? }
+    if store.len() == 0u64 { return serve_scoped(plan, mut req, who, api_key, txn, secret, behind_proxy, counts, request, sending, outer_client, unplanned)? }
     let own: payment.Settings = payment.store_settings(payment.Desk.base(), store)?
     let sends = mail.transport_for(mail.Mailer.installation(), store)?
-    provide { payment.StoreDesk(own), mail.StoreMailer(sends) } { serve_scoped(plan, mut req, who, api_key, txn, secret, behind_proxy, counts, request, sending, outer_client)? }
+    provide { payment.StoreDesk(own), mail.StoreMailer(sends) } { serve_scoped(plan, mut req, who, api_key, txn, secret, behind_proxy, counts, request, sending, outer_client, unplanned)? }
 }
 
 /// `serve_as` with the desk already set to the store's own provider accounts.
-priv fn serve_scoped(plan: Plan, mut req: http.Request, move who: kit.Caller, api_key: str, txn: kit.Txn, secret: str, behind_proxy: bool, counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, request: u64, sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>, outer_client: Option<str>) -> Done needs { sql.Db, sql.pg.Pg, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } fails { sql.Error } {
+priv fn serve_scoped(plan: Plan, mut req: http.Request, move who: kit.Caller, api_key: str, txn: kit.Txn, secret: str, behind_proxy: bool, counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, request: u64, sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>, outer_client: Option<str>, move unplanned: Option<http.Response>) -> Done needs { sql.Db, sql.pg.Pg, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } fails { sql.Error } {
         let session: str = sent_header(req, "customer-token") ?? ""
         let store: str = (who.store_id ?? "").clone()
         speak(mut who, req, plan.path)
@@ -698,6 +700,8 @@ priv fn serve_scoped(plan: Plan, mut req: http.Request, move who: kit.Caller, ap
             req.body_span = std.bytes.Span { off: off, len: own_body.len().to_u32() }
         }
         let form: bool = (req.header("accept") ?? "").contains("text/html")
+        // A repeated key answers what it answered, whatever the plan would do now.
+        if replayed { unplanned = .None }
         // The version is made from the read as it is answered, labels included.
         let labels: Option<label.Pending> = match plan.reading {
             .Some(reading) => match label.labelled_operation(reading.operation) {
@@ -714,14 +718,18 @@ priv fn serve_scoped(plan: Plan, mut req: http.Request, move who: kit.Caller, ap
         let retry = false
         provide { kit.Request(who, held, secret.clone(), client, now_ms, std.sync.Shared.share(counts), request, std.sync.Shared.share(sending)) } {
             match txn {
-                .Own => if plan.wrapped {
+                .Own => if unplanned.is_some() {
+                    w.response = unplanned.take()
+                } else if plan.wrapped {
                     in_transaction(mut w, plan.read_only, guard, pending)
                 } else {
                     domains(mut w)
                     label.after(mut w, pending)
                     if repeat_missed() { w.response = .Some(kit.unasked()) }
                 },
-                .Inside { tx } => {
+                .Inside { tx } => if unplanned.is_some() {
+                    w.response = unplanned.take()
+                } else {
                     // Inside a caller's transaction there is nothing to take back or to compare for.
                     if guard.rehearse || guard.if_match.len() > 0u64 {
                         w.response = .Some(kit.problem_response(kit.problem("conflict", "dry_run and If-Match are not taken inside a transaction.")))
@@ -866,7 +874,7 @@ priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<
                 } else if is_agent_operation(plans[at].operation) {
                     for_agents(plans[at], req, routes, plans, secret, behind_proxy, counts, sending)
                 } else {
-                    dispatch(plans[at], mut req, secret, id, behind_proxy, counts, meta.request_id, sending)
+                    dispatch(plans, plans[at], mut req, secret, id, behind_proxy, counts, meta.request_id, sending)
                 }
             }
         }

@@ -32,7 +32,7 @@ pub service Bundles {
     @http.delete(path: "/admin/bundles/{key}")
     fn bundles_delete(key: str) fails { http.Answered }
 
-    /// A bundle as a shopper's page needs it. Add it to a cart with `carts.add_bundle`.
+    /// A bundle as a shopper's page needs it, without the choices kept from this buyer. Add it to a cart with `carts.add_bundle`.
     /// - `key`: the bundle.
     /// Refuses: not_found.
     @http.get(path: "/bundles/{key}")
@@ -170,6 +170,16 @@ priv fn known_skus(store: str, skus: str, quantity: i64) -> Vec<SkuRow> needs { 
         where v.store_id = $store and v.sku in (select jsonb_array_elements_text(${skus}::jsonb)::citext)".query_as<SkuRow>()?
 }
 
+/// `skus` without those of the products `hidden` keeps from the caller.
+priv fn skus_shown(store: str, skus: Vec<str>, hidden: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let asked = std.json.encode(skus)
+    let kept = sql"select coalesce(json_agg(w.sku order by w.at), '[]')::text
+        from jsonb_array_elements_text(${asked}::jsonb) with ordinality w (sku, at)
+        where not exists (select 1 from variant v where v.store_id = $store and v.sku = w.sku::citext
+            and v.product_id in (select jsonb_array_elements_text(${hidden}::jsonb)))".scalar<str>()?
+    try { std.json.decode<Vec<str>>(kept)? } catch { _ => fail sql.Error.Decode }
+}
+
 priv fn one_bundle(store: str, key: str) -> Bundle needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     try {
         let .Some(found) = bundle_named(store, key)? else { fail kit.not_found() }
@@ -245,12 +255,21 @@ pub layer Bundles.Live: Bundles needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
         let found = one_bundle(store, key)?
         if found.status != "active" { fail kit.not_found() }
         try {
+            let hidden = hidden_to_caller(store)?
+            if hidden != "[]" {
+                for part in mut found.parts {
+                    part.skus = skus_shown(store, part.skus, hidden)?
+                    // Nobody this is kept from can buy it, and its title may name what is kept.
+                    if part.skus.len() == 0u64 { fail kit.not_found() }
+                }
+            }
             let available = true
             for part in found.parts {
                 if !known_skus(store, std.json.encode(part.skus), part.quantity)?.any({ row => row.had }) { available = false }
             }
             ShownBundle { bundle: move found, available }
         } catch {
+            http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),
         }
     }
