@@ -32,7 +32,7 @@ priv struct DueRefund {
 /// takes no claim: a claimed row is left out.
 pub fn due(limit: i64) -> Vec<Due> needs { sql.Db } fails { sql.Error } {
     let payments = sql"update payment p set next_at = now() + make_interval(secs => $DUE_GAP_S)
-        from (select c.id, c.store_id, o.status <> 'pending_payment' or o.hold is not null as over from payment c
+        from (select c.id, c.store_id, (o.status <> 'pending_payment' and not (o.status = 'confirmed' and o.terms_due_at is null and exists (select 1 from order_change x where x.store_id = o.store_id and x.order_id = o.id))) or o.hold is not null as over from payment c
             join orders o on o.store_id = c.store_id and o.id = c.order_id
             where c.next_at <= now() and c.provider in ('test', 'stripe', 'revolut') and (c.leased_until is null or c.leased_until < now())
                 and (c.status in ('created', 'requires_action', 'authorised') or c.unrecorded_at is not null or c.extra_open

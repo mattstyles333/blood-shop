@@ -603,6 +603,34 @@ priv fn photo_there(doc: Doc, form: Step, answers: std.json.Value, facts: engine
     false
 }
 
+/// The steps a condition reads the choice or answer of.
+priv fn read_steps(e: Expr, mut out: Vec<str>) {
+    match e {
+        .Chosen { step, .. } => out.push(step.clone()),
+        .Answered(step) => out.push(step.clone()),
+        .Present { step, .. } => out.push(step.clone()),
+        .All(parts) => for p in parts { read_steps(p, mut out) },
+        .Any(parts) => for p in parts { read_steps(p, mut out) },
+        .Not(parts) => for p in parts { read_steps(p, mut out) },
+        _ => {},
+    }
+}
+
+/// Whether `form` would be shown for some other answer to the steps the file step's own condition
+/// names (typed or photo), everything else staying as answered. An intermediate ADD is not wanted
+/// on a distance lens however the prescription comes.
+priv fn could_ask(form: Step, file: Step, known: Known, facts: engine.ProductFacts) -> bool {
+    let .Some(cond) = file.when else { return false }
+    let named: Vec<str> = []
+    read_steps(cond.expr, mut named)
+    // Only the answers already given: a step further down reads as unanswered either way.
+    let trial: Known = known.clone()
+    for id in named {
+        if trial.answers.contains_str(id) { trial.answers.insert(id.clone(), .Pending) }
+    }
+    guard(form.when, trial, facts) != .False
+}
+
 /// Whether a form its own condition hides is asked all the same, through the file it is read from:
 /// that file step shows for its own condition, and was answered or left for later, or need not be
 /// while the form must be. A file step with no condition says nothing of the form.
@@ -611,6 +639,7 @@ priv fn asked_by_file(doc: Doc, form: Step, known: Known, answers: std.json.Valu
     let .Some(at) = find_step(doc.steps, form.read_from) else { return false }
     let file: Step = doc.steps[at].clone()
     if file.when.is_none() || guard(file.when, known, facts) != .True { return false }
+    if !could_ask(form, file, known, facts) { return false }
     if photo_there(doc, form, answers, facts) || (form.required && !file.required) { return true }
     let .Some(sent) = answers.get_view(file.id) else { return false }
     file.may_defer && is_deferral(sent.to_owned())

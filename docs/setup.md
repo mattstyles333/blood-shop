@@ -38,11 +38,11 @@ Inside a linked worktree, Git older than 2.54 makes prek refuse; use
 The first `blood check` in a new checkout or worktree takes longer than later ones. Do not run
 two at once in the same worktree.
 
-## The browser's engine
+## The browser's apps
 
-`src/browser` compiles the pricing engine to WebAssembly, as two files from one source: `cart`
-(cart totals and amounts) and `configure` (product options and their prices). Only that build needs
-Clang and LLD 23 (Blood's WebAssembly link asks for them); native builds keep the Clang above.
+The drop-in cart (`packages/cart/app`, built from `src/browser`) and the drop-in configurator
+(`src/lens`) are compiled to WebAssembly. Only that build needs Clang and LLD 23 (Blood's
+WebAssembly link asks for them); native builds keep the Clang above.
 
 ```sh
 BLOOD_CC=clang-23 BLOOD_WASM_LD=wasm-ld-23 tools/engine.sh
@@ -50,13 +50,13 @@ BLOOD_CC=clang-23 BLOOD_WASM_LD=wasm-ld-23 tools/engine.sh
 
 It writes both compressed files into `src/built/engine_file.blood`, so the next
 `blood build shop.main` serves them at `/engine/<hash>.wasm` and names them in `store.get.engine`.
-The same run builds `cart.js`, the drop-in cart, which the server then serves at `/cart.js`; it
-also needs the SDK's esbuild (installed on first use) or another named by `ESBUILD`.
+The same run builds `cart.js` and `configure.js`, which the server then serves; it also needs the
+SDK's esbuild (installed on first use) or another named by `ESBUILD`.
 Do not commit that change: `git checkout src/built/engine_file.blood`. The image build does the
 same itself and sets `ENGINE_REQUIRED=true`, so the server does not start without both files.
 
-Compressed, `cart` may take 70,000 bytes, `configure` 132,000 and `drawer` 229,000. The `engine-budget` push hook (`tools/budget.sh`)
-fails when one is larger; it needs the same Clang and LLD 23.
+Compressed, `drawer` may take 229,000 bytes and `form` 134,000. The `engine-budget` push hook
+(`tools/budget.sh`) fails when one is larger; it needs the same Clang and LLD 23.
 
 ## Trying the drop-in cart
 
