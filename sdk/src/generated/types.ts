@@ -9404,6 +9404,16 @@ export interface Order {
   headline?: string;
   /** The most urgent thing the shopper has to do, or null. */
   needs_you: NextStep | null;
+  /**
+   * A mail about this order has gone to `email`, or is about to: only then say so. False on a
+   * server that sends no mail, and always false in staff reads.
+   */
+  emailed: boolean;
+  /**
+   * This caller may still cancel it (`orders.cancel`): nothing of it is being made or was sent.
+   * Always false in staff reads.
+   */
+  can_cancel: boolean;
 }
 
 export interface OrderList {
@@ -10437,6 +10447,11 @@ export interface StaffOrder {
   /** Minor units taken from a held sum. */
   amount_captured: number;
   hold_ends_at: string | null;
+  /**
+   * The money held for this confirmed order was let go or ran out before all it owes was taken:
+   * it cannot be sent.
+   */
+  hold_gone: boolean;
 }
 
 /** The price of a line that was on request. */
@@ -12248,8 +12263,11 @@ export interface Job {
   order_number: number | null;
   /** @example "oln_01" */
   line_id: string;
+  /** The order was cancelled: do no more work on it. */
+  order_cancelled: boolean;
   /** @example "Reglaze your frame" */
   title: string;
+  /** Units to make: those taken off the order are not counted. */
   quantity: number;
   /**
    * The stage's code.

@@ -55,13 +55,14 @@ is never edited by hand.
 - Every query filters by `store_id`.
 - Doc comment on every public item; say what the value means and give its unit.
 - Never log or return secrets, tokens, request bodies or personal data.
-- Pure code (`engine`, `cart`, `logic`, `kit`) has tests in `*_tests.blood`; work expected values by hand,
-  never copy them from output. Prove database and HTTP behaviour on a running server.
+- Write new tests only for price and tax sums, beside the code in `*_tests.blood`; work expected values by
+  hand, never copy them from output. The tests that exist stay.
 
 ## Checks
 
-While you work: `blood check .` after a batch of edits, `blood test <changed file or package>` where logic
-changed. The whole `blood test` runs once, in the push hook or before the merge (`docs/setup.md`).
+A change is built, passes `blood check .` and gets one review. The whole `blood test` runs once, on the
+joined release (`docs/setup.md`). Each release is tried once on a running server: buy a basket with two or
+more delivery options in a browser.
 
 The push hook runs `blood check .` and checks that `sdk/` matches the code (`tools/generate.sh` rewrites it; needs
 Node) and that `cart.words` matches its `text.tsv`; install it with `prek install -t pre-push` and never skip

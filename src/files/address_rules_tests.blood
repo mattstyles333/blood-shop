@@ -1,0 +1,41 @@
+namespace files
+
+test "only a public https address is fetched, and the refusal says what to do" {
+    assert fetch_fault("https://example.com/a.jpg", true) is .None
+    for url in ["http://example.com/a.jpg", "https://10.0.0.1/a.jpg", "https://127.0.0.1/", "https://app/a.jpg", "https://example.com:8443/a.jpg", "https://[::ffff:10.0.0.1]/a.jpg"] {
+        let .Some(why) = fetch_fault(url, false) else { assert false; return }
+        assert why.contains("file.base64")
+    }
+    assert fetch_fault("https://[2606:4700::1111]/a.jpg", false) is .None
+    assert fetch_fault("https://[2606:4700::1111]/a.jpg", true) is .Some(_)
+}
+
+test "a signed link to a stored file is taken" {
+    assert fetch_fault("https://files.example.com/o/shop%2Fa.jpg?credential=k%2F2026%2Feu&next=https://example.org/", true) is .None
+}
+
+test "the proxy gets the host as the first part of the path" {
+    let u = try { http.parse_url("https://Example.com/a%20b.jpg?w=2")? } catch { _ => { assert false; return } }
+    assert proxied_address("http://egress:3129", u) == "http://egress:3129/example.com/a%20b.jpg?w=2"
+}
+
+test "a redirect is followed to a public address and never to a private one" {
+    assert next_address("https://example.com/x/a.jpg", "/b.jpg", true) == .Ok("https://example.com/b.jpg")
+    assert next_address("https://example.com/a.jpg", "https://example.org/b.jpg", true) == .Ok("https://example.org/b.jpg")
+    assert next_address("https://example.com/a.jpg", "https://169.254.169.254/latest", true) is .Err(_)
+    assert next_address("https://example.com/a.jpg", "http://example.com/b.jpg", true) is .Err(_)
+    assert next_address("https://example.com/a.jpg", "//db/b.jpg", true) is .Err(_)
+    assert next_address("https://example.com/a.jpg", "", true) is .Err(_)
+}
+
+test "a private address and a dead host are told apart" {
+    assert proxy_fault("Forbidden").contains("not on the public internet")
+    assert proxy_fault("Service Unavailable").contains("does not answer")
+    assert proxy_fault("tls: failed to verify certificate: x509: expired").contains("certificate")
+}
+
+test "a file without a name takes the last part of the path" {
+    assert name_in("https://example.com/x/lens.jpg?w=2") == "lens.jpg"
+    assert name_in("https://example.com") == ""
+    assert name_in("https://example.com/x/") == ""
+}

@@ -29,7 +29,7 @@ blood pkg fetch
 
 Every push runs `blood check .` and the quick checks. `blood test`, `tools/generate.sh --check` and
 `tools/budget.sh` are slow (`tools/slow.sh`): where a `hook-run` command is installed, a push of a
-branch leaves them to run once before the merge; until then run `blood test <changed file or package>`.
+branch leaves them to run once, on the joined release.
 Without `hook-run` they run on each push. `prek run --hook-stage pre-push --all-files` runs everything.
 
 Inside a linked worktree, Git older than 2.54 makes prek refuse; use

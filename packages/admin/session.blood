@@ -51,8 +51,11 @@ fn store_fields(a: App, form_: str, mut fields: Vec<Field>) {
 }
 
 pub fn sign_in_form(a: App) -> cart.html.Html {
-    let kids: Vec<cart.html.Html> = [tag("h1", "Shop admin")]
-    if !a.link.is_empty() {
+    let kids: Vec<cart.html.Html> = [heading("Shop admin")]
+    if !a.key.is_empty() {
+        // The key or code was taken; the first read is on its way.
+        kids.push(el("p", [a_("role", "status"), a_("aria-busy", "true")], [t("Signing in…")]))
+    } else if !a.link.is_empty() {
         // A press, not the page opening, signs in: mail scanners open links.
         let fields: Vec<Field> = []
         store_fields(a, "link", mut fields)
@@ -64,7 +67,7 @@ pub fn sign_in_form(a: App) -> cart.html.Html {
         kids.push(form(a, "enter", fields, "Sign in", false, [tag("p", "If ${a.sent_to} belongs to a member of staff, a code is on its way.")]))
         kids.push(el("button", [a_("type", "button"), cls("quiet"), a_("data-do", "restart")], [t("Use another address")]))
     } else {
-        let fields: Vec<Field> = [Field { name: "email", label: "Email", kind: "email", required: true }]
+        let fields: Vec<Field> = [Field { name: "email", label: "Email", kind: "email", value: a.email.clone(), required: true }]
         store_fields(a, "code", mut fields)
         kids.push(form(a, "code", fields, "Send me a code", false, []))
         kids.push(form(a, "signin", [Field { name: "key", label: "Secret key", hint: "Starts with sk_. It is kept in this browser tab only and forgotten when you close it.", kind: "password" }], "Sign in with a key", false, []))
@@ -129,10 +132,16 @@ pub fn sign_in_reply(mut a: App, mut turn: Turn, form_: str, status: i64, body: 
         turn.work.push(.Keep { key: "request_id", value: web.part(parsed(body), "request_id") })
         return true
     }
+    let token: str = web.part(parsed(body), "token")
+    if token.is_empty() {
+        a.refused_at = form_.clone()
+        a.refused = "{\"detail\":\"The server's answer holds no session. Try again.\"}"
+        return true
+    }
     a.sent_to = ""
     a.link = ""
     turn.work.push(.Forget("request_id"))
-    use_key(mut a, mut turn, web.part(parsed(body), "token"))
+    use_key(mut a, mut turn, token)
     true
 }
 
@@ -162,12 +171,23 @@ pub fn whoami(mut a: App, mut turn: Turn, status: i64, body: str) {
         turn.work.push(.Focus("h1"))
         return
     }
-    a.key = ""
-    turn.work.push(.Forget("key"))
-    a.refused_at = "signin"
+    let form_: str = form_of_key(a.key)
+    drop_key(mut a, mut turn)
+    a.refused_at = form_
     a.refused_status = status
     a.refused = body.clone()
-    a.stale()
+}
+
+/// The form of the sign-in screen that `key` came from.
+fn form_of_key(key: str) -> str { if is_session(key) { "code" } else { "signin" } }
+
+/// The server no longer takes the key or session, or never did: said on the form it came from.
+pub fn turned_away(mut a: App, mut turn: Turn) {
+    let form_: str = form_of_key(a.key)
+    drop_key(mut a, mut turn)
+    a.refused_at = form_.clone()
+    a.refused_status = 401i64
+    a.refused = "{\"detail\":${std.json.encode(if form_ == "code" { "Signed out: sign in again to carry on." } else { "Signed out: the key was not accepted." })}}"
 }
 
 /// What the side menu knows about who is signed in.
@@ -215,4 +235,5 @@ pub fn sign_out(mut a: App, mut turn: Turn) {
         turn.work.push(.Fetch(web.Request { id: "bye", method: "DELETE", url: SESSION, headers: [("Authorization", "Bearer ${a.key}")], body: "" }))
     }
     drop_key(mut a, mut turn)
+    a.email = ""
 }

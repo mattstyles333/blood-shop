@@ -1146,6 +1146,7 @@ export function createStore(options: Options) {
     addEventListener("storage", stored);
     addEventListener("online", online);
     addEventListener("pageshow", shown);
+    document.addEventListener("visibilitychange", seen);
     campaign = arrived(location.href, kept);
     try {
       state.moved = JSON.parse(kept.get("moved") ?? "{}");
@@ -1196,6 +1197,8 @@ export function createStore(options: Options) {
     wake?.();
     heard();
   };
+  /** Looked at again: what waits is tried now, not at the end of a hidden page's long wait. */
+  const seen = () => document.visibilityState === "visible" && wake?.();
   const shown = (event: PageTransitionEvent) => event.persisted && (pay.returned(), heard());
   function stop() {
     started = false;
@@ -1203,6 +1206,7 @@ export function createStore(options: Options) {
     removeEventListener("storage", stored);
     removeEventListener("online", online);
     removeEventListener("pageshow", shown);
+    document.removeEventListener("visibilitychange", seen);
   }
 
   return Object.assign(store, { start });

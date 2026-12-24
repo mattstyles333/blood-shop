@@ -329,7 +329,6 @@ export function paying(store: StoreParts) {
       // The basket is not as this page has it, as when another tab ordered it: it is read and shown.
       if (code === "invalid_state") {
         await store.read();
-        await giveBack();
         return end(state.changed ? null : "ask_again");
       }
       end(code ?? "network_error", failed(problem).message);
@@ -390,6 +389,7 @@ export function paying(store: StoreParts) {
           // The session may be over with the refusal: the field is asked for anew.
           if (session && !early()) undraw();
           await store.read();
+          await giveBack();
           return end(refused === "price_changed" ? "total_changed" : refused === "version" ? "ask_again" : refused, detail);
         }
         state.offline = true;
@@ -563,7 +563,7 @@ export function paying(store: StoreParts) {
    * with that order, so it is ended now and the next press finds the field.
    */
   async function giveBack() {
-    if (state.cart?.open_order && inField() && !early()) await change();
+    if (state.cart?.open_order && inField() && !early() && (await change())) undraw();
   }
 
   /** Ends an unpaid order, which gives the basket back. False: it could not be. */

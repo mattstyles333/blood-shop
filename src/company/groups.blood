@@ -139,6 +139,19 @@ priv fn unknown_members(store: str, companies: str, customers: str) -> str needs
         ) x".scalar<str>()?
 }
 
+/// Holds the customers named, in ID order, and answers who they are now: one merged into another
+/// since is that other. Call it before the price lock: a merge holds customers first too.
+priv fn hold_named(store: str, customers: str) -> str needs { sql.Db } fails { sql.Error } {
+    let _ = sql"select count(*) from (select id from customer where store_id = $store
+            and id in (select jsonb_array_elements_text(${customers}::jsonb)) order by id for key share) x".scalar<i64>()?
+    // Read anew: the wait above may have been for a merge.
+    sql"select coalesce(json_agg(distinct x.id), '[]')::text from (
+            select c.id from customer c where c.store_id = $store and c.id in (
+                select coalesce(n.merged_into, n.id) from customer n where n.store_id = $store
+                    and n.id in (select jsonb_array_elements_text(${customers}::jsonb)))
+            order by c.id for key share) x".scalar<str>()?
+}
+
 /// What a range is stored as: the IDs, as JSON lists, behind the names of the body. `unknown`: the
 /// faults for names nothing in the store has.
 @derive(sql.Row)
@@ -251,10 +264,11 @@ pub fn put_group(store: str, code: str, input: CustomerGroupInput) -> CustomerGr
         if tag is .None { faults.push(kit.field_error("tag", "invalid", "1 to 64 characters, without a comma.")) }
     }
     if faults.len() > 0u64 { fail kit.invalid(faults) }
-    let (companies, customers) = named_members(input)
+    let (companies, named) = named_members(input)
     let name: str = input.name.trim().clone()
     try {
-        refuse_unknown(unknown_members(store, companies, customers)?)?
+        refuse_unknown(unknown_members(store, companies, named)?)?
+        let customers = hold_named(store, named)?
         price.lock_prices(store)?
         let changed = sql"insert into customer_group (store_id, code, name, tag) values ($store, $code, $name, $tag)
             on conflict (store_id, code) do update set name = excluded.name, tag = excluded.tag, updated_at = now()

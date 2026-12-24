@@ -15,7 +15,7 @@ priv fn too_large(op: agent.ToolOp) -> str {
 }
 
 /// The bytes of `{filename, mime, base64}` or `{url}`.
-priv fn file_in(given: std.json.Value, staff: bool, op: agent.ToolOp) -> Result<FileIn, str> needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+priv fn file_in(given: std.json.Value, staff: bool, op: agent.ToolOp) -> Result<FileIn, str> needs { payment.Desk, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let filename = agent.text_of(given, "filename")
     let packed = agent.text_of(given, "base64")
     let url = agent.text_of(given, "url")
@@ -27,22 +27,10 @@ priv fn file_in(given: std.json.Value, staff: bool, op: agent.ToolOp) -> Result<
     }
     if url.len() == 0u64 || packed.len() > 0u64 { return .Err("Give `file.base64` or `file.url`, one of the two.") }
     if !staff { return .Err("`file.url` needs a secret key: send `file.base64`.") }
-    if events.address_fault(url, false) is .Some(why) { return .Err("`file.url`: $why") }
-    let policy = http.ClientFetchConfig { allow_http: false, allow_private_ips: false }
-    provide { http.ClientFetch(policy) } {
-        try {
-            let request = http.ClientRequest.get(url)
-                .with_timeout(http.ClientTimeout { connect_ms: 5000u64, headers_ms: 10000u64, total_ms: 15000u64, idle_ms: 5000u64 })
-                .with_max_response_bytes(agent.MCP_FILE_BYTES)
-            let reply = http.Client.execute(request)?
-            if reply.status != 200u16 { return .Err("`file.url` answered ${reply.status}, not 200.") }
-            let last: str = url.split("?")[0u64].clone()
-            let parts = last.split("/")
-            let name: str = if filename.len() > 0u64 { filename } else { parts[parts.len() - 1u64].clone() }
-            .Ok(FileIn { filename: name, data: reply.body.clone() })
-        } catch {
-            _ => .Err("`file.url` could not be fetched: it must be a public https address answering with at most 5 MB."),
-        }
+    match files.from_address(url, agent.MCP_FILE_BYTES, payment.Desk.base().fetch_proxy) {
+        .Got(name, data) => .Ok(FileIn { filename: if filename.len() > 0u64 { filename } else { name.clone() }, data: data.clone() }),
+        .TooLarge => .Err(too_large(op)),
+        .Refused(why) => .Err("`file.url`: $why"),
     }
 }
 

@@ -124,9 +124,15 @@ were made.
 - **A lost answer** to a capture is asked again every minute with the same key, one ask of a payment
   at a time. Stripe's intent is read before a failure is believed; Revolut answers a repeat of the
   same sum with the order as it is.
-- **Do not capture or cancel in the provider's own dashboard:** the shop does not notice it for a held
-  payment. A capture asked for here afterwards is recorded when the sum is the same, else refused.
-- `PAYMENTS_MODE=off` sends no capture; it waits. A release is still sent.
+- **A hold changed at the provider,** taken, let go or run out, is read there on its webhook, after a
+  refused capture or release, when it should end, and once an hour. A capture made there is written
+  once with its sum. A hold that is gone sets `hold_gone` on staff's order and sends
+  `payment.hold_ended`; from then the order cannot be sent. While a capture of ours waits for its answer, that
+  answer writes the money.
+- **Revolut names no captured sum,** so a capture made there counts as the whole order. Its
+  dashboard takes only the whole; do not take a part with other software.
+- A hold past its end whose provider does not answer counts as gone after a day.
+- `PAYMENTS_MODE=off` sends no capture; it waits, and so does one made at the provider meanwhile. A release is still sent.
 
 ## What has been run
 

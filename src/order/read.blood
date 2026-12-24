@@ -3,7 +3,7 @@ namespace order
 
 /// The order's view, for whoever `kit.need_open` lets in: the order token, its customer or a
 /// member of its company.
-pub fn read_order(id: str) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+pub fn read_order(id: str) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, mail.Mailer } fails { http.Answered } {
     let store = kit.need_store()?
     let zone = kit.Ctx.zone()
     try {
@@ -168,7 +168,7 @@ priv struct ChosenDay {
 pub fn keep_dispatch_by(store: str, order: str) needs { sql.Db, kit.Ctx } fails { sql.Error } {
     let zone = kit.Ctx.zone()
     let lead = sql"select coalesce(max((shown->'lead_days'->>'max')::int), 0)::bigint from order_line
-        where store_id = $store and order_id = $order".scalar<i64>()?
+        where store_id = $store and order_id = $order and quantity > shipped_quantity + cancelled_quantity".scalar<i64>()?
     if leaves_on(store, order, zone, lead)? is .Some(day) {
         let _ = sql"update orders set dispatch_by = ${day}::date
             where store_id = $store and id = $order and delivery_day is null".exec()?
@@ -227,7 +227,7 @@ priv fn expected_dispatch(store: str, order: str, zone: str, lines: Vec<cart.typ
 }
 
 /// An order as staff's writes answer with it. The route has checked the key.
-pub fn read_for_staff(id: str) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+pub fn read_for_staff(id: str) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, mail.Mailer } fails { http.Answered } {
     let store = kit.need_store()?
     let zone = kit.Ctx.zone()
     try {
@@ -241,7 +241,7 @@ pub fn read_for_staff(id: str) -> cart.types.Order needs { payment.Desk, sql.Db,
 }
 
 /// The view of an order the caller may see.
-pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error } {
+pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, mail.Mailer } fails { sql.Error } {
     let who = kit.Ctx.caller()
     let balance: Option<i64> = match kit.signed_in() {
         .Some(signed) => if head.company_id is .None && (head.customer_id ?? "") == signed.id() {
@@ -467,13 +467,15 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
         out.next_steps = next.steps.clone()
         out.headline = next.headline.clone()
         out.needs_you = next.needs_you.clone()
+        out.emailed = was_emailed(store, out.id)?
+        out.can_cancel = cancel_offered(store, out)?
     }
     out
 }
 
 /// The answer of an operation that made or moved an order: the caller was let into it by the
 /// cart or order it acted on. It carries the order's token.
-pub fn order_reply(id: str) -> cart.types.OrderReply needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+pub fn order_reply(id: str) -> cart.types.OrderReply needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, mail.Mailer } fails { http.Answered } {
     let store = kit.need_store()?
     let zone = kit.Ctx.zone()
     let order: cart.types.Order = try {
@@ -496,7 +498,7 @@ pub fn company_listed(member: Option<kit.Membership>) -> Result<str, str> {
 }
 
 /// A page of the signed-in shopper's own orders, or of their whole company's, newest first.
-pub fn my_order_list(sought: Sought, whole: bool, limit: Option<u64>, cursor: Option<str>) -> kit.List<cart.types.Order> needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+pub fn my_order_list(sought: Sought, whole: bool, limit: Option<u64>, cursor: Option<str>) -> kit.List<cart.types.Order> needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, mail.Mailer } fails { http.Answered } {
     let store = kit.need_store()?
     let customer = kit.need_customer()?
     let size = kit.page_limit(limit)

@@ -81,6 +81,8 @@ services:
       WEBHOOKS_ENABLED: ${WEBHOOKS_ENABLED:-false}
       TEST_CLOCK_ENABLED: ${TEST_CLOCK_ENABLED:-false}
       WEBHOOK_PROXY: http://egress:3128
+      # Files named by address (`file.url`): any public host, through `gate`.
+      FETCH_PROXY: http://egress:3129
       TAX_CHECK_HMRC_URL: ${TAX_CHECK_HMRC_URL:-}
       TAX_CHECK_VIES_URL: ${TAX_CHECK_VIES_URL:-}
       TAX_CHECK_HMRC_CLIENT_ID: ${TAX_CHECK_HMRC_CLIENT_ID:-}
@@ -146,12 +148,34 @@ services:
       EGRESS_HOSTS: ${EGRESS_HOSTS-api.stripe.com merchant.revolut.com sandbox-merchant.revolut.com api.ideal-postcodes.co.uk api.service.hmrc.gov.uk ec.europa.eu}
     volumes:
       - ./egress.sh:/egress.sh:ro
-    networks: [outbound, public]
+    networks: [outbound, public, gate]
     healthcheck:
       test: [CMD, nc, -z, 127.0.0.1, "3128"]
       interval: 10s
       start_period: 10s
       start_interval: 1s
+    mem_limit: 128m
+    restart: unless-stopped
+    logging: *logging
+
+  # Opens the tunnels for files fetched by address, to public addresses only.
+  gate:
+    build: { context: ./gate }
+    image: ${GATE_IMAGE:-bloodshop-gate:local}
+    volumes:
+      - ./gate/squid.conf:/etc/squid/gate.conf:ro
+    # Shared with `egress` alone, so the server cannot ask it for a tunnel.
+    networks: [gate, gate_out]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: [CMD, nc, -z, 127.0.0.1, "3128"]
+      interval: 10s
+      start_period: 10s
+      start_interval: 1s
+    init: true
     mem_limit: 128m
     restart: unless-stopped
     logging: *logging
@@ -247,6 +271,8 @@ networks:
   front: { internal: true }
   outbound: { internal: true }
   public: {}
+  gate: { internal: true }
+  gate_out: {}
   mail: { internal: true }
   relay_out: {}
   devmail: {}

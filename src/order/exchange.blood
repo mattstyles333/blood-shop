@@ -13,13 +13,15 @@ priv struct Wished {
 }
 
 /// What an approved exchange came to, in minor units. `credited`: taken off the charge for the
-/// item coming back. `lines`: the order lines written for it.
+/// item coming back. `lines`: the order lines written for it. `change`: the `order_change` of the
+/// approval, whose time the replacement's day to leave counts from; none on an older one.
 @derive(std.Json)
 priv struct Agreed {
     back: i64,
     value: i64,
     credited: i64,
     lines: Vec<str>,
+    change: Option<str> = .None,
 }
 
 priv fn agreed_of(store: str, id: str) -> Option<Agreed> needs { sql.Db } fails { sql.Error } {
@@ -150,8 +152,10 @@ pub fn approve_exchange(store: str, order: str, id: str, wanted: Vec<cart.CartLi
     }
     let said = std.json.encode(summary)
     let why: str = if note.is_empty() { "Exchange" } else { note.clone() }
-    let _ = sql"insert into order_change (store_id, order_id, note, summary) values ($store, $order, $why, ${said}::jsonb)".exec()?
-    after_ledger(store, order)?
+    let change = sql"insert into order_change (store_id, order_id, note, summary) values ($store, $order, $why, ${said}::jsonb) returning id".scalar<str>()?
+    let _ = sql"update return_request set exchange = exchange || jsonb_build_object('change', $change::text) where store_id = $store and id = $id".exec()?
+    // A sent order has something to send again: its day comes before the replacement's job.
+    after_change(store, order)?
 }
 
 /// The item of an exchange is back: what it counts for beyond the replacement is credited now.
