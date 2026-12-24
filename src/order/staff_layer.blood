@@ -7,7 +7,7 @@ priv fn answer_staff(mut at: http.At<StaffOrderApi.Routes>) -> http.Response nee
 /// Adds staff's order operations. Cancel and `mark_paid` call a provider, so they run their own
 /// transactions.
 pub fn mount_staff(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
-    kit.serve<StaffOrderApi.Routes>(mut w, { () -> http.ApiContract => StaffOrderApi.contract() }, { () -> Vec<kit.OpDoc> => StaffOrderApi.docs() }, ["orders_admin_cancel", "orders_mark_paid"]) { mut at => answer_staff(mut at) }
+    kit.serve<StaffOrderApi.Routes>(mut w, { () -> http.ApiContract => StaffOrderApi.contract() }, { () -> Vec<kit.OpDoc> => StaffOrderApi.docs() }, ["orders_admin_cancel", "orders_mark_paid", "payment_sessions_refund"]) { mut at => answer_staff(mut at) }
 }
 
 /// The writes that run in the server's transaction.
@@ -129,6 +129,16 @@ pub layer StaffOrderApi.Live: StaffOrderApi needs { sql.Db, sql.pg.Pg, kit.Ctx, 
     fn orders_note(id: str, input: NoteInput) -> StaffOrder fails { http.Answered } {
         let store = kit.need_scope("write")?
         written(store, id, .Note(input.note.clone()))?
+    }
+
+    fn payment_sessions_list() -> Vec<StaffUnordered> fails { http.Answered } {
+        let _ = kit.need_scope("read")?
+        list_unordered()?
+    }
+
+    fn payment_sessions_refund(id: str) -> StaffUnordered fails { http.Answered } {
+        let _ = kit.need_scope("write")?
+        refund_unordered(id)?
     }
 
     fn orders_waive_refund(id: str) -> StaffOrder fails { http.Answered } {

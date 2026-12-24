@@ -416,6 +416,14 @@ list: try them with a report-only policy first; in sandbox the first is
 - `frame-src`: `https://merchant.revolut.com https://merchant-redirect.revolut.com https://checkout.revolut.com https://pay.google.com`
 - `connect-src`: `https://merchant.revolut.com https://assets.revolut.com https://pay.google.com https://google.com`
 
+**A card field under our Pay button.** `REVOLUT_CARD_FORM=field` (`widget`, the default, keeps the
+embedded checkout). The page then asks `payment_sessions.create` for a Revolut order before there
+is a shop order, draws Revolut's card field with its token, and `carts.checkout` binds that order
+to the new one (`docs/payment-adapters.md`). Leave it at `widget` until your checkout page does
+that and the walk below has passed. Money Revolut takes in such an order while no shop order stands
+for it is recorded, announced as `payment.unordered`, listed by
+`GET /v1/admin/payment_sessions` and given back by `POST /v1/admin/payment_sessions/{id}/refund`.
+
 **Apple Pay** needs every site that shows the button to serve Revolut's domain file and to be
 registered. Download [the file](https://assets.revolut.com/api-docs/merchant-api/files/apple-developer-merchantid-domain-association),
 set `REVOLUT_APPLE_PAY_FILE` to its text, and this server serves it at
@@ -454,6 +462,23 @@ with a sandbox account before going live, and the last five with a live one:
 - [ ] 3-D Secure on a real card, on a real phone.
 - [ ] The shopper's bank statement shows a name they know.
 - [ ] A real payment of a small amount, and its refund, arrive in the bank account.
+
+**Before `REVOLUT_CARD_FORM=field`**, ten minutes with a sandbox account (Apple Pay: a live one
+and a real iPhone). Revolut's test cards are listed in its "Test in the Sandbox environment" page.
+
+- [ ] Card, paid: the field draws in the page under our Pay button; one press gives one order, paid,
+  and one completed order in Revolut Business for the same sum.
+- [ ] Card, declined: a declined test card shows Revolut's reason, the order waits; a good card then
+  pays that same order. Revolut Business shows one completed order.
+- [ ] Card, 3-D Secure asked: the challenge opens; passed gives a paid order; closed or failed
+  leaves the order waiting and it can be paid again.
+- [ ] A discount code added after the field was drawn: the field is drawn again and the new total
+  is what Revolut takes.
+- [ ] Revolut Pay: its button replaces ours; paid on a computer, and on a phone that leaves the page
+  and comes back.
+- [ ] Apple Pay (live, real iPhone): the sheet's total is the order's, one paid order.
+- [ ] Google Pay: the same, with a test card.
+- [ ] The webhook log in Revolut Business shows 204 for each.
 
 
 ## Stripe
