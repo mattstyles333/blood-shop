@@ -374,6 +374,8 @@ export async function inline(box: HTMLElement): Promise<void> {
       hold();
       return press();
     }
+    // A `submit` that threw: the order exists, and the server's page knows what became of it.
+    if (got.is === "failed") return got.do === "check" ? free() : location.reload();
     if (got.is !== "ended") return;
     const { is: _, box: __, ...ending } = got;
     const reply = await post({ op: "payment.ended", provider, told: JSON.stringify(ending) }).catch(() => ({ waiting: true }));
