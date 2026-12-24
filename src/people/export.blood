@@ -45,7 +45,7 @@ pub fn export_data(store: str, customer: str, own: bool = false) -> PersonalData
                 union select id from review where store_id = $store and order_line_id in (select id from ol)),
             mine_d as (select discount_id, order_id from discount_use where store_id = $store and order_id in (select id from o)
                 union select discount_id, order_id from discount_use where store_id = $store and customer_email = (select email from me))
-        select jsonb_build_object(
+        select (jsonb_build_object(
             'customer', (select to_jsonb(me) - 'store_id' - 'exports' from me),
             'sessions', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id' - 'token_hash'), '[]') from customer_session x where x.store_id = $store and x.customer_id = $customer),
             'sign_in_codes', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id' - 'code_hash' - 'link_hash' - 'request_id'), '[]') from sign_in_code x where x.store_id = $store and x.id in (select id from mine_s)),
@@ -106,7 +106,7 @@ pub fn export_data(store: str, customer: str, own: bool = false) -> PersonalData
             'review_photos', (select coalesce(jsonb_agg((to_jsonb(x) - 'store_id' - 'content' - 'sha256') || jsonb_build_object('url', '/v1/me/reviews/' || x.review_id || '/photos/' || x.id)), '[]') from review_photo x where x.store_id = $store and x.review_id in (select id from mine_r)),
             'credit_accounts', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id'), '[]') from credit_account x where x.store_id = $store and (x.customer_id = $customer or x.order_id in (select id from o))),
             'credit_entries', (select coalesce(jsonb_agg(to_jsonb(e) - 'store_id'), '[]') from credit_entry e join credit_account a on a.store_id = e.store_id and a.id = e.account_id where e.store_id = $store and a.customer_id = $customer)
-        )::text where exists (select 1 from me)".scalar_opt<str>()?
+        ))::text where exists (select 1 from me)".scalar_opt<str>()?
     } catch {
         e => fail kit.db_error(e),
     }
