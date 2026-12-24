@@ -26,6 +26,13 @@ pub fn shop_of(tenant: str, storefront: Option<str>, locale: str, public_url: st
     } else if contact.hours is .Some(h) {
         contact.hours = .Some(names.pick(r.id, "contact.hours", h.clone()))
     }
+    let returns: Option<(str, str)> = .None
+    for p in front.policies {
+        if p.code == cart.types.PolicyCode.Returns {
+            returns = .Some((names.pick(r.id, "policies.returns.title", p.title.clone()), p.url.clone()))
+            break
+        }
+    }
     let origin: str = r.url.clone()
     let bytes: [u8] = origin
     if bytes.len > 0u64 && bytes[bytes.len - 1u64] == '/' {
@@ -44,6 +51,9 @@ pub fn shop_of(tenant: str, storefront: Option<str>, locale: str, public_url: st
         wash: front.brand.wash.clone(),
         line: front.brand.line.clone(),
         contact,
+        head_bg: front.brand.head_bg.clone(),
+        head_ink: front.brand.head_ink.clone(),
+        returns,
         timezone: front.timezone.clone(),
     })
 }
@@ -139,7 +149,7 @@ priv fn recipient(store: str, kind: Kind, subject: str, to: str) -> Option<str> 
             where i.store_id = $store and i.id = $subject and o.email <> ''".scalar_opt<str>()?,
         Kind.AccountCredited => sql"select o.email::text from money_entry e join orders o on o.store_id = e.store_id and o.id = e.order_id
             where e.store_id = $store and e.id = $subject and o.email <> ''".scalar_opt<str>()?,
-        Kind.ReturnAnswered | Kind.ReturnReceived => sql"select o.email::text from return_request r
+        Kind.ReturnAsked | Kind.ReturnAnswered | Kind.ReturnReceived => sql"select o.email::text from return_request r
             join orders o on o.store_id = r.store_id and o.id = r.order_id
             where r.store_id = $store and r.id = $subject and o.email <> ''".scalar_opt<str>()?,
         // Asked again here: consent, the basket as it is now, the shop's switch and a stop.
@@ -253,6 +263,7 @@ pub fn load_facts(store: str, kind: str, subject: str, to: Option<str>, secret: 
         Kind.ApprovalPlaced => approved_facts(store, subject, address, secret)?,
         Kind.ItemReceived => item_received_facts(store, subject, address, secret)?,
         Kind.AccountCredited => account_credited_facts(store, subject, address, secret)?,
+        Kind.ReturnAsked => asked_back_facts(store, subject, address, secret)?,
         Kind.ReturnAnswered => return_facts(store, subject, false, address, secret)?,
         Kind.ReturnReceived => return_facts(store, subject, true, address, secret)?,
         Kind.OrderCancelled => cancelled_facts(store, subject, address, secret)?,

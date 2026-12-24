@@ -332,7 +332,7 @@ export interface PaymentMethod {
 }
 
 /** Where a shop's note is drawn. */
-export type NotePlace = "product" | "basket" | "checkout" | "pay" | "order" | "order_mail" | "shipped_mail";
+export type NotePlace = "product" | "basket" | "checkout" | "pay" | "order" | "order_mail" | "shipped_mail" | "returns";
 
 /** When a note applies. */
 export type NoteWhen = "always" | "posts_in" | "configured" | "on_terms" | "needs_open";
@@ -6840,6 +6840,11 @@ export interface OrderCredit {
   due_with_credit: Money | null;
 }
 
+export interface DeliveryRefund {
+  amount: Money;
+  included: boolean;
+}
+
 /** Where a refund goes (contract section 19, `refunds[]`). */
 export type RefundTarget = "original" | "store_credit";
 
@@ -6913,6 +6918,8 @@ export interface Return {
   refunded: Money | null;
   /** What its units are worth of what was charged; for the shop only. */
   worth: Money | null;
+  /** The delivery charge `orders.refund {return_id, delivery: true}` would add; for the shop only. */
+  delivery: Money | null;
   /** An exchange: what the shopper asked for instead, and once approved what goes out. */
   replace_with: Replacement[];
   /** The sums of an approved exchange. */
@@ -6971,6 +6978,13 @@ export interface Need {
    */
   missing: string[];
   input: ResolvedStep | null;
+  /**
+   * The second way to answer this same need: a photo or PDF in place of typing. While it is
+   * open, send `answers.<or_input.id>` as a file; either way settles the need.
+   */
+  or_input: ResolvedStep | null;
+  /** When the shopper's answer came. Null while the need is wanted, and when staff waived it. */
+  answered_at: string | null;
 }
 
 /** Where one payment is (contract section 4). */
@@ -7086,6 +7100,10 @@ export interface Order {
   discounts: Discount[];
   credit: OrderCredit | null;
   refunded: Money | null;
+  /** After a refund: what the order still costs, which is what the shop holds once all due is sent. */
+  kept: Money | null;
+  /** Of a wholly returned order: the delivery charge and whether the refunds hold it. */
+  delivery_refund: DeliveryRefund | null;
   refunds: Refund[];
   shipments: Shipment[];
   returns: Return[];
@@ -7508,6 +7526,11 @@ export interface ReturnSummary {
   worth: Money;
   /** What was paid back for it. */
   refunded: Money;
+  /**
+   * The delivery charge `orders.refund {return_id, delivery: true}` would add: on the received
+   * return that brought back the last of everything sent, while the charge is not refunded.
+   */
+  delivery: Money | null;
 }
 
 export interface ReturnSummaryList {
@@ -7799,6 +7822,8 @@ export interface RefundInput {
   amount?: number | null;
   /** A received return: pays its `worth` less its `refunded`; `amount` beside it says less. */
   return_id?: string | null;
+  /** Beside `return_id`: also give back the delivery charge the return carries. */
+  delivery?: boolean | null;
   /** Units not shipped to take off the order. */
   lines?: RefundLine[] | null;
   /** `goods` or `payment`. */
