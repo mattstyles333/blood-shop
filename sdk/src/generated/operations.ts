@@ -1,7 +1,7 @@
 // Written by tools/generate.sh from the server's OpenAPI document. Do not edit.
 
 import type { CallOptions, Operation } from "../index.ts";
-import type { AddressBookEntry, AdminCartCreate, AdminCartLines, AdminCartMade, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKey, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntry, AuditEntryList, BasketDetail, BasketList, BestSellerReport, Blueprint, CancelInput, Carrier, CarrierInput, CarrierList, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerMerge, CustomerMerged, CustomerNew, CustomerPut, CustomerRecord, DiscountReport, DiscountUseList, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, FileRecordList, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, HostedStore, HostedStoreInput, HostedStoreList, HostedStorePatch, Import, ImportList, ImportResultList, InstallationHealth, IntakeInput, InviteRequest, Issued, LeftReport, LineAnswers, Location, LocationInput, LocationList, LowStockReport, MailStopList, MailWording, MailWordingList, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageView, MessageViewList, MoneyEntryList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NewStore, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, OwnerInput, PageCardList, PageInput, PastOrder, PastOrderPut, PastOrderRecordList, PayInput, Payment, PaymentRecord, PaymentRecordList, PaymentSession, PaymentSessionInput, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceSeenList, PriceStatusNow, PrivateAccessList, Product, ProductInput, ProductList, ProfileChange, ProviderAccount, ProviderAccounts, ProviderCheck, ProviderInput, QuantityRule, QuantityRuleInput, QuantityRuleList, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, RefundRecord, RefundRecordList, RefundReport, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReasonReport, ReturnReceiveInput, ReturnSummary, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, SearchReport, SessionsEnded, Settings, SettingsInput, ShipInput, ShipmentEdit, ShipmentRecord, ShipmentRecordList, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StaffUnordered, StockAlert, StockAlertInput, StockAlertRecord, StockAlertRecordList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, TaxReport, TrackingInput, Translation, TranslationEntryList, TranslationInput, UnsoldReport, WalletDomain, WalletDomainInput, WalletDomains, WebhookDelivery, WebhookDeliveryList, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret, Wording } from "./types.ts";
+import type { AddressBookEntry, AdminCartCreate, AdminCartLines, AdminCartMade, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKey, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntry, AuditEntryList, BasketDetail, BasketList, BestSellerReport, Blueprint, CancelInput, Carrier, CarrierInput, CarrierList, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, ClaimAnswerInput, ClaimInput, ClaimReason, ClaimReasonInput, ClaimReasonList, ClaimSummaryList, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerMerge, CustomerMerged, CustomerNew, CustomerPut, CustomerRecord, DiscountReport, DiscountUseList, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, FileRecordList, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, HostedStore, HostedStoreInput, HostedStoreList, HostedStorePatch, Import, ImportList, ImportResultList, InstallationHealth, IntakeInput, InviteRequest, Issued, LeftReport, LineAnswers, Location, LocationInput, LocationList, LowStockReport, MailStopList, MailWording, MailWordingList, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageView, MessageViewList, MoneyEntryList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NewStore, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, OwnerInput, PageCardList, PageInput, PastOrder, PastOrderPut, PastOrderRecordList, PayInput, Payment, PaymentRecord, PaymentRecordList, PaymentSession, PaymentSessionInput, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceSeenList, PriceStatusNow, PrivateAccessList, Product, ProductInput, ProductList, ProfileChange, ProviderAccount, ProviderAccounts, ProviderCheck, ProviderInput, QuantityRule, QuantityRuleInput, QuantityRuleList, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, RefundRecord, RefundRecordList, RefundReport, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReasonReport, ReturnReceiveInput, ReturnSummary, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, SearchReport, SessionsEnded, Settings, SettingsInput, ShipInput, ShipmentEdit, ShipmentRecord, ShipmentRecordList, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StaffUnordered, StockAlert, StockAlertInput, StockAlertRecord, StockAlertRecordList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, TaxReport, TrackingInput, Translation, TranslationEntryList, TranslationInput, UnsoldReport, WalletDomain, WalletDomainInput, WalletDomains, WebhookDelivery, WebhookDeliveryList, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret, Wording } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -1028,12 +1028,17 @@ export interface Shop {
      * Everything entered for a line, private values included: for the holder of the order token,
      * the signed-in owner and members of its company who may order. The read is recorded.
      *
-     * `GET /v1/orders/{id}/lines/{line_id}/answers`. Any key of the store. Also reads the order or customer token.
+     * `POST /v1/orders/{id}/claims`. Any key of the store. Also reads the order or customer token.
      * @param id the order.
-     * @param line_id the line.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
      * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     */
+    claim(id: string, body: ClaimInput, options?: CallOptions): Promise<Order>;
+    /**
+     *
+     *
+     * `GET /v1/orders/{id}/lines/{line_id}/answers`. Any key of the store. Also reads the order or customer token.
      */
     line_answers(id: string, line_id: string, options?: CallOptions): Promise<LineAnswers>;
     /**
@@ -1149,6 +1154,16 @@ export interface Shop {
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
     waive_need(id: string, need: string, body: NeedWaiveInput, options?: CallOptions): Promise<Order>;
+    /**
+     * Records a claim a shopper made by phone or mail.
+     *
+     * `POST /v1/admin/orders/{id}/claims`. Needs the secret key.
+     * @param id the order.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    open_claim(id: string, body: ClaimInput, options?: CallOptions): Promise<Order>;
     /**
      * Orders, newest first. `sort=dispatch_by` has only those with a day to leave, soonest first.
      *
@@ -3303,6 +3318,68 @@ export interface Shop {
      */
     delete(code: string, options?: CallOptions): Promise<void>;
   };
+  claims: {
+    /**
+     * The store's claims, newest first.
+     *
+     * `GET /v1/admin/claims`. Needs the secret key.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** Only these. One or several of `open`, `answered`, comma separated. */
+      status?: string;
+      /** An order's ID. */
+      order?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<ClaimSummaryList>;
+    /**
+     * Answers an open claim. A replacement is an order of its own at no charge, which holds stock
+     * and is shipped like any other; it never counts as a sale. A refund goes the way of
+     * `orders.refund`.
+     *
+     * `POST /v1/admin/claims/{id}/answer`. Needs the secret key.
+     * @param id the claim.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    answer(id: string, body: ClaimAnswerInput, options?: CallOptions): Promise<Order>;
+  };
+  claim: {
+    /**
+     * The reasons a claim can give: the release's and the shop's own, by code.
+     *
+     * `GET /v1/admin/claim_reasons`. Needs the secret key.
+     */
+    reasons_list(options?: CallOptions): Promise<ClaimReasonList>;
+    /**
+     * Adds a reason, or rewords one under its code.
+     *
+     * `PUT /v1/admin/claim_reasons/{code}`. Needs the secret key.
+     * @param code lower case letters, digits and `_`, at most 40.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    reasons_put(code: string, body: ClaimReasonInput, options?: CallOptions): Promise<ClaimReason>;
+    /**
+     * Takes away the shop's own entry; a reason of the release is then as it came.
+     *
+     * `DELETE /v1/admin/claim_reasons/{code}`. Needs the secret key.
+     * @param code its code.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    reasons_delete(code: string, options?: CallOptions): Promise<void>;
+  };
   messages: {
     /**
      * The queued, sent, failed and skipped messages, newest first. A sign-in mail is never here.
@@ -4313,6 +4390,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     cancel: {"method":"POST","path":"/v1/orders/{id}/cancel","body":"json","tokens":["order","customer"],"needs":[["order"],["customer"]],"idempotent":true},
     answer: {"method":"POST","path":"/v1/orders/{id}/answers","body":"json","tokens":["order","customer"],"needs":[["order"],["customer"]],"idempotent":true},
     request_return: {"method":"POST","path":"/v1/orders/{id}/returns","body":"json","tokens":["order","customer"],"needs":[["order"],["customer"]],"idempotent":true},
+    claim: {"method":"POST","path":"/v1/orders/{id}/claims","body":"json","tokens":["order","customer"],"needs":[["order"],["customer"]],"idempotent":true},
     line_answers: {"method":"GET","path":"/v1/orders/{id}/lines/{line_id}/answers","tokens":["order","customer"],"needs":[["order"],["customer"]]},
     reorder: {"method":"POST","path":"/v1/orders/{id}/reorder","tokens":["order","customer"],"needs":[["order"],["customer"]],"idempotent":true},
     ship: {"method":"POST","path":"/v1/admin/orders/{id}/ship","body":"json","idempotent":true},
@@ -4324,6 +4402,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     intake: {"method":"POST","path":"/v1/admin/orders/{id}/intake","body":"json","idempotent":true},
     answer_need: {"method":"POST","path":"/v1/admin/orders/{id}/needs/{need}/answer","body":"json","idempotent":true},
     waive_need: {"method":"POST","path":"/v1/admin/orders/{id}/needs/{need}/waive","body":"json","idempotent":true},
+    open_claim: {"method":"POST","path":"/v1/admin/orders/{id}/claims","body":"json","idempotent":true},
     list: {"method":"GET","path":"/v1/admin/orders","query":true},
     admin_get: {"method":"GET","path":"/v1/admin/orders/{id}"},
     confirm: {"method":"POST","path":"/v1/admin/orders/{id}/confirm","body":"json","idempotent":true},
@@ -4553,6 +4632,15 @@ export const operations: Record<string, Record<string, Operation>> = {
     get: {"method":"GET","path":"/v1/admin/carriers/{code}"},
     put: {"method":"PUT","path":"/v1/admin/carriers/{code}","body":"json"},
     delete: {"method":"DELETE","path":"/v1/admin/carriers/{code}","response":"none"},
+  },
+  claims: {
+    list: {"method":"GET","path":"/v1/admin/claims","query":true},
+    answer: {"method":"POST","path":"/v1/admin/claims/{id}/answer","body":"json","idempotent":true},
+  },
+  claim: {
+    reasons_list: {"method":"GET","path":"/v1/admin/claim_reasons"},
+    reasons_put: {"method":"PUT","path":"/v1/admin/claim_reasons/{code}","body":"json"},
+    reasons_delete: {"method":"DELETE","path":"/v1/admin/claim_reasons/{code}","response":"none"},
   },
   messages: {
     list: {"method":"GET","path":"/v1/admin/messages","query":true},
