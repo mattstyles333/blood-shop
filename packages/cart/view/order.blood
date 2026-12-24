@@ -625,14 +625,33 @@ priv fn money_back(lang: cart.words.Lang, list: Vec<cart.types.Refund>) -> cart.
 /// Units of a line that can still be sent back: sent, not yet back and not already asked for.
 priv fn returnable(o: cart.types.Order, line: cart.types.Line) -> i64 {
     let room: i64 = (line.shipped ?? 0i64) - (line.returned ?? 0i64)
-    let list: Vec<cart.types.Return> = o.returns.clone()
-    for r in list {
+    room - open_returns(o.clone(), line.id.clone()) - claimed(o, line.id.clone())
+}
+
+/// Units of a line that a return still under way names.
+priv fn open_returns(o: cart.types.Order, line: str) -> i64 {
+    let units: i64 = 0i64
+    for r in o.returns {
         if r.status != .Requested && r.status != .Approved { continue }
         for q in r.lines {
-            if q.line_id == line.id { room -= q.quantity }
+            if q.line_id == line { units += q.quantity }
         }
     }
-    room
+    units
+}
+
+/// Units of a line that a claim holds; a refused one holds none, and one answered with a return
+/// is counted through that return.
+priv fn claimed(o: cart.types.Order, line: str) -> i64 {
+    let units: i64 = 0i64
+    for k in o.claims {
+        let answer: str = k.answer.clone() ?? ""
+        if answer == "refused" || answer == "return" { continue }
+        for q in k.lines {
+            if q.line_id == line { units += q.quantity }
+        }
+    }
+    units
 }
 
 /// Asks to send something back (`orders.request_return`): how many of each line, and why.
@@ -712,23 +731,6 @@ priv fn claims_said(lang: cart.words.Lang, o: cart.types.Order) -> cart.html.Htm
     cart.html.join(out)
 }
 
-/// Units of a line that were sent and no claim names yet.
-priv fn claimable(o: cart.types.Order, line: str) -> i64 {
-    let room: i64 = 0i64
-    for s in o.shipments {
-        for q in s.lines {
-            if q.line_id == line { room += q.quantity }
-        }
-    }
-    for k in o.claims {
-        if (k.answer.clone() ?? "") == "refused" { continue }
-        for q in k.lines {
-            if q.line_id == line { room -= q.quantity }
-        }
-    }
-    room
-}
-
 /// Says something arrived wrong (`orders.claim`): how many of each line, why, and a photo.
 priv fn claim_form(lang: cart.words.Lang, site: Site, v: OrderView) -> cart.html.Html {
     let o: cart.types.Order = v.order.clone()
@@ -736,7 +738,7 @@ priv fn claim_form(lang: cart.words.Lang, site: Site, v: OrderView) -> cart.html
     let lines: Vec<cart.types.Line> = o.lines.clone()
     let inside: Vec<cart.html.Html> = []
     for l in lines {
-        let room: i64 = claimable(o.clone(), l.id.clone())
+        let room: i64 = returnable(o.clone(), l.clone())
         if room < 1i64 { continue }
         let name: str = "claim.${l.id}"
         let options: Vec<(str, str)> = []
