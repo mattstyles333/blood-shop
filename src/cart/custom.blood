@@ -53,6 +53,16 @@ pub struct AdminCartLine {
     pub tax_class: str = "standard",
     /// Whether it sends a parcel.
     pub ships: bool = true,
+    /// The shopper posts their own item in after ordering, such as a frame to be glazed. Dates
+    /// count from its arrival.
+    pub sent_in: bool = false,
+    /// With `sent_in`, and only then: what to post and where to, in Markdown, as a product's
+    /// `intake_instructions`. Shown on the order page and in the order mail; lines that say the
+    /// same share one block.
+    @kit.Shape(example: "\"Post your frame to 1 Example Street, London SW1A 1AA.\"")
+    pub intake_instructions: Option<str> = .None,
+    /// `prescription`: asked for after the order, on the order page.
+    pub needs: Option<str> = .None,
     pub weight_g: i64 = 0,
     /// An `https://` address or a path of the shop's own pages.
     pub image: Option<str> = .None,
@@ -126,6 +136,9 @@ priv struct CustomKept {
     kind: str,
     lead_days: Option<CustomLead>,
     parts: Vec<CustomPart>,
+    needs: Option<str>,
+    sent_in: bool,
+    intake_instructions: str,
 }
 
 priv const MAX_AMOUNT: i64 = 1000000000000
@@ -188,6 +201,17 @@ pub fn custom_faults(lines: Vec<AdminCartLine>) -> Vec<engine.ProblemField> {
         }
         if line.kind is .Some(kind) && kind != "goods" && kind != "made_to_order" && kind != "service" {
             faults.push(kit.field_error("$path.kind", "invalid", "Use goods, made_to_order or service."))
+        }
+        if line.needs is .Some(wanted) && wanted != "prescription" {
+            faults.push(kit.field_error("$path.needs", "invalid", "Use prescription, or leave it out."))
+        }
+        let posting: str = (line.intake_instructions ?? "").clone()
+        if line.sent_in && (posting.len() == 0u64 || posting.len() > 2000u64) {
+            faults.push(kit.field_error("$path.intake_instructions", if posting.len() == 0u64 { "required" } else { "too_long" },
+                "Say what to post and where to, in up to 2000 characters."))
+        }
+        if !line.sent_in && posting.len() > 0u64 {
+            faults.push(kit.field_error("$path.intake_instructions", "not_taken", "Only a line with sent_in has posting instructions."))
         }
         if line.lead_days is .Some(lead) && (lead.min < 0 || lead.max < lead.min || lead.max > 1000) {
             faults.push(kit.field_error("$path.lead_days", "invalid", "Give days from 0 to 1000, `min` not above `max`."))
@@ -255,7 +279,9 @@ priv fn put_lines(id: str, head: HeadRow, lines: Vec<AdminCartLine>, currency: O
             let kept: str = std.json.encode(CustomKept {
                 title: line.title.clone(), tax_class: line.tax_class.clone(), ships: line.ships, weight_g: line.weight_g,
                 image: line.image.clone(), url: line.url.clone(), options: labelled(line.options), groups: line.groups.clone(),
-                kind: (line.kind ?? "goods").clone(), lead_days: match line.lead_days { .Some(l) => .Some(CustomLead { min: l.min, max: l.max }), .None => .None }, parts: line.parts.clone(),
+                kind: (line.kind ?? "goods").clone(), sent_in: line.sent_in,
+                intake_instructions: (line.intake_instructions ?? "").clone(),
+                needs: match line.needs { .Some(n) => .Some(n.clone()), .None => .None }, lead_days: match line.lead_days { .Some(l) => .Some(CustomLead { min: l.min, max: l.max }), .None => .None }, parts: line.parts.clone(),
             })
             let data: Option<str> = match line.data {
                 .Some(d) => .Some(d.text.clone()),
@@ -320,7 +346,7 @@ pub fn admin_create(input: AdminCartCreate) -> str needs { payment.Desk, sql.Db,
             try {
                 if input.customer is .Some(customer) {
                     if !set_buyer(store, made, customer, input.company.clone())? {
-                        fail kit.invalid([kit.field_error("customer", "unknown", "No customer of the shop, or not a member who may buy for this company.")])
+                        fail kit.invalid([kit.field_error("customer", "unknown", "No active customer of the shop, or not a member who may buy for this company, or the company is not approved.")])
                     }
                     take_contact(store, made)?
                 } else if input.company is .Some(_) {

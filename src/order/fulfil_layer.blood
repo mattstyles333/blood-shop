@@ -382,14 +382,13 @@ priv fn approved(id: str, input: ReturnApproveInput) -> cart.types.Order needs {
 }
 
 pub layer ReturnsApi.Live: ReturnsApi needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
-    fn returns_list(status: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<ReturnSummary> fails { http.Answered } {
+    fn returns_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<ReturnSummary> fails { http.Answered } {
         let store = kit.need_store()?
         kit.need_scope("read")?
-        let size = kit.page_limit(limit)
-        let after = kit.cursor_key(cursor)?
+        let given = kit.need_list("returns", req, cursor)?
         try {
-            let rows = return_page(store, status ?? "", after, (size + 1u64).to_i64())?
-            kit.page(move rows, size, |r: ReturnSummary| r.id.clone())
+            let found = kit.list_page(given, "return_request r", [sql"r.store_id = $store"], limit)?
+            kit.List { data: returns_by_id(store, found.ids, kit.list_order(given))?, page: found.page.clone() }
         } catch {
             e => fail kit.db_error(e),
         }

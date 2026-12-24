@@ -1,0 +1,299 @@
+/// Runs the find operations, and adds them to the server.
+namespace find
+
+priv fn answer(mut at: http.At<Api.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { Api.Live } { Api.handle(mut at) }
+}
+
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<Api.Routes>(mut w, { () -> http.ApiContract => Api.contract() }, { () -> Vec<kit.OpDoc> => Api.docs() }, []) { mut at => answer(mut at) }
+}
+
+pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn baskets_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<Basket> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let given = kit.need_list("baskets", req, cursor)?
+        try {
+            let parts: Vec<sql.Query> = [sql"c.store_id = $store"]
+            baskets_own(store, given, mut parts)
+            let found = kit.list_page(given, "cart c", move parts, limit)?
+            kit.List { data: baskets_rows(store, found.ids, kit.list_order(given))?, page: found.page.clone() }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn payment_records_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<PaymentRecord> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let given = kit.need_list("payments", req, cursor)?
+        try {
+            let parts: Vec<sql.Query> = [sql"p.store_id = $store"]
+            payments_own(store, given, mut parts)
+            let found = kit.list_page(given, "payment p", move parts, limit)?
+            kit.List { data: payments_rows(store, found.ids, kit.list_order(given))?, page: found.page.clone() }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn payment_records_get(id: str) -> PaymentRecord fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try {
+            for row in payments_rows(store, id.clone(), sql.frag("1"))? {
+                if row.id == id { return row.clone() }
+            }
+            fail kit.not_found()
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn refunds_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<RefundRecord> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let given = kit.need_list("refunds", req, cursor)?
+        try {
+            let parts: Vec<sql.Query> = [sql"r.store_id = $store"]
+            refunds_own(store, given, mut parts)
+            let found = kit.list_page(given, "refund r", move parts, limit)?
+            kit.List { data: refunds_rows(store, found.ids, kit.list_order(given))?, page: found.page.clone() }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn refunds_get(id: str) -> RefundRecord fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try {
+            for row in refunds_rows(store, id.clone(), sql.frag("1"))? {
+                if row.id == id { return row.clone() }
+            }
+            fail kit.not_found()
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn shipments_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<ShipmentRecord> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let given = kit.need_list("shipments", req, cursor)?
+        try {
+            let parts: Vec<sql.Query> = [sql"s.store_id = $store"]
+            shipments_own(store, given, mut parts)
+            let found = kit.list_page(given, "shipment s", move parts, limit)?
+            kit.List { data: shipments_rows(store, found.ids, kit.list_order(given))?, page: found.page.clone() }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn shipments_get(id: str) -> ShipmentRecord fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try {
+            for row in shipments_rows(store, id.clone(), sql.frag("1"))? {
+                if row.id == id { return row.clone() }
+            }
+            fail kit.not_found()
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn files_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<FileRecord> fails { http.Answered } {
+        let store = kit.need_scope("private")?
+        let given = kit.need_list("files", req, cursor)?
+        try {
+            let parts: Vec<sql.Query> = [sql"f.store_id = $store"]
+            files_own(store, given, mut parts)
+            let found = kit.list_page(given, "file f", move parts, limit)?
+            kit.List { data: files_rows(store, found.ids, kit.list_order(given))?, page: found.page.clone() }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn past_orders_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<PastOrderRecord> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let given = kit.need_list("past_orders", req, cursor)?
+        try {
+            let parts: Vec<sql.Query> = [sql"o.store_id = $store"]
+            past_orders_own(store, given, mut parts)
+            let found = kit.list_page(given, "past_order o", move parts, limit)?
+            kit.List { data: past_orders_rows(store, found.ids, kit.list_order(given))?, page: found.page.clone() }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn stock_alerts_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<StockAlertRecord> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let given = kit.need_list("stock_alerts", req, cursor)?
+        try {
+            let parts: Vec<sql.Query> = [sql"a.store_id = $store"]
+            stock_alerts_own(store, given, mut parts)
+            let found = kit.list_page(given, "stock_alert a", move parts, limit)?
+            kit.List { data: stock_alerts_rows(store, found.ids, kit.list_order(given))?, page: found.page.clone() }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn stock_alerts_get(id: str) -> StockAlertRecord fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try {
+            for row in stock_alerts_rows(store, id.clone(), sql.frag("1"))? {
+                if row.id == id { return row.clone() }
+            }
+            fail kit.not_found()
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn mail_stops_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<MailStop> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let given = kit.need_list("mail_stops", req, cursor)?
+        try {
+            let parts: Vec<sql.Query> = [sql"m.store_id = $store"]
+            mail_stops_own(store, given, mut parts)
+            let found = kit.list_page(given, "mail_stop m", move parts, limit)?
+            kit.List { data: mail_stops_rows(store, found.ids, kit.list_order(given))?, page: found.page.clone() }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn discount_uses_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<DiscountUse> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let given = kit.need_list("discount_uses", req, cursor)?
+        try {
+            let parts: Vec<sql.Query> = [sql"u.store_id = $store"]
+            discount_uses_own(store, given, mut parts)
+            let found = kit.list_page(given, "discount_use u", move parts, limit)?
+            kit.List { data: discount_uses_rows(store, found.ids, kit.list_order(given))?, page: found.page.clone() }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn price_history_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<PriceSeen> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let given = kit.need_list("price_history", req, cursor)?
+        try {
+            let parts: Vec<sql.Query> = [sql"h.store_id = $store"]
+            price_history_own(store, given, mut parts)
+            let found = kit.list_page(given, "price_seen h", move parts, limit)?
+            kit.List { data: price_history_rows(store, found.ids, kit.list_order(given))?, page: found.page.clone() }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn money_entries_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<MoneyEntry> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let given = kit.need_list("money_entries", req, cursor)?
+        try {
+            let parts: Vec<sql.Query> = [sql"e.store_id = $store"]
+            money_entries_own(store, given, mut parts)
+            let found = kit.list_page(given, "money_entry e", move parts, limit)?
+            kit.List { data: money_entries_rows(store, found.ids, kit.list_order(given))?, page: found.page.clone() }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn private_access_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<PrivateAccess> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let given = kit.need_list("private_access", req, cursor)?
+        try {
+            let parts: Vec<sql.Query> = [sql"a.store_id = $store"]
+            private_access_own(store, given, mut parts)
+            let found = kit.list_page(given, "private_access a", move parts, limit)?
+            kit.List { data: private_access_rows(store, found.ids, kit.list_order(given))?, page: found.page.clone() }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn returns_get(id: str) -> order.ReturnSummary fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try {
+            for row in order.returns_by_id(store, id.clone(), sql.frag("1"))? { return row.clone() }
+            fail kit.not_found()
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn reviews_get(id: str) -> content.AdminReview fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try {
+            let .Some(row) = content.find_admin_review(store, id.clone())? else { fail kit.not_found() }
+            row
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn messages_get(id: str) -> mail.MessageView fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try {
+            let .Some(row) = message(store, id.clone())? else { fail kit.not_found() }
+            row
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn keys_get(id: str) -> staff.ApiKey fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try {
+            let .Some(row) = staff.key(store, id.clone())? else { fail kit.not_found() }
+            row
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn staff_get(email: str) -> staff.StaffMember fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try {
+            let .Some(row) = staff.one_member(store, email.clone())? else { fail kit.not_found() }
+            row
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn audit_get(id: str) -> staff.AuditEntry fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try {
+            let .Some(row) = staff.audit_one(store, id.clone())? else { fail kit.not_found() }
+            row
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn baskets_get(id: str) -> BasketDetail fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try {
+            for row in baskets_rows(store, id.clone(), sql.frag("1"))? {
+                return BasketDetail { basket: row.clone(), lines: basket_lines(store, id)? }
+            }
+            fail kit.not_found()
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+}

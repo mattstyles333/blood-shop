@@ -1,0 +1,623 @@
+/**
+ * Paying: the press on "Pay", wallets, a bank's page and back, and the order shown after.
+ * An order is made only of what was on screen at the press, a press never ends silent, and one
+ * older than two minutes orders nothing.
+ */
+import { createShop, type CallOptions, type ShopProblem } from "../../../../sdk/src/index.ts";
+import type { CheckoutInput, ExpressQuote, Order, OrderReply, PaymentCode, PaymentMethod } from "../../../../sdk/src/generated/types.ts";
+import { random } from "../../../../sdk/src/cart/net.ts";
+import { adapterOf, addressOf, cardMessage, confirmMessage, endingOf, expressMessage, loadMessage, payMessage, quoted, ready, type Run } from "./adapters.ts";
+import { asPressed, stable, type Unsaved } from "./seen.ts";
+import { failed, lost, type StoreParts } from "./store.ts";
+import type { Cart, ExpressProduct, ExpressState, PaymentState } from "./types.ts";
+
+const PRESS_LIFE = 120000;
+/** Seconds after the provider was done at which the order is read; then the order is shown. */
+const POLLS = [1, 2, 4, 8, 15, 30];
+
+/** Wallet places on one page: an adapter keeps what it drew by the name of its box. */
+let places = 0;
+
+export function paying(store: StoreParts) {
+  const { shop, options, kept, state, emit, note } = store;
+  const now = {
+    method: null as PaymentCode | null,
+    fields: "none" as PaymentState["fieldsState"],
+    own: false,
+    busy: false,
+    message: null as string | null,
+    declined: false,
+    confirming: false,
+  };
+  const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+  const returnUrl = () => options.returnUrl ?? location.href.split("#")[0]!;
+  const changed = (more: Partial<typeof now>) => {
+    Object.assign(now, more);
+    emit();
+  };
+
+  /** The order kept for this browser, so a reload or a bank's page finds it again. */
+  const tokenOf = (id: string) => kept.get(`order.${id}`);
+  const orderCall = (id: string): CallOptions => {
+    const token = tokenOf(id);
+    return token ? { tokens: { order: token } } : {};
+  };
+  const keepOrder = (id: string, token: string) => void kept.set(`order.${id}`, token);
+
+  const methods = (): PaymentMethod[] => (state.cart?.payment_methods ?? []).filter((each) => !each.express && !(each.provider === "revolut" && each.kind === "button"));
+  /** Card fields first: they are what a page can show at once. */
+  const method = () => methods().find((each) => each.code === now.method) ?? methods().find((each) => each.code === "card") ?? methods()[0] ?? null;
+
+  // The card fields.
+  let element: HTMLElement | null = null;
+  let box: HTMLElement | null = null;
+  let run: Run | null = null;
+  let drawn = "";
+  let drawing = 0;
+  /** What waits for the adapter: `checked`, `ended`. */
+  let hear: ((told: any) => void) | null = null;
+  /** The number a provider's own button asked under. */
+  let asked = 0;
+
+  function undraw() {
+    drawing++;
+    if (run && box) run({ do: "remove", box: "card" }, () => {}, box);
+    box?.remove();
+    box = run = null;
+    drawn = "";
+    now.fields = "none";
+    now.own = false;
+  }
+
+  /** Draws the card fields when they belong on screen, and again when what they were drawn for changed. */
+  function draw() {
+    const cart = state.cart;
+    const chosen = method();
+    const setup = cart?.payment_setup.find((each) => each.provider === chosen?.provider);
+    const message = element && cart && chosen?.code === "card" && chosen.kind !== "page" && setup ? cardMessage(setup, store.locale, cart) : null;
+    // While a press is on its way nothing is taken from under it.
+    if (now.busy) return;
+    const wanted = message ? stable(message) : "";
+    if (wanted === drawn) return;
+    undraw();
+    if (!message) return;
+    drawn = wanted;
+    now.fields = "loading";
+    const at = drawing;
+    const own = (box = element!.appendChild(document.createElement("div")));
+    void (async () => {
+      try {
+        const adapter = await adapterOf(options.url, setup!.provider);
+        await ready(adapter, loadMessage(setup!, store.locale, "card"), own);
+        if (at !== drawing) return;
+        const answer = await ready(adapter, message, own, (told) => {
+          if (told.is === "authorise") {
+            if (now.busy || now.confirming) return adapter({ do: "answer", box: "card", ask: told.ask }, () => {}, own);
+            asked = told.ask;
+            void press(true);
+          } else hear?.(told);
+        });
+        if (at !== drawing) return;
+        run = adapter;
+        changed({ fields: "ready", own: !!answer.own });
+      } catch {
+        if (at !== drawing) return;
+        own.remove();
+        changed({ fields: "failed" });
+      }
+    })();
+  }
+
+  const unsaved = (): Unsaved => {
+    const out: Unsaved = { adds: [], sets: {}, patch: {} };
+    for (const write of state.queue) {
+      if (write.kind === "add") out.adds.push({ ...write.item, quantity: write.then ?? write.item.quantity ?? 1 });
+      else if (write.kind === "set") out.sets[write.line] = write.quantity;
+      else Object.assign(out.patch, write.patch);
+    }
+    return out;
+  };
+
+  /** A press not yet sent is called off: something done before it did not happen. */
+  let off = false;
+  const askAgain = () => {
+    if (now.busy) off = true;
+  };
+
+  function end(code: string | null, message: string | null = null) {
+    if (run && box && asked) run({ do: "answer", box: "card", ask: asked }, () => {}, box);
+    asked = 0;
+    changed({ busy: false, message });
+    if (code) note("pay", code, null, message);
+  }
+
+  async function press(fromProvider = false) {
+    if (now.busy || now.confirming) return;
+    const cart = state.cart;
+    const chosen = method();
+    if (!cart?.totals.total || cart.blockers.some((each) => each.code !== "express_order" && each.code !== "cart_completed") || (!cart.lines.length && !state.queue.length)) {
+      return end("ask_again");
+    }
+    // Card fields still on their way are not paid around.
+    if (!fromProvider && chosen?.code === "card" && now.fields === "loading") return end("ask_again");
+    const at = Date.now();
+    const seen = { cart, unsaved: unsaved() };
+    const total = cart.totals.total.amount;
+    const due = cart.totals.due?.amount ?? total;
+    off = false;
+    changed({ busy: true, message: null, declined: false });
+    if (!fromProvider) asked = 0;
+    try {
+      if (!fromProvider && run && box && !now.own && chosen?.code === "card") {
+        const told = await new Promise<any>((done) => {
+          hear = done;
+          run!({ do: "check", box: "card" }, done, box!);
+        });
+        if (told.error || told.is === "failed") return end(null);
+      }
+      await Promise.race([store.drain(), sleep(PRESS_LIFE)]);
+      let fresh = state.cart;
+      if (off || !fresh || Date.now() - at >= PRESS_LIFE) return end("ask_again");
+      const same = (is: Cart) => {
+        const owed = is.use_credit || (is.gift_cards?.length ?? 0) > 0;
+        if (is.totals.total?.amount !== total || (owed && is.totals.due?.amount !== due)) return "total_changed";
+        return asPressed(seen.cart, seen.unsaved, is, false) ? null : "ask_again";
+      };
+      let why = same(fresh);
+      if (why) return end(why);
+      if (fresh.open_order) {
+        const ok = await change();
+        if (!ok) return end("ask_again");
+        fresh = state.cart!;
+        why = same(fresh);
+        if (why) return end(why);
+      }
+      await checkout(fresh, due === 0 ? "none" : (chosen?.code ?? "card"), at);
+    } catch (problem) {
+      end((problem as ShopProblem).code ?? "network_error", failed(problem).message);
+    }
+  }
+
+  /** The key of a checkout without an answer is kept: the same cart and version make one order. */
+  function keyFor(cart: Cart): string {
+    try {
+      const sent = JSON.parse(kept.get("sent") ?? "null");
+      if (sent?.cart === cart.id && sent.version === cart.version) return sent.key;
+    } catch {
+      // Not ours to read.
+    }
+    const key = random();
+    kept.set("sent", JSON.stringify({ cart: cart.id, version: cart.version, key }));
+    return key;
+  }
+
+  async function checkout(cart: Cart, code: PaymentCode, at: number) {
+    const total = cart.totals.total!.amount;
+    const outcome = options.testOutcome?.();
+    const chosen = methods().find((each) => each.code === code);
+    const body: CheckoutInput = {
+      version: cart.version,
+      payment_method: code,
+      expected_total: total,
+      expected_due: cart.totals.due?.amount ?? total,
+      use_credit: cart.use_credit,
+      return_url: returnUrl(),
+      ...(chosen?.provider === "test" && outcome && { test_outcome: outcome }),
+    };
+    const key = keyFor(cart);
+    for (let wait = 1000; ; wait *= 2) {
+      try {
+        const made = await shop.carts.checkout(cart.id, body, { idempotencyKey: key });
+        return await placed(made);
+      } catch (problem) {
+        if (!lost(problem)) {
+          kept.set("sent", null);
+          const { code: refused, detail } = problem as ShopProblem;
+          await store.read();
+          return end(refused === "price_changed" ? "total_changed" : refused === "version" ? "ask_again" : refused, detail);
+        }
+        state.offline = true;
+        emit();
+      }
+      // Nothing came back: the cart says whether an order was made.
+      await sleep(wait);
+      if (!(await store.read())) {
+        if (Date.now() - at >= PRESS_LIFE) return end("check_orders");
+        continue;
+      }
+      const is = state.cart;
+      if (!is || is.id !== cart.id) return void changed({ busy: false });
+      if (is.open_order) {
+        const { id, order_token } = is.open_order;
+        if (order_token) keepOrder(id, order_token);
+        end("check_orders");
+        return confirm(id);
+      }
+      if (is.version !== cart.version || Date.now() - at >= PRESS_LIFE) return end("ask_again");
+    }
+  }
+
+  async function placed(made: OrderReply) {
+    const { order, payment } = made;
+    keepOrder(order.id, made.order_token);
+    kept.set("last_order", JSON.stringify({ id: order.id, number: order.number, url: "" }));
+    const action = payment?.action;
+    if (payment?.status === "failed") return declined(payment.message);
+    if (!action || action.kind === "none") return order.status === "pending_payment" && payment?.next === "wait" ? confirm(order.id) : done(order);
+    if (action.url) {
+      kept.set("paying", order.id);
+      return location.assign(action.url);
+    }
+    if (action.kind !== "widget") return confirm(order.id);
+    let message = payMessage(action, payment!.id, returnUrl(), options.testOutcome?.() ?? "paid", asked);
+    // A way to pay with no fields on the page: its adapter is loaded for this one step.
+    if (!run || !box) {
+      const setup = state.cart?.payment_setup.find((each) => each.provider === action.provider);
+      if (!setup) return end("check_orders");
+      const own = (box = (element ?? document.body).appendChild(document.createElement("div")));
+      run = await adapterOf(options.url, setup.provider);
+      await ready(run, loadMessage(setup, store.locale, "card"), own);
+      // The `test` adapter is told where to answer by its `card`.
+      if (setup.provider === "test") await ready(run, { do: "card", box: "card" }, own, (each) => hear?.(each));
+      if (setup.provider === "stripe") message = { do: "confirm", box: "card", secret: action.token };
+      drawn = "";
+    }
+    // Revolut takes an order's token only as the answer to its widget's own button.
+    if (!message || (action.provider === "revolut" && !asked)) return end("check_orders");
+    kept.set("paying", order.id);
+    asked = 0;
+    const told = await new Promise<any>((heard) => {
+      hear = (each) => (each.is === "ended" || each.is === "failed") && heard(each);
+      run!(message, (each) => hear?.(each), box!);
+    });
+    const ending = told.is === "failed" ? "waiting" : endingOf(action.provider ?? "", told);
+    if (ending === "approved" || ending === "waiting") return confirm(order.id);
+    kept.set("paying", null);
+    const is = await shop.orders.get(order.id, orderCall(order.id)).catch(() => null);
+    if (is && is.status !== "pending_payment") return done(is);
+    await store.read();
+    if (ending === "declined") return declined(is?.payment?.message ?? told.error?.message ?? null);
+    end(null, told.error?.message ?? null);
+  }
+
+  async function declined(message?: string | null) {
+    kept.set("paying", null);
+    kept.set("sent", null);
+    await store.read();
+    // The basket is the shopper's again at once, so the next press is for what is on screen: a
+    // closed cart does not show all of it (a code that was not taken).
+    await change();
+    asked = 0;
+    changed({ busy: false, confirming: false, declined: true, message: message ?? null });
+  }
+
+  /** Reads until the order says what became of its payment; after a minute it is shown as it is. */
+  async function confirm(id: string) {
+    kept.set("paying", id);
+    changed({ confirming: true, busy: false });
+    const at = store.time();
+    for (const wait of [0, ...POLLS]) {
+      await sleep(wait * 1000);
+      if (at !== store.time()) return;
+      const order = await shop.orders.get(id, orderCall(id)).catch(() => null);
+      if (at !== store.time()) return;
+      if (!order) continue;
+      if (order.status === "cancelled") return declined(order.cancel_message);
+      if (order.status !== "pending_payment") return done(order);
+      if (order.payment?.status === "failed") return declined(order.payment.message);
+    }
+    const order = await shop.orders.get(id, orderCall(id)).catch(() => null);
+    if (order && order.status !== "pending_payment") return done(order);
+    // Nothing says it was paid: the basket stays, and the order is there to look at.
+    if (order) {
+      kept.set("paying", null);
+      state.order = order;
+      state.orderError = null;
+    }
+    changed({ confirming: false, message: null });
+    note("pay", "check_orders");
+  }
+
+  function done(order: Order) {
+    kept.set("paying", null);
+    kept.set("sent", null);
+    kept.set("placed", order.id);
+    state.order = order;
+    state.orderError = null;
+    undraw();
+    Object.assign(now, { busy: false, confirming: false, declined: false, message: null });
+    // A product bought by a wallet beside the basket leaves the basket as it is.
+    if (kept.get("beside") !== order.id) store.leaveCart();
+    store.tell();
+    emit();
+  }
+
+  /** Ends an unpaid order, which gives the basket back. False: it could not be. */
+  async function change(): Promise<boolean> {
+    const cart = state.cart;
+    if (!cart?.open_order) return true;
+    const order = cart.open_order;
+    if (order.order_token) keepOrder(order.id, order.order_token);
+    try {
+      const back = await shop.carts.reopen(cart.id, { order_id: order.id });
+      if (back.status === "paid") {
+        await confirm(order.id);
+        return false;
+      }
+      if (back.status === "pending") return false;
+      kept.set("sent", null);
+      kept.set("paying", null);
+      // The order that was on screen is ended with it.
+      if (state.order?.id === order.id) state.order = null;
+      if (back.cart) store.adopt(back.cart);
+      else await store.read();
+      emit();
+      return !state.cart?.open_order;
+    } catch (problem) {
+      if (!lost(problem)) await store.read();
+      return false;
+    }
+  }
+
+  async function show(id?: string, token?: string) {
+    if (!id) return;
+    if (token) keepOrder(id, token);
+    state.orderLoading = true;
+    state.orderError = null;
+    emit();
+    const at = store.time();
+    try {
+      const order = await shop.orders.get(id, orderCall(id));
+      if (at === store.time()) state.order = order;
+    } catch (problem) {
+      if (at === store.time()) state.orderError = failed(problem);
+    }
+    state.orderLoading = false;
+    emit();
+  }
+
+  /** After a load: an order being paid is read; a placed one not yet left is shown. */
+  async function resume() {
+    const paid = kept.get("paying");
+    if (paid) return void confirm(paid);
+    const shown = kept.get("placed");
+    if (shown && !state.cart?.lines.length) await show(shown);
+  }
+
+  // Wallets.
+  function express(holder: HTMLElement, product: ExpressProduct | undefined, say: (state: ExpressState) => void) {
+    let gone = false;
+    const name = `express-${++places}`;
+    const made: { run: Run; box: HTMLElement }[] = [];
+    const current: ExpressState = { state: "loading", busy: false, message: null };
+    const tell = (more: Partial<ExpressState>) => !gone && say({ ...Object.assign(current, more) });
+    /** A product's wallet makes a cart of its own, whose tokens never replace the basket's. */
+    const own = product
+      ? createShop({
+          url: options.url,
+          key: options.publishableKey,
+          // The signed-in customer buys as themself.
+          storage: { get: (kind) => (kind === "customer" ? kept.get("customer") : undefined), set: () => {} },
+          retries: 1,
+        })
+      : shop;
+    const item = product && {
+      quantity: product.quantity ?? 1,
+      ...(product.sku ? { sku: product.sku } : { variant_id: product.variant ?? null }),
+      ...(product.configuration && { answers: product.configuration as never }),
+    };
+    const market = { ...(options.market && { market: options.market }), ...(store.locale && { locale: store.locale }) };
+    let last: ExpressQuote | null = null;
+    /** `express_quote` reads the basket with its token, which the generated client does not send there. */
+    const quoter = createShop({
+      url: options.url,
+      key: options.publishableKey,
+      storage: { get: (kind) => (kind === "customer" ? kept.get("customer") : undefined), set: () => {} },
+      retries: 1,
+      fetch: (input, init) => {
+        const token = !item && kept.get("token");
+        return fetch(input, token ? { ...init, headers: { ...(init.headers as Record<string, string>), "Cart-Token": token } } : init);
+      },
+    });
+    const quote = (where: any = {}, rate?: string) =>
+      quoter.carts.express_quote({
+        ...(item ? { lines: [item], ...market } : { cart_id: state.cart!.id }),
+        ...(where.country && { country: where.country }),
+        ...(!where.country && product?.country && { country: product.country }),
+        ...(where.state && { region: where.state }),
+        ...(where.city && { city: where.city }),
+        ...(where.postal_code && { postcode: where.postal_code }),
+        ...(rate && { shipping_option: rate }),
+      });
+
+    async function authorise(provider: string, adapter: Run, at: HTMLElement, told: any) {
+      const send = (token: string | null, payment = "") => adapter(confirmMessage(provider, name, told.ask, payment, token, returnUrl()), heard, at);
+      const shipping = addressOf(told.shipping);
+      const billing = told.billing?.lines?.some(Boolean) || told.billing?.address?.line1 ? addressOf(told.billing, told.shipping?.name) : null;
+      const email = told.billing?.email ?? "";
+      if (!shipping || !email || !last?.totals.total) return send(null);
+      tell({ busy: true, message: null });
+      try {
+        let cart = state.cart!;
+        let token: string | undefined;
+        if (item) {
+          const created = await own.carts.create({ lines: [item], ...market, express: true });
+          cart = created.cart;
+          token = created.token;
+        } else {
+          await store.drain();
+          cart = state.cart!;
+          if (cart.open_order && !(await change())) return send(null);
+          cart = state.cart!;
+        }
+        const reply = await own.carts.checkout(
+          cart.id,
+          {
+            version: cart.version,
+            payment_method: told.wallet,
+            expected_total: last.totals.total.amount,
+            expected_due: last.due?.amount ?? last.totals.total.amount,
+            use_credit: cart.use_credit,
+            return_url: returnUrl(),
+            express: {
+              email,
+              ...((told.shipping?.phone || told.billing?.phone) && { phone: told.shipping?.phone || told.billing.phone }),
+              shipping_address: shipping,
+              ...(billing && { billing_address: billing }),
+              ...((told.rate || last.shipping_option) && { shipping_option: told.rate || last.shipping_option! }),
+            },
+          },
+          token ? { tokens: { cart: token } } : {},
+        );
+        const { order, payment } = reply;
+        order_ = order.id;
+        basket = !item;
+        if (item) kept.set("beside", order.id);
+        keepOrder(order.id, reply.order_token);
+        kept.set("paying", order.id);
+        const secret = payment?.action?.token ?? "";
+        send(provider === "test" && payment?.action?.kind === "widget" ? secret || "test" : secret, payment?.id);
+        if (!secret && !(provider === "test" && payment?.action)) finish(order.id);
+      } catch (problem) {
+        send(null);
+        tell({ busy: false, message: failed(problem).message });
+        if (!item) await store.read();
+      }
+    }
+    let order_ = "";
+    let basket = true;
+    async function finish(id: string) {
+      order_ = "";
+      tell({ busy: false });
+      return confirm(id);
+    }
+
+    /** What the sheet has asked about. One that names only a delivery keeps the address. */
+    let where: any = {};
+    let rate: string | undefined;
+    let turn = 0;
+    let heard: (told: any) => void = () => {};
+    void (async () => {
+      try {
+        if (!item && (!state.cart?.lines.length || state.cart.status !== "open")) return tell({ state: "none" });
+        last = await quote();
+        const providers = [...new Set(last.payment_methods.filter((each) => each.express && each.provider).map((each) => each.provider!))];
+        for (const provider of providers) {
+          const setup = last.payment_setup.find((each) => each.provider === provider);
+          const message = setup && expressMessage(setup, store.locale, name, last);
+          if (!message || gone) continue;
+          const at = holder.appendChild(document.createElement("div"));
+          at.style.cssText = "display:flex;gap:8px;flex:1";
+          try {
+            const adapter = await adapterOf(options.url, provider);
+            await ready(adapter, loadMessage(setup, store.locale, name), at);
+            heard = async (told) => {
+              if (told.is === "quote") {
+                if (told.address?.country) where = told.address;
+                if (told.rate) rate = told.rate;
+                const mine = ++turn;
+                const got = await quote(where, rate).catch(() => null);
+                // Only a usable quote of the newest question is what the shopper is shown.
+                const usable = mine === turn && got?.status === "ok" ? got : null;
+                if (usable) last = usable;
+                adapter(quoted(provider, name, told.ask, usable), heard, at);
+              } else if (told.is === "authorise") await authorise(provider, adapter, at, told);
+              else if (told.is === "failed") tell({ busy: false, message: told.message ?? null });
+              else if (told.is === "ended" && order_) {
+                const ending = endingOf(provider, told);
+                if (ending === "approved" || ending === "waiting") return finish(order_);
+                const id = order_;
+                order_ = "";
+                kept.set("paying", null);
+                if (basket && (await store.read())) await change();
+                else await shop.orders.cancel(id, {}, orderCall(id)).catch(() => {});
+                tell({ busy: false, message: told.error?.message ?? null });
+              } else if (told.is === "ended") tell({ busy: false });
+            };
+            const drawn = await ready(adapter, message, at, (told) => void heard(told));
+            if (!drawn.available) at.remove();
+            else made.push({ run: adapter, box: at });
+          } catch {
+            at.remove();
+          }
+        }
+        tell({ state: made.length ? "ready" : "none" });
+      } catch (problem) {
+        tell({ state: "none", message: failed(problem).message });
+      }
+    })();
+    return () => {
+      gone = true;
+      for (const each of made) {
+        each.run({ do: "remove", box: name }, () => {}, each.box);
+        each.box.remove();
+      }
+      holder.replaceChildren();
+      // Revolut's `remove` takes its card widget with it: that one is drawn again.
+      if (made.length && method()?.provider === "revolut") {
+        undraw();
+        emit();
+      }
+    };
+  }
+
+  return {
+    state(): PaymentState {
+      draw();
+      const cart = state.cart;
+      return {
+        methods: methods(),
+        withheld: cart?.withheld_methods ?? [],
+        method: method()?.code ?? null,
+        fieldsState: now.fields,
+        ownButton: now.own,
+        amount: state.queue.length || state.stale ? null : (cart?.totals.due ?? cart?.totals.total ?? null),
+        busy: now.busy,
+        message: now.message,
+        declined: now.declined,
+      };
+    },
+    choose(code: PaymentCode) {
+      changed({ method: code, message: null, declined: false });
+    },
+    mountFields(next: HTMLElement | null) {
+      if (next === element) return;
+      undraw();
+      element = next;
+      emit();
+    },
+    press: () => void press(),
+    change,
+    express,
+    show,
+    resume,
+    orderCall,
+    askAgain,
+    reopenFirst: () => {
+      if (now.message || now.declined) Object.assign(now, { message: null, declined: false });
+    },
+    blocksEdits: () => now.busy || now.confirming,
+    confirming: () => now.confirming,
+    waiting: () => now.busy || !!kept.get("sent") || !!kept.get("paying"),
+    async ordered(id: string, token: string) {
+      keepOrder(id, token);
+      await confirm(id);
+    },
+    closeOrder() {
+      if (!state.order) return;
+      kept.set("placed", null);
+      state.order = null;
+      state.orderError = null;
+    },
+    /** Back from the browser's cache: the press that left the page is over. */
+    returned() {
+      changed({ busy: false });
+    },
+    forget() {
+      off = true;
+      asked = 0;
+      undraw();
+      Object.assign(now, { busy: false, confirming: false, declined: false, message: null, method: null });
+    },
+  };
+}
