@@ -472,6 +472,25 @@ priv fn waiting_body(lang: cart.words.Lang, site: Site, v: OrderView) -> Vec<car
     out
 }
 
+/// Beside paying now: order on account, where the company may, or say no.
+priv fn other_answers(lang: cart.words.Lang, site: Site, v: OrderView) -> Vec<cart.html.Html> {
+    let o: cart.types.Order = v.order.clone()
+    let out: Vec<cart.html.Html> = []
+    if offers(o.payment_methods.clone(), .Invoice) {
+        let post = site.post(v.order_url, "orders.pay")
+        post.hidden.push(("payment_method", "invoice"))
+        if o.totals.due is .Some(m) { post.hidden.push(("expected_due", "${m.amount}")) }
+        out.push(form(post, "", [button(Button { label: cart.words.word(lang, .AgreeAccount), look: .Quiet })]))
+    } else if o.company is .Some(_) {
+        out.push(para(cart.words.word(lang, .AgreeSignIn)))
+    }
+    out.push(cart.html.el("details", [], [
+        cart.html.el("summary", [], [cart.html.text(cart.words.word(lang, .AgreeNo))]),
+        form(site.post(v.order_url, "orders.cancel"), "", [button(Button { label: cart.words.word(lang, .AgreeCancel), look: .Quiet })]),
+    ]))
+    out
+}
+
 /// Whether anything is made for this order: something chosen or made to order, or the shopper's
 /// own item worked on.
 priv fn made(o: cart.types.Order) -> bool {
@@ -625,7 +644,13 @@ pub fn order_page(lang: cart.words.Lang, site: Site, v: OrderView) -> str {
     } else if o.status == .PendingPayment {
         // Read again where the money is taken.
         body.push(shop_notes(o.notes.clone(), cart.types.NotePlace.Pay))
+        // Placed and not paid: staff confirmed it, and the buyer says what happens now.
+        let asked: bool = o.placed_at is .Some(_) && !o.prices_hidden
+        if asked { body.push(notice(.Neutral, .Some(cart.words.word(lang, .AgreeH)), [para(cart.words.word(lang, .AgreeMsg))])) }
         for part in waiting_body(lang, site, v) { body.push(part.clone()) }
+        if asked {
+            for part in other_answers(lang, site, v) { body.push(part.clone()) }
+        }
     } else if o.status == .AwaitingConfirmation {
         body.push(notice(.Neutral, .Some(cart.words.word(lang, .AwaitH)), [para(cart.words.word(lang, .AwaitMsg))]))
         body.push(delivery_to(lang, v))
