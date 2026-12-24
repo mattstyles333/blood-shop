@@ -57,67 +57,103 @@ priv fn heard_from(provider: str, ref: str) -> payment.Heard needs { sql.Db, pay
 }
 
 /// A dispute: read at the provider, then the payment it is on is marked.
-priv fn hear_dispute(provider: str, dispute: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
-    let found: Option<(payment.Heard, str)> = try {
+priv fn hear_dispute(provider: str, signer: str, dispute: str) -> Owned needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let looked: Result<Option<(payment.Heard, str)>, bool> = try {
         let read: Option<(str, str)> = if provider == "stripe" { payment.stripe_disputed(dispute)? } else { payment.revolut_disputed(dispute)? }
-        match read {
+        .Ok(match read {
             .Some((ref, state)) => .Some((heard_from(provider, ref)?, state)),
             .None => .None,
-        }
+        })
     } catch {
-        payment.ProviderError {} => fail again_later(),
+        payment.ProviderError {} => .Err(true),
         e => fail kit.db_error(e),
     }
-    match found {
-        .Some((.Payment(store, id), state)) => {
-            adopt(store)?
-            mark_dispute(store, id, state)?
-        },
-        _ => std.sys.Stdio.eprintln("{\"level\":\"warn\",\"event\":\"webhook_unknown_dispute\",\"provider\":\"$provider\"}"),
-    }
+    let .Ok(found) = looked else { return Owned.Unread }
+    let .Some((.Payment(store, id), state)) = found else { return Owned.NotTheirs }
+    if signer.len() > 0u64 && signer != store { return Owned.NotTheirs }
+    adopt(store)?
+    mark_dispute(store, id, state)?
+    Owned.Taken
 }
 
 /// Answers 204 once what it says is taken care of; anything else makes the provider send it again.
 pub fn hear_webhook(provider: str, signature: str, sent_at: str, stripe_signature: str, body: [u8]) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
     if provider != "revolut" && provider != "stripe" { fail kit.not_found() }
-    let told: payment.Told = try {
-        let said: Option<payment.Told> = if provider == "stripe" { payment.stripe_webhook(stripe_signature, body)? } else { payment.revolut_webhook(sent_at, signature, body)? }
-        let .Some(named) = said else {
-            fail kit.refuse("invalid_key", "The signature of this webhook is not good.")
+    // The installation's secret first, then every store account's: whichever signed it is also
+    // the account that is asked about what it says.
+    let signers: Vec<(str, payment.Settings)> = try {
+        let base = payment.Desk.base()
+        let found: Vec<(str, payment.Settings)> = [("", base.clone())]
+        for a in payment.webhook_accounts(provider)? { found.push((a.store_id.clone(), payment.pinned_settings(base.clone(), a.clone())?)) }
+        found
+    } catch { e => fail kit.db_error(e) }
+    // Stores may share a webhook secret, so a good signature does not say whose this is: the
+    // next signer is tried until one owns what is told.
+    let signed = false
+    let failed = false
+    for (owner, settings) in signers {
+        let own: payment.Settings = settings.clone()
+        let signer: str = owner.clone()
+        let heard_by: Option<Owned> = provide { payment.StoreDesk(own) } {
+            let said: Option<payment.Told> = try {
+                if provider == "stripe" { payment.stripe_webhook(stripe_signature, body)? } else { payment.revolut_webhook(sent_at, signature, body)? }
+            } catch { e => fail kit.db_error(e) }
+            match said {
+                .Some(told) => .Some(act_on(provider, signer, told)?),
+                .None => .None,
+            }
         }
-        named
-    } catch {
-        http.Answered { answer } => fail http.Answered { answer: move answer },
-        e => fail kit.db_error(e),
+        match heard_by {
+            .Some(.Taken) => return taken(),
+            .Some(.Unread) => { signed = true; failed = true },
+            .Some(.NotTheirs) => signed = true,
+            .None => {},
+        }
     }
+    if failed { fail again_later() }
+    if !signed { fail kit.refuse("invalid_key", "The signature of this webhook is not good.") }
+    std.sys.Stdio.eprintln("{\"level\":\"warn\",\"event\":\"webhook_unknown_reference\",\"provider\":\"$provider\"}")
+    taken()
+}
+
+enum Owned {
+    Taken,
+    NotTheirs,
+    /// The provider did not let this signer read it.
+    Unread,
+}
+
+/// What a signed webhook says. A store's own account speaks for that store's payments only.
+priv fn act_on(provider: str, signer: str, told: payment.Told) -> Owned needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
     let ref: str = match told {
         .Order(ref) => ref.clone(),
-        .Dispute(dispute) => {
-            hear_dispute(provider, dispute)?
-            return taken()
-        },
-        .Nothing => return taken(),
+        .Dispute(dispute) => return hear_dispute(provider, signer, dispute)?,
+        .Nothing => return Owned.Taken,
     }
-    let heard: payment.Heard = try { heard_from(provider, ref)? } catch {
-        payment.ProviderError {} => fail again_later(),
+    let read: Result<payment.Heard, bool> = try { .Ok(heard_from(provider, ref)?) } catch {
+        payment.ProviderError {} => .Err(true),
         e => fail kit.db_error(e),
     }
+    let .Ok(heard) = read else { return Owned.Unread }
     match heard {
         .Payment(store, id) => {
+            if signer.len() > 0u64 && signer != store { return Owned.NotTheirs }
             adopt(store)?
             look_again(store, id)?
         },
         .Refund(store, id) => {
+            if signer.len() > 0u64 && signer != store { return Owned.NotTheirs }
             adopt(store)?
             look_at_refund(store, id)?
         },
         .Session(store, id) => {
+            if signer.len() > 0u64 && signer != store { return Owned.NotTheirs }
             adopt(store)?
             payment.look_session(store, id)?
         },
-        .Nothing => std.sys.Stdio.eprintln("{\"level\":\"warn\",\"event\":\"webhook_unknown_reference\",\"provider\":\"$provider\"}"),
+        .Nothing => return Owned.NotTheirs,
     }
-    taken()
+    Owned.Taken
 }
 
 priv fn adopt(store: str) needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {

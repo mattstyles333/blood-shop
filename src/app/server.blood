@@ -384,6 +384,14 @@ priv fn broken(e: sql.Error) -> Done needs { sql.pg.Pg, std.sys.Stdio } {
 
 /// THE core of a request, over HTTP and from inside: everything once the caller is known.
 priv fn serve_as(plan: Plan, mut req: http.Request, move who: kit.Caller, api_key: str, txn: kit.Txn, secret: str, behind_proxy: bool, counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, request: u64, sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>, outer_client: Option<str>) -> Done needs { sql.Db, sql.pg.Pg, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } fails { sql.Error } {
+    let store: str = (who.store_id ?? "").clone()
+    if store.len() == 0u64 { return serve_scoped(plan, mut req, who, api_key, txn, secret, behind_proxy, counts, request, sending, outer_client)? }
+    let own: payment.Settings = payment.store_settings(payment.Desk.base(), store)?
+    provide { payment.StoreDesk(own) } { serve_scoped(plan, mut req, who, api_key, txn, secret, behind_proxy, counts, request, sending, outer_client)? }
+}
+
+/// `serve_as` with the desk already set to the store's own provider accounts.
+priv fn serve_scoped(plan: Plan, mut req: http.Request, move who: kit.Caller, api_key: str, txn: kit.Txn, secret: str, behind_proxy: bool, counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, request: u64, sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>, outer_client: Option<str>) -> Done needs { sql.Db, sql.pg.Pg, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } fails { sql.Error } {
         let session: str = sent_header(req, "customer-token") ?? ""
         let store: str = (who.store_id ?? "").clone()
         speak(mut who, req, plan.path)

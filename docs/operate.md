@@ -405,6 +405,34 @@ EGRESS_HOSTS=api.stripe.com merchant.revolut.com sandbox-merchant.revolut.com ho
 
 Setting `EGRESS_HOSTS` replaces the default, so keep the payment hosts in it.
 
+## A store's own payment keys
+
+The settings under Revolut and Stripe below are what every store of the installation uses until it
+sets its own, by API or in the console:
+
+| Call | What it does |
+|---|---|
+| `PUT /v1/admin/payment_providers/{stripe or revolut}` | `public_key`, `secret_key`, `webhook_secret`, `mode` (`test` or `live`), `methods`. What is left out is kept. `capture` takes only `automatic`. |
+| `GET /v1/admin/payment_providers` | Where each provider's settings come from, the last four characters of the secrets and when they were set. |
+| `POST /v1/admin/payment_providers/{provider}/check` | Asks the provider for a list of one payment, which proves the secret key and charges nothing. |
+| `DELETE /v1/admin/payment_providers/{provider}` | Back to the installation's settings. |
+| `POST`, `GET /v1/admin/wallet_domains` | The hosts registered for Apple Pay, and what the provider says of each. |
+
+- A store with any account of its own uses only its own accounts, not the installation's keys.
+- The webhook at the provider points at the same `/v1/webhooks/{provider}` of this server.
+- A payment already under way, and its refunds, keep the keys it began with. Do not revoke old
+  keys at the provider until those are over.
+- Live needs `PAYMENTS_MODE=live`. Going live, and any change on a server in that mode, needs the
+  owner or a secret key with the scope `payments`. On such a server a store that sets test keys
+  takes test money: its orders are confirmed and nothing is paid.
+- `PAYMENTS_MODE=off` stops new payments of every store, with its own keys or not. In `sandbox`
+  a store's live keys take nothing new. Payments under way are still read and refunded.
+- Secrets are stored encrypted under `TOKEN_SECRET`. If that changes, a store with its own keys
+  offers no online payment until it sets them again, and payments it began with the old ones can
+  no longer be read or refunded here: settle those at the provider.
+- A release from before these settings uses the installation's keys for every payment. Rolling
+  back to one leaves payments begun on a store's own keys to be settled at the provider.
+
 ## Revolut
 
 Cards on Revolut's own checkout page and, with a public key, Apple Pay, Google Pay, Revolut Pay and
