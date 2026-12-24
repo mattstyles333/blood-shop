@@ -75,6 +75,7 @@ priv struct OrderRow {
     state: str,
     error: Option<str>,
     page: bool,
+    field: bool,
 }
 
 priv fn error_of(code: str) -> cart.types.PaymentError {
@@ -103,7 +104,7 @@ priv fn found(settings: Settings, row: OrderRow) -> Found {
     } else if row.page {
         .Some(cart.types.PaymentAction { kind: .Redirect, url: .Some("${settings.public_url}/v1/test_payments/${row.payment_id}") })
     } else {
-        .Some(cart.types.PaymentAction { kind: .Widget, provider: .Some("test"), mode: .Some("sandbox"), token: .Some(row.id.clone()) })
+        .Some(cart.types.PaymentAction { kind: if row.field { .Submit } else { .Widget }, provider: .Some("test"), mode: .Some("sandbox"), token: .Some(row.id.clone()) })
     }
     let last_error: Option<cart.types.PaymentError> = match row.error {
         .Some(code) => if said == .NeedsAction { .Some(error_of(code)) } else { .None },
@@ -115,7 +116,7 @@ priv fn found(settings: Settings, row: OrderRow) -> Found {
 /// One order by its reference. One still lagging is not seen.
 priv fn by_ref(store: str, ref: str) -> Option<OrderRow> needs { sql.Db } fails { ProviderError } {
     try {
-        sql"select id, payment_id, amount, currency, state, error, page from test_order
+        sql"select id, payment_id, amount, currency, state, error, page, field from test_order
             where store_id = $store and id = $ref and visible_at <= now()".query_opt<OrderRow>()?
     } catch {
         _ => fail silent(),
@@ -137,12 +138,12 @@ fn test_create(settings: Settings, ask: CreateAsk) -> Found needs { sql.Db, std.
     let back: Option<str> = ask.return_url.clone()
     let hidden: i64 = if outcome == .Some(TestOutcome.Timeout) && how.lag_s < TIMEOUT_LAG_S { TIMEOUT_LAG_S } else { how.lag_s }
     let row = try {
-        let new = sql"insert into test_order (store_id, payment_id, key, amount, currency, state, page, return_url, visible_at)
-            values (${ask.store_id}, ${ask.payment_id}, $key, ${ask.amount}, ${ask.currency}, $state, $page, $back, now() + make_interval(secs => $hidden))
+        let new = sql"insert into test_order (store_id, payment_id, key, amount, currency, state, page, field, return_url, visible_at)
+            values (${ask.store_id}, ${ask.payment_id}, $key, ${ask.amount}, ${ask.currency}, $state, $page, ${ask.field}, $back, now() + make_interval(secs => $hidden))
             on conflict (store_id, key) do nothing returning id".scalar_opt<str>()?
         // A key already used answers with the order it made then.
         let made: str = new ?? ""
-        sql"select id, payment_id, amount, currency, state, error, page from test_order
+        sql"select id, payment_id, amount, currency, state, error, page, field from test_order
             where store_id = ${ask.store_id} and (id = $made or ($made = '' and key = ${ask.payment_id}))".query_opt<OrderRow>()?
     } catch {
         _ => fail silent(),
@@ -166,7 +167,7 @@ fn test_find(settings: Settings, store: str, payment_id: str) -> Vec<Found> need
     let how = proof(settings)?
     behave(how, how.read_ms, how.read_fault)?
     let rows = try {
-        sql"select id, payment_id, amount, currency, state, error, page from test_order
+        sql"select id, payment_id, amount, currency, state, error, page, field from test_order
             where store_id = $store and payment_id = $payment_id and visible_at <= now() order by id".query_as<OrderRow>()?
     } catch {
         _ => fail silent(),
