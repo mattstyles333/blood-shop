@@ -40,9 +40,16 @@ pub enum FulfilmentStatus {
 pub struct ChosenShipping {
     pub code: str,
     pub name: str,
+    /// `min_days`, `max_days` and `arrives` are left out of an order that is cancelled, delivered
+    /// or returned.
     pub min_days: Option<i64> = .None,
     pub max_days: Option<i64> = .None,
     pub arrives: Option<Arrives> = .None,
+    /// Whether it is sent or collected.
+    pub kind: ShippingKind = ShippingKind.Ship,
+    /// Where it is collected.
+    @std.Json(omit_empty: true)
+    pub place: Option<Place> = .None,
 }
 
 /// Why an order was cancelled (contract section 19).
@@ -79,6 +86,16 @@ pub struct Refund {
     pub status: RefundStatus,
     /// RFC 3339 with the shop's offset.
     pub created_at: str,
+    /// It went back to the gift card with this end of code.
+    @std.Json(omit_empty: true)
+    pub to_gift_card: Option<str> = .None,
+}
+
+/// What one gift card paid of an order.
+@derive(Eq, std.Json)
+pub struct OrderGiftCard {
+    pub last4: str,
+    pub applied: Option<Money> = .None,
 }
 
 /// Store credit on an order or quote, for its owner only (contract section 19).
@@ -100,11 +117,16 @@ pub struct Quantity {
 /// One parcel (contract section 19).
 @derive(Eq, std.Json)
 pub struct Shipment {
+    /// What `orders.ready` and `orders.deliver` name it by.
+    pub id: str = "",
     pub carrier: Option<str> = .None,
     pub tracking_number: Option<str> = .None,
     pub tracking_url: Option<str> = .None,
     /// RFC 3339 with the shop's offset.
     pub shipped_at: str,
+    /// When it was said to be ready to collect (`orders.ready`); only for a collected order.
+    @std.Json(omit_empty: true)
+    pub ready_at: Option<str> = .None,
     pub lines: Vec<Quantity> = [],
 }
 
@@ -133,12 +155,20 @@ pub struct Return {
     /// What its units are worth of what was charged; for the shop only.
     @std.Json(omit_empty: true)
     pub worth: Option<Money> = .None,
-    /// An exchange: what the shopper asked for instead, and once approved what goes out.
+    /// The delivery charge `orders.refund {return_id, delivery: true}` would add; for the shop only.
     @std.Json(omit_empty: true)
+    pub delivery: Option<Money> = .None,
+    /// An exchange: what the shopper asked for instead, and once approved what goes out.
     pub replace_with: Vec<Replacement> = [],
     /// The sums of an approved exchange.
     @std.Json(omit_empty: true)
     pub exchange: Option<Exchange> = .None,
+}
+
+@derive(Eq, std.Json)
+pub struct DeliveryRefund {
+    pub amount: Money,
+    pub included: bool,
 }
 
 /// What goes out instead of what comes back.
@@ -148,7 +178,7 @@ pub struct Replacement {
     pub quantity: i64,
     /// Of a wish only.
     @std.Json(omit_empty: true)
-    pub variant: str = "",
+    pub variant_id: str = "",
 }
 
 /// What an exchange came to, worked out once.
@@ -172,7 +202,7 @@ pub struct Exchange {
 /// Another variant of a product sent, to ask for in exchange.
 @derive(Eq, std.Json)
 pub struct Swap {
-    pub variant: str,
+    pub variant_id: str,
     pub title: str,
 }
 
@@ -226,9 +256,13 @@ pub struct Need {
     pub status: NeedStatus,
     /// The parts of an answer already given that are still wanted: `["pd"]`. Send only those to
     /// `orders.answer`, as `{"<field>":{"pd":63}}`; the rest is kept.
-    @std.Json(omit_empty: true)
     pub missing: Vec<str> = [],
     pub input: Option<engine.configure.ResolvedStep> = .None,
+    /// The second way to answer this same need: a photo or PDF in place of typing. While it is
+    /// open, send `answers.<or_input.id>` as a file; either way settles the need.
+    pub or_input: Option<engine.configure.ResolvedStep> = .None,
+    /// When the shopper's answer came. Null while the need is wanted, and when staff waived it.
+    pub answered_at: Option<str> = .None,
 }
 
 /// An invoice or credit note of an order (contract section 23b).
@@ -273,14 +307,21 @@ pub struct Order {
     pub email: str,
     pub phone: Option<str> = .None,
     pub company: Option<CompanyRef> = .None,
-    /// On an order that was approved, who asked and who placed it: names, else email addresses.
+    /// On an order that was approved, who asked for it: their name, null when they gave none.
     pub requested_by: Option<str> = .None,
+    pub requested_by_email: Option<str> = .None,
+    /// On a company's order, who placed it: their name, null when they gave none.
     pub placed_by: Option<str> = .None,
+    pub placed_by_email: Option<str> = .None,
     pub po_number: Option<str> = .None,
     pub note: Option<str> = .None,
     pub shipping_address: Option<Address> = .None,
     pub billing_address: Option<Address> = .None,
     pub shipping_option: Option<ChosenShipping> = .None,
+    /// When what is made or worked on to order is ready; null once it is sent, and for what leaves
+    /// at once, and left out of a cancelled, delivered or returned order.
+    @std.Json(omit_empty: true)
+    pub delivery_estimate: Option<DeliveryEstimate> = .None,
     pub lines: Vec<Line> = [],
     pub totals: Totals,
     pub tax_included: bool,
@@ -298,11 +339,16 @@ pub struct Order {
     pub discounts: Vec<Discount> = [],
     pub credit: Option<OrderCredit> = .None,
     pub refunded: Option<Money> = .None,
+    /// After a refund: what the order still costs, which is what the shop holds once all due is sent.
+    @std.Json(omit_empty: true)
+    pub kept: Option<Money> = .None,
+    /// Of a wholly returned order: the delivery charge and whether the refunds hold it.
+    @std.Json(omit_empty: true)
+    pub delivery_refund: Option<DeliveryRefund> = .None,
     pub refunds: Vec<Refund> = [],
     pub shipments: Vec<Shipment> = [],
     pub returns: Vec<Return> = [],
     /// Invoices and credit notes, oldest first.
-    @std.Json(omit_empty: true)
     pub documents: Vec<OrderDocument> = [],
     pub intakes: Vec<Intake> = [],
     pub needs: Vec<Need> = [],
@@ -310,12 +356,19 @@ pub struct Order {
     pub payment: Option<Payment> = .None,
     pub payment_methods: Vec<PaymentMethod> = [],
     pub payment_setup: Vec<PaymentSetup> = [],
-    /// The date it should leave the shop; absent while something is awaited.
+    /// The date it should leave the shop; absent while something is awaited, and on a cancelled,
+    /// delivered or returned order.
     @std.Json(omit_empty: true)
     pub expected_dispatch: Option<str> = .None,
     /// What the shopper was shown at `pay`, as it was, then the shop's notes for `order`.
-    @std.Json(omit_empty: true)
     pub notes: Vec<ShopNote> = [],
+    /// What gift cards paid; `credit` is the customer's own store credit only.
+    @std.Json(omit_empty: true)
+    pub gift_cards: Vec<OrderGiftCard> = [],
+    /// The day the shopper chose for delivery or collection, `YYYY-MM-DD`; say it in place of a
+    /// span of dates. Left out of a cancelled, delivered or returned order.
+    @std.Json(omit_empty: true)
+    pub delivery_day: Option<str> = .None,
 }
 
 /// The reply of `carts.request_quote`.

@@ -23,17 +23,21 @@ pub fn mail_notes(store: str, kind: str, subject: str, locale: str) -> Vec<cart.
     let place: cart.types.NotePlace = match kind {
         "order_placed" | "order_paid" | "order_changed" => cart.types.NotePlace.OrderMail,
         "shipped" => cart.types.NotePlace.ShippedMail,
+        "return_answered" => cart.types.NotePlace.Returns,
         _ => return [],
     }
     let row = sql"select coalesce(o.storefront_id, '') as storefront,
             exists (select 1 from intake i where i.store_id = o.store_id and i.order_id = o.id) as posts_in,
             exists (select 1 from order_line l where l.store_id = o.store_id and l.order_id = o.id and l.configuration is not null) as configured,
             o.payment_status = 'on_account' as on_terms,
-            exists (select 1 from order_need n where n.store_id = o.store_id and n.order_id = o.id and n.status = 'open') as needs_open
+            exists (select 1 from order_need n where n.store_id = o.store_id and n.order_id = o.id and n.status = 'open') as needs_open,
+            (o.total_is_partial or exists (select 1 from order_line l where l.store_id = o.store_id and l.order_id = o.id
+                and l.unit_amount is null and l.quantity > l.cancelled_quantity)) as on_request
         from orders o where o.store_id = $store and o.id =
-            coalesce((select order_id from shipment where store_id = $store and id = $subject), $subject)".query_opt<MailedOrder>()?
+            coalesce((select order_id from shipment where store_id = $store and id = $subject),
+                (select order_id from return_request where store_id = $store and id = $subject and status <> 'rejected'), $subject)".query_opt<MailedOrder>()?
     let .Some(r) = row else { return [] }
-    let facts = NoteFacts { posts_in: r.posts_in, configured: r.configured, on_terms: r.on_terms, needs_open: r.needs_open }
+    let facts = NoteFacts { posts_in: r.posts_in, configured: r.configured, on_terms: r.on_terms, needs_open: r.needs_open, on_request: r.on_request }
     notes_for(notes_of(store, r.storefront, locale)?, [place], facts)
 }
 
@@ -44,4 +48,5 @@ priv struct MailedOrder {
     configured: bool,
     on_terms: bool,
     needs_open: bool,
+    on_request: bool,
 }

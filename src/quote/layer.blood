@@ -79,11 +79,16 @@ priv fn view_of(id: str) -> cart.types.Quote needs { sql.Db, sql.pg.Pg, kit.Ctx,
         .Some(cid) => .Some(cart.types.CompanyRef { id: cid.clone(), name: (row.company_name ?? "").clone() }),
         .None => .None,
     }
+    // Gift cards pay before credit.
+    let gifted: i64 = 0
+    for card in view.gift_cards {
+        if card.applied is .Some(part) { gifted += part.amount }
+    }
     let credit: Option<cart.types.OrderCredit> = match view.credit {
         .Some(c) if owner => .Some(cart.types.OrderCredit {
             available: c.available.clone(),
             due_with_credit: match (c.available, view.totals.total) {
-                (.Some(a), .Some(t)) => .Some(kit.money(if a.amount < t.amount { t.amount - a.amount } else { 0 }, view.currency.clone(), view.locale.clone())),
+                (.Some(a), .Some(t)) => .Some(kit.money(std.num.max(t.amount - gifted - a.amount, 0), view.currency.clone(), view.locale.clone())),
                 _ => .None,
             },
         }),
@@ -341,7 +346,7 @@ pub layer QuoteApi.Live: QuoteApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.De
         let after = kit.cursor_key(cursor)?
         let wanted: str = (status ?? "").clone()
         try {
-            let rows = list_quotes(store, wanted, after, size + 1u64)?
+            let rows = summaries(list_quotes(store, wanted, after, size + 1u64)?, kit.Ctx.locale())
             kit.page(move rows, size, |q: QuoteSummary| "${q.number}")
         } catch {
             e => fail kit.db_error(e),
@@ -360,7 +365,7 @@ pub layer QuoteApi.Live: QuoteApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.De
         let acting: str = ""
         if kit.Ctx.caller().company is .Some(m) { acting = m.company_id.clone() }
         try {
-            let rows = my_quotes(store, who, acting, wanted, after, size + 1u64)?
+            let rows = summaries(my_quotes(store, who, acting, wanted, after, size + 1u64)?, kit.Ctx.locale())
             kit.page(move rows, size, |q: QuoteSummary| "${q.number}")
         } catch {
             e => fail kit.db_error(e),

@@ -1,0 +1,676 @@
+/// The express wallets of the drawer and of `<shop-express>`: which buttons a place gets, what
+/// the provider's adapter is sent, and what its answers do to the basket or to a product's attempt.
+/// `cart.js` only says where the places are and hands the messages on.
+///
+/// A box is named `<place>:<turn>:<provider>`: what an older drawing of a place says is not heard.
+namespace cart.app
+
+/// A provider's script that has not come by now is given up (contract section 18).
+const LOAD_MS: i64 = 5000i64
+
+priv struct Box {
+    name: str,
+    provider: str,
+    /// What draws the buttons, sent once the script is here.
+    express: str,
+    loaded: bool = false,
+    drawn: bool = false,
+    gone: bool = false,
+}
+
+priv struct Place {
+    id: str,
+    key: str,
+    /// The lines of a product's place as JSON; "" where the buttons are the basket's.
+    lines: str = "",
+    turn: i64 = 0i64,
+    sheet: cart.wallet.Sheet,
+    boxes: Vec<Box>,
+    declined: str = "",
+    /// The order the open sheet made: its id, its token, "" without one.
+    order: str = "",
+    secret: str = "",
+    /// Its payment has something to confirm: without it the order is read, never reopened.
+    payable: bool = false,
+    already: bool = false,
+}
+
+/// One attempt's `Run` at work, and whether this tab held its lock before.
+priv struct Working {
+    run: cart.wallet.Run,
+    was: bool,
+    locked: Option<bool>,
+}
+
+/// A purchase waiting for the older attempts to be settled. `tag` is who is answered.
+priv struct Buying {
+    lines: str,
+    checkout: str,
+    tag: str,
+}
+
+/// What became of a settled attempt.
+priv struct Seen {
+    outcome: cart.wallet.Outcome,
+    lines: str,
+    said: str,
+}
+
+pub struct Wallets {
+    places: Vec<Place>,
+    /// A sheet is open: nothing under it is drawn again.
+    open: bool = false,
+    /// The last `places` call that came while it was.
+    waiting: str = "",
+    turns: i64 = 0i64,
+    /// The attempts still to be settled, and whether the shopper asked.
+    queue: Vec<cart.wallet.Held>,
+    press: bool = false,
+    /// The one whose lock is being asked for.
+    next: Option<cart.wallet.Held> = .None,
+    working: Option<Working> = .None,
+    seen: Vec<Seen>,
+    buying: Option<Buying> = .None,
+    /// Who the running purchase answers.
+    tag: str = "",
+    /// The key of the record the waiting purchase made, until its lock is answered. An older
+    /// attempt, this page's last one too, is settled and never taken for it.
+    fresh: str = "",
+    /// This page's own last attempt, and the order it waits to see paid.
+    last: str = "",
+    follow: str = "",
+    reads: i64 = 0i64,
+}
+
+// ---- what the page is told ----
+
+priv fn page_told(mut t: Turn, detail: str) { t.work.push(.Emit { name: "place", detail: detail.clone() }) }
+
+priv fn say_at(mut t: Turn, place: str, text: str) {
+    page_told(mut t, "{\"id\":${std.json.encode(place)},\"said\":${std.json.encode(text)}}")
+}
+
+priv fn drawn_at(mut t: Turn, place: str, drawn: bool) {
+    page_told(mut t, "{\"id\":${std.json.encode(place)},\"drawn\":$drawn}")
+}
+
+priv fn adapt(mut t: Turn, provider: str, data: str) {
+    t.work.push(.Pay { adapter: provider.clone(), data: data.clone() })
+}
+
+priv fn lock(mut t: Turn, verb: str, key: str) {
+    adapt(mut t, "lock", "{\"do\":\"$verb\",\"key\":${std.json.encode(key)}}")
+}
+
+priv fn place_at(a: App, id: str) -> Option<u64> {
+    for i in 0u64..a.wallets.places.len() {
+        if a.wallets.places[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// The place and the box of a name, when the drawing is still the one that named it.
+priv fn box_at(a: App, name: str) -> Option<(u64, u64)> {
+    for i in 0u64..a.wallets.places.len() {
+        for k in 0u64..a.wallets.places[i].boxes.len() {
+            if a.wallets.places[i].boxes[k].name == name { return .Some((i, k)) }
+        }
+    }
+    .None
+}
+
+// ---- places ----
+
+priv fn lines_of(spec: std.json.Value) -> str {
+    let variant: str = web.part(spec, "variant")
+    let sku: str = web.part(spec, "sku")
+    if variant.is_empty() && sku.is_empty() { return "" }
+    let quantity: i64 = if web.whole(spec, "quantity") > 0i64 { web.whole(spec, "quantity") } else { 1i64 }
+    // `variant` takes an ID or, as on the buttons beside it, a SKU.
+    let what: str = if variant.starts_with("var_") { "\"variant_id\":${std.json.encode(variant)}" } else {
+        "\"sku\":${std.json.encode(if sku.is_empty() { variant.clone() } else { sku.clone() })}"
+    }
+    "[{$what,\"quantity\":$quantity}]"
+}
+
+priv fn take_away(mut a: App, mut t: Turn, i: u64) {
+    for k in 0u64..a.wallets.places[i].boxes.len() {
+        let b = a.wallets.places[i].boxes[k].name.clone()
+        adapt(mut t, a.wallets.places[i].boxes[k].provider.clone(), "{\"do\":\"remove\",\"box\":${std.json.encode(b)}}")
+    }
+    let id: str = a.wallets.places[i].id.clone()
+    page_told(mut t, "{\"id\":${std.json.encode(id)},\"reset\":true}")
+}
+
+priv fn express_body(a: App, t: Turn, lines: str, sheet: cart.wallet.Sheet) -> str {
+    let out: str = if lines.is_empty() {
+        "{\"cart_id\":${std.json.encode(t.id)}"
+    } else {
+        let more: str = ""
+        if !a.market.is_empty() { more = "$more,\"market\":${std.json.encode(a.market)}" }
+        if !a.locale.is_empty() { more = "$more,\"locale\":${std.json.encode(a.locale)}" }
+        "{\"lines\":$lines$more"
+    }
+    for m in cart.wallet.sheet_members(sheet) {
+        let (name, value) = m.clone()
+        out = "$out,\"$name\":$value"
+    }
+    "$out}"
+}
+
+priv fn post_quote(a: App, mut t: Turn, id: str, body: str) {
+    t.work.push(.Fetch(web.Request {
+        id: id.clone(),
+        method: "POST",
+        url: "${a.api}/v1/express_quote",
+        headers: headers(a, t, false, "", true),
+        body: body.clone(),
+    }))
+}
+
+/// The places the page has now; each that changed is quoted afresh.
+priv fn places(mut a: App, mut t: Turn, said: str) {
+    if a.wallets.open {
+        a.wallets.waiting = said.clone()
+        return
+    }
+    let v: std.json.Value = try { std.json.Value.parse(said)? } catch { std.json.Bad { .. } => return }
+    let .Some(all) = v.at_view(0u64) else { return }
+    let kept: Vec<Place> = []
+    let n: u64 = 0u64
+    loop {
+        let .Some(spec) = all.at_view(n) else { break }
+        n += 1u64
+        let id: str = web.part(spec, "id")
+        let lines: str = lines_of(spec)
+        let key: str = if lines.is_empty() { web.part(spec, "key") } else { lines.clone() }
+        let before: Option<u64> = place_at(a, id)
+        if before is .Some(i) {
+            if a.wallets.places[i].key == key {
+                try { kept.push(a.wallets.places.remove(i)?) } catch { std.NotFound { .. } => {} }
+                continue
+            }
+            take_away(mut a, mut t, i)
+            try { let _ = a.wallets.places.remove(i)? } catch { std.NotFound { .. } => {} }
+        }
+        if id.is_empty() || key.is_empty() || (lines.is_empty() && t.id.is_empty()) { continue }
+        a.wallets.turns += 1i64
+        // No country of the element's own: the server takes the cart's or the market's.
+        let sheet = cart.wallet.Sheet { country: web.part(spec, "country").clone() }
+        post_quote(a, mut t, "q $id ${a.wallets.turns}", express_body(a, t, lines, sheet))
+        kept.push(Place { id: id.clone(), key: key.clone(), lines: lines.clone(), turn: a.wallets.turns, sheet: sheet, boxes: [], declined: web.part(spec, "declined").clone() })
+    }
+    // What is left has no element on the page any more.
+    let left: u64 = a.wallets.places.len()
+    for i in 0u64..left { take_away(mut a, mut t, i) }
+    a.wallets.places = kept
+}
+
+priv fn read_quote(status: i64, body: str) -> Option<cart.types.ExpressQuote> {
+    if status != 200i64 { return .None }
+    try { .Some(cart.read.express_quote(std.json.Value.parse(body)?)?) } catch { std.json.Bad { .. } => .None, cart.read.Bad { .. } => .None }
+}
+
+/// The quote a place is drawn from.
+priv fn quoted(mut a: App, mut t: Turn, id: str, turn: str, status: i64, body: str) {
+    let .Some(i) = place_at(a, id) else { return }
+    if "${a.wallets.places[i].turn}" != turn { return }
+    let .Some(q) = read_quote(status, body) else {
+        drawn_at(mut t, id, false)
+        return
+    }
+    cart.wallet.sheet_quoted(mut a.wallets.places[i].sheet, q.clone())
+    if !q.prices_hidden {
+        for setup in q.payment_setup {
+            let name: str = "$id:$turn:${setup.provider}"
+            let .Some(express) = cart.wallet.express_message(setup.clone(), a.locale.clone(), name, q.clone()) else { continue }
+            a.wallets.places[i].boxes.push(Box { name: name.clone(), provider: setup.provider.clone(), express: express })
+            adapt(mut t, setup.provider.clone(), cart.wallet.load_message(setup.clone(), a.locale.clone(), name))
+            t.work.push(.Wait { name: "wallet $name", ms: LOAD_MS })
+        }
+    }
+    if a.wallets.places[i].boxes.is_empty() { drawn_at(mut t, id, false) }
+}
+
+/// Once every box of a place has answered, the page is told whether there is anything.
+priv fn settled_boxes(a: App, mut t: Turn, i: u64) {
+    let drawn: bool = false
+    for k in 0u64..a.wallets.places[i].boxes.len() {
+        if a.wallets.places[i].boxes[k].drawn { drawn = true } else if !a.wallets.places[i].boxes[k].gone { return }
+    }
+    drawn_at(mut t, a.wallets.places[i].id.clone(), drawn)
+}
+
+/// Blocked, slow or broken: the ordinary way to pay is there.
+priv fn give_up(mut a: App, mut t: Turn, i: u64, k: u64) {
+    if a.wallets.places[i].boxes[k].gone { return }
+    a.wallets.places[i].boxes[k].gone = true
+    a.wallets.places[i].boxes[k].drawn = false
+    let name: str = a.wallets.places[i].boxes[k].name.clone()
+    adapt(mut t, a.wallets.places[i].boxes[k].provider.clone(), "{\"do\":\"remove\",\"box\":${std.json.encode(name)}}")
+    settled_boxes(a, mut t, i)
+}
+
+priv fn wallet_timer(mut a: App, mut t: Turn, name: str) {
+    let .Some((i, k)) = box_at(a, name) else { return }
+    if !a.wallets.places[i].boxes[k].drawn { give_up(mut a, mut t, i, k) }
+}
+
+// ---- what an adapter tells ----
+
+priv fn wallet_told(mut a: App, mut t: Turn, provider: str, told: std.json.Value) {
+    let is: str = web.part(told, "is")
+    if provider == "lock" {
+        if is == "claimed" { claimed(mut a, mut t, web.part(told, "key"), told) }
+        return
+    }
+    let name: str = web.part(told, "box")
+    let .Some((i, k)) = box_at(a, name) else { return }
+    let id: str = a.wallets.places[i].id.clone()
+    match is {
+        "ready" => {
+            if !a.wallets.places[i].boxes[k].loaded {
+                a.wallets.places[i].boxes[k].loaded = true
+                adapt(mut t, provider, a.wallets.places[i].boxes[k].express.clone())
+                return
+            }
+            let there: bool = match told.get_view("available") { .Some(x) => !x.is_null(), .None => false }
+            if there {
+                a.wallets.places[i].boxes[k].drawn = true
+                settled_boxes(a, mut t, i)
+            } else {
+                give_up(mut a, mut t, i, k)
+            }
+        },
+        // After the order, the provider could not be asked to pay: the sheet is over.
+        "failed" => if a.wallets.open && !a.wallets.places[i].order.is_empty() { ended(mut a, mut t, i, .Closed) } else { give_up(mut a, mut t, i, k) },
+        "opened" => {
+            a.wallets.open = true
+            a.wallets.places[i].order = ""
+            a.wallets.places[i].already = false
+            say_at(mut t, id, "")
+            if a.wallets.places[i].lines.is_empty() { let _ = feed(mut a, mut t, .Sheet(true)) }
+        },
+        "quote" => {
+            a.wallets.open = true
+            cart.wallet.sheet_asked(mut a.wallets.places[i].sheet, told)
+            post_quote(a, mut t, "s $name ${cart.wallet.express_ask(told)}", express_body(a, t, a.wallets.places[i].lines, a.wallets.places[i].sheet))
+        },
+        "authorise" => {
+            a.wallets.open = true
+            authorise(mut a, mut t, i, k, told)
+        },
+        "ended" => ended(mut a, mut t, i, cart.wallet.inline_ending(provider, told)),
+        _ => {},
+    }
+}
+
+/// The quote a sheet asked for.
+priv fn requoted(mut a: App, mut t: Turn, name: str, ask: str, status: i64, body: str) {
+    let .Some((i, k)) = box_at(a, name) else { return }
+    let got: Option<cart.types.ExpressQuote> = read_quote(status, body)
+    if got is .Some(q) { cart.wallet.sheet_quoted(mut a.wallets.places[i].sheet, q.clone()) }
+    let provider: str = a.wallets.places[i].boxes[k].provider.clone()
+    adapt(mut t, provider, cart.wallet.express_quoted(provider, name, number(ask), got, body))
+}
+
+priv fn refuse_sheet(mut t: Turn, provider: str, name: str, ask: i64) {
+    adapt(mut t, provider, cart.wallet.express_failed(provider, name, ask))
+}
+
+priv fn authorise(mut a: App, mut t: Turn, i: u64, k: u64, told: std.json.Value) {
+    let name: str = a.wallets.places[i].boxes[k].name.clone()
+    let provider: str = a.wallets.places[i].boxes[k].provider.clone()
+    let ask: i64 = cart.wallet.express_ask(told)
+    let .Some(given) = cart.wallet.express_authorised(told) else {
+        refuse_sheet(mut t, provider, name, ask)
+        return
+    }
+    let body: str = cart.wallet.sheet_checkout(a.wallets.places[i].sheet, given, provider == "test")
+    let back: str = std.json.encode(a.url)
+    let inner: str = body[1u64..body.len()].clone()
+    let whole: str = "{\"return_url\":$back,$inner"
+    if !a.wallets.places[i].lines.is_empty() {
+        purchase(mut a, mut t, a.wallets.places[i].lines.clone(), whole, "$name $ask")
+        return
+    }
+    // The basket's: the machine pays, and says in its own words why it could not.
+    let sheet = a.wallets.places[i].sheet
+    let press: str = "{\"method\":${std.json.encode(given.method)},\"shown_total\":${sheet.total},\"shown_due\":${sheet.due},$inner"
+    a.wallet = "$name $ask"
+    fresh(mut a)
+    a.unsaid = true
+    let _ = feed(mut a, mut t, .Tick(t.now))
+    let read: Option<cart.state.PayPress> = try {
+        let v: std.json.Value = std.json.Value.parse("{\"return_url\":$back,${press[1u64..press.len()]}")?
+        .Some(cart.wire.in_press(v)?)
+    } catch { std.json.Bad { .. } => .None, cart.read.Bad { .. } => .None }
+    if read is .Some(p) { let _ = feed(mut a, mut t, .Pay(p.clone())) }
+    if !sends_checkout(t) {
+        a.wallet = ""
+        refuse_sheet(mut t, provider, name, ask)
+        let _ = feed(mut a, mut t, .CancelPay)
+    }
+}
+
+priv fn inner_of(v: std.json.Value, key: str) -> std.json.Value {
+    match v.get_view(key) {
+        .Some(x) => try { std.json.Value.parse(x.encode())? } catch { std.json.Bad { .. } => std.json.Value.Null },
+        .None => std.json.Value.Null,
+    }
+}
+
+/// The order of an authorised sheet (`who` is `<box> <ask>`), or that there is none.
+priv fn ordered(mut a: App, mut t: Turn, who: str, good: bool, body: str) {
+    let parts: Vec<str> = web.split(who.clone(), " ")
+    let name: str = parts[0u64].clone()
+    let ask: i64 = number(parts[parts.len() - 1u64])
+    let .Some((i, k)) = box_at(a, name) else { return }
+    let provider: str = a.wallets.places[i].boxes[k].provider.clone()
+    let v: std.json.Value = try { std.json.Value.parse(body)? } catch { std.json.Bad { .. } => std.json.Value.Null }
+    // An earlier press paid for this: there is nothing to ask the provider for, and a sheet that is
+    // refused says nothing more, so it is over here.
+    if good && web.yes(v, "already_paid") {
+        a.wallets.places[i].already = true
+        a.wallets.places[i].order = ""
+        say_at(mut t, a.wallets.places[i].id.clone(), word(a, "order_placed"))
+        adapt(mut t, provider, cart.wallet.express_confirm(provider, name, ask, "", "", a.url))
+        sheet_over(mut a, mut t)
+        return
+    }
+    let order: std.json.Value = inner_of(v, "order")
+    if !good || web.part(order, "id").is_empty() {
+        if !a.wallets.places[i].lines.is_empty() { say_at(mut t, a.wallets.places[i].id.clone(), web.part(v, "detail")) }
+        refuse_sheet(mut t, provider, name, ask)
+        return
+    }
+    let payment: std.json.Value = inner_of(v, "payment")
+    let token: str = web.of(payment, "action", "token")
+    a.wallets.places[i].order = web.part(order, "id").clone()
+    a.wallets.places[i].secret = web.part(v, "order_token").clone()
+    a.wallets.places[i].payable = !token.is_empty()
+    adapt(mut t, provider, cart.wallet.express_confirm(provider, name, ask, web.part(payment, "id"), token, a.url))
+}
+
+/// The sheet is gone. What it says is no proof: the order is read.
+priv fn ended(mut a: App, mut t: Turn, i: u64, said: cart.wallet.Ending) {
+    let ending = said
+    let id: str = a.wallets.places[i].id.clone()
+    let order: str = a.wallets.places[i].order.clone()
+    if ending == .Declined && !order.is_empty() && !a.wallets.places[i].payable { ending = .Waiting }
+    let went: bool = ending == .Approved || ending == .Waiting
+    if a.wallets.places[i].lines.is_empty() {
+        if ending == .Declined { say_at(mut t, id, a.wallets.places[i].declined) }
+        if order.is_empty() {
+            let _ = feed(mut a, mut t, .Sheet(false))
+        } else if went {
+            let _ = feed(mut a, mut t, .PaymentEnded)
+        } else {
+            press(mut a, mut t, .Reopen(order.clone()), false)
+        }
+    } else {
+        if ending == .Declined { say_at(mut t, id, word(a, "declined")) }
+        if a.wallets.places[i].already {
+            say_at(mut t, id, word(a, "order_placed"))
+        } else if !order.is_empty() {
+            if went {
+                say_at(mut t, id, word(a, "confirming"))
+                a.wallets.follow = "$id ${order} ${a.wallets.places[i].secret}"
+                a.wallets.reads = 0i64
+                read_order(a, mut t)
+            } else {
+                settle_all(mut a, mut t, false)
+            }
+            press(mut a, mut t, .Refresh, false)
+        }
+    }
+    sheet_over(mut a, mut t)
+}
+
+/// What the page asked while the sheet was up is done now.
+priv fn sheet_over(mut a: App, mut t: Turn) {
+    a.wallets.open = false
+    let waiting: str = a.wallets.waiting.clone()
+    a.wallets.waiting = ""
+    if !waiting.is_empty() { places(mut a, mut t, waiting) }
+}
+
+// ---- a product's order, read until the money is seen ----
+
+priv fn read_order(a: App, mut t: Turn) {
+    let parts: Vec<str> = web.split(a.wallets.follow.clone(), " ")
+    if parts.len() < 3u64 { return }
+    let out: Vec<(str, str)> = headers(a, t, true, "", false)
+    if !parts[2u64].is_empty() { out.push(("Order-Token", parts[2u64].clone())) }
+    if !t.customer.is_empty() { out.push(("Customer-Token", t.customer.clone())) }
+    t.work.push(.Fetch(web.Request { id: "o", method: "GET", url: "${a.api}/v1/orders/${parts[1u64]}", headers: out }))
+}
+
+/// When it is read again, after a read that did not show the money.
+priv fn read_wait(n: i64) -> i64 {
+    match n { 0i64 => 1000i64, 1i64 => 1000i64, 2i64 => 2000i64, 3i64 => 4000i64, 4i64 => 7000i64, 5i64 => 15000i64, 6i64 => 30000i64, _ => 0i64 }
+}
+
+priv fn order_read(mut a: App, mut t: Turn, status: i64, body: str) {
+    let parts: Vec<str> = web.split(a.wallets.follow.clone(), " ")
+    if parts.len() < 3u64 { return }
+    let v: std.json.Value = try { std.json.Value.parse(body)? } catch { std.json.Bad { .. } => std.json.Value.Null }
+    let now: std.json.Value = if v.get_view("order") is .Some(_) { inner_of(v, "order") } else { v }
+    if status == 200i64 && (web.part(now, "payment_status") == "paid" || web.part(now, "status") == "confirmed") {
+        a.wallets.follow = ""
+        forget_last(mut a, mut t)
+        forget(mut a, mut t)
+        begin(mut a, mut t, 0i64)
+        show_order(mut a, mut t, parts[1u64].clone(), if parts[2u64].is_empty() { .None } else { .Some(parts[2u64].clone()) }, web.part(now, "number"))
+        say_at(mut t, parts[0u64].clone(), word(a, "order_placed"))
+        return
+    }
+    let wait: i64 = read_wait(a.wallets.reads)
+    a.wallets.reads += 1i64
+    if wait > 0i64 { t.work.push(.Wait { name: "read", ms: wait }) }
+}
+
+// ---- attempts ----
+
+priv fn record_keep(mut t: Turn, held: cart.wallet.Held) {
+    t.work.push(.Keep { key: cart.wallet.record_name(held.key), value: cart.wallet.held_written(held) })
+}
+
+priv fn record_drop(mut t: Turn, key: str) {
+    t.work.push(.Forget(cart.wallet.record_name(key)))
+    lock(mut t, "free", key)
+}
+
+priv fn forget_last(mut a: App, mut t: Turn) {
+    if !a.wallets.last.is_empty() { record_drop(mut t, a.wallets.last.clone()) }
+    a.wallets.last = ""
+}
+
+/// The kept attempts, from what the host keeps for this app.
+pub fn records(m: web.Message) -> Vec<cart.wallet.Held> {
+    let out: Vec<cart.wallet.Held> = []
+    let .Some(all) = m.body.get_view("kept") else { return out }
+    let std.json.Value.Object { keys, values } = all else { return out }
+    for i in 0u64..keys.len() {
+        if !keys[i].starts_with("express.") { continue }
+        let said: str = values[i].as_str() ?? ""
+        if cart.wallet.held_read(said) is .Some(h) { out.push(h.clone()) }
+    }
+    out
+}
+
+priv fn busy(a: App) -> bool { a.wallets.working.is_some() || a.wallets.next.is_some() }
+
+priv fn settle_all(mut a: App, mut t: Turn, press: bool) {
+    if busy(a) { return }
+    a.wallets.press = press
+    a.wallets.seen = []
+    a.wallets.queue = t.records.clone()
+    settle_next(mut a, mut t)
+}
+
+priv fn settle_next(mut a: App, mut t: Turn) {
+    let first: Option<cart.wallet.Held> = try { .Some(a.wallets.queue.remove(0u64)?) } catch { std.NotFound { .. } => .None }
+    let .Some(held) = move first else {
+        judge(mut a, mut t)
+        return
+    }
+    lock(mut t, "claim", held.key)
+    a.wallets.next = .Some(held)
+}
+
+priv fn claimed(mut a: App, mut t: Turn, key: str, told: std.json.Value) {
+    let taken: Option<cart.wallet.Held> = move a.wallets.next
+    a.wallets.next = .None
+    let .Some(held) = move taken else { return }
+    if held.key != key {
+        a.wallets.next = .Some(held)
+        return
+    }
+    let locked: Option<bool> = match told.get_view("locked") { .Some(x) => x.as_bool(), .None => .None }
+    let was: bool = web.yes(told, "was")
+    // A purchase of this page: its record is made and its lock asked for.
+    if a.wallets.buying is .Some(b) && a.wallets.fresh == key {
+        let checkout: str = b.checkout.clone()
+        let (run, next) = cart.wallet.buy_run(held, checkout, t.now)
+        a.wallets.tag = b.tag.clone()
+        a.wallets.buying = .None
+        a.wallets.fresh = ""
+        a.wallets.working = .Some(Working { run: run, was: true, locked: locked })
+        carry_out(mut a, mut t, next)
+        return
+    }
+    // Where there are no locks to be had, only a press may end an attempt.
+    let end: bool = match locked { .Some(yes) => yes, .None => a.wallets.press }
+    let (run, next) = cart.wallet.settle_run(held, end, t.now)
+    a.wallets.working = .Some(Working { run: run, was: was, locked: locked })
+    carry_out(mut a, mut t, next)
+}
+
+priv fn send_call(a: App, mut t: Turn, c: cart.wallet.Call) {
+    let key: str = if c.fresh { t.seed.clone() } else { c.key.clone() }
+    let out: Vec<(str, str)> = headers(a, t, true, key, !c.body.is_empty())
+    if !c.token.is_empty() { out.push(("Cart-Token", c.token.clone())) }
+    if !t.customer.is_empty() { out.push(("Customer-Token", t.customer.clone())) }
+    t.work.push(.Fetch(web.Request { id: "x", method: c.method.clone(), url: "${a.api}${c.path}", headers: out, body: c.body.clone() }))
+}
+
+priv fn carry_out(mut a: App, mut t: Turn, next: cart.wallet.Next) {
+    let taken: Option<Working> = move a.wallets.working
+    a.wallets.working = .None
+    let .Some(w) = move taken else { return }
+    if next.save { record_keep(mut t, w.run.held) }
+    if next.drop { record_drop(mut t, w.run.held.key) }
+    if next.call is .Some(c) { send_call(a, mut t, c) }
+    let .Some(outcome) = next.done else {
+        a.wallets.working = .Some(w)
+        return
+    }
+    let said: str = next.said.clone()
+    let key: str = w.run.held.key.clone()
+    let lines: str = w.run.held.lines.clone()
+    if !a.wallets.tag.is_empty() {
+        let tag: str = a.wallets.tag.clone()
+        a.wallets.tag = ""
+        match outcome {
+            .Bought => answer_buy(mut a, mut t, tag, true, said),
+            .Refused => answer_buy(mut a, mut t, tag, false, said),
+            _ => answer_buy(mut a, mut t, tag, false, problem(a, "unreached")),
+        }
+        return
+    }
+    if !next.drop && !w.was { lock(mut t, "free", key) }
+    // Another tab holds it and nothing has ended it.
+    let seen: cart.wallet.Outcome = if outcome == .Left && w.locked == .Some(false) { .Busy } else { outcome }
+    if outcome == .Placed { t.work.push(.Emit { name: "paid", detail: said.clone() }) }
+    a.wallets.seen.push(Seen { outcome: seen, lines: lines, said: said })
+    settle_next(mut a, mut t)
+}
+
+priv fn attempt_reply(mut a: App, mut t: Turn, status: i64, body: str) {
+    // A session that ended is forgotten.
+    if status == 401i64 && member_text(body, "code") == "session_ended" {
+        t.customer = ""
+        t.work.push(.Forget("customer"))
+    }
+    let taken: Option<Working> = move a.wallets.working
+    a.wallets.working = .None
+    let .Some(w) = move taken else { return }
+    let next: cart.wallet.Next = w.run.answered(status, body)
+    a.wallets.working = .Some(w)
+    carry_out(mut a, mut t, next)
+}
+
+priv fn answer_buy(mut a: App, mut t: Turn, tag: str, good: bool, body: str) {
+    if tag.starts_with("#") {
+        answered(mut t, tag[1u64..tag.len()].clone(), "{\"ok\":$good,\"body\":$body}")
+    } else {
+        ordered(mut a, mut t, tag, good, body)
+    }
+}
+
+priv fn problem(a: App, code: str) -> str { "{\"code\":\"$code\",\"detail\":${std.json.encode(word(a, code))}}" }
+
+/// Every older attempt is settled: the purchase that waits is made, or says why not.
+priv fn judge(mut a: App, mut t: Turn) {
+    let .Some(b) = a.wallets.buying else { return }
+    let lines: str = b.lines.clone()
+    let tag: str = b.tag.clone()
+    let refused: str = ""
+    let placed: str = ""
+    for s in a.wallets.seen {
+        // The same thing again is that purchase; anything else is the next one.
+        if s.outcome == .Placed && s.lines == lines { placed = s.said.clone() }
+        if s.outcome == .Busy && s.lines == lines { refused = "paying_elsewhere" }
+        if s.outcome == .Pending && refused.is_empty() { refused = "confirming" }
+        if s.outcome == .Unknown && refused.is_empty() { refused = "unreached" }
+    }
+    if !placed.is_empty() {
+        a.wallets.buying = .None
+        answer_buy(mut a, mut t, tag, true, "{\"order\":$placed,\"already_paid\":true}")
+        return
+    }
+    if !refused.is_empty() {
+        a.wallets.buying = .None
+        answer_buy(mut a, mut t, tag, false, problem(a, refused))
+        return
+    }
+    // Held from the press until the outcome is known.
+    let key: str = t.seed.clone()
+    let body: str = "${creating(a)}\"lines\":$lines,\"express\":true}"
+    a.wallets.last = key.clone()
+    a.wallets.fresh = key.clone()
+    lock(mut t, "claim", key)
+    a.wallets.next = .Some(cart.wallet.Held { key: key.clone(), body: body, lines: lines, at: t.now })
+}
+
+/// One at a time: a second press while the first runs is the same purchase and is not heard.
+priv fn purchase(mut a: App, mut t: Turn, lines: str, checkout: str, tag: str) {
+    if a.wallets.buying.is_some() || !a.wallets.tag.is_empty() {
+        answer_buy(mut a, mut t, tag, false, problem(a, "confirming"))
+        return
+    }
+    a.wallets.buying = .Some(Buying { lines: lines.clone(), checkout: checkout.clone(), tag: tag.clone() })
+    // Behind a settling that runs already, which ends in `judge`.
+    if busy(a) {
+        a.wallets.press = true
+        return
+    }
+    settle_all(mut a, mut t, true)
+}
+
+/// `shop.express.buy`: the product's lines and what `carts.checkout` takes with `express`.
+priv fn buy_call(mut a: App, mut t: Turn, wanted: std.json.Value, n: i64) {
+    let .Some(lines) = wanted.get_view("lines") else { return }
+    let total: i64 = web.whole(wanted, "expected_total")
+    let express: Vec<str> = []
+    for name in ["email", "phone", "shipping_address", "billing_address", "shipping_option"] {
+        if wanted.get_view(name) is .Some(x) && !x.is_null() { express.push("\"$name\":${x.encode()}") }
+    }
+    // Always compared: a new cart takes no credit, so what is due is the total.
+    let body: str = "{\"express\":{${std.text.join(express, ",")}},\"expected_due\":$total,\"expected_total\":$total"
+    for name in ["payment_method", "return_url", "test_outcome"] {
+        if wanted.get_view(name) is .Some(x) && !x.is_null() { body = "$body,\"$name\":${x.encode()}" }
+    }
+    purchase(mut a, mut t, lines.encode(), "$body}", "#$n")
+}

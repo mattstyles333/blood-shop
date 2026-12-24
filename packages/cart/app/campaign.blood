@@ -14,10 +14,27 @@ pub struct Campaign {
     pub at: i64 = 0i64,
 }
 
+/// A value of a query as written, `+` for a space. By hand: the standard library's decoder is a
+/// few thousand bytes of the browser's engine.
 priv fn decoded(s: str) -> str {
-    let out: str = ""
-    std.enc.push_percent_decode_form_lossy(mut out, s)
-    out
+    let out: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 37u8 && i + 2u64 < s.len() && hex(s.byte(i + 1u64)) < 16u8 && hex(s.byte(i + 2u64)) < 16u8 {
+            out.push(hex(s.byte(i + 1u64)) * 16u8 + hex(s.byte(i + 2u64)))
+            i += 3u64
+        } else {
+            out.push(if b == 43u8 { 32u8 } else { b })
+            i += 1u64
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// The value of a hexadecimal digit; 16 for what is none.
+priv fn hex(b: u8) -> u8 {
+    if b >= 48u8 && b <= 57u8 { b - 48u8 } else if b >= 65u8 && b <= 70u8 { b - 55u8 } else if b >= 97u8 && b <= 102u8 { b - 87u8 } else { 16u8 }
 }
 
 /// At most `most` characters, never half of one.
@@ -37,13 +54,13 @@ priv fn cut(s: str, most: u64) -> str {
 /// The names and values after the `?` of an address.
 pub fn query(url: str) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
-    let bare: str = url.split("#")[0u64].clone()
-    let parts: Vec<str> = bare.split("?")
+    let bare: str = web.split(url, "#")[0u64].clone()
+    let parts: Vec<str> = web.split(bare, "?")
     if parts.len() < 2u64 { return out }
     for i in 1u64..parts.len() {
-        for pair in parts[i].split("&") {
+        for pair in web.split(parts[i], "&") {
             if pair.is_empty() { continue }
-            let halves: Vec<str> = pair.split("=")
+            let halves: Vec<str> = web.split(pair, "=")
             let value: str = ""
             for j in 1u64..halves.len() {
                 if j > 1u64 { value.push("=") }
@@ -140,6 +157,15 @@ pub fn create_body(came: Campaign, market: str, locale: str, inner: str) -> str 
     "{$extra${inner[1u64..inner.len()]}"
 }
 
+/// The body of `carts.update` when this address itself carries a discount code: a new cart takes
+/// the kept one in [[create_body]], one already there is told as the code arrives.
+pub fn link_patch(url: str) -> Option<str> {
+    for (name, value) in query(url) {
+        if name == "discount" && !value.is_empty() { return .Some("{\"link_code\":${std.json.encode(cut(value, 200u64))}}") }
+    }
+    .None
+}
+
 /// `<shop-cart base>` as a `page_base`: `/eu/fr`, "" for none, nothing when it cannot be one. A bad
 /// attribute must neither stop the cart nor lead a link elsewhere.
 pub fn page_base(given: str) -> Option<str> {
@@ -148,7 +174,7 @@ pub fn page_base(given: str) -> Option<str> {
     if base.is_empty() { return .Some(base) }
     if base.len() > 100u64 || !base.starts_with("/") { return .None }
     let rest: str = base[1u64..base.len()].clone()
-    let parts: Vec<str> = rest.split("/")
+    let parts: Vec<str> = web.split(rest, "/")
     if parts.len() > 3u64 { return .None }
     for part in parts {
         if part.is_empty() { return .None }
@@ -158,4 +184,12 @@ pub fn page_base(given: str) -> Option<str> {
         }
     }
     .Some(base)
+}
+
+/// The discount code this address names.
+pub fn said_code(url: str) -> Option<str> {
+    for (name, value) in query(url) {
+        if name == "discount" && !value.is_empty() { return .Some(cut(value, 200u64)) }
+    }
+    .None
 }

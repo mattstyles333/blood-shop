@@ -12,6 +12,9 @@ pub const MAX_NODES: u64 = 20000
 /// The most times [[configure]] is run before giving up.
 pub const MAX_TRIES: u64 = 300
 
+/// The most sets [[takes]] tries for one product.
+pub const MAX_TAKING_TRIES: u64 = 40
+
 priv const NONE_YET: i64 = 9223372036854775807
 
 /// The cheapest buyable configuration found.
@@ -42,6 +45,12 @@ priv struct Search {
     nodes: u64,
     tries: u64,
     cut: bool,
+    /// For [[takes]]: the shopper's values, which must be in the job; empty for [[cheapest]].
+    wanted: Vec<Measure>,
+    /// The fields of this document that hold them, `step.field` to the value as JSON text.
+    given: Map<str, str>,
+    /// For [[takes]]: the steps whose choice something looks at ([[looked]]).
+    looked: Set<str>,
 }
 
 /// True when the condition reads a number or a field, so the choices alone do not decide it.
@@ -347,6 +356,7 @@ priv fn starting_fields(
 
 priv fn answers_text(
     doc: Doc, known: Known, limits: engine.ConfiguratorLimits, forms: Map<str, Vec<str>>, defer: bool,
+    given: Map<str, str>,
 ) -> str {
     let members: Vec<str> = []
     for step in doc.steps {
@@ -371,7 +381,11 @@ priv fn answers_text(
                 let parts: Vec<str> = []
                 if forms.get_view(step.id) is .Some(wanted) {
                     for field in step.fields {
-                        if holds(wanted.to_owned(), field.id) { parts.push(member_text(doc, step, field, limits)) }
+                        if !holds(wanted.to_owned(), field.id) { continue }
+                        match given.get_view("${step.id}.${field.id}") {
+                            .Some(value) => parts.push("\"${field.id}\":${value.to_owned()}"),
+                            .None => parts.push(member_text(doc, step, field, limits)),
+                        }
                     }
                 }
                 members.push("\"${step.id}\":{${std.text.join(parts, ",")}}")
@@ -394,11 +408,12 @@ priv fn run_text(
     configure(doc, limits, facts, prices, parsed)
 }
 
-/// Adds the fields the problems of `c` ask for. True when something was added.
-priv fn add_asked(doc: Doc, known: Known, c: engine.Configuration, mut forms: Map<str, Vec<str>>) -> bool {
+/// Adds the fields the problems of `c` ask for, none to a form of `held`: what the shopper did not
+/// write there is never made up. True when something was added.
+priv fn add_asked(doc: Doc, known: Known, c: engine.Configuration, mut forms: Map<str, Vec<str>>, held: Vec<str>) -> bool {
     let added: bool = false
     for step in doc.steps {
-        if step.kind != .Form || !known.answers.contains(step.id) { continue }
+        if step.kind != .Form || !known.answers.contains(step.id) || holds(held.clone(), step.id) { continue }
         for field in step.fields {
             let path: str = "answers.${step.id}.${field.id}"
             let asked: bool = false
@@ -420,6 +435,24 @@ priv fn add_asked(doc: Doc, known: Known, c: engine.Configuration, mut forms: Ma
     added
 }
 
+/// Whether each of the shopper's values has a field that the choices alone do not hide.
+priv fn askable(doc: Doc, s: Search, facts: engine.ProductFacts) -> bool {
+    for measure in s.wanted {
+        let anywhere: bool = false
+        let asked: bool = false
+        for step in doc.steps {
+            for field in step.fields {
+                if !s.given.contains("${step.id}.${field.id}") || !is_of(field, measure) { continue }
+                anywhere = true
+                let hidden: bool = if settled(field.when, s.known, facts) is .Some(yes) { !yes } else { false }
+                if !hidden && s.known.answers.get_view(step.id) is .Some(.Filled(_)) { asked = true }
+            }
+        }
+        if anywhere && !asked { return false }
+    }
+    true
+}
+
 /// Prices one complete set of choices whose parts come to at least `bound`.
 priv fn leaf(
     doc: Doc, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts, prices: engine.PriceMap,
@@ -427,30 +460,41 @@ priv fn leaf(
 ) {
     let forms: Map<str, Vec<str>> = Map.new()
     let defers: bool = false
+    let held: Vec<str> = []
     for step in doc.steps {
         if step.kind == .Form && s.known.answers.contains(step.id) {
-            forms.insert(step.id.clone(), starting_fields(doc, step, s.known, limits))
-            if step.may_defer { defers = true }
+            if !s.wanted.is_empty() && !(s.known.answers.get_view(step.id) is .Some(.Filled(_))) { continue }
+            let fields: Vec<str> = starting_fields(doc, step, s.known, limits)
+            if holds_values(step, s.given) {
+                held.push(step.id.clone())
+                fields = with_values(step, s.given, fields)
+            }
+            forms.insert(step.id.clone(), move fields)
+            if step.may_defer && s.wanted.is_empty() { defers = true }
         }
     }
+    // A set of choices that cannot ask for the shopper's values is not tried.
+    if !s.wanted.is_empty() && (held.is_empty() || !askable(doc, s, facts)) { return }
     let found: bool = false
     let exact: bool = false
     let discrete: bool = true
     let defer: bool = false
     for round in 0u64..5 {
-        if s.tries >= MAX_TRIES {
+        if s.tries >= (if s.wanted.is_empty() { MAX_TRIES } else { MAX_TAKING_TRIES }) {
             s.cut = true
             return
         }
         s.tries += 1
-        let text: str = answers_text(doc, s.known, limits, forms, defer)
+        let text: str = answers_text(doc, s.known, limits, forms, defer, s.given)
         let c: engine.Configuration = run_text(doc, limits, facts, prices, text)
-        if c.complete && c.valid && c.status == .Priced && c.line_total is .Some(money) {
+        if c.complete && c.valid && c.status == .Priced && c.line_total is .Some(money)
+            && (s.wanted.is_empty() || covered(doc, s.known, c, s.wanted, s.given)) {
             found = true
             // Values that change nothing, or a price already at the bound, settle the leaf.
             exact = !s.values || money.amount == bound
             if money.amount < s.best {
-                s.best = money.amount
+                // [[takes]] wants one set of answers: nothing is under 0, so the search ends.
+                s.best = if s.wanted.is_empty() { money.amount } else { 0 }
                 s.answers = text
             }
             break
@@ -466,7 +510,7 @@ priv fn leaf(
                 }
             }
         }
-        if add_asked(doc, s.known, c, mut forms) { continue }
+        if add_asked(doc, s.known, c, mut forms, held.clone()) { continue }
         if defers && !defer {
             defer = true
             continue
@@ -525,6 +569,16 @@ priv fn subsets(
     }
 }
 
+/// The first of `open` that has no `when`.
+priv fn unconditional(step: Step, open: Vec<str>) -> Option<str> {
+    for id in open {
+        for o in step.options {
+            if o.id == id && o.when.is_none() { return .Some(id.clone()) }
+        }
+    }
+    .None
+}
+
 priv fn walk(
     doc: Doc, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts, prices: engine.PriceMap,
     base: i64, mut s: Search, at: u64,
@@ -564,6 +618,18 @@ priv fn walk(
             while spot > 0 && dear[spot - 1] > n { spot -= 1 }
             try { open.insert(spot, o.id.clone())? } catch { _ => {} }
             try { dear.insert(spot, n)? } catch { _ => {} }
+        }
+        // [[takes]] tries one choice of a step that nothing looks at: none where none is needed,
+        // else one that no condition of its own can refuse.
+        if !s.wanted.is_empty() && !s.looked.contains(step_id) {
+            if !doc.steps[at].required && doc.steps[at].min == 0 {
+                take(doc, limits, facts, prices, base, mut s, at, .Absent)
+                return
+            }
+            if unconditional(doc.steps[at], open) is .Some(one) && (kind == .Choice || doc.steps[at].min <= 1) {
+                take(doc, limits, facts, prices, base, mut s, at, .Picked([one.clone()]))
+                return
+            }
         }
         if kind == .MultiChoice {
             let picked: Vec<str> = []
@@ -636,9 +702,47 @@ pub fn cheapest(
         known: Known { answers: Map.new(), off_side: [], unsure: [], refused: [], blank_zero: [], left_out: [] },
         values: doc_reads_values(doc),
         best: NONE_YET, answers: "", unsure: NONE_YET, nodes: 0, tries: 0, cut: false,
+        wanted: [], given: Map.new(), looked: Set.new(),
     }
     walk(doc, limits, with, prices, own, mut s, 0)
     // A leaf left unsettled below the best found could be cheaper still.
     if s.cut || s.best == NONE_YET || s.best > s.unsure { return .None }
     .Some(Cheapest { amount: s.best, answers: s.answers.clone() })
+}
+
+/// Whether a product with this configurator can be bought with the shopper's prescription: some set
+/// of choices for which [[configure]] takes `wanted` (from [[prescription]]) as written, complete,
+/// valid and `priced`. No value of a prescription is made up, a PD the product insists on apart.
+/// `false` also after [[MAX_NODES]] choices or [[MAX_TAKING_TRIES]] tried sets, and when `wanted` is empty.
+///
+/// Example: sphere −7 is taken by lenses made to −8 and not by lenses made to −6.
+pub fn takes(
+    doc: Doc, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts, prices: engine.PriceMap,
+    wanted: Vec<Measure>,
+) -> bool {
+    let .Some(price) = facts.base else { return false }
+    let .Amount(own) = price else { return false }
+    if own < 0 || facts.quantity == 0 || wanted.is_empty() || !check_limits(doc, limits).is_empty() { return false }
+    let .Some(given) = places(doc, limits, wanted) else { return false }
+    let files: Map<str, str> = Map.new()
+    facts.files.for_each { k, v => files.insert(k.clone(), v.clone()) }
+    for step in doc.steps {
+        if step.kind == .File && !step.accept.is_empty() {
+            files.insert("cheapest-${step.id}", step.accept[0].clone())
+        }
+    }
+    let attributes: Map<str, Vec<str>> = Map.new()
+    facts.attributes.for_each { k, v => attributes.insert(k.clone(), v.clone()) }
+    let with: engine.ProductFacts = engine.ProductFacts {
+        currency: facts.currency.clone(), quantity: facts.quantity, base: .Some(.Amount(own)),
+        attributes: attributes, files: files,
+    }
+    let s: Search = Search {
+        known: Known { answers: Map.new(), off_side: [], unsure: [], refused: [], blank_zero: [], left_out: [] },
+        values: doc_reads_values(doc),
+        best: NONE_YET, answers: "", unsure: NONE_YET, nodes: 0, tries: 0, cut: false,
+        wanted: wanted.clone(), given: given, looked: looked(doc).steps,
+    }
+    walk(doc, limits, with, prices, own, mut s, 0)
+    !s.answers.is_empty()
 }

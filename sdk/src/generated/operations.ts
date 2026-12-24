@@ -1,7 +1,7 @@
 // Written by tools/generate.sh from the server's OpenAPI document. Do not edit.
 
 import type { CallOptions, Operation } from "../index.ts";
-import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntryList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerPut, CustomerRecord, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, Issued, LineAnswers, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PastOrder, PastOrderPut, PayInput, Payment, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, Settings, SettingsInput, ShipInput, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StockAlert, StockAlertInput, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
+import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntryList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerPut, CustomerRecord, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, Issued, LineAnswers, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PastOrder, PastOrderPut, PayInput, Payment, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, Settings, SettingsInput, ShipInput, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StockAlert, StockAlertInput, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -159,15 +159,6 @@ export interface Shop {
      * Values of one code are alternatives; codes must all hold. A code the shop never defined is
      * refused, naming those this storefront shows; one it knows that nothing here has gives an
      * empty list.
-     * `searched_for` in the reply says what was searched instead.
-     * Only the first 200 bytes and 12 words count.
-     * `filter[brand]=A,B`.
-     * made to order.
-     * `relevance` without `q` is `rank`. `title` goes by the title in the reply's language,
-     * case and accents second.
-     * and the price sort are in it.
-     * `2026-01-05T09:00:00Z`. A change of price, stock or translation alone does not count.
-     * currency (a title sort: the same `locale` too); with another, 400 `bad_request`.
      *
      * `GET /v1/products`. Any key of the store. Also reads the customer token.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
@@ -179,31 +170,31 @@ export interface Shop {
     list(query?: {
       /** the market's code; left out, the storefront's default. */
       market?: string;
-      /** one the market offers; its own when left out. Prices, `price_min`, `price_max` */
+      /** one the market offers; its own when left out. Prices, `price_min`, `price_max` and the price sort are in it. */
       currency?: string;
-      /** words to search for; the last one may be unfinished. A word that finds nothing is compared with the shop's own words, and */
+      /** words to search for; the last one may be unfinished. A word that finds nothing is compared with the shop's own words, and `searched_for` in the reply says what was searched instead. Only the first 200 bytes and 12 words count. */
       q?: string;
       /** a collection's handle; its own order is the default sort. */
       collection?: string;
-      /** a brand, exactly as the `brand` facet's `value`. Several: */
+      /** a brand, exactly as the `brand` facet's `value`. Several: `filter[brand]=A,B`. */
       brand?: string;
       /** lowest price, in minor units of the reply's currency. */
       price_min?: number;
       /** highest price, in minor units of the reply's currency. */
       price_max?: number;
-      /** only what the product page says is available: stock, backorder, service and */
+      /** only what the product page says is available: stock, backorder, service and made to order. */
       in_stock?: boolean;
-      /** `rank` (default), `relevance` (default with `q`), `newest`, `title`, `price_asc` or `price_desc`. */
+      /** `rank` (default), `relevance` (default with `q`), `newest`, `title`, `price_asc` or `price_desc`. `relevance` without `q` is `rank`. `title` goes by the title in the reply's language, case and accents second. */
       sort?: string;
       /** page size, 1 to 100, default 20. */
       limit?: number;
-      /** `page.next_cursor` of the page before. It holds for the same sort, market and */
+      /** `page.next_cursor` of the page before. It holds for the same sort, market and currency (a title sort: the same `locale` too); with another, 400 `bad_request`. */
       cursor?: string;
       /** `true` counts the values of every filter. */
       facets?: boolean;
       /** `attributes` puts each product's attributes on its card. */
       include?: string;
-      /** only products changed at or after this time, such as */
+      /** only products changed at or after this time, such as `2026-01-05T09:00:00Z`. A change of price, stock or translation alone does not count. */
       updated_since?: string;
       /** attributes and options. Sent as filter[code]=a,b. */
       filter?: Record<string, string[]>;
@@ -225,7 +216,6 @@ export interface Shop {
     }, options?: CallOptions): Promise<Product>;
     /**
      * Every product, drafts included, by handle.
-     * `2026-01-05T09:00:00Z`. A change of price, stock or translation alone does not count.
      *
      * `GET /v1/admin/products`. Needs the secret key.
      */
@@ -234,7 +224,7 @@ export interface Shop {
       limit?: number;
       /** `page.next_cursor` of the page before. */
       cursor?: string;
-      /** only products changed at or after this time, such as */
+      /** only products changed at or after this time, such as `2026-01-05T09:00:00Z`. A change of price, stock or translation alone does not count. */
       updated_since?: string;
     }, options?: CallOptions): Promise<AdminProductList>;
     /**
@@ -297,6 +287,23 @@ export interface Shop {
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
     configure(handle: string, body: ConfigureInput, options?: CallOptions): Promise<Configuration>;
+    /**
+     * Other products that can be bought with the prescription in `answers`, nearest first (same
+     * collection, kind, then price): in stock or made to order, with at least one choice of lenses
+     * that takes it. Empty when none does, or `answers` holds no sphere, cylinder or add.
+     * Prescription fields are matched by eye (`side`, else `right_`/`left_`) and the rest of their
+     * ID; a product whose form lacks one is left out. Reads only.
+     *
+     * `POST /v1/products/{handle}/alternatives`. Any key of the store. Also reads the customer token.
+     * @param handle the handle or ID of the product `answers` were typed on.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    alternatives(handle: string, body: ConfigureInput, query?: {
+      /** most products, 1 to 12, default 3. */
+      limit?: number;
+    }, options?: CallOptions): Promise<Alternatives>;
     /**
      * The published reviews of a product, newest first, with their count and average.
      *
@@ -504,10 +511,8 @@ export interface Shop {
      * Refuses: `unavailable` (503 Unavailable). Retry shortly.
      */
     create(body: Blob | ArrayBuffer | Uint8Array<ArrayBuffer>, query: {
-      /** the cart's ID, with its `Cart-Token`; or send `order`. */
-      cart?: string;
-      /** the order's ID, with its `Order-Token`. */
-      order?: string;
+      cart_id?: string;
+      order_id?: string;
       /** what the file is for, usually the configurator step's ID. */
       purpose: string;
       /** its name; path and odd characters are dropped. */
@@ -526,10 +531,8 @@ export interface Shop {
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     delete(id: string, query?: {
-      /** the cart's ID, with its `Cart-Token`; or send `order`. */
-      cart?: string;
-      /** the order's ID, with its `Order-Token`. */
-      order?: string;
+      cart_id?: string;
+      order_id?: string;
     }, options?: CallOptions): Promise<FileInfo>;
     /**
      * Downloads a file. Needs the `private` scope; the read is recorded first. Two at a time from
@@ -562,12 +565,11 @@ export interface Shop {
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
      */
     company(query?: {
-      /** which one; left out, the one acted for, else the first by name. */
-      company?: string;
+      company_id?: string;
     }, options?: CallOptions): Promise<MyCompany>;
     /**
      * Chooses who the session acts for: one of the person's approved companies, or themselves.
-     * The open cart in hand (`cart`, with its `Cart-Token`) moves to the chosen company when it is
+     * The open cart in hand (`cart_id`, with its `Cart-Token`) moves to the chosen company when it is
      * this person's or nobody's and acts for no company yet. A company's cart never moves.
      *
      * `POST /v1/me/company/select`. Any key of the store. Needs the customer token. Also reads the cart token.
@@ -589,26 +591,25 @@ export interface Shop {
     /**
      * Sets a member's role and order limit; both are replaced.
      *
-     * `PUT /v1/me/company/members/{customer}`. Any key of the store. Needs the customer token.
-     * @param customer the member's customer ID.
+     * `PUT /v1/me/company/members/{customer_id}`. Any key of the store. Needs the customer token.
+     * @param customer_id the member's customer ID.
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
      * Refuses: `last_admin` (409 Last admin of a company). Make another member an admin first.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
-    set_member(customer: string, body: MemberChange, options?: CallOptions): Promise<CompanyMember>;
+    set_member(customer_id: string, body: MemberChange, options?: CallOptions): Promise<CompanyMember>;
     /**
      * Takes a member out of the company. Only admins remove others; anyone may remove themself.
      * The last admin of a company with other members cannot go. The member loses its prices,
      * carts and terms on their next call.
      *
-     * `DELETE /v1/me/company/members/{customer}`. Any key of the store. Needs the customer token.
-     * @param customer the member's customer ID.
+     * `DELETE /v1/me/company/members/{customer_id}`. Any key of the store. Needs the customer token.
+     * @param customer_id the member's customer ID.
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
      * Refuses: `last_admin` (409 Last admin of a company). Make another member an admin first.
      */
-    remove_member(customer: string, query?: {
-      /** when leaving a company you do not act for; else the one acted for. */
-      company?: string;
+    remove_member(customer_id: string, query?: {
+      company_id?: string;
     }, options?: CallOptions): Promise<void>;
     /**
      * Joins the company an invite is for.
@@ -639,7 +640,6 @@ export interface Shop {
     revoke_invite(id: string, options?: CallOptions): Promise<void>;
     /**
      * The signed-in customer's store credit: balances and history, newest first.
-     * the request's language (`?locale=`, `Accept-Language`).
      *
      * `GET /v1/me/credit`. Any key of the store. Needs the customer token.
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
@@ -647,7 +647,7 @@ export interface Shop {
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
     credit(query?: {
-      /** a market of this storefront, its default without it. The amounts are written in */
+      /** a market of this storefront, its default without it. The amounts are written in the request's language (`?locale=`, `Accept-Language`). */
       market?: string;
       /** entries per page, 1 to 100, default 20. */
       limit?: number;
@@ -778,6 +778,7 @@ export interface Shop {
      *
      * `GET /v1/me/orders`. Any key of the store. Needs the customer token.
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
      * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
@@ -790,8 +791,10 @@ export interface Shop {
       from?: string;
       /** on or before this day. */
       to?: string;
-      /** true for the orders from the shop's earlier system instead; `status` is not used. */
+      /** true for orders imported from the shop's earlier system instead, not for finished ones; `status` is not used. */
       past?: boolean;
+      /** true for every order of the company the caller acts for, with `placed_by`; only its admin may ask; not with `past`. */
+      company?: boolean;
       /** 1 to 100, 20 by default. */
       limit?: number;
       /** `page.next_cursor` of the page before. */
@@ -916,15 +919,28 @@ export interface Shop {
      */
     ship(id: string, body: ShipInput, options?: CallOptions): Promise<Order>;
     /**
-     * Says a parcel has arrived, and tells the buyer. Saying it again changes nothing.
+     * For an order to be collected: says the parcel waits at its place, and mails the buyer
+     * where, when and with what to come. `orders.ship` makes the parcel first and sends no mail
+     * for such an order; `orders.deliver` then means collected. Saying it again changes nothing.
      *
-     * `POST /v1/admin/orders/{id}/shipments/{shipment}/deliver`. Needs the secret key.
+     * `POST /v1/admin/orders/{id}/shipments/{shipment_id}/ready`. Needs the secret key.
      * @param id the order.
-     * @param shipment the parcel, `shipments[].id`.
+     * @param shipment_id the parcel, `shipments[].id`.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
-    deliver(id: string, shipment: string, options?: CallOptions): Promise<Order>;
+    ready(id: string, shipment_id: string, options?: CallOptions): Promise<Order>;
+    /**
+     * Says a parcel has arrived, and tells the buyer. Saying it again changes nothing. For a
+     * collected order it says collected, with no mail.
+     *
+     * `POST /v1/admin/orders/{id}/shipments/{shipment_id}/deliver`. Needs the secret key.
+     * @param id the order.
+     * @param shipment_id the parcel, `shipments[].id`.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    deliver(id: string, shipment_id: string, options?: CallOptions): Promise<Order>;
     /**
      * Moves the service job of a line on: `received`, `in_work`, `ready`, `returned`.
      *
@@ -958,7 +974,7 @@ export interface Shop {
      */
     waive_need(id: string, need: string, body: NeedWaiveInput, options?: CallOptions): Promise<Order>;
     /**
-     * Orders, newest first.
+     * Orders, newest first; with `sort=dispatch_by`, those with a day to leave, soonest first.
      *
      * `GET /v1/admin/orders`. Needs the secret key.
      * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
@@ -980,6 +996,10 @@ export interface Shop {
       limit?: number;
       /** `page.next_cursor` of the page before. */
       cursor?: string;
+      /** only orders to leave on or before this day, `YYYY-MM-DD`. */
+      dispatch_by_to?: string;
+      /** `created` (default) or `dispatch_by`. */
+      sort?: string;
     }, options?: CallOptions): Promise<StaffOrderRowList>;
     /**
      * One order with its money.
@@ -1149,24 +1169,24 @@ export interface Shop {
      * Sets a member's role and order limit; both are replaced. This is how a company whose only
      * admin has gone gets a new one.
      *
-     * `PUT /v1/admin/companies/{id}/members/{customer}`. Needs the secret key.
+     * `PUT /v1/admin/companies/{id}/members/{customer_id}`. Needs the secret key.
      * @param id the company.
-     * @param customer the member's customer ID.
+     * @param customer_id the member's customer ID.
      * Refuses: `last_admin` (409 Last admin of a company). Make another member an admin first.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
-    set_member(id: string, customer: string, body: MemberChange, options?: CallOptions): Promise<CompanyMember>;
+    set_member(id: string, customer_id: string, body: MemberChange, options?: CallOptions): Promise<CompanyMember>;
     /**
      * Takes a member out of a company, its last admin too: the company then needs one
      * (`no_admin`). The member's sessions stop acting for it; its carts, quotes and orders stay
      * with it.
      *
-     * `DELETE /v1/admin/companies/{id}/members/{customer}`. Needs the secret key.
+     * `DELETE /v1/admin/companies/{id}/members/{customer_id}`. Needs the secret key.
      * @param id the company.
-     * @param customer the member's customer ID.
+     * @param customer_id the member's customer ID.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
-    remove_member(id: string, customer: string, options?: CallOptions): Promise<void>;
+    remove_member(id: string, customer_id: string, options?: CallOptions): Promise<void>;
     /**
      * Approves a company; its admins are mailed. Its members get its prices from their next call.
      *
@@ -1220,32 +1240,32 @@ export interface Shop {
     /**
      * Replaces a company's address.
      *
-     * `PUT /v1/admin/companies/{id}/addresses/{address}`. Needs the secret key.
+     * `PUT /v1/admin/companies/{id}/addresses/{address_id}`. Needs the secret key.
      * @param id the company.
-     * @param address the address ID.
+     * @param address_id the address ID.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
-    set_address(id: string, address: string, body: AddressBookEntry, options?: CallOptions): Promise<SavedAddress>;
+    set_address(id: string, address_id: string, body: AddressBookEntry, options?: CallOptions): Promise<SavedAddress>;
     /**
      * Removes a company's address. A default it held passes to another of its addresses.
      *
-     * `DELETE /v1/admin/companies/{id}/addresses/{address}`. Needs the secret key.
+     * `DELETE /v1/admin/companies/{id}/addresses/{address_id}`. Needs the secret key.
      * @param id the company.
-     * @param address the address ID.
+     * @param address_id the address ID.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
-    remove_address(id: string, address: string, options?: CallOptions): Promise<void>;
+    remove_address(id: string, address_id: string, options?: CallOptions): Promise<void>;
     /**
      * Takes back an invite that has not been accepted; taking it back again changes nothing.
      *
-     * `DELETE /v1/admin/companies/{id}/invites/{invite}`. Needs the secret key.
+     * `DELETE /v1/admin/companies/{id}/invites/{invite_id}`. Needs the secret key.
      * @param id the company.
-     * @param invite the invite ID.
+     * @param invite_id the invite ID.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
-    revoke_invite(id: string, invite: string, options?: CallOptions): Promise<void>;
+    revoke_invite(id: string, invite_id: string, options?: CallOptions): Promise<void>;
   };
   locations: {
     /**
@@ -1324,8 +1344,7 @@ export interface Shop {
     list(query?: {
       /** only this SKU. */
       sku?: string;
-      /** only this order's ID. */
-      order?: string;
+      order_id?: string;
       /** page size, 1 to 100, default 20. */
       limit?: number;
       /** `page.next_cursor` of the page before. */
@@ -1335,7 +1354,6 @@ export interface Shop {
   discounts: {
     /**
      * A discount code, for a banner.
-     * left out when it cannot be converted.
      *
      * `GET /v1/discounts/{code}`. Any key of the store. Also reads the customer token.
      * @param code the code.
@@ -1343,7 +1361,7 @@ export interface Shop {
     get(code: string, query?: {
       /** the market the amounts are shown in; the storefront's default when left out. */
       market?: string;
-      /** one the market offers; its own when left out. `min_subtotal` is in it, and */
+      /** one the market offers; its own when left out. `min_subtotal` is in it, and left out when it cannot be converted. */
       currency?: string;
     }, options?: CallOptions): Promise<RuleCodeState>;
     /**
@@ -1494,6 +1512,70 @@ export interface Shop {
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
     codes_disable(key: string, code: string, options?: CallOptions): Promise<void>;
+  };
+  gift: {
+    /**
+     * What is left on the gift card a code opens. For anyone holding the code, so it is sent in
+     * the body, never in the address. Wrong codes are counted like wrong discount codes.
+     *
+     * `POST /v1/gift_cards/balance`. Any key of the store. Also reads the customer token.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `rate_limited` (429 Too many requests). Wait, then retry.
+     */
+    cards_balance(body: GiftCardCode, options?: CallOptions): Promise<GiftCardBalance>;
+    /**
+     * The shop's gift cards, newest first.
+     *
+     * `GET /v1/admin/gift_cards`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    cards_list(query?: {
+      /** the end of the code. */
+      last4?: string;
+      /** the ID or number of the order that sold them. */
+      order?: string;
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<GiftCardList>;
+    /**
+     * Makes a gift card by hand. The reply holds its code: it is stored nowhere and cannot be
+     * asked for again. With `to_email` the code is mailed too. Needs an `Idempotency-Key`.
+     *
+     * `POST /v1/admin/gift_cards`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `idempotency_mismatch` (409 Idempotency key reused). Use a new Idempotency-Key for a different request.
+     */
+    cards_create(body: GiftCardInput, options?: CallOptions): Promise<GiftCardMade>;
+    /**
+     * One gift card and what happened to its money.
+     *
+     * `GET /v1/admin/gift_cards/{id}`. Needs the secret key.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    cards_get(id: string, options?: CallOptions): Promise<GiftCardDetail>;
+    /**
+     * Blocks or unblocks a card, or changes when it expires. A blocked card pays for nothing and
+     * takes refunds as before.
+     *
+     * `PATCH /v1/admin/gift_cards/{id}`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    cards_update(id: string, body: GiftCardPatch, options?: CallOptions): Promise<GiftCard>;
+    /**
+     * Mails the card again with a new code. The code before stops working at once; the money
+     * stays. Needs an `Idempotency-Key`.
+     *
+     * `POST /v1/admin/gift_cards/{id}/resend`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `idempotency_mismatch` (409 Idempotency key reused). Use a new Idempotency-Key for a different request.
+     */
+    cards_resend(id: string, body: GiftCardResend, options?: CallOptions): Promise<GiftCard>;
   };
   customers: {
     /**
@@ -2082,8 +2164,6 @@ export interface Shop {
     /**
      * Starts a cart, on the market, currency and language asked for. The reply alone carries
      * `token`: send it as `Cart-Token` from then on. Lines, when sent, are all added or none.
-     * drawer's HTML, `goes_with` the products that go with what is in it; several as
-     * `pricing,drawer`.
      *
      * `POST /v1/carts`. Any key of the store. Also reads the customer token.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
@@ -2092,15 +2172,11 @@ export interface Shop {
      * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
      */
     create(body: CartCreate, query?: {
-      /** `pricing` adds what the browser needs to total the cart itself, `drawer` the */
+      /** `pricing` adds what the browser needs to total the cart itself, `drawer` the drawer's HTML, `goes_with` the products that go with what is in it; several as `pricing,drawer`. */
       include?: string;
     }, options?: CallOptions): Promise<CartCreated>;
     /**
      * The cart, priced now.
-     * drawer's HTML, `goes_with` the products that go with what is in it; several as
-     * `pricing,drawer`.
-     * there: its prices, problems and codes, without the address. Nothing changes; send
-     * `carts.update` with `market` to move it.
      *
      * `GET /v1/carts/{id}`. Any key of the store. Needs the cart token. Also reads the customer token.
      * @param id the cart.
@@ -2108,15 +2184,13 @@ export interface Shop {
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
      */
     get(id: string, query?: {
-      /** `pricing` adds what the browser needs to total the cart itself, `drawer` the */
+      /** `pricing` adds what the browser needs to total the cart itself, `drawer` the drawer's HTML, `goes_with` the products that go with what is in it; several as `pricing,drawer`. */
       include?: string;
-      /** the code of another market of the storefront, to see the cart as it would be */
+      /** the code of another market of the storefront, to see the cart as it would be there: its prices, problems and codes, without the address. Nothing changes; send `carts.update` with `market` to move it. */
       market?: string;
     }, options?: CallOptions): Promise<Cart>;
     /**
      * Changes any of the cart's own fields, in one write.
-     * drawer's HTML, `goes_with` the products that go with what is in it; several as
-     * `pricing,drawer`.
      *
      * `PATCH /v1/carts/{id}`. Any key of the store. Needs the cart token. Also reads the customer token.
      * @param id the cart.
@@ -2131,14 +2205,12 @@ export interface Shop {
      * Refuses: `currency_fixed` (409 Currency fixed). A cart with a custom line keeps its market and currency.
      */
     update(id: string, body: CartPatch, query?: {
-      /** `pricing` adds what the browser needs to total the cart itself, `drawer` the */
+      /** `pricing` adds what the browser needs to total the cart itself, `drawer` the drawer's HTML, `goes_with` the products that go with what is in it; several as `pricing,drawer`. */
       include?: string;
     }, options?: CallOptions): Promise<Cart>;
     /**
      * Adds lines, all or none. The same SKU with the same answers and reference adds to the line
      * already there.
-     * drawer's HTML, `goes_with` the products that go with what is in it; several as
-     * `pricing,drawer`.
      *
      * `POST /v1/carts/{id}/lines`. Any key of the store. Needs the cart token. Also reads the customer token.
      * @param id the cart.
@@ -2151,14 +2223,12 @@ export interface Shop {
      * Refuses: `cart_completed` (409 Cart already ordered). Reopen the order to change it, or start a new cart.
      */
     add_lines(id: string, body: CartAdd, query?: {
-      /** `pricing` adds what the browser needs to total the cart itself, `drawer` the */
+      /** `pricing` adds what the browser needs to total the cart itself, `drawer` the drawer's HTML, `goes_with` the products that go with what is in it; several as `pricing,drawer`. */
       include?: string;
     }, options?: CallOptions): Promise<Cart>;
     /**
      * Changes a line's quantity, answers or reference. Lowering a quantity is always accepted.
      * A private answer not sent again is kept; `null` forgets it.
-     * drawer's HTML, `goes_with` the products that go with what is in it; several as
-     * `pricing,drawer`.
      *
      * `PATCH /v1/carts/{id}/lines/{line_id}`. Any key of the store. Needs the cart token. Also reads the customer token.
      * @param id the cart.
@@ -2172,13 +2242,11 @@ export interface Shop {
      * Refuses: `cart_completed` (409 Cart already ordered). Reopen the order to change it, or start a new cart.
      */
     update_line(id: string, line_id: string, body: CartLinePatch, query?: {
-      /** `pricing` adds what the browser needs to total the cart itself, `drawer` the */
+      /** `pricing` adds what the browser needs to total the cart itself, `drawer` the drawer's HTML, `goes_with` the products that go with what is in it; several as `pricing,drawer`. */
       include?: string;
     }, options?: CallOptions): Promise<Cart>;
     /**
      * Removes a line.
-     * drawer's HTML, `goes_with` the products that go with what is in it; several as
-     * `pricing,drawer`.
      *
      * `DELETE /v1/carts/{id}/lines/{line_id}`. Any key of the store. Needs the cart token. Also reads the customer token.
      * @param id the cart.
@@ -2193,7 +2261,7 @@ export interface Shop {
     remove_line(id: string, line_id: string, query?: {
       /** the version the cart was read at. */
       version?: number;
-      /** `pricing` adds what the browser needs to total the cart itself, `drawer` the */
+      /** `pricing` adds what the browser needs to total the cart itself, `drawer` the drawer's HTML, `goes_with` the products that go with what is in it; several as `pricing,drawer`. */
       include?: string;
     }, options?: CallOptions): Promise<Cart>;
     /**
@@ -2476,7 +2544,6 @@ export interface Shop {
      * `sku@location` with the body of `POST /stock`, sets `on_hand` when it differs. Lines are
      * worked in file order; where nothing else orders a list, that is the order shown. Poll the
      * answer's import.
-     * requests can wait at a time; further ones are answered at once, to be polled.
      *
      * `POST /v1/admin/imports`. Needs the secret key.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
@@ -2487,7 +2554,7 @@ export interface Shop {
     create(body: Blob | ArrayBuffer | Uint8Array<ArrayBuffer>, query?: {
       /** run every line and take it back: nothing is written. */
       dry_run?: boolean;
-      /** hold the answer until the import ends or these seconds (1 to 20) are over. Two */
+      /** hold the answer until the import ends or these seconds (1 to 20) are over. Two requests can wait at a time; further ones are answered at once, to be polled. */
       wait?: number;
     }, options?: CallOptions): Promise<Import>;
     /**
@@ -2640,13 +2707,13 @@ export interface Shop {
      * The document as a PDF, or with `Accept: text/html` as a page to print. The holder of the
      * order's `Order-Token`, its customer and members of its company may read it, as `orders.get`.
      *
-     * `GET /v1/orders/{id}/documents/{document}`. Any key of the store. Also reads the order or customer token.
+     * `GET /v1/orders/{id}/documents/{document_id}`. Any key of the store. Also reads the order or customer token.
      * @param id the order.
-     * @param document the document's ID, from the order's `documents`.
+     * @param document_id the document's ID, from the order's `documents`.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
      */
-    get(id: string, document: string, options?: CallOptions): Promise<Response>;
+    get(id: string, document_id: string, options?: CallOptions): Promise<Response>;
     /**
      * Invoices and credit notes, newest first. Days are of the store's time zone.
      *
@@ -2849,6 +2916,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     delete: {"method":"DELETE","path":"/v1/admin/products/{handle}","response":"none"},
     configurator: {"method":"GET","path":"/v1/products/{handle}/configurator","query":true,"tokens":["customer"]},
     configure: {"method":"POST","path":"/v1/products/{handle}/configure","body":"json","tokens":["customer"]},
+    alternatives: {"method":"POST","path":"/v1/products/{handle}/alternatives","body":"json","query":true,"tokens":["customer"]},
     reviews: {"method":"GET","path":"/v1/products/{handle}/reviews","query":true,"tokens":["customer"]},
     stock_alert: {"method":"POST","path":"/v1/products/{handle}/stock_alerts","body":"json","tokens":["customer"],"idempotent":true},
   },
@@ -2885,8 +2953,8 @@ export const operations: Record<string, Record<string, Operation>> = {
     company: {"method":"GET","path":"/v1/me/company","query":true,"tokens":["customer"],"needs":[["customer"]]},
     select_company: {"method":"POST","path":"/v1/me/company/select","body":"json","tokens":["cart","customer"],"needs":[["customer"]],"idempotent":true},
     add_member: {"method":"POST","path":"/v1/me/company/members","body":"json","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
-    set_member: {"method":"PUT","path":"/v1/me/company/members/{customer}","body":"json","tokens":["customer"],"needs":[["customer"]]},
-    remove_member: {"method":"DELETE","path":"/v1/me/company/members/{customer}","query":true,"tokens":["customer"],"needs":[["customer"]],"response":"none"},
+    set_member: {"method":"PUT","path":"/v1/me/company/members/{customer_id}","body":"json","tokens":["customer"],"needs":[["customer"]]},
+    remove_member: {"method":"DELETE","path":"/v1/me/company/members/{customer_id}","query":true,"tokens":["customer"],"needs":[["customer"]],"response":"none"},
     accept_invite: {"method":"POST","path":"/v1/me/invites/{id}/accept","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
     decline_invite: {"method":"POST","path":"/v1/me/invites/{id}/decline","tokens":["customer"],"needs":[["customer"]],"idempotent":true,"response":"none"},
     revoke_invite: {"method":"DELETE","path":"/v1/me/invites/{id}","tokens":["customer"],"needs":[["customer"]],"response":"none"},
@@ -2916,7 +2984,8 @@ export const operations: Record<string, Record<string, Operation>> = {
     line_answers: {"method":"GET","path":"/v1/orders/{id}/lines/{line_id}/answers","tokens":["order","customer"],"needs":[["order"],["customer"]]},
     reorder: {"method":"POST","path":"/v1/orders/{id}/reorder","tokens":["order","customer"],"needs":[["order"],["customer"]],"idempotent":true},
     ship: {"method":"POST","path":"/v1/admin/orders/{id}/ship","body":"json","idempotent":true},
-    deliver: {"method":"POST","path":"/v1/admin/orders/{id}/shipments/{shipment}/deliver","idempotent":true},
+    ready: {"method":"POST","path":"/v1/admin/orders/{id}/shipments/{shipment_id}/ready","idempotent":true},
+    deliver: {"method":"POST","path":"/v1/admin/orders/{id}/shipments/{shipment_id}/deliver","idempotent":true},
     intake: {"method":"POST","path":"/v1/admin/orders/{id}/intake","body":"json","idempotent":true},
     answer_need: {"method":"POST","path":"/v1/admin/orders/{id}/needs/{need}/answer","body":"json","idempotent":true},
     waive_need: {"method":"POST","path":"/v1/admin/orders/{id}/needs/{need}/waive","body":"json","idempotent":true},
@@ -2939,17 +3008,17 @@ export const operations: Record<string, Record<string, Operation>> = {
     get: {"method":"GET","path":"/v1/admin/companies/{id}"},
     update: {"method":"PATCH","path":"/v1/admin/companies/{id}","body":"json"},
     invite: {"method":"POST","path":"/v1/admin/companies/{id}/invites","body":"json","idempotent":true},
-    set_member: {"method":"PUT","path":"/v1/admin/companies/{id}/members/{customer}","body":"json"},
-    remove_member: {"method":"DELETE","path":"/v1/admin/companies/{id}/members/{customer}","response":"none"},
+    set_member: {"method":"PUT","path":"/v1/admin/companies/{id}/members/{customer_id}","body":"json"},
+    remove_member: {"method":"DELETE","path":"/v1/admin/companies/{id}/members/{customer_id}","response":"none"},
     approve: {"method":"POST","path":"/v1/admin/companies/{id}/approve","idempotent":true},
     reject: {"method":"POST","path":"/v1/admin/companies/{id}/reject","idempotent":true},
     suspend: {"method":"POST","path":"/v1/admin/companies/{id}/suspend","idempotent":true},
     terms: {"method":"PUT","path":"/v1/admin/companies/{id}/terms","body":"json"},
     addresses: {"method":"GET","path":"/v1/admin/companies/{id}/addresses"},
     add_address: {"method":"POST","path":"/v1/admin/companies/{id}/addresses","body":"json","idempotent":true},
-    set_address: {"method":"PUT","path":"/v1/admin/companies/{id}/addresses/{address}","body":"json"},
-    remove_address: {"method":"DELETE","path":"/v1/admin/companies/{id}/addresses/{address}","response":"none"},
-    revoke_invite: {"method":"DELETE","path":"/v1/admin/companies/{id}/invites/{invite}","response":"none"},
+    set_address: {"method":"PUT","path":"/v1/admin/companies/{id}/addresses/{address_id}","body":"json"},
+    remove_address: {"method":"DELETE","path":"/v1/admin/companies/{id}/addresses/{address_id}","response":"none"},
+    revoke_invite: {"method":"DELETE","path":"/v1/admin/companies/{id}/invites/{invite_id}","response":"none"},
   },
   locations: {
     list: {"method":"GET","path":"/v1/admin/locations","query":true},
@@ -2986,6 +3055,14 @@ export const operations: Record<string, Record<string, Operation>> = {
     codes_list: {"method":"GET","path":"/v1/admin/discounts/{key}/codes","query":true},
     codes_create: {"method":"POST","path":"/v1/admin/discounts/{key}/codes","body":"json","idempotent":true},
     codes_disable: {"method":"DELETE","path":"/v1/admin/discounts/{key}/codes/{code}","response":"none"},
+  },
+  gift: {
+    cards_balance: {"method":"POST","path":"/v1/gift_cards/balance","body":"json","tokens":["customer"],"idempotent":true},
+    cards_list: {"method":"GET","path":"/v1/admin/gift_cards","query":true},
+    cards_create: {"method":"POST","path":"/v1/admin/gift_cards","body":"json","idempotent":true},
+    cards_get: {"method":"GET","path":"/v1/admin/gift_cards/{id}"},
+    cards_update: {"method":"PATCH","path":"/v1/admin/gift_cards/{id}","body":"json"},
+    cards_resend: {"method":"POST","path":"/v1/admin/gift_cards/{id}/resend","body":"json","idempotent":true},
   },
   customers: {
     credit: {"method":"GET","path":"/v1/admin/customers/{id}/credit","query":true},
@@ -3122,7 +3199,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     size: {"method":"GET","path":"/media/{store}/{key}/{name}/{width}","response":"raw"},
   },
   documents: {
-    get: {"method":"GET","path":"/v1/orders/{id}/documents/{document}","tokens":["order","customer"],"needs":[["order"],["customer"]],"response":"raw"},
+    get: {"method":"GET","path":"/v1/orders/{id}/documents/{document_id}","tokens":["order","customer"],"needs":[["order"],["customer"]],"response":"raw"},
     list: {"method":"GET","path":"/v1/admin/documents","query":true},
     list_csv: {"method":"GET","path":"/v1/admin/documents.csv","query":true,"response":"raw"},
     issue: {"method":"POST","path":"/v1/admin/orders/{id}/documents","idempotent":true},

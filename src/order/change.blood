@@ -8,7 +8,7 @@ namespace order
 pub struct ChangeQuantity {
     /// The order line.
     @kit.Shape(example: "oln_0123456789abcdef")
-    pub line: str,
+    pub line_id: str,
     /// Units to keep, from 0. Fewer takes units off; more adds them as a new line at today's price.
     pub quantity: i64,
 }
@@ -144,7 +144,7 @@ priv fn worth(lines: Vec<ChangeLine>, delivery: i64) -> i64 {
 priv fn asked_change(lines: Vec<ChangeLine>, input: ChangeInput) -> (Vec<Off>, Vec<cart.CartLineInput>) fails { http.Answered } {
     let wanted: Vec<(str, i64)> = []
     for id in input.remove ?? [] { wanted.push((id.clone(), 0)) }
-    for q in input.quantity ?? [] { wanted.push((q.line.clone(), q.quantity)) }
+    for q in input.quantity ?? [] { wanted.push((q.line_id.clone(), q.quantity)) }
     let off: Vec<Off> = []
     let more: Vec<cart.CartLineInput> = []
     let seen: Vec<str> = []
@@ -166,7 +166,7 @@ priv fn asked_change(lines: Vec<ChangeLine>, input: ChangeInput) -> (Vec<Off>, V
                 })
             } else if quantity > live {
                 if l.configured || l.variant_id is .None { fail refuse("This line was made to order. Add the product again with its choices instead.") }
-                more.push(cart.CartLineInput { variant: l.variant_id.clone(), quantity: quantity - live })
+                more.push(cart.CartLineInput { variant_id: l.variant_id.clone(), quantity: quantity - live })
             }
         }
         if !found { fail kit.refuse("invalid_input", "This order has no such line.") }
@@ -185,11 +185,14 @@ priv fn cart_lines_for(store: str, o: OrderNow, order: str, head: cart.HeadRow, 
         let line = more[i].clone()
         if line.quantity < 1 || line.quantity > 9999 { fail kit.refuse("invalid_input", "Use a quantity from 1 to 9999.") }
         let answers: str = match line.answers { .Some(a) => a.text.clone(), .None => "" }
-        wishes.push(cart.Wish { variant_id: line.variant.clone(), sku: line.sku.clone(), quantity: line.quantity, answers, path: "add[$i]" })
+        wishes.push(cart.Wish { variant_id: line.variant_id.clone(), sku: line.sku.clone(), quantity: line.quantity, answers, path: "add[$i]" })
     }
     let picks = cart.pick(head.company_id.clone(), head.currency.clone(), head.storefront_id.clone(), o.cart_id, wishes)?
     if picks.faults.len() > 0u64 { fail kit.invalid(picks.faults.clone()) }
     for i in 0u64..more.len() {
+        let sells_card = sql"select exists (select 1 from variant v join product p on p.store_id = v.store_id and p.id = v.product_id
+            where v.store_id = $store and v.id = ${picks.lines[i].variant_id} and p.kind = 'gift_card')".scalar<bool>()?
+        if sells_card { fail refuse("A gift card cannot be added to an order: it has no receiver. Sell it in a new order.") }
         let picked = picks.lines[i].clone()
         let id = cart.insert_line(store, o.cart_id, picked.variant_id, more[i].quantity, picked.public, picked.version_id.clone(), more[i].reference.clone())?
         if picked.private.len() > 0u64 { files.write_cart_answers(store, id, picked.private.clone(), false)? }
@@ -359,6 +362,8 @@ pub fn change_order(store: str, order: str, input: ChangeInput) -> (str, ChangeS
     let new: Vec<NewLine> = []
     let rate_json: Option<str> = .None
     let address: Option<str> = .None
+    let collected: bool = false
+    let lost_day: Option<str> = .None
     if moving || more.len() > 0u64 {
         let found = order_cart(store, o, head.storefront_id.clone())?
         added = cart_lines_for(store, o, order, found.clone(), more)?
@@ -367,9 +372,22 @@ pub fn change_order(store: str, order: str, input: ChangeInput) -> (str, ChangeS
         if input.shipping_address is .Some(a) { address = cart.address_text(.Some(a.clone()), "shipping_address", head.locale)? }
         at.shipping_address = match address { .Some(text) => .Some(text.clone()), .None => head.address.clone() }
         at.shipping_rate_code = match input.shipping_option { .Some(code) => .Some(code.clone()), .None => head.rate_code.clone() }
+        if at.shipping_rate_code is .Some(code) { collected = cart.collects(store, code)? }
+        if collected {
+            if input.shipping_address is .Some(_) { fail refuse("A collected order has no delivery address.") }
+            at.shipping_address = .None
+        } else if moving && at.shipping_address is .None {
+            fail refuse("Give the shipping_address to send it to.")
+        }
+        let day: Option<str> = sql"select to_char(delivery_day, 'YYYY-MM-DD') from orders
+            where store_id = $store and id = $order and delivery_day is not null".scalar_opt<str>()?
+        at.delivery_day = day.clone()
         let (view, totals) = priced_change(store, o, at, lines.clone(), off.clone(), added.clone())?
+        // A promised day is checked again only when what it rests on changes.
+        let other_way: bool = input.shipping_option is .Some(code) && code != (head.rate_code ?? "")
+        if day is .Some(d) && (other_way || added.len() > 0u64) && view.delivery_day is .None { lost_day = .Some(d.clone()) }
         new = added_lines(view, totals, added.clone(), head.inclusive)?
-        if address is .Some(_) { check_same_tax(lines.clone(), view, totals)? }
+        if address is .Some(_) || input.shipping_option is .Some(_) { check_same_tax(lines.clone(), view, totals)? }
         if moving {
             let codes: Vec<str> = []
             for option in view.shipping_options {
@@ -402,6 +420,10 @@ pub fn change_order(store: str, order: str, input: ChangeInput) -> (str, ChangeS
         taken += f.value
         summary_lines.push("Taken off: ${f.units} x ${f.title}")
     }
+    if lost_day is .Some(d) {
+        let _ = sql"update orders set delivery_day = null where store_id = $store and id = $order".exec()?
+        summary_lines.push("The chosen day $d can no longer be kept and is taken off the order.")
+    }
     let subtotal: i64 = 0
     let added_tax: i64 = 0
     let added_total: i64 = 0
@@ -427,7 +449,7 @@ pub fn change_order(store: str, order: str, input: ChangeInput) -> (str, ChangeS
     let total_more: i64 = added_total + delivery_gross - delivery_gross_before
     let _ = sql"update orders set subtotal = subtotal + $subtotal, shipping_total = $delivery, shipping_tax = $delivery_tax,
             tax_total = tax_total + $tax_more, total = total + $total_more, taxes = ${taxes}::jsonb,
-            shipping_address = coalesce(${address}::jsonb, shipping_address),
+            shipping_address = case when $collected then null else coalesce(${address}::jsonb, shipping_address) end,
             shipping_rate = coalesce(${rate_json}::jsonb, shipping_rate), version = version + 1
         where store_id = $store and id = $order".exec()?
 
@@ -437,6 +459,8 @@ pub fn change_order(store: str, order: str, input: ChangeInput) -> (str, ChangeS
     ledger(store, order, "charge", added_total + carriage_up, o.currency)?
     let note_value: i64 = std.num.min(taken + carriage_down, std.num.max(charge_left(store, order, o.currency)?, 0))
     ledger(store, order, "credit_note", note_value, o.currency)?
+    // A gift card taken off is emptied; a used one refuses the change.
+    credit.take_back(store, order)?
     send_back_on_terms(store, order, note_value - added_total - carriage_up, o.currency)?
 
     let owed = credit.owed(store, order, o.currency)?
@@ -451,6 +475,7 @@ pub fn change_order(store: str, order: str, input: ChangeInput) -> (str, ChangeS
     let id = sql"insert into order_change (store_id, order_id, note, summary) values ($store, $order, $note, ${kept}::jsonb) returning id".scalar<str>()?
     if o.status == "pending_payment" && !head.on_terms && owed <= 0 { confirm_paid(store, order)? }
     after_ledger(store, order)?
+    keep_dispatch_by(store, order)?
     kit.emit("order.changed", "order", order, kit.empty_object())?
     tell_buyer(store, order, mail.Kind.OrderChanged, order)?
     (id, summary)

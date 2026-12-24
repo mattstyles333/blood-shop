@@ -1,12 +1,12 @@
 /// Runs the configurator operations, and adds them to the server.
 namespace configurator
 
-priv fn answer(mut at: http.At<Api.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+priv fn answer(mut at: http.At<Api.Routes>) -> http.Response needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     provide { Api.Live } { Api.handle(mut at) }
 }
 
 /// Adds the domain to the server. `src/app/wiring.blood` calls it.
-pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+pub fn mount(mut w: kit.Walk) needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     kit.serve<Api.Routes>(mut w, { () -> http.ApiContract => Api.contract() }, { () -> Vec<kit.OpDoc> => Api.docs() }, []) { mut at => answer(mut at) }
 }
 
@@ -24,6 +24,7 @@ priv struct Asked {
     setup: Setup,
     base: Option<engine.KeyPrice>,
     market: str,
+    variant_id: str,
 }
 
 priv fn asked(handle: str, market: Option<str>, currency: Option<str>, variant: Option<str>, quantity: i64) -> Asked needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered, sql.Error } {
@@ -38,10 +39,50 @@ priv fn asked(handle: str, market: Option<str>, currency: Option<str>, variant: 
         fail missing_product()
     }
     let .Some(setup) = product_setup(store, product, variant_id)? else { fail missing_product() }
-    let rows = price.rows(ctx, [price.Wanted { variant_id, quantity }])?
+    let rows = price.rows(ctx, [price.Wanted { variant_id: variant_id.clone(), quantity }])?
     if rows.len() != 1u64 { fail kit.refuse("internal", "The price could not be read.") }
     let base = price.key_price(rows[0u64])
-    Asked { ctx, setup, base, market: found.code.clone() }
+    Asked { ctx, setup, base, market: found.code.clone(), variant_id }
+}
+
+@derive(sql.Row)
+priv struct Making {
+    intake_required: bool,
+    least: Option<i64>,
+    most: Option<i64>,
+}
+
+/// When what these answers make is ready, with the dates the cart would give it.
+priv fn estimate_for(a: Asked, handle: str, out: cart.types.Configuration, answers: std.json.Value) -> Option<cart.types.DeliveryEstimate> needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    // Nothing is promised for answers that are refused.
+    if !out.valid { return .None }
+    let store = kit.need_store()?
+    let front = kit.need_storefront()?
+    // What the answers do not time, the product's own lead time does.
+    let kept = sql"select intake_required, lead_min_days::bigint as least, lead_max_days::bigint as most from product
+        where store_id = $store and id = (${shown_product(store, front.id, handle)?})".query_opt<Making>()?
+    let lead: Option<engine.LeadRange> = match out.lead_days {
+        .Some(range) => .Some(range),
+        .None => match kept {
+            .Some(m) => match (m.least, m.most) {
+                (.Some(least), .Some(most)) => .Some(engine.LeadRange.new(least.to_u32(), most.to_u32())),
+                _ => .None,
+            },
+            .None => .None,
+        },
+    }
+    let later: bool = !out.confirm_pd.is_empty() || out.summary.any({ row => row.deferred })
+    let private_later: bool = !out.confirm_pd.is_empty() || out.summary.any({ row => row.deferred && row.private })
+    let after = cart.line_wait(match kept { .Some(m) => m.intake_required, .None => false }, private_later, later)
+    let at = cart.Buying { market_id: a.ctx.market_id.clone(), currency: a.ctx.currency.clone(), locale: a.ctx.locale.clone(), now: a.ctx.now.clone(), company: .None }
+    let arrives: Option<cart.types.Arrives> = if after is .Some(_) || !out.complete { .None } else {
+        match cart.promised(front.id, at.clone(), a.variant_id.clone(), std.json.encode(answers))? {
+            .Some(found) => .Some(found.arrives.clone()),
+            .None => .None,
+        }
+    }
+    if !cart.buyable(front.id, at, a.variant_id.clone())? { return .None }
+    cart.estimate(a.ctx.locale.clone(), lead, after, arrives)
 }
 
 /// The content type of each file an answer names that this caller's `Cart-Token` opens.
@@ -58,7 +99,7 @@ priv fn usable_files(store: str, answers: std.json.Value) -> Map<str, str> needs
     if ids.len() == 0u64 { return out }
     if kit.Ctx.held().cart.len() == 0u64 {
         fail kit.invalid([kit.field_error("Cart-Token", "required",
-            "Send the header `Cart-Token` on this call too: the token of the cart the file was uploaded to (`POST /v1/files?cart=<id>`). Then repeat the request.")])
+            "Send the header `Cart-Token` on this call too: the token of the cart the file was uploaded to (`POST /v1/files?cart_id=<id>`). Then repeat the request.")])
     }
     for file in cart_files(store, std.json.encode(ids))? {
         if kit.holds(kit.Holder.Cart, file.cart_id)? { out.insert(file.id.clone(), file.content_type.clone()) }
@@ -247,7 +288,7 @@ priv fn market_tax(store: str, market: str) -> (str, bool) needs { sql.Db } fail
     (country, rated)
 }
 
-pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+pub layer Api.Live: Api needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     fn products_configurator(handle: str, market: Option<str>, variant: Option<str>, currency: Option<str>) -> engine.configure.ResolvedDoc fails { http.Answered } {
         try {
             let a = asked(handle, market, currency, variant, 1)?
@@ -295,7 +336,27 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
             // These prices are the market's own, whoever asks: an exemption shows in the cart.
             out.tax_words = .Some(cart.tax_words(country, a.ctx.locale, a.ctx.tax_inclusive, false, rated))
             out.answers = .Some(shown_answers(out, answers.clone()))
+            out.delivery_estimate = estimate_for(a, handle, out, answers.clone())?
             out
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn products_alternatives(handle: str, input: ConfigureInput, limit: Option<u64>) -> Alternatives fails { http.Answered } {
+        let quantity: i64 = input.quantity ?? 1
+        if quantity < 1 || quantity > 1000000000 {
+            fail kit.invalid([kit.field_error("quantity", "out_of_range", "Use 1 to 1000000000.")])
+        }
+        let answers = answers_of(input.answers.clone())?
+        let most: u64 = limit ?? 3u64
+        let size: u64 = if most < 1u64 { 1u64 } else if most > 12u64 { 12u64 } else { most }
+        try {
+            let a = asked(handle, input.market.clone(), input.currency.clone(), input.variant.clone(), quantity)?
+            let front = kit.need_storefront()?
+            let ids = fitting(a.ctx, front.id, a.setup, quantity.to_u32(), answers, size)?
+            Alternatives { data: catalog.cards_of(a.ctx.store_id, a.ctx, a.ctx.locale, ids)? }
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),

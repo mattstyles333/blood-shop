@@ -218,6 +218,7 @@ pub fn card_slot(lang: cart.words.Lang, methods: Vec<cart.types.PaymentMethod>, 
                 attrs.push(cart.html.attr("data-load", cart.wallet.inline_load(s.clone(), locale)))
                 attrs.push(cart.html.attr("data-card", message))
                 attrs.push(cart.html.attr("data-waiting", "${cart.words.word(lang, .PendMsg)} ${cart.words.word(lang, .PendDont)}"))
+                attrs.push(cart.html.attr("data-lost", cart.words.word(lang, .PayLost)))
             }
         }
     }
@@ -236,11 +237,20 @@ pub fn pay_page(lang: cart.words.Lang, site: Site, v: PayView) -> str {
     if v.reopening { body.push(cart.html.el("p", [cart.html.attr("class", "sync"), cart.html.attr("role", "status")], [cart.html.text(cart.words.word(lang, .Reopen))])) }
     let done: Vec<Done> = [
         Done { label: cart.words.word(lang, .Email), value: c.email.clone() ?? "", step: "contact" },
-        Done { label: cart.words.word(lang, .ShipTo), value: match c.shipping_address { .Some(a) => one_line(lang, a.clone()), .None => "" }, step: "address" },
     ]
+    let send: bool = !gift_only(c)
+    if send {
+        done.push(match collecting(c.clone()) {
+            .Some(o) => Done { label: cart.words.word(lang, .CollectFrom), value: when_collected(lang, o.clone(), c.delivery_day.clone()), step: "address" },
+            .None => Done { label: cart.words.word(lang, .ShipTo), value: match c.shipping_address { .Some(a) => one_line(lang, a.clone()), .None => "" }, step: "address" },
+        })
+    }
     for o in c.shipping_options {
-        if o.selected {
+        // A way of collecting is already said above.
+        if send && o.selected && !(o.kind is .Collect) {
             let value: str = match o.amount { .Some(m) => "${o.name} · ${delivery_price(lang, m)}", .None => o.name.clone() }
+            if c.delivery_day is .Some(d) { value = "$value · ${day_said(lang, d.clone(), false, .None)}" }
+            if c.delivery_estimate is .Some(e) && e.arrives is .None { value = "$value · ${e.text}" }
             done.push(Done { label: cart.words.word(lang, .Delivery), value: value, step: "delivery" })
         }
     }
@@ -248,7 +258,8 @@ pub fn pay_page(lang: cart.words.Lang, site: Site, v: PayView) -> str {
     done.push(Done { label: cart.words.word(lang, .Items), value: cart.words.filled(lang, cart.words.plural(lang, n, .ItemsShortOne, .ItemsShort), [("n", "$n")]), step: "cart" })
     body.push(done_list(lang, site, done, c.open_order is .Some(_)))
     if c.duties_unpaid { body.push(notice(.Neutral, .None, [para(cart.words.word(lang, .Duties))])) }
-    body.push(credit_of(lang, site, c))
+    body.push(credit_of(lang, site.post(site.checkout_url, "carts.update"), c))
+    body.push(codes(lang, CodesView { post: site.post(site.checkout_url, "carts.update"), discounts: c.discounts.clone(), gifts: c.gift_cards.clone(), locale: c.locale.clone(), id: "code-pay" }))
     if v.reopening {
         body.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(cart.words.word(lang, .ReopenHint))]))
     } else if signed_out(c) is .Some(why) {
@@ -275,4 +286,10 @@ pub fn pay_page(lang: cart.words.Lang, site: Site, v: PayView) -> str {
         if over_limit(c) { body.push(quote_offer(lang, site, c)) }
     }
     checkout_page(lang, site, c, title, 4u64, body, v.refusal.any() || v.failed is .Some(_))
+}
+
+/// Where it is collected, and the chosen day.
+priv fn when_collected(lang: cart.words.Lang, o: cart.types.ShippingOption, day: Option<str>) -> str {
+    let at: str = match o.place { .Some(p) => where_is(lang, p.clone()), .None => o.name.clone() }
+    match day { .Some(d) => "$at · ${day_said(lang, d.clone(), true, .None)}", .None => at }
 }

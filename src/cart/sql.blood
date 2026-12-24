@@ -7,6 +7,7 @@ pub struct HeadRow {
     pub version: i64,
     pub market_id: str,
     pub market: str,
+    pub market_name: str,
     pub countries: str,
     pub tax_inclusive: bool,
     pub currency: str,
@@ -25,7 +26,10 @@ pub struct HeadRow {
     pub note: Option<str>,
     pub marketing_consent: bool,
     pub use_credit: bool,
+    /// The accounts of the gift cards put in, a JSON array.
+    pub gift_cards: str,
     pub shipping_rate_code: Option<str>,
+    pub delivery_day: Option<str>,
     pub expires_at: str,
     pub base_currency: str,
     pub checkout_open: bool,
@@ -41,10 +45,10 @@ pub fn head_of(store: str, id: str, now: str, zone: str, lock: bool) -> Option<H
         let held = sql"select id from cart where store_id = $store and id = $id for no key update".scalar_opt<str>()?
         if held is .None { return .None }
     }
-    sql"select c.status, c.version::bigint as version, c.market_id, m.code as market, to_json(m.countries)::text as countries,
+    sql"select c.status, c.version::bigint as version, c.market_id, m.code as market, m.name as market_name, to_json(m.countries)::text as countries,
             m.tax_inclusive, c.currency, c.locale, c.storefront_id, f.code as storefront, c.customer_id, c.company_id,
             c.email::text as email, c.phone, c.first_name, c.last_name, c.shipping_address::text as shipping_address,
-            c.billing_address::text as billing_address, c.po_number, c.note, c.marketing_consent, c.use_credit, c.shipping_rate_code,
+            c.billing_address::text as billing_address, c.po_number, c.note, c.marketing_consent, c.use_credit, c.gift_cards::text as gift_cards, c.shipping_rate_code, c.delivery_day,
             to_char(c.expires_at at time zone ${zone}, 'YYYY-MM-DD\"T\"HH24:MI:SS')
                 || case when (c.expires_at at time zone ${zone}) < (c.expires_at at time zone 'UTC') then '-' else '+' end
                 || to_char(greatest((c.expires_at at time zone ${zone}) - (c.expires_at at time zone 'UTC'),
@@ -63,11 +67,11 @@ pub fn head_of(store: str, id: str, now: str, zone: str, lock: bool) -> Option<H
 
 /// What [[head_of]] would read of a cart that is not there, for lines that are only priced.
 pub fn head_without_cart(store: str, market_id: str, storefront_id: str, currency: str, locale: str, now: str, zone: str) -> Option<HeadRow> needs { sql.Db } fails { sql.Error } {
-    sql"select 'open' as status, 0::bigint as version, m.id as market_id, m.code as market, to_json(m.countries)::text as countries,
+    sql"select 'open' as status, 0::bigint as version, m.id as market_id, m.code as market, m.name as market_name, to_json(m.countries)::text as countries,
             m.tax_inclusive, ${currency}::text as currency, ${locale}::text as locale, f.id as storefront_id, f.code as storefront,
             null::text as customer_id, null::text as company_id, null::text as email, null::text as phone, null::text as first_name,
             null::text as last_name, null::text as shipping_address, null::text as billing_address, null::text as po_number,
-            null::text as note, false as marketing_consent, false as use_credit, null::text as shipping_rate_code, '' as expires_at,
+            null::text as note, false as marketing_consent, false as use_credit, '[]' as gift_cards, null::text as shipping_rate_code, null::text as delivery_day, '' as expires_at,
             m.currency as base_currency,
             coalesce(f.settings->'checkout'->>'enabled', s.settings->'checkout'->>'enabled', 'true') <> 'false' as checkout_open,
             (s.settings->'dispatch')::text as dispatch,
@@ -104,13 +108,16 @@ priv struct StoredLine {
     custom_compare_at: Option<i64>,
     max_quantity: Option<i64>,
     lapsed: bool,
+    gift: str,
 }
 
 pub fn lines_of(store: str, cart_id: str, now: str) -> Vec<LineRow> needs { sql.Db } fails { sql.Error } {
     let rows = sql"select id, source, variant_id, quantity::bigint as quantity, coalesce(answers::text, '') as answers, to_jsonb(check_steps)::text as check_steps, reference,
             seen_unit_amount as seen_unit, seen_line_charge as seen_charge, fixed_unit_amount as fixed_unit,
             fixed_line_charge as fixed_charge, custom::text as custom, custom_unit_amount as custom_unit, custom_compare_at,
-            max_quantity::bigint as max_quantity, coalesce(valid_until <= ${now}::timestamptz, false) as lapsed
+            max_quantity::bigint as max_quantity, coalesce(valid_until <= ${now}::timestamptz, false) as lapsed,
+            coalesce(gift::text, case when exists (select 1 from variant v join product p on p.store_id = v.store_id and p.id = v.product_id
+                where v.store_id = cart_line.store_id and v.id = cart_line.variant_id and p.kind = 'gift_card') then '{}' else '' end) as gift
         from cart_line where store_id = $store and cart_id = $cart_id order by position, id".query_as<StoredLine>()?
     let out: Vec<LineRow> = []
     for r in rows {
@@ -118,7 +125,7 @@ pub fn lines_of(store: str, cart_id: str, now: str) -> Vec<LineRow> needs { sql.
             id: r.id.clone(), source: r.source.clone(), variant_id: r.variant_id.clone(), quantity: r.quantity,
             answers: r.answers.clone(), check: r.check_steps.clone(), reference: r.reference.clone(), seen_unit: r.seen_unit, seen_charge: r.seen_charge,
             fixed_unit: r.fixed_unit, fixed_charge: r.fixed_charge, custom: r.custom.clone(), custom_unit: r.custom_unit,
-            custom_compare_at: r.custom_compare_at, max_quantity: r.max_quantity, lapsed: r.lapsed,
+            custom_compare_at: r.custom_compare_at, max_quantity: r.max_quantity, lapsed: r.lapsed, gift: r.gift.clone(),
         })
     }
     out
@@ -239,6 +246,22 @@ pub fn insert_line(store: str, cart_id: str, variant: str, quantity: i64, answer
         returning id".scalar<str>()?
 }
 
+pub fn set_gift(store: str, line: str, gift: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update cart_line set gift = ${gift}::jsonb where store_id = $store and id = $line".exec()?
+}
+
+/// Whether the variant is a gift card, and the amounts that may be chosen for it.
+@derive(sql.Row)
+pub struct GiftVariant {
+    pub gift_card: bool,
+    pub amounts: str,
+}
+
+pub fn gift_variant(store: str, variant: str) -> Option<GiftVariant> needs { sql.Db } fails { sql.Error } {
+    sql"select p.kind = 'gift_card' as gift_card, p.gift_amounts::text as amounts from variant v
+        join product p on p.store_id = v.store_id and p.id = v.product_id where v.store_id = $store and v.id = $variant".query_opt<GiftVariant>()?
+}
+
 /// A line that is the same thing: variant, public answers and reference. The private answers are
 /// compared by the caller.
 @derive(sql.Row)
@@ -249,7 +272,7 @@ pub struct TwinRow {
 
 pub fn twins(store: str, cart_id: str, variant: str, answers: str, reference: Option<str>) -> Vec<TwinRow> needs { sql.Db } fails { sql.Error } {
     sql"select id, quantity::bigint as quantity from cart_line where store_id = $store and cart_id = $cart_id
-            and source = 'product' and variant_id = $variant and fixed_unit_amount is null
+            and source = 'product' and variant_id = $variant and fixed_unit_amount is null and gift is null
             and answers is not distinct from nullif($answers, '')::jsonb and reference is not distinct from $reference
         order by position, id".query_as<TwinRow>()?
 }
@@ -281,6 +304,7 @@ pub struct Fields {
     pub shipping_address: Option<str> = .None,
     pub billing_address: Option<str> = .None,
     pub shipping_rate_code: Option<str> = .None,
+    pub delivery_day: Option<str> = .None,
     pub po_number: Option<str> = .None,
     pub note: Option<str> = .None,
     pub marketing_consent: Option<bool> = .None,
@@ -289,6 +313,10 @@ pub struct Fields {
     pub currency: Option<str> = .None,
     pub locale: Option<str> = .None,
     pub page_base: Option<str> = .None,
+}
+
+pub fn save_gift_cards(store: str, id: str, cards: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update cart set gift_cards = ${cards}::jsonb where store_id = $store and id = $id".exec()?
 }
 
 pub fn update_fields(store: str, id: str, f: Fields) needs { sql.Db } fails { sql.Error } {
@@ -300,6 +328,7 @@ pub fn update_fields(store: str, id: str, f: Fields) needs { sql.Db } fails { sq
             shipping_address = case when ${f.shipping_address}::text is null then shipping_address else nullif(${f.shipping_address}, '')::jsonb end,
             billing_address = case when ${f.billing_address}::text is null then billing_address else nullif(${f.billing_address}, '')::jsonb end,
             shipping_rate_code = case when ${f.shipping_rate_code}::text is null then shipping_rate_code else nullif(${f.shipping_rate_code}, '') end,
+            delivery_day = case when ${f.delivery_day}::text is null then delivery_day else nullif(${f.delivery_day}, '') end,
             po_number = case when ${f.po_number}::text is null then po_number else nullif(${f.po_number}, '') end,
             note = case when ${f.note}::text is null then note else nullif(${f.note}, '') end,
             marketing_consent = coalesce(${f.marketing_consent}, marketing_consent),
@@ -335,6 +364,8 @@ pub struct OrderRow {
     pub tax_total: i64,
     pub total: i64,
     pub credit: i64,
+    /// The gift cards that paid, `[{id, last4, applied}]`.
+    pub gifts: str,
     pub payment_due_at: Option<str>,
     pub discounts: str,
     pub taxes: str,
@@ -348,7 +379,14 @@ pub fn order_of(store: str, cart_id: str, zone: str) -> Option<OrderRow> needs {
             o.status = 'pending_payment' and o.placed_at is null and o.hold is null and o.quote_id is null as waiting,
             o.express, o.subtotal, o.discount_total, o.shipping_total, o.tax_total, o.total,
             (select coalesce(sum(p.amount), 0)::bigint from payment p
-                where p.store_id = o.store_id and p.order_id = o.id and p.provider = 'store_credit') as credit,
+                where p.store_id = o.store_id and p.order_id = o.id and p.provider = 'store_credit'
+                    and not exists (select 1 from credit_entry e join credit_account a on a.store_id = e.store_id and a.id = e.account_id
+                        where e.store_id = p.store_id and e.payment_id = p.id and a.kind = 'gift_card')) as credit,
+            (select coalesce(json_agg(json_build_object('id', a.id, 'last4', coalesce(a.last4, ''), 'applied', p.amount)
+                    order by p.created_at, p.id), '[]')::text
+                from payment p join credit_entry e on e.store_id = p.store_id and e.payment_id = p.id and e.kind = 'spend'
+                join credit_account a on a.store_id = e.store_id and a.id = e.account_id and a.kind = 'gift_card'
+                where p.store_id = o.store_id and p.order_id = o.id) as gifts,
             to_char(o.payment_due_at at time zone ${zone}, 'YYYY-MM-DD\"T\"HH24:MI:SS')
                 || case when (o.payment_due_at at time zone ${zone}) < (o.payment_due_at at time zone 'UTC') then '-' else '+' end
                 || to_char(greatest((o.payment_due_at at time zone ${zone}) - (o.payment_due_at at time zone 'UTC'),
@@ -365,13 +403,12 @@ pub struct SoldRow {
     pub unit: Option<i64>,
     pub line_charge: i64,
     pub discount: i64,
-    pub total: i64,
     pub configuration: Option<str>,
 }
 
 pub fn sold_lines(store: str, order_id: str) -> Vec<SoldRow> needs { sql.Db } fails { sql.Error } {
     sql"select coalesce(cart_line_id, '') as cart_line_id, unit_amount as unit, line_charge_amount as line_charge,
-            discount_amount as discount, total, configuration::text as configuration
+            discount_amount as discount, configuration::text as configuration
         from order_line where store_id = $store and order_id = $order_id order by position, id".query_as<SoldRow>()?
 }
 
@@ -422,4 +459,9 @@ pub fn clear_check(store: str, line: str, sent: str) needs { sql.Db } fails { sq
 /// The cart's `page_base`, "" without one.
 pub fn page_base_of(store: str, id: str) -> str needs { sql.Db } fails { sql.Error } {
     sql"select page_base from cart where store_id = $store and id = $id".scalar_opt<str>()? ?? ""
+}
+
+/// Whether `code` is a way of delivery the shopper collects by.
+pub fn collects(store: str, code: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select exists (select 1 from shipping_rate where store_id = $store and code = $code and kind = 'collect')".scalar<bool>()?
 }

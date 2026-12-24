@@ -50,7 +50,21 @@ pub fn inline_ended(d: Desk, form: Vec<(str, str)>) -> Reply needs { sql.Db, kit
     if ending == .Waiting { return answered([("waiting", "true")]) }
     let members: Vec<(str, str)> = [("declined", if ending == .Declined { "true" } else { "false" })]
     if sent(form, "version") {
-        let _ = reopen_open(d)
+        // What "reopen" answers is believed over what the adapter saw.
+        if reopen_open(d) is .Some(reply) {
+            let now: Option<cart.types.Reopened> = read(reply)
+            match now {
+                .Some(r) => match r.status {
+                    .Paid => { return go("${base_path(d.v.storefront_id)}/order") },
+                    .Pending => { return answered([("waiting", "true")]) },
+                    .Open => {},
+                },
+                .None => {
+                    if problem_code(reply) == "order_fixed" { return go("${base_path(d.v.storefront_id)}/order") }
+                    return answered([("waiting", "true")])
+                },
+            }
+        }
         if cart_now(d) is .Some(c) { members.push(("version", "${c.version}")) }
     }
     answered(members)

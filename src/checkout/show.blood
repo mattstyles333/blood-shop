@@ -9,17 +9,31 @@ fn page_of(status: u16, html: str) -> Reply { Reply { status, html: html.clone()
 pub fn site(d: Desk, locale: str) -> Option<cart.view.Site> needs { sql.Db, kit.Operations } fails { sql.Error } {
     let .Some(shop) = read<Shop>(send(d, "store.get", [], [("locale", locale.clone())], Vec.new(), .None)) else { return .None }
     let base = base_path(d.v.storefront_id)
+    // The shop's own addresses lead to the storefront, not to this server.
+    let at = front(d.v)?
+    let policies: Vec<cart.types.Policy> = []
+    for p in shop.policies {
+        policies.push(cart.types.Policy { code: p.code, title: p.title.clone(), url: store.on_storefront(at.url, at.page_base, p.url) })
+    }
+    let brand: cart.types.Brand = shop.brand.clone()
+    if brand.logo is .Some(logo) {
+        let shown: cart.types.Logo = logo.clone()
+        shown.url = store.on_storefront(at.url, "", logo.url)
+        brand.logo = .Some(move shown)
+    }
     .Some(cart.view.Site {
         name: shop.name.clone(),
-        brand: .Some(shop.brand.clone()),
+        brand: .Some(move brand),
         email: shop.contact.email.clone(),
         phone: shop.contact.phone.clone(),
-        policies: shop.policies.clone(),
+        address: shop.contact.address.clone(),
+        policies,
         css: "/checkout.css",
         script: .Some("/checkout.js"),
         cart_url: "$base/cart",
         checkout_url: base,
         shop_url: d.v.return_url.clone(),
+        home_url: if at.url.is_empty() { "" } else { store.on_storefront(at.url, at.page_base, "/") },
         hidden: [("t", sign(d.secret, "form:${d.v.id}")?)],
         name_op: true,
         mail: shop.sends_mail,
@@ -30,10 +44,13 @@ pub fn site(d: Desk, locale: str) -> Option<cart.view.Site> needs { sql.Db, kit.
 fn needed(c: cart.types.Cart) -> u64 {
     if c.email is .None { return 1u64 }
     let at: u64 = 4u64
+    // Who collects is asked where the address would be.
+    if cart.view.collecting(c) is .Some(_) && (c.first_name ?? "").is_empty() { return 2u64 }
     for b in c.blockers {
         match b.code {
             "shipping_address_missing" | "shipping_address_invalid" | "not_deliverable" | "tax_rate_missing" => { return 2u64 },
             "shipping_option_missing" => { at = 3u64 },
+            "delivery_day_gone" => { at = if cart.view.collecting(c) is .Some(_) { 2u64 } else { 3u64 } },
             _ => {},
         }
     }
@@ -118,20 +135,7 @@ pub fn address_view(d: Desk, c: cart.types.Cart, typed: Vec<(str, str)>, refused
     if country.is_empty() {
         if held is .Some(a) { country = a.country.clone() }
     }
-    if country.is_empty() {
-        let market: str = std.text.ascii_upper_str(c.market)
-        for each in countries {
-            if each == market { country = market.clone() }
-        }
-    }
-    // A market is not always named for a country (`uk`): the locale's region is (`en-GB`).
-    if country.is_empty() {
-        let parts: Vec<str> = c.locale.split("-")
-        for each in countries {
-            if !parts.is_empty() && each == parts[parts.len() - 1u64] { country = each.clone() }
-        }
-    }
-    if country.is_empty() && !countries.is_empty() { country = countries[0u64].clone() }
+    if country.is_empty() { country = preselected(countries, c.market, c.locale) }
     let saved: Vec<cart.types.SavedAddress> = if c.customer is .Some(_) {
         read<Vec<cart.types.SavedAddress>>(call(d, "me.addresses", [], "", .None)) ?? []
     } else {
@@ -139,7 +143,7 @@ pub fn address_view(d: Desk, c: cart.types.Cart, typed: Vec<(str, str)>, refused
     }
     // Asked only of the address the cart holds, not of one being typed again.
     let asked: Option<cart.view.MoveAsk> = if sent(typed, "shipping_address.first_name") && !sent(typed, "ask") { .None } else { moving(d, c) }
-    cart.view.AddressView { cart: c.clone(), country, countries, address: held, saved, refusal: refused.clone(), moving: asked }
+    cart.view.AddressView { cart: c.clone(), country, countries, address: held, saved, refusal: refused.clone(), moving: asked, typed: typed.clone() }
 }
 
 @derive(std.Json)
@@ -183,6 +187,20 @@ priv fn waiting(d: Desk, c: cart.types.Cart) -> Vec<cart.view.Waiting> needs { k
         })
     }
     out
+}
+
+/// The country the address page starts on with no address: the one the market is named for, the
+/// region of the locale (`uk`, `en-GB`), or the only one. Empty leaves the choice to the shopper.
+pub fn preselected(countries: Vec<str>, market: str, locale: str) -> str {
+    let named: str = std.text.ascii_upper_str(market)
+    for each in countries {
+        if each == named { return named }
+    }
+    let parts: Vec<str> = locale.split("-")
+    for each in countries {
+        if parts.len() > 1u64 && each == parts[parts.len() - 1u64] { return each.clone() }
+    }
+    if countries.len() == 1u64 { countries[0u64].clone() } else { "" }
 }
 
 /// The checkout at `asked`, or at the first step not filled in.
@@ -272,6 +290,18 @@ pub fn order(d: Desk, refused: cart.view.Refusal, status: u16) -> Reply needs { 
     let view = cart.view.OrderView { order: move shown, has_cart: has, refusal: refused.clone(), order_url: "${base_path(d.v.storefront_id)}/order", read_back: read_back(d, o), today: shop_today(o.payment_due_at.clone())?,
         parts: if d.v.public_key.is_empty() || d.order_token.is_empty() { .None } else { .Some((d.v.public_key.clone(), d.order_token.clone())) } }
     page_of(status, cart.view.order_page(cart.words.Lang.of(o.locale), at, view))
+}
+
+/// Signing in on the way to order on account; `sent` asks for the code.
+pub fn order_sign_in(d: Desk, email: str, sent: bool, refused: cart.view.Refusal, status: u16) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let .Some(o) = order_now(d) else { return gone() }
+    let .Some(at) = site(d, o.locale)? else { return gone() }
+    let lang = cart.words.Lang.of(o.locale)
+    let view = cart.view.SignInView {
+        email: if email.is_empty() { o.email.clone() } else { email }, locale: o.locale.clone(), sent: sent,
+        refusal: cart.view.shopper_words(lang, refused, ""),
+    }
+    page_of(status, cart.view.order_sign_in_page(lang, at, "${base_path(d.v.storefront_id)}/order", view))
 }
 
 /// An invoice or credit note of this order: only one the order's answer lists with its amount,

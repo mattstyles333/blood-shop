@@ -6,9 +6,9 @@ namespace order
 @http.api(prefix: "/v1", summary: "Orders")
 pub service FulfilApi {
     /// Answers what an order still asks, or names the parcel the shopper sent in.
-    /// - `id`: the order.
     /// A need with `missing: ["pd"]` takes the PD alone, as `{"<field>":{"pd":63}}`: what was stored
     /// stays, and is not sent back.
+    /// - `id`: the order.
     /// Refuses: not_found, sign_in_required, forbidden, invalid_input, conflict.
     @http.post(path: "/orders/{id}/answers")
     fn orders_answer(id: str, input: OrderAnswerInput) -> cart.types.Order fails { http.Answered }
@@ -50,8 +50,8 @@ pub struct ParcelInput {
 pub struct OrderAnswerInput {
     /// The line answered for, from `needs[].line_id`. Left out only for the phone number.
     @kit.Shape(example: "oln_01")
-    pub line: Option<str> = .None,
-    /// Step ID (`needs[].field`) to answer, as `products.configure` takes them; without `line`,
+    pub line_id: Option<str> = .None,
+    /// Step ID (`needs[].field`) to answer, as `products.configure` takes them; without `line_id`,
     /// only `phone`.
     @kit.Shape(example: "{\"engraving\":\"Ada\"}")
     pub answers: Option<kit.Json> = .None,
@@ -69,12 +69,22 @@ pub service FulfilAdminApi {
     @http.post(path: "/orders/{id}/ship")
     fn orders_ship(id: str, input: ShipInput) -> cart.types.Order fails { http.Answered }
 
-    /// Says a parcel has arrived, and tells the buyer. Saying it again changes nothing.
+    /// For an order to be collected: says the parcel waits at its place, and mails the buyer
+    /// where, when and with what to come. `orders.ship` makes the parcel first and sends no mail
+    /// for such an order; `orders.deliver` then means collected. Saying it again changes nothing.
     /// - `id`: the order.
-    /// - `shipment`: the parcel, `shipments[].id`.
+    /// - `shipment_id`: the parcel, `shipments[].id`.
     /// Refuses: not_found, conflict.
-    @http.post(path: "/orders/{id}/shipments/{shipment}/deliver")
-    fn orders_deliver(id: str, shipment: str) -> cart.types.Order fails { http.Answered }
+    @http.post(path: "/orders/{id}/shipments/{shipment_id}/ready")
+    fn orders_ready(id: str, shipment_id: str) -> cart.types.Order fails { http.Answered }
+
+    /// Says a parcel has arrived, and tells the buyer. Saying it again changes nothing. For a
+    /// collected order it says collected, with no mail.
+    /// - `id`: the order.
+    /// - `shipment_id`: the parcel, `shipments[].id`.
+    /// Refuses: not_found, conflict.
+    @http.post(path: "/orders/{id}/shipments/{shipment_id}/deliver")
+    fn orders_deliver(id: str, shipment_id: str) -> cart.types.Order fails { http.Answered }
 
     /// Moves the service job of a line on: `received`, `in_work`, `ready`, `returned`.
     /// - `id`: the order.
@@ -150,7 +160,7 @@ pub struct ReturnInput {
 @derive(std.Json, kit.Shape)
 pub struct SwapWish {
     @kit.Shape(example: "var_01")
-    pub variant: str,
+    pub variant_id: str,
     @kit.Shape(example: "1")
     pub quantity: i64,
 }
@@ -227,7 +237,7 @@ pub struct ShipInput {
 @derive(std.Json, kit.Shape)
 pub struct IntakeInput {
     @kit.Shape(example: "oln_01")
-    pub line: str,
+    pub line_id: str,
     /// `received`, `in_work`, `ready` or `returned`.
     @kit.Shape(example: "received")
     pub status: str,
@@ -249,7 +259,7 @@ pub struct IntakeInput {
 @derive(std.Json, kit.Shape)
 pub struct NeedAnswerInput {
     @kit.Shape(example: "oln_01")
-    pub line: str,
+    pub line_id: str,
     /// As `products.configure` takes this step.
     @kit.Shape(example: "\"Ada\"")
     pub answer: kit.Json,
@@ -259,5 +269,5 @@ pub struct NeedAnswerInput {
 @derive(std.Json, kit.Shape)
 pub struct NeedWaiveInput {
     @kit.Shape(example: "oln_01")
-    pub line: str,
+    pub line_id: str,
 }

@@ -12,6 +12,15 @@ fn patch(d: Desk, members: Vec<(str, str)>) -> kit.Reply needs { kit.Operations 
     call(d, "carts.update", on_cart(d), object(members), .None)
 }
 
+/// The chosen way of delivery, with the day picked for it where days are offered.
+fn choose(d: Desk, form: Vec<(str, str)>) -> kit.Reply needs { kit.Operations } {
+    let code: str = value(form, "shipping_option")
+    let members: Vec<(str, str)> = [("shipping_option", text(code.clone()))]
+    // No field means no day is offered: a day held from before is dropped.
+    members.push(("delivery_day", text(value(form, "day_$code"))))
+    patch(d, members)
+}
+
 /// Sends the sign-in code and shows where to type it.
 fn send_code(d: Desk, email: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
     let reply = call(d, "auth.request_code", [], object([("email", text(email))]), .None)
@@ -20,6 +29,27 @@ fn send_code(d: Desk, email: str) -> Reply needs { sql.Db, kit.Operations } fail
     let .Some(at) = site(d, c.locale)? else { return gone() }
     let view = cart.view.ContactView { cart: c.clone(), email: email.clone() }
     Reply { html: cart.view.code_page(cart.words.Lang.of(c.locale), at, view) }
+}
+
+/// The same from an order's page: the order stays, and no basket is touched.
+fn order_code(d: Desk, email: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let reply = call(d, "auth.request_code", [], object([("email", text(email))]), .None)
+    if !ok(reply) { return order_sign_in(d, email.clone(), false, refusal(reply), reply.status)? }
+    order_sign_in(d, email.clone(), true, cart.view.Refusal {}, 200u16)?
+}
+
+fn order_signed_in(d: Desk, form: Vec<(str, str)>) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let email: str = value(form, "email")
+    if value(form, "do") == "resend" { return order_code(d, email)? }
+    let members: Vec<(str, str)> = [("email", text(email)), ("code", text(value(form, "code").trim().clone()))]
+    // Without the basket's token: signing in from an order takes none of it along.
+    let bare = Desk { v: d.v.clone(), secret: d.secret.clone(), cart_token: "", order_token: d.order_token.clone() }
+    let reply = call(bare, "auth.sign_in", [], object(members), .None)
+    if read<Signed>(reply) is .Some(signed) {
+        keep_session(d.v, signed.token)?
+        return redirect("${base_path(d.v.storefront_id)}/order")
+    }
+    order_sign_in(d, email.clone(), true, refusal(reply), reply.status)?
 }
 
 @derive(std.Json)
@@ -61,6 +91,15 @@ fn codes_with(c: cart.types.Cart, add: str, drop: str) -> str {
     if !add.is_empty() { out.push("$comma${text(add)}") }
     out.push("]")
     out
+}
+
+/// The ids of the gift cards that stay.
+fn cards_without(c: cart.types.Cart, drop: str) -> str {
+    let kept: Vec<str> = []
+    for card in c.gift_cards {
+        if card.id != drop { kept.push(text(card.id.clone())) }
+    }
+    listed(kept)
 }
 
 /// The delivery address as typed, or the saved one picked.
@@ -112,13 +151,17 @@ fn update(d: Desk, page: str, form: Vec<(str, str)>) -> Reply needs { sql.Db, ki
         if value(form, "do") == "code" { return send_code(d, email)? }
         let consent: str = if value(form, "marketing_consent") == "true" { "true" } else { "false" }
         let reply = patch(d, [("email", text(email)), ("marketing_consent", consent)])
-        if ok(reply) { return here(d, "address") }
+        if ok(reply) {
+            let send: bool = match read<cart.types.Cart>(reply) { .Some(c) => !cart.view.gift_only(c), .None => true }
+            return here(d, if send { "address" } else { "pay" })
+        }
         return checkout(d, "contact", form, refusal(reply), reply.status)?
     }
     if value(form, "do") == "move" {
         let .Some(c) = cart_now(d) else { return gone() }
         return moved(d, value(form, "market"), c)?
     }
+    if sent(form, "collect") { return fulfil(d, form)? }
     if sent(form, "shipping_address.country") || sent(form, "address_id") {
         if value(form, "do") == "country" {
             return checkout(d, "address", form, cart.view.Refusal {}, 200u16)?
@@ -126,12 +169,15 @@ fn update(d: Desk, page: str, form: Vec<(str, str)>) -> Reply needs { sql.Db, ki
         return address(d, form)?
     }
     let reply: kit.Reply = if sent(form, "shipping_option") {
-        patch(d, [("shipping_option", text(value(form, "shipping_option")))])
+        choose(d, form)
     } else if sent(form, "use_credit") {
         patch(d, [("use_credit", if value(form, "use_credit") == "true" { "true" } else { "false" })])
     } else if sent(form, "discount_codes") || sent(form, "remove_code") {
         let .Some(c) = cart_now(d) else { return gone() }
         patch(d, [("discount_codes", codes_with(c, value(form, "discount_codes").trim().clone(), value(form, "remove_code")))])
+    } else if sent(form, "remove_gift") {
+        let .Some(c) = cart_now(d) else { return gone() }
+        patch(d, [("gift_cards", cards_without(c, value(form, "remove_gift")))])
     } else {
         return back
     }
@@ -183,7 +229,7 @@ fn return_to(d: Desk, public_url: str) -> str { text(return_url(d, public_url)) 
 fn reopen_open(d: Desk) -> Option<kit.Reply> needs { kit.Operations } {
     let .Some(c) = cart_now(d) else { return .None }
     let .Some(open) = c.open_order else { return .None }
-    .Some(call(d, "carts.reopen", on_cart(d), object([("order", text(open.id))]), .None))
+    .Some(call(d, "carts.reopen", on_cart(d), object([("order_id", text(open.id))]), .None))
 }
 
 /// `carts.checkout` with what the pay step's form holds.
@@ -232,7 +278,14 @@ fn charge_order(d: Desk, form: Vec<(str, str)>, public_url: str) -> kit.Reply ne
     call(d, "orders.pay", [("id", d.v.order_id.clone())], object(body), .None)
 }
 
-fn pay_order(d: Desk, form: Vec<(str, str)>, public_url: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+/// The buyer says no to a confirmed order. Whatever was paid already goes back.
+priv fn cancel_order(d: Desk) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let reply = call(d, "orders.cancel", [("id", d.v.order_id.clone())], object([("refund", text("full"))]), .None)
+    if read<cart.types.OrderReply>(reply) is .Some(done) { return placed(d, done)? }
+    order(d, refusal(reply), reply.status)?
+}
+
+priv fn pay_order(d: Desk, form: Vec<(str, str)>, public_url: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
     let reply = charge_order(d, form, public_url)
     if read<cart.types.OrderReply>(reply) is .Some(done) { return placed(d, done)? }
     order(d, refusal(reply), reply.status)?
@@ -271,10 +324,17 @@ fn answer(d: Desk, form: Vec<(str, str)>, files: Vec<Upload>) -> Reply needs { s
     let .Some(o) = order_now(d) else { return gone() }
     // The shopper's own parcel is told on its own, not with answers.
     if sent(form, "tracking.tracking_number") {
-        let body: str = object([("line", text(line)), ("tracking", object(members_of(form, "tracking")))])
-        let reply = call(d, "orders.answer", [("id", d.v.order_id.clone())], body, .None)
-        if ok(reply) { return to_order(d) }
-        return order(d, refused_with(reply, form), reply.status)?
+        // One parcel may hold several lines: the number is told for each.
+        // A line that is refused (its item has arrived meanwhile) does not stop the others.
+        let refused: Vec<kit.Reply> = []
+        for (key, held) in form {
+            if key != "line" { continue }
+            let body: str = object([("line_id", text(held)), ("tracking", object(members_of(form, "tracking")))])
+            let reply = call(d, "orders.answer", [("id", d.v.order_id.clone())], body, .None)
+            if !ok(reply) { refused.push(move reply) }
+        }
+        for reply in refused { return order(d, refused_with(reply, form), reply.status)? }
+        return to_order(d)
     }
     let answers: Vec<(str, str)> = []
     for (step, members, values) in answers_of(form) {
@@ -289,12 +349,12 @@ fn answer(d: Desk, form: Vec<(str, str)>, files: Vec<Upload>) -> Reply needs { s
     }
     for file in files {
         let step: str = file.name.replace("answers.", "")
-        let reply = send(d, "files.create", [], [("order", d.v.order_id.clone()), ("purpose", step.clone()), ("filename", file.filename.clone())], file.data.clone(), .None)
+        let reply = send(d, "files.create", [], [("order_id", d.v.order_id.clone()), ("purpose", step.clone()), ("filename", file.filename.clone())], file.data.clone(), .None)
         let .Some(made) = read<Made>(reply) else { return order(d, refused_with(reply, form), reply.status)? }
         answers.push((step.clone(), text(made.id)))
     }
     let body: Vec<(str, str)> = [("answers", object(answers))]
-    if !line.is_empty() { body.push(("line", text(line))) }
+    if !line.is_empty() { body.push(("line_id", text(line))) }
     let reply = call(d, "orders.answer", [("id", d.v.order_id.clone())], object(body), .None)
     if ok(reply) { return to_order(d) }
     order(d, refused_with(reply, form), reply.status)?
@@ -314,7 +374,7 @@ fn request_return(d: Desk, form: Vec<(str, str)>) -> Reply needs { sql.Db, kit.O
         if !name.starts_with("swap.") || v.is_empty() { continue }
         let line: str = name.replace("swap.", "return.")
         if number(value(form, line)) is .Some(n) {
-            if n > 0i64 { swaps.push(object([("variant", text(v.clone())), ("quantity", "$n")])) }
+            if n > 0i64 { swaps.push(object([("variant_id", text(v.clone())), ("quantity", "$n")])) }
         }
     }
     let fields: Vec<(str, str)> = [("lines", listed(lines)), ("reason", text(value(form, "reason").trim().clone()))]
@@ -448,14 +508,14 @@ fn decline_quote(d: Desk, id: str) -> Reply needs { sql.Db, kit.Operations } fai
 fn reopen(d: Desk, step: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
     let .Some(c) = cart_now(d) else { return to_order(d) }
     if c.open_order is .Some(open) {
-        let reply = call(d, "carts.reopen", on_cart(d), object([("order", text(open.id))]), .None)
+        let reply = call(d, "carts.reopen", on_cart(d), object([("order_id", text(open.id))]), .None)
         if !ok(reply) { return to_order(d) }
     }
     if step == "cart" || step.is_empty() { return redirect("${base_path(d.v.storefront_id)}/cart") }
     here(d, step)
 }
 
-/// What `pay.js` posts: the members of its JSON `body` after `members`, which it cannot know.
+/// The members of the JSON object `body` after `members`.
 priv fn joined(members: Vec<(str, str)>, body: str) -> str {
     let head: str = object(members)
     let bytes: [u8] = body
@@ -466,28 +526,7 @@ priv fn joined(members: Vec<(str, str)>, body: str) -> str {
     "$kept,$rest"
 }
 
-priv fn json_of(reply: kit.Reply) -> Reply {
-    Reply { status: reply.status, html: (std.bytes.to_str(reply.body) ?? "{}").clone() }
-}
 
-/// A wallet's sheet asks what delivery and total are.
-priv fn express_quote(d: Desk, form: Vec<(str, str)>) -> Reply needs { kit.Operations } {
-    let body: str = value(form, "body")
-    let members: Vec<(str, str)> = [("cart", text(d.v.cart_id))]
-    if !body.contains("\"country\"") {
-        if cart_now(d) is .Some(c) { members.push(("country", text(address_view(d, c, [], cart.view.Refusal {}).country))) }
-    }
-    json_of(call(d, "carts.express_quote", [], joined(members, body), .None))
-}
-
-/// The shopper authorised in the sheet: `carts.checkout` with `express`.
-priv fn express_pay(d: Desk, form: Vec<(str, str)>, public_url: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
-    let version: i64 = match cart_now(d) { .Some(c) => c.version, .None => 0i64 }
-    let sent_body: str = joined([("version", "$version"), ("return_url", return_to(d, public_url))], value(form, "body"))
-    let reply = call(d, "carts.checkout", on_cart(d), sent_body, .Some(once(d.secret, d.v, sent_body)?))
-    if read<cart.types.OrderReply>(reply) is .Some(done) { keep_order(d.v, done.order.id)? }
-    json_of(reply)
-}
 
 /// Runs a posted form of `page`.
 pub fn act(d: Desk, page: str, form: Vec<(str, str)>, files: Vec<Upload>, public_url: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
@@ -502,11 +541,12 @@ pub fn act(d: Desk, page: str, form: Vec<(str, str)>, files: Vec<Upload>, public
         "carts.reopen" => reopen(d, step)?,
         "carts.checkout" => if sent(form, "inline") { inline_cart(d, form, public_url)? } else { pay_cart(d, form, public_url)? },
         "payment.ended" => inline_ended(d, form)?,
-        "carts.express_quote" => express_quote(d, form),
-        "express.checkout" => express_pay(d, form, public_url)?,
-        "auth.request_code" => send_code(d, value(form, "email").trim().clone())?,
-        "auth.sign_in" => sign_in(d, form)?,
+        "express.start" => express_start(d, form),
+        "express.told" => express_told(d, form, public_url)?,
+        "auth.request_code" => if step == "order" { order_code(d, value(form, "email").trim().clone())? } else { send_code(d, value(form, "email").trim().clone())? },
+        "auth.sign_in" => if step == "order" { order_signed_in(d, form)? } else { sign_in(d, form)? },
         "orders.pay" => if sent(form, "inline") { inline_order(d, form, public_url)? } else { pay_order(d, form, public_url)? },
+        "orders.cancel" => cancel_order(d)?,
         "orders.answer" => answer(d, form, files)?,
         "carts.request_quote" => ask_quote(d, form)?,
         "orders.request_return" => request_return(d, form)?,

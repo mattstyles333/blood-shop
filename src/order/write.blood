@@ -66,6 +66,7 @@ fn new_lines(view: cart.types.Cart, totals: engine.CartTotals) -> Vec<NewLine> {
             total: sum.total ?? 0,
             configuration: line.configuration.clone(),
             shown: Shown {
+                service: line.service,
                 title: line.title.clone(), variant_title: line.variant_title.clone(), product_title,
                 options: line.options.clone(), image: line.image.clone(), url: line.url.clone(),
                 lead_days: match configured { .Some(lead) => .Some(lead), .None => stocked },
@@ -119,7 +120,7 @@ pub fn write_order(store: str, new: NewOrder) -> str needs { sql.Db } fails { sq
             phone, first_name, last_name, market_code, currency, tax_inclusive, tax_exempt, duties_unpaid,
             subtotal, discount_total, shipping_total, shipping_tax, tax_total, total, total_is_partial,
             shipping_address, billing_address, shipping_rate, discounts, taxes, po_number, note, attribution,
-            marketing_consent, payment_due_at, storefront_id, locale, base_currency, base_rate, express, page_base, notes)
+            marketing_consent, payment_due_at, storefront_id, locale, base_currency, base_rate, express, page_base, notes, delivery_day, dispatch_by)
         select c.store_id, c.id, c.version, ${new.quote_id}, 'pending_payment', c.customer_id, c.company_id, c.email,
             c.phone, c.first_name, c.last_name, m.code, c.currency, ${new.view.tax_included}, ${new.view.tax_exempt},
             ${new.view.duties_unpaid}, ${t.subtotal}, ${t.discount}, ${t.shipping}, ${t.shipping_tax}, ${t.tax}, ${t.total},
@@ -128,7 +129,7 @@ pub fn write_order(store: str, new: NewOrder) -> str needs { sql.Db } fails { sq
             c.storefront_id, c.locale, m.currency,
             coalesce((select r.rate from market_currency r where r.store_id = c.store_id and r.market_id = c.market_id
                 and r.currency = c.currency and c.currency <> m.currency), 1),
-            c.express or ${new.express}, c.page_base, ${kept}::jsonb
+            c.express or ${new.express}, c.page_base, ${kept}::jsonb, ${new.view.delivery_day}::date, ${new.view.dispatch_by}::date
         from cart c join market m on m.store_id = c.store_id and m.id = c.market_id
         where c.store_id = $store and c.id = ${new.view.id}
         returning id".scalar<str>()?
@@ -143,14 +144,14 @@ fn write_lines(store: str, order: str, lines: str) needs { sql.Db } fails { sql.
     let _ = sql"insert into order_line (store_id, order_id, cart_id, cart_line_id, variant_id, sku, title, variant_title,
             handle, image_url, kind, quantity, unit_amount, line_charge_amount, discount_amount, tax_amount,
             tax_rate_ppm, total, configuration, configurator_version_id, configurator_limits, product_facts, reference,
-            position, source, item, custom, shown)
+            position, source, item, custom, shown, gift)
         select c.store_id, $order, c.cart_id, c.id, c.variant_id, v.sku, x.title, x.variant_title, p.handle, x.image_url,
             coalesce(p.kind, 'goods'), x.quantity, x.unit, x.charge, x.discount, x.tax, x.rate, x.total, x.configuration,
             c.configurator_version_id, p.configurator_limits,
             case when p.id is not null then
                 jsonb_build_object('attributes', price_attributes(p.attributes, v.attributes)) end,
             c.reference, x.position, c.source, c.item,
-            c.custom, x.shown
+            c.custom, x.shown, c.gift
         from jsonb_to_recordset(${lines}::jsonb) x(id text, title text, variant_title text, image_url text, quantity int,
                 unit bigint, charge bigint, discount bigint, tax bigint, rate int, total bigint, configuration jsonb,
                 shown jsonb, position int)

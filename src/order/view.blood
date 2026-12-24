@@ -60,6 +60,8 @@ pub struct Shown {
     pub lead_days: Option<engine.LeadRange> = .None,
     /// Made without a lead time (`engine.line_lead`): the order promises no dispatch day.
     pub no_date: bool = false,
+    /// A service: no stock or lead word is said of the line.
+    pub service: bool = false,
     /// No tax rate applied to the order when it was placed (`cart.rated`).
     pub untaxed: bool = false,
 }
@@ -81,14 +83,17 @@ pub struct SoldLine {
     pub reference: Option<str>,
     pub shipped: i64,
     pub returned: i64,
+    /// Units taken off the order.
+    pub cancelled: i64 = 0,
     /// The public answers by step, as an object.
     pub answers: Option<str> = .None,
+    /// What a gift card line carries, as stored; empty for none.
+    pub gift: str = "",
 }
 
-/// Who reads.
+/// Who reads. Whoever may read an order sees its amounts, in a market that shows prices only to
+/// some as well: its mails list them (contract section 30).
 pub struct Reader {
-    /// The market shows amounts to this caller.
-    pub sees: bool,
     /// The store credit the order's signed-in owner has in its currency; none for anyone else,
     /// the holder of the order token included.
     pub credit_balance: Option<i64>,
@@ -106,13 +111,12 @@ pub struct Ledger {
 pub fn due_now(owed: i64) -> i64 { if owed > 0 { owed } else { 0 } }
 
 priv struct Ink {
-    hidden: bool,
     currency: str,
     locale: str,
 }
 
 priv fn Ink.of(ink: Ink, amount: i64) -> Option<cart.types.Money> {
-    if ink.hidden { .None } else { .Some(kit.money(amount, ink.currency, ink.locale)) }
+    .Some(kit.money(amount, ink.currency, ink.locale))
 }
 
 priv fn Ink.some(ink: Ink, amount: i64) -> Option<cart.types.Money> {
@@ -161,29 +165,6 @@ priv fn cancel_reason(text: Option<str>) -> Option<cart.types.CancelReason> {
     }
 }
 
-priv fn unpriced_discounts(all: Vec<cart.types.Discount>) -> Vec<cart.types.Discount> {
-    let out: Vec<cart.types.Discount> = []
-    for d in all {
-        let bare: cart.types.Discount = d.clone()
-        bare.amount = .None
-        bare.min_subtotal = .None
-        bare.missing = .None
-        bare.kept = .None
-        out.push(move bare)
-    }
-    out
-}
-
-priv fn unpriced_taxes(all: Vec<cart.types.Tax>) -> Vec<cart.types.Tax> {
-    let out: Vec<cart.types.Tax> = []
-    for t in all {
-        let bare: cart.types.Tax = t.clone()
-        bare.amount = .None
-        out.push(move bare)
-    }
-    out
-}
-
 priv fn line_view(ink: Ink, l: SoldLine) -> cart.types.Line {
     let unit: Option<cart.types.Money> = match l.unit { .Some(u) => ink.of(u), .None => .None }
     // Goods, before discount and before any tax added on top, which `total` may carry.
@@ -196,20 +177,20 @@ priv fn line_view(ink: Ink, l: SoldLine) -> cart.types.Line {
         .None => .None,
     }
     let configuration: Option<cart.types.Configuration> = match l.configuration {
-        .Some(c) => if ink.hidden { .Some(cart.unpriced_form(c.clone())) } else { .Some(c.clone()) },
+        .Some(c) => .Some(c.clone()),
         .None => .None,
     }
     cart.types.Line {
         id: l.id.clone(),
         sku: l.sku.clone(),
-        variant: l.variant.clone(),
+        variant_id: l.variant.clone(),
         product,
         title: l.shown.title.clone(),
         variant_title: l.shown.variant_title.clone(),
         options: l.shown.options.clone(),
         image: l.shown.image.clone(),
         quantity: l.quantity,
-        unit,
+        unit: unit.clone(),
         total: subtotal.clone(),
         tax: match l.unit { .Some(_) => ink.of(l.tax), .None => .None },
         subtotal,
@@ -218,9 +199,13 @@ priv fn line_view(ink: Ink, l: SoldLine) -> cart.types.Line {
         reference: l.reference.clone(),
         url: l.shown.url.clone(),
         answers: match l.answers { .Some(text) => .Some(cart.types.JsonObject { text: text.clone() }), .None => .None },
-        lead_days: l.shown.lead_days,
+        // Said only while some of the line is still to be sent.
+        lead_days: if l.quantity > l.shipped + l.cancelled { l.shown.lead_days } else { .None },
+        untimed: l.shown.no_date && l.quantity > l.shipped + l.cancelled,
+        service: l.shown.service,
         shipped: .Some(l.shipped),
         returned: .Some(l.returned),
+        gift: cart.shown_gift(l.gift, unit.clone()),
     }
 }
 
@@ -237,7 +222,7 @@ pub struct Parts {
 /// Everything but what hangs off the order (refunds, shipments, returns, intakes, needs and the
 /// payment), which the caller sets.
 pub fn order_view(h: HeadRow, parts: Parts, sums: Ledger, who: Reader) -> cart.types.Order {
-    let ink = Ink { hidden: !who.sees, currency: h.currency.clone(), locale: h.locale.clone() }
+    let ink = Ink { currency: h.currency.clone(), locale: h.locale.clone() }
     let lines: Vec<cart.types.Line> = []
     let untaxed: bool = !parts.lines.is_empty() && parts.lines.all({ row => row.shown.untaxed })
     for l in parts.lines { lines.push(line_view(ink, l)) }
@@ -253,7 +238,7 @@ pub fn order_view(h: HeadRow, parts: Parts, sums: Ledger, who: Reader) -> cart.t
             })
         },
         // What was spent of it shows with the other amounts, to whoever reads them.
-        .None => if sums.credit_applied > 0 && who.sees {
+        .None => if sums.credit_applied > 0 {
             .Some(cart.types.OrderCredit { applied: ink.of(sums.credit_applied) })
         } else {
             .None
@@ -304,24 +289,25 @@ pub fn order_view(h: HeadRow, parts: Parts, sums: Ledger, who: Reader) -> cart.t
         },
         tax_included: h.tax_inclusive,
         tax_words: cart.tax_words(h.country ?? "", h.locale, h.tax_inclusive, h.tax_exempt, !untaxed),
-        prices_hidden: ink.hidden,
-        taxes: if ink.hidden { unpriced_taxes(parts.taxes.clone()) } else { parts.taxes.clone() },
+        prices_hidden: false,
+        taxes: parts.taxes.clone(),
         tax_estimated: h.tax_estimated,
         tax_exempt: h.tax_exempt,
         total_is_partial: h.total_is_partial,
         duties_unpaid: h.duties_unpaid,
-        discounts: if ink.hidden { unpriced_discounts(parts.discounts.clone()) } else { parts.discounts.clone() },
+        discounts: parts.discounts.clone(),
         credit,
         refunded: ink.some(h.refunded_total),
     }
 }
 
 /// One refund, in the currency it was paid back in.
-pub fn refund_view(amount: i64, currency: str, locale: str, to_credit: bool, done: bool, created_at: str, sees: bool) -> cart.types.Refund {
+pub fn refund_view(amount: i64, currency: str, locale: str, to_credit: bool, done: bool, created_at: str, gift_card: str = "") -> cart.types.Refund {
     cart.types.Refund {
-        amount: if sees { .Some(kit.money(amount, currency, locale)) } else { .None },
+        amount: .Some(kit.money(amount, currency, locale)),
         to: if to_credit { cart.types.RefundTarget.StoreCredit } else { cart.types.RefundTarget.Original },
         status: if done { cart.types.RefundStatus.Done } else { cart.types.RefundStatus.Pending },
         created_at: created_at.clone(),
+        to_gift_card: if gift_card.is_empty() { .None } else { .Some(gift_card.clone()) },
     }
 }

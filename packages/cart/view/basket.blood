@@ -32,14 +32,31 @@ pub fn cart_sums(c: cart.types.Cart) -> Sums {
         }
     }
     let why: Unpriced = why_unpriced(c)
+    // Where no line has an amount, neither have the goods: they are not £0.00.
+    let totals: cart.types.Totals = c.totals.clone()
+    if !c.lines.is_empty() && !c.lines.any({ l => l.total is .Some(_) }) {
+        totals.subtotal = .None
+        totals.tax = .None
+        totals.total = .None
+        totals.due = .None
+    }
+    let missing: Vec<str> = []
+    for l in c.lines {
+        if l.total is .None && !c.prices_hidden && !unbuyable(l.clone()) { missing.push(l.title.clone()) }
+    }
     Sums {
-        totals: c.totals.clone(),
+        send: !gift_only(c),
+        gifts: gifts_paid(c.gift_cards.clone()),
+        missing,
+        totals: totals,
         discounts: c.discounts.clone(),
         tax_included: c.tax_included,
         words: c.tax_words.clone(),
         tax_estimated: c.tax_estimated,
         duties_unpaid: c.duties_unpaid,
-        partial: c.total_is_partial,
+        // Left out only because it cannot be bought is not a price still to come.
+        partial: c.total_is_partial && (!c.lines.any({ l => unbuyable(l.clone()) }) || asks_price(c)),
+        dead: none_buyable(c),
         delivery_from: c.delivery_from.clone(),
         credit: credit,
         locale: c.locale.clone(),
@@ -64,6 +81,7 @@ priv fn holding(c: cart.types.Cart) -> Vec<engine.Next> {
             "shipping_address_missing" => {},
             "shipping_address_invalid" => {},
             "shipping_option_missing" => {},
+            "delivery_day_gone" => {},
             _ => out.push(b.clone()),
         }
     }
@@ -165,12 +183,13 @@ priv fn code_box(lang: cart.words.Lang, site: Site, v: BasketView, id: str) -> c
     for l in v.cart.lines { titles.push((l.id.clone(), l.title.clone())) }
     let typed: str = v.typed.clone()
     let error: Option<str> = v.code_error.clone()
-    codes(lang, CodesView { post: site.post(site.cart_url, "carts.update"), discounts: v.cart.discounts.clone(), titles: titles, typed: typed, error: error, id: id.clone() })
+    codes(lang, CodesView { post: site.post(site.cart_url, "carts.update"), discounts: v.cart.discounts.clone(), titles: titles, typed: typed, error: error, id: id.clone(), gifts: v.cart.gift_cards.clone(), locale: v.cart.locale.clone() })
 }
 
-fn credit_of(lang: cart.words.Lang, site: Site, c: cart.types.Cart) -> cart.html.Html {
+/// The store credit row; `post` leads back to the page that drew it.
+fn credit_of(lang: cart.words.Lang, post: Post, c: cart.types.Cart) -> cart.html.Html {
     let .Some(k) = c.credit else { return cart.html.none() }
-    credit(lang, CreditView { post: site.post(site.cart_url, "carts.update"), credit: k.clone(), use_credit: c.use_credit, total: c.totals.total.clone(), locale: c.locale.clone() })
+    credit(lang, CreditView { post: post.clone(), credit: k.clone(), use_credit: c.use_credit, total: c.totals.total.clone(), locale: c.locale.clone() })
 }
 
 /// Sign in to see what a gated shop charges.
@@ -244,15 +263,40 @@ pub fn basket_page(lang: cart.words.Lang, site: Site, v: BasketView) -> str {
     if !v.closed && !c.prices_hidden {
         body.push(free_delivery(lang, c))
         body.push(code_box(lang, site, v, "code"))
-        body.push(credit_of(lang, site, c))
+        body.push(credit_of(lang, site.post(site.cart_url, "carts.update"), c))
     }
     if c.total_is_partial && !c.prices_hidden && asks_price(c) { body.push(notice(.Neutral, .None, [para(cart.words.word(lang, .PartialMsg))])) }
     if go {
+        if c.delivery_estimate is .Some(e) { body.push(para(e.text.clone())) }
         body.push(recap(lang, cart_sums(c)))
         body.push(onward(lang, site, c, "only-sm"))
     }
     let beside: Option<cart.html.Html> = if v.closed || c.prices_hidden { .None } else { Option<cart.html.Html>.Some(summary(lang, site, c, go)) }
     page(lang, site, PageView { title: title, body: body, aside: beside, err: !holding(c).is_empty() })
+}
+
+/// What goes with the basket, in one row: added by one press where nothing is to be chosen, else
+/// a way to the product. `goes-with="off"` on the tag hides it.
+priv fn goes_with(lang: cart.words.Lang, all: Vec<cart.types.Suggestion>) -> cart.html.Html {
+    let items: Vec<cart.html.Html> = []
+    for s in all {
+        let said: Vec<cart.html.Html> = []
+        let image: str = s.image.clone() ?? ""
+        if !image.is_empty() { said.push(cart.html.el("img", [cart.html.attr("src", image), cart.html.attr("alt", ""), cart.html.attr("loading", "lazy")], [])) }
+        said.push(cart.html.el("p", [], [cart.html.text(s.title)]))
+        if s.price is .Some(m) {
+            said.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(if s.from { cart.words.filled(lang, .DeliveryFrom, [("x", m.display.clone())]) } else { m.display.clone() })]))
+        }
+        said.push(match s.sku {
+            .Some(sku) => cart.html.el("button", [cart.html.attr("type", "button"), cart.html.attr("class", "quiet"), cart.html.attr("aria-label", "${cart.words.word(lang, .GoesAdd)}: ${s.title}"), cart.html.attr("data-shop-add", sku), cart.html.attr("data-goes", s.handle), cart.html.attr("data-shop-title", s.title), cart.html.attr("data-shop-image", image)], [cart.html.text(cart.words.word(lang, .GoesAdd))]),
+            .None => cart.html.el("a", [cart.html.attr("class", "quiet"), cart.html.attr("href", "/products/${s.handle}"), cart.html.attr("aria-label", "${cart.words.word(lang, .GoesSee)}: ${s.title}"), cart.html.flag("data-on"), cart.html.attr("data-goes", s.handle)], [cart.html.text(cart.words.word(lang, .GoesSee))]),
+        })
+        items.push(cart.html.el("li", [], said))
+    }
+    cart.html.el("div", [cart.html.attr("class", "goes"), cart.html.attr("data-part", "goes")], [
+        cart.html.el("h3", [], [cart.html.text(cart.words.word(lang, .GoesH))]),
+        cart.html.el("ul", [], items),
+    ])
 }
 
 /// The id of the drawer's panel, the same in every drawer so the browser can match them.
@@ -272,7 +316,7 @@ priv fn drawer_frame(lang: cart.words.Lang, n: i64, parts: Vec<cart.html.Html>) 
         cart.html.el("span", [cart.html.flag("data-count")], [cart.html.text("$n")]),
     ])
     let head = cart.html.el("div", [cart.html.attr("class", "d-head"), cart.html.attr("data-part", "head")], [
-        cart.html.el("h2", [cart.html.attr("id", "$DRAWER-h"), cart.html.attr("tabindex", "-1")], [cart.html.text(cart.words.word(lang, .CartH))]),
+        cart.html.el("h2", [cart.html.attr("id", "$DRAWER-h"), cart.html.attr("tabindex", "-1"), cart.html.flag("autofocus")], [cart.html.text(cart.words.word(lang, .CartH))]),
         cart.html.el("button", [cart.html.attr("type", "button"), cart.html.attr("class", "text"), cart.html.attr("popovertarget", DRAWER), cart.html.attr("popovertargetaction", "hide")], [cart.html.text(cart.words.word(lang, .Close))]),
     ])
     let all: Vec<cart.html.Html> = [head]
@@ -379,12 +423,14 @@ pub fn drawer(lang: cart.words.Lang, site: Site, v: BasketView) -> cart.html.Htm
         body.push(blocked(lang, if c.prices_hidden { beside_sign_in(c) } else { c.clone() }))
         body.push(shop_notes(c.notes.clone(), cart.types.NotePlace.Basket))
         body.push(lines(lang, site, c, !v.closed))
+        if !v.closed && !c.goes_with.is_empty() { body.push(goes_with(lang, c.goes_with.clone())) }
         if !v.closed && noted(c) && wallet_slot(lang, c) is .Some(pay) { body.push(pay.clone()) }
         if !v.closed && !c.prices_hidden {
             body.push(free_delivery(lang, c))
             body.push(code_box(lang, site, v, "$DRAWER-code"))
-            body.push(credit_of(lang, site, c))
+            body.push(credit_of(lang, site.post(site.cart_url, "carts.update"), c))
             body.push(totals(lang, cart_sums(c)))
+            if c.delivery_estimate is .Some(e) { body.push(para(e.text.clone())) }
             for said in withheld(c.withheld_methods.clone()) { body.push(said.clone()) }
             foot.push(recap(lang, cart_sums(c)))
             if holding(c).is_empty() {

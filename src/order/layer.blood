@@ -21,9 +21,13 @@ priv fn return_pages(urls: Vec<str>) -> Vec<str> needs { payment.Desk } {
 pub layer OrderApi.Live: OrderApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
     fn orders_get(id: str) -> cart.types.Order fails { http.Answered } { look_at_order(id)? }
 
-    fn me_orders(q: Option<str>, status: Option<str>, from: Option<str>, to: Option<str>, past: Option<bool>, limit: Option<u64>, cursor: Option<str>) -> kit.List<cart.types.Order> fails { http.Answered } {
+    fn me_orders(q: Option<str>, status: Option<str>, from: Option<str>, to: Option<str>, past: Option<bool>, company: Option<bool>, limit: Option<u64>, cursor: Option<str>) -> kit.List<cart.types.Order> fails { http.Answered } {
+        let whole: bool = company ?? false
+        if whole && (past ?? false) {
+            fail kit.invalid([kit.field_error("company", "invalid", "Orders from the earlier system are each person's own: leave out `past` or `company`.")])
+        }
         if past ?? false { return my_past_list(Sought { q: q.clone(), status: .None, from: from.clone(), to: to.clone() }, limit, cursor)? }
-        my_order_list(Sought { q: q.clone(), status: status.clone(), from: from.clone(), to: to.clone() }, limit, cursor)?
+        my_order_list(Sought { q: q.clone(), status: status.clone(), from: from.clone(), to: to.clone() }, whole, limit, cursor)?
     }
 
     fn carts_checkout(id: str, input: CheckoutInput) -> cart.types.OrderReply fails { http.Answered } {
@@ -64,12 +68,19 @@ pub layer OrderApi.Live: OrderApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.De
         cancel(id, choice)?
     }
 
-    fn carts_reopen(id: str, input: ReopenInput) -> cart.types.Reopened fails { http.Answered } { reopen(id, input.order)? }
+    fn carts_reopen(id: str, input: ReopenInput) -> cart.types.Reopened fails { http.Answered } { reopen(id, input.order_id)? }
 
     fn carts_checkout_link(id: str, input: CheckoutLinkInput) -> CheckoutLink fails { http.Answered } {
         let _ = kit.replay()
         let head = cart.open_cart(id, false)?
-        if head.status == "completed" { fail kit.refuse("cart_completed", "This cart is already an order.") }
+        if head.status == "completed" {
+            // A drawer's "Continue to payment": the cart's unpaid order has its own page.
+            if unpaid_page(id, input.return_url.clone())? is .Some(url) {
+                kit.Ctx.made(id)
+                return CheckoutLink { url: url.clone() }
+            }
+            fail kit.refuse("cart_completed", "This cart is already an order.")
+        }
         if head.status != "open" { fail kit.refuse("conflict", "This cart cannot be checked out.") }
         let front = kit.need_storefront()?
         let urls = front.urls.clone()
@@ -95,6 +106,31 @@ pub layer OrderApi.Live: OrderApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.De
         let base: str = try { cart.page_base_of(store, id)? } catch { e => fail kit.db_error(e) }
         CheckoutLink { url: "$origin$base/checkout?cart=$id" }
     }
+}
+
+/// The address of the order this cart became, while it waits for money: the hosted order page, or
+/// the storefront's own. Both take the order's token after `#`.
+priv fn unpaid_page(cart_id: str, return_url: Option<str>) -> Option<str> needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let front = kit.need_storefront()?
+    let public_url: str = payment.Desk.settings().public_url.clone()
+    let found = try {
+        sql"select o.id from orders o where o.store_id = $store and o.cart_id = $cart_id and o.status = 'pending_payment'
+            order by o.created_at desc, o.id desc limit 1".scalar_opt<str>()?
+    } catch { e => fail kit.db_error(e) }
+    let .Some(order) = found else { return .None }
+    let token: str = kit.holder_token(kit.Holder.Order, order)?
+    let own = try {
+        sql"select coalesce(settings->'checkout'->>'own', '') = 'true' or coalesce(settings->>'order_page', '') = 'own'
+            from storefront where store_id = $store and id = ${front.id}".scalar<bool>()?
+    } catch { e => fail kit.db_error(e) }
+    if !own && !public_url.is_empty() {
+        let base: str = if public_url.ends_with("/") { "${public_url}checkout" } else { "$public_url/checkout" }
+        return .Some("$base/${front.id}/order?open=$order#token=$token")
+    }
+    let .Some(origin) = checkout_origin(return_url, front.urls.clone()) else { return .None }
+    let base: str = try { cart.page_base_of(store, cart_id)? } catch { e => fail kit.db_error(e) }
+    .Some("$origin$base/orders/$order#token=$token")
 }
 
 /// Which of the storefront's origins: the one the shopper is on, else the main one.

@@ -1,0 +1,68 @@
+namespace cart.wallet
+
+priv fn held(id: str, sent: bool) -> Held {
+    Held { key: "k1", body: "{\"express\":true}", lines: "[]", id: id.clone(), token: if id.is_empty() { "" } else { "t" }, sent: sent, at: 1000 }
+}
+
+priv fn path(n: Next) -> str {
+    let .Some(c) = n.call.clone() else { return "" }
+    "${c.method} ${c.path}"
+}
+
+test "a purchase saves its record before the cart is made and before the checkout" {
+    let (run, first) = buy_run(held("", false), "{\"payment_method\":\"google_pay\"}", 1000)
+    assert first.save && path(first) == "POST /v1/carts"
+    let made = run.answered(201, "{\"cart\":{\"id\":\"c1\"},\"token\":\"t\"}")
+    assert made.save && path(made) == "GET /v1/carts/c1"
+    let checkout = run.answered(200, "{\"id\":\"c1\",\"version\":3}")
+    assert checkout.save && run.held.sent && path(checkout) == "POST /v1/carts/c1/checkout"
+    let .Some(c) = checkout.call.clone() else { assert false; return }
+    assert c.body == "{\"version\":3,\"payment_method\":\"google_pay\"}"
+    let bought = run.answered(201, "{\"order\":{\"id\":\"o1\"},\"payment\":{\"action\":{\"kind\":\"widget\"}}}")
+    assert bought.done == .Some(.Bought) && !bought.drop
+}
+
+test "a lost checkout is never sent again" {
+    let (run, first) = settle_run(held("c1", true), true, 2000)
+    assert path(first) == "GET /v1/carts/c1"
+    let next = run.answered(200, "{\"status\":\"open\",\"version\":4,\"lines\":[{\"id\":\"l1\"}]}")
+    assert path(next) == "DELETE /v1/carts/c1/lines/l1?version=4"
+    let lost = run.answered(409, "{\"code\":\"cart_completed\"}")
+    assert path(lost) == "GET /v1/carts/c1"
+    let reopen = run.answered(200, "{\"status\":\"completed\",\"open_order\":{\"id\":\"o1\"},\"lines\":[]}")
+    assert path(reopen) == "POST /v1/carts/c1/reopen"
+    let after = run.answered(200, "{\"status\":\"pending\"}")
+    assert after.done == .Some(.Pending) && !after.drop
+}
+
+test "money that was faster than the reopen is an order" {
+    let (run, _) = settle_run(held("c1", true), true, 2000)
+    let _ = run.answered(200, "{\"status\":\"completed\",\"open_order\":{\"id\":\"o1\"}}")
+    let _ = run.answered(200, "{\"status\":\"paid\"}")
+    let named = run.answered(200, "{\"status\":\"completed\",\"placed\":{\"order_id\":\"o1\"}}")
+    assert named.done == .Some(.Placed) && named.drop && named.said.contains("o1")
+}
+
+test "a tab without the lock reads and never ends" {
+    let (run, _) = settle_run(held("c1", true), false, 2000)
+    let seen = run.answered(200, "{\"status\":\"open\",\"lines\":[{\"id\":\"l1\"}]}")
+    assert seen.done == .Some(.Left) && !seen.drop
+    let (_, lost) = settle_run(held("", false), false, 2000)
+    assert lost.done == .Some(.Left)
+}
+
+test "what cannot be asked about does not hold express up" {
+    let (_, old) = settle_run(held("", false), true, 1000 + KEY_LIFE + 1)
+    assert old.done == .Some(.Gone) && old.drop
+    let (run, _) = settle_run(held("c1", false), true, 2000)
+    assert run.answered(404, "").done == .Some(.Gone)
+    let (again, _) = settle_run(held("c1", false), true, 2000)
+    let silent = again.answered(0, "")
+    assert silent.done == .Some(.Unknown) && !silent.drop
+    let (no, _) = buy_run(held("", false), "{}", 1000)
+    let refused = no.answered(422, "{\"code\":\"country\"}")
+    assert refused.done == .Some(.Refused) && refused.drop
+    let (mute, _) = buy_run(held("", false), "{}", 1000)
+    let unknown = mute.answered(0, "")
+    assert unknown.done == .Some(.Unknown) && !unknown.drop
+}

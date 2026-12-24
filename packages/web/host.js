@@ -34,6 +34,8 @@ function patch(old, next, focused) {
   // `open` is the shopper's on a <details> and `show`'s on a <dialog>; `data-typed` is ours.
   const mine = (name) => (name == "open" && /^(DETAILS|DIALOG)$/.test(old.nodeName)) || name == "data-typed" || name == "data-quiet";
   const was = attr(old, "value");
+  // Opened when the app first says so: replacing the node would drop the focus inside it.
+  if (next.hasAttribute("data-open") && !old.hasAttribute("data-open")) old.setAttribute("open", "");
   for (const { name, value } of next.attributes) if (!mine(name) && attr(old, name) !== value) old.setAttribute(name, value);
   for (const { name } of [...old.attributes]) if (!mine(name) && !next.hasAttribute(name)) old.removeAttribute(name);
   if (old.nodeName == "INPUT" || old.nodeName == "TEXTAREA") {
@@ -208,6 +210,8 @@ export function start(config) {
   const exposed = {};
   let run, dead, state = "", loading, sheet = "", box, live, root, host, own, open = [];
   let keyed = false;
+  // While a press is under way nothing is drawn: what moves under the finger is never clicked.
+  let down, late;
   let restarts = 0;
   // Which instance stands, the keyed writes it has not read the answer of, and those a trapped one left.
   let age = 0;
@@ -328,6 +332,8 @@ export function start(config) {
   }
 
   function draw(html) {
+    late = down && html;
+    if (down) return;
     const focused = root.activeElement;
     morph(box, parse(html), focused);
     for (const at of open) show(at, true);
@@ -346,7 +352,9 @@ export function start(config) {
     else if (kind === "upload") void upload(a, b, c, d);
     else if (kind === "wait") {
       clearTimeout(waits[a]);
-      waits[a] = setTimeout(() => send("timer", { name: a }), b);
+      // Held back while the pointer or the focus is on what asked for it.
+      const fire = () => (box.querySelector(`[data-hold="${CSS.escape(a)}"]:is(:hover,:focus-within)`) ? (waits[a] = setTimeout(fire, 1000)) : send("timer", { name: a }));
+      waits[a] = setTimeout(fire, b);
     } else if (kind === "emit") {
       if (config.el) host.dispatchEvent(new CustomEvent(a, { detail: b, bubbles: true, composed: true }));
       for (const fn of listeners[a] ?? []) {
@@ -489,7 +497,11 @@ export function start(config) {
   const choice = (el) => el.matches("select,[type=checkbox],[type=radio],[type=file]");
 
   function listen(at) {
+    // Before the focus leaves a field; the click comes in the same task as `mouseup`.
+    at.addEventListener("mousedown", () => (down = true), true);
+    addEventListener("mouseup", () => setTimeout(() => ((down = false), late && draw(late))), true);
     at.addEventListener("click", (event) => {
+      down = false;
       const el = event.target.closest("button,a[href^='#'],[data-on]");
       if (!el || event.button || event.metaKey || event.ctrlKey) return;
       // A submit button is heard as its form's submit; a popover's button is the browser's.
@@ -533,6 +545,19 @@ export function start(config) {
       },
       true,
     );
+    // Tab goes round inside an open popover dialog.
+    at.addEventListener("keydown", (event) => {
+      const el = event.key === "Tab" && event.target.closest("[role=dialog]");
+      if (!el) return;
+      const all = [...el.querySelectorAll("a,button:enabled,input")].filter((x) => x.checkVisibility());
+      const i = all.indexOf(root.activeElement);
+      // The heading, which is no stop, counts as before the first.
+      const to = event.shiftKey ? i < 1 && all.at(-1) : i === all.length - 1 && all[0];
+      if (to) {
+        event.preventDefault();
+        to.focus();
+      }
+    });
     // A dialog closed by Escape, a form or `show`. `close` does not bubble.
     at.addEventListener(
       "close",
@@ -614,6 +639,11 @@ export function start(config) {
   } catch {
     // Tabs find out on their next request.
   }
+  // What asks to know of presses elsewhere is told of them.
+  addEventListener("click", (event) => {
+    const at = box.querySelector("[data-away]");
+    if (at && !event.composedPath().includes(at)) send("away");
+  }, true);
   addEventListener("online", () => send("online"));
   addEventListener("offline", () => run && send("offline"));
   addEventListener("pageshow", (event) => event.persisted && run && send("back"));
@@ -648,8 +678,9 @@ export function start(config) {
   const outside = (selector) =>
     D.addEventListener("click", (event) => {
       const el = event.target.closest?.(selector);
-      // Where wasm cannot run, the page's link or form does its own work.
-      if (!el || dead || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey) return;
+      if (!el || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey) return;
+      // Where wasm cannot run, the page's link or form does its own work; a button has neither.
+      if (dead) return void (el.closest("a[href],form") || lost(about(el)));
       event.preventDefault();
       send("press", { ...about(el), outside: true }, busy(el));
     });

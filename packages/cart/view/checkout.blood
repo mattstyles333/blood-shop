@@ -83,7 +83,7 @@ pub fn checkout_page(lang: cart.words.Lang, site: Site, c: cart.types.Cart, titl
         totals(lang, cart_sums(c)),
         cart.html.el("p", [], [cart.html.el("a", [cart.html.attr("href", site.cart_url)], [cart.html.text(cart.words.word(lang, .EditCart))])]),
     ])
-    page(lang, site, PageView { title: title.clone(), body: after_errors(lang, body, c.notes.clone(), step <= 1u64 || (step == 2u64 && c.customer is .Some(_))), aside: .Some(aside), top: .Some(peek(lang, s, units(c), "summary")), step: step, err: err })
+    page(lang, site, PageView { title: title.clone(), body: after_errors(lang, body, c.notes.clone(), step <= 1u64 || (step == 2u64 && c.customer is .Some(_))), aside: .Some(aside), top: .Some(peek(lang, s, units(c), "summary")), send: !gift_only(c), step: step, err: err })
 }
 
 /// The email step.
@@ -104,7 +104,7 @@ pub fn contact_page(lang: cart.words.Lang, site: Site, v: ContactView) -> str {
         form(site.post(site.checkout_url, "carts.update"), "", [
             field(lang, Field { id: "email", name: "email", label: cart.words.word(lang, .Email), control: mail, value: value, autocomplete: "email", hint: if site.mail { .Some(cart.words.word(lang, .EmailWhy)) } else { .None }, error: v.refusal.of("email") }),
             cart.html.el("div", [cart.html.attr("class", "f")], [choice(Choice { name: "marketing_consent", value: "true", title: cart.words.word(lang, .Marketing), checked: v.cart.marketing_consent, multiple: true })]),
-            button(Button { label: cart.words.word(lang, .ContinueAddress) }),
+            button(Button { label: cart.words.word(lang, if gift_only(v.cart) { .GiftContinue } else { .ContinueAddress }) }),
             if site.mail { cart.html.el("p", [cart.html.attr("class", "alt")], [cart.html.text(cart.words.word(lang, .SigninWhy))]) } else { cart.html.none() },
             if site.mail { code } else { cart.html.none() },
         ]),
@@ -153,6 +153,8 @@ pub struct AddressView {
     pub refusal: Refusal = Refusal {},
     /// The country is served in another market: ask, or say what would be lost.
     pub moving: Option<MoveAsk> = .None,
+    /// The form as posted: for collecting.
+    pub typed: Vec<(str, str)> = [],
 }
 
 priv fn held(a: Option<cart.types.Address>, field: str) -> str {
@@ -213,6 +215,10 @@ priv fn email_done(lang: cart.words.Lang, c: cart.types.Cart) -> Done {
 }
 
 priv fn ship_done(lang: cart.words.Lang, c: cart.types.Cart) -> Done {
+    if collecting(c) is .Some(o) {
+        let place: str = match o.place { .Some(p) => where_is(lang, p), .None => o.name.clone() }
+        return Done { label: cart.words.word(lang, .CollectFrom), value: place, step: "address" }
+    }
     let value: str = match c.shipping_address { .Some(a) => one_line(lang, a.clone()), .None => "" }
     Done { label: cart.words.word(lang, .ShipTo), value: value, step: "address" }
 }
@@ -232,6 +238,7 @@ priv fn saved_picks(lang: cart.words.Lang, saved: Vec<cart.types.SavedAddress>, 
 pub fn address_page(lang: cart.words.Lang, site: Site, v: AddressView) -> str {
     let form_of: cart.types.Country = cart.address.country(lang, v.country)
     let names: Vec<(str, str)> = []
+    if v.country.is_empty() { names.push(("", cart.words.word(lang, .CountryPick))) }
     for code in cart.address.sorted(lang, v.countries.clone()) { names.push((code.clone(), cart.address.name(lang, code))) }
     let phone: str = v.cart.phone.clone() ?? held(v.address, "phone")
     let inside: Vec<cart.html.Html> = [
@@ -245,13 +252,19 @@ pub fn address_page(lang: cart.words.Lang, site: Site, v: AddressView) -> str {
     ]))
     inside.push(address_fields(lang, form_of, v.address.clone(), phone, v.refusal.clone()))
     inside.push(button(Button { label: cart.words.word(lang, .ContinueDelivery) }))
+    let taking: bool = collecting(v.cart) is .Some(_)
     let body: Vec<cart.html.Html> = [
         refused(lang, v.refusal.clone()),
         done_list(lang, site, [email_done(lang, v.cart)], false),
         match v.moving { .Some(m) => move_box(lang, site, m), .None => cart.html.none() },
-        form(site.post(site.checkout_url, "carts.update"), "", inside),
+        if places(v.cart).is_empty() { cart.html.none() } else { fulfil_switch(lang, site, taking) },
+        if taking {
+            collect_form(lang, site, v.cart, form_of.clone(), v.typed.clone(), v.refusal.clone())
+        } else {
+            form(site.post(site.checkout_url, "carts.update"), "", inside)
+        },
     ]
-    checkout_page(lang, site, v.cart, cart.words.word(lang, .AddressH), 2u64, body, v.refusal.any())
+    checkout_page(lang, site, v.cart, cart.words.word(lang, if places(v.cart.clone()).is_empty() { .AddressH } else { .FulfilH }), 2u64, body, v.refusal.any())
 }
 
 /// The delivery step.
@@ -279,8 +292,9 @@ pub fn arrival(lang: cart.words.Lang, arrives: Option<cart.types.Arrives>, min_d
     .Some(cart.words.filled(lang, .Days, [("a", "$least"), ("b", "$most")]))
 }
 
-priv fn option_choice(lang: cart.words.Lang, o: cart.types.ShippingOption, why: Unpriced, today: Option<str>) -> Choice {
-    let sub: Option<str> = match arrival(lang, o.arrives, o.min_days, o.max_days, today) {
+/// `estimated`: the basket's own sentence says when it comes, so days in transit alone are not said.
+priv fn option_choice(lang: cart.words.Lang, o: cart.types.ShippingOption, why: Unpriced, today: Option<str>, estimated: bool) -> Choice {
+    let sub: Option<str> = match if estimated && o.arrives is .None { Option<str>.None } else { arrival(lang, o.arrives, o.min_days, o.max_days, today) } {
         .Some(s) => .Some(s),
         .None => o.description.clone(),
     }
@@ -307,14 +321,19 @@ pub fn delivery_page(lang: cart.words.Lang, site: Site, v: DeliveryView) -> str 
         return checkout_page(lang, site, c, cart.words.word(lang, .DeliveryH), 3u64, body, true)
     }
     if c.duties_unpaid { body.push(notice(.Neutral, .None, [para(cart.words.word(lang, .Duties))])) }
+    if c.delivery_estimate is .Some(e) && e.arrives is .None { body.push(para(e.text.clone())) }
     let list: Vec<Choice> = []
-    for o in c.shipping_options { list.push(option_choice(lang, o.clone(), why, v.today.clone())) }
-    body.push(form(site.post(site.checkout_url, "carts.update"), "said", [
-        choices("shipping_option", cart.words.word(lang, .DeliveryH), v.refusal.of("shipping_option"), list),
+    for o in c.shipping_options {
+        if o.kind is .Ship { list.push(option_choice(lang, o.clone(), why, v.today.clone(), c.delivery_estimate.is_some())) }
+    }
+    let inside: Vec<cart.html.Html> = [choices("shipping_option", cart.words.word(lang, .DeliveryH), v.refusal.of("shipping_option"), list)]
+    for f in day_fields(lang, c, false, v.today.clone(), v.refusal.clone()) { inside.push(f.clone()) }
+    for f in [
         recap(lang, cart_sums(c)),
         // An order that is only sent to be confirmed has no payment to go on to.
         button(Button { label: cart.words.word(lang, if c.needs_confirmation { .ContinueOn } else { .ContinuePay }) }),
-    ]))
+    ] { inside.push(f.clone()) }
+    body.push(form(site.post(site.checkout_url, "carts.update"), "said", inside))
     checkout_page(lang, site, c, cart.words.word(lang, .DeliveryH), 3u64, body, v.refusal.any())
 }
 
@@ -387,6 +406,8 @@ pub fn shopper_words(lang: cart.words.Lang, r: Refusal, country: str) -> Refusal
                 "line1" => cart.words.word(lang, .ELine1),
                 "city" => cart.words.word(lang, .ECity),
                 "email" => cart.words.word(lang, .EEmail),
+                "lines" => cart.words.word(lang, .EReturnLines),
+                "reason" => cart.words.word(lang, .EReturnWhy),
                 "region" => cart.words.word(lang, .EState),
                 "postcode" => {
                     let like: str = match cart.address.country(lang, country).postcode { .Some(p) => p.example.clone(), .None => "" }
@@ -394,8 +415,38 @@ pub fn shopper_words(lang: cart.words.Lang, r: Refusal, country: str) -> Refusal
                 },
                 _ => cart.words.word(lang, .EFill),
             }
+        } else if refused_word(f.clone()) is .Some(key) {
+            // The server's own English says more (how many are left), so it stands there.
+            match lang {
+                .En => {},
+                _ => { said.message = cart.words.word(lang, key) },
+            }
         }
         fields.push(move said)
     }
     Refusal { fields: fields, title: r.title.clone(), detail: r.detail.clone(), typed: r.typed.clone() }
+}
+
+/// The shopper's words for what the hosted forms can be refused with beside a missing value.
+/// Choices a configurator refuses are written in the order's language already.
+priv fn refused_word(f: engine.ProblemField) -> Option<cart.words.Key> {
+    let parts = std.text.split(f.path.clone(), ".")
+    let last: str = parts[parts.len() - 1u64].clone()
+    if f.path.starts_with("discount_codes") {
+        return .Some(if f.code == "too_many" { .ECodes } else { .ECode })
+    }
+    match (last, f.code.clone()) {
+        ("lines", "out_of_range") => .Some(.EReturnMany),
+        ("lines", "unknown") => .Some(.EReturnMany),
+        ("reason", "invalid") => .Some(.EReturnLong),
+        ("replace_with", _) => .Some(.EReturnSwap),
+        ("email", "invalid") => .Some(.EEmail),
+        ("quantity", "invalid") => .Some(.EQuantity),
+        ("quantity", "out_of_stock") => .Some(.EStock),
+        ("tracking_number", "invalid") => .Some(.EParcel),
+        ("carrier", "invalid") => .Some(.EParcel),
+        ("phone", "invalid") => .Some(.EPhone),
+        ("answers", "invalid") => .Some(.EChoices),
+        _ => .None,
+    }
 }

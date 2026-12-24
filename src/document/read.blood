@@ -3,7 +3,6 @@ namespace document
 
 @derive(sql.Row)
 priv struct Holder {
-    market_code: str,
     customer_id: Option<str>,
     company_id: Option<str>,
 }
@@ -81,23 +80,17 @@ pub fn pdf_of(store: str, order: str, document: str) -> Option<(str, Vec<u8>)> n
 }
 
 pub layer DocumentsApi.Live: DocumentsApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
-    fn documents_get(req: http.Request, id: str, document: str) -> http.Response fails { http.Answered } {
+    fn documents_get(req: http.Request, id: str, document_id: str) -> http.Response fails { http.Answered } {
         let store = kit.need_store()?
         let holder = try {
-            sql"select market_code, customer_id, company_id from orders where store_id = $store and id = $id".query_opt<Holder>()?
+            sql"select customer_id, company_id from orders where store_id = $store and id = $id".query_opt<Holder>()?
         } catch {
             e => fail kit.db_error(e),
         }
         let .Some(h) = holder else { fail kit.not_found() }
         kit.need_open(kit.Holder.Order, .Some(id.clone()), h.customer_id.clone(), h.company_id.clone())?
-        // A document is all amounts: who may not see the order's prices does not get it.
-        let who = kit.Ctx.caller()
-        let access = try { order.price_access_of(store, h.market_code)? } catch { e => fail kit.db_error(e) }
-        if !price.may_see(access, who.customer_id is .Some(_), who.company is .Some(_)) {
-            fail kit.refuse("sign_in_required", "Sign in to see the prices of this order.")
-        }
         let zone = kit.Ctx.zone()
-        let found = try { printed(store, id, document, zone)? } catch { e => fail kit.db_error(e) }
+        let found = try { printed(store, id, document_id, zone)? } catch { e => fail kit.db_error(e) }
         let .Some(p) = found else { fail kit.not_found() }
         let drawn = sheet(p)
         let html: bool = (req.header("accept") ?? "").contains("text/html")

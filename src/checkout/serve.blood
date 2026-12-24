@@ -40,14 +40,16 @@ pub fn enter(s: Settings, ask: Ask) -> Entry needs { sql.Db } fails { sql.Error 
         let .Some(set_cookie) = open_order(s.secret, ask.storefront, asked, token, secure)? else { return .Answer(gone()) }
         return .Answer(Reply { status: 303u16, location: "$base/order", set_cookie })
     }
-    let .Some(v) = visit(s.secret, ask.storefront, ask.cookie)? else { return .Answer(gone()) }
+    // A buy link needs no checkout begun.
+    let found = if ask.page == "buy" { buy_visit(s.secret, ask.storefront, ask.cookie)? } else { visit(s.secret, ask.storefront, ask.cookie)? }
+    let .Some(v) = found else { return .Answer(gone()) }
     if v.key_id.len() == 0u64 { return .Answer(gone()) }
     if ask.post {
         if !ask.origin.is_empty() && !s.public_url.is_empty() && ask.origin != s.public_url {
             return .Answer(Reply { status: 403u16, html: "This form was sent from another site." })
         }
         if value(ask.form.fields, "t") != sign(s.secret, "form:${v.id}")? {
-            return .Answer(redirect(base))
+            return .Answer(redirect(if ask.page == "buy" { "$base/buy?${ask.query}" } else { base }))
         }
     }
     .Go(v)
@@ -56,6 +58,7 @@ pub fn enter(s: Settings, ask: Ask) -> Entry needs { sql.Db } fails { sql.Error 
 /// The page asked for, or the form posted to it.
 pub fn serve(s: Settings, v: Visit, ask: Ask) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
     let d = desk(s.secret, v)?
+    if ask.page == "buy" { return buy(d, ask, s.public_url)? }
     if ask.post { return act(d, ask.page, ask.form.fields, ask.form.files, s.public_url)? }
     match ask.page {
         "cart" => basket(d, "", cart.view.Refusal {}, 200u16)?,
@@ -63,7 +66,7 @@ pub fn serve(s: Settings, v: Visit, ask: Ask) -> Reply needs { sql.Db, kit.Opera
             // A quote stands at the order's address: `order?quote=<id>`.
             let asked: str = value(fields(ask.query), "quote")
             let wanted: str = value(fields(ask.query), "document")
-            if !wanted.is_empty() { download(d, wanted)? } else if asked.is_empty() { order(d, cart.view.Refusal {}, 200u16)? } else { quote(d, asked, cart.view.Refusal {}, 200u16)? }
+            if !value(fields(ask.query), "signin").is_empty() { order_sign_in(d, "", false, cart.view.Refusal {}, 200u16)? } else if !wanted.is_empty() { download(d, wanted)? } else if asked.is_empty() { order(d, cart.view.Refusal {}, 200u16)? } else { quote(d, asked, cart.view.Refusal {}, 200u16)? }
         },
         _ => checkout(d, value(fields(ask.query), "step"), [("was", value(fields(ask.query), "was"))], cart.view.Refusal {}, 200u16)?,
     }

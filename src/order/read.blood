@@ -32,8 +32,9 @@ priv fn lines_of(store: str, order: str) -> Vec<SoldLine> needs { sql.Db } fails
             id: r.id.clone(), sku: r.sku.clone(), variant: r.variant.clone(), handle: r.handle.clone(),
             shown: decoded<Shown>(r.shown)?, quantity: r.quantity, unit: r.unit, line_charge: r.line_charge,
             discount: r.discount, total: r.total, tax: r.tax, configuration, reference: r.reference.clone(),
-            shipped: r.shipped, returned: r.returned,
+            shipped: r.shipped, returned: r.returned, cancelled: r.cancelled,
             answers: if r.answers == "{}" { .None } else { .Some(r.answers.clone()) },
+            gift: r.gift.clone(),
         })
     }
     out
@@ -50,7 +51,7 @@ priv fn parts_of(store: str, head: HeadRow) -> Parts needs { sql.Db } fails { sq
             let rate = decoded<cart.types.ShippingOption>(text)?
             .Some(cart.types.ChosenShipping {
                 code: rate.code.clone(), name: rate.name.clone(), min_days: rate.min_days, max_days: rate.max_days,
-                arrives: rate.arrives.clone(),
+                arrives: rate.arrives.clone(), kind: rate.kind, place: rate.place.clone(),
             })
         },
         .None => .None,
@@ -65,16 +66,16 @@ priv fn parts_of(store: str, head: HeadRow) -> Parts needs { sql.Db } fails { sq
     }
 }
 
-/// The steps the open needs of an order ask for, each as its line was sold. No market is given: a
+/// The steps the needs of an order ask for, each as its line was sold. No market is given: a
 /// step that may be left for later is never a priced one.
-priv fn sold_steps(store: str, head: HeadRow, sees: bool) -> Vec<SoldStep> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error } {
+priv fn sold_steps(store: str, head: HeadRow) -> Vec<SoldStep> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error } {
     let out: Vec<SoldStep> = []
     for row in setup_rows(store, head.id)? {
         let found = configurator.sold_setup(store, row.product_id, row.version_id.clone(), row.limits.clone(), row.facts.clone())?
         let .Some(setup) = found else { continue }
         let ctx = price.Context {
             store_id: store.clone(), market_id: "", currency: head.currency.clone(), base_currency: head.currency.clone(),
-            tax_inclusive: head.tax_inclusive, sees, company: .None, locale: head.locale.clone(),
+            tax_inclusive: head.tax_inclusive, sees: true, company: .None, locale: head.locale.clone(),
             now: kit.Ctx.caller().now.clone(),
         }
         let none: Map<str, str> = Map.new()
@@ -99,30 +100,6 @@ priv fn sold_steps(store: str, head: HeadRow, sees: bool) -> Vec<SoldStep> needs
         }
     }
     out
-}
-
-/// Without its file a form that may be read from one asks for either: the file is offered as a
-/// need of its own, which is not stored (contract section 6).
-priv fn offered_file(need: cart.types.Need, steps: Vec<SoldStep>, rows: Vec<NeedRow>) -> Option<cart.types.Need> {
-    if need.status != cart.types.NeedStatus.Open { return .None }
-    let .Some(form) = need.input else { return .None }
-    let .Some(name) = form.read_from else { return .None }
-    let line: str = need.line_id ?? ""
-    // A form that lacks only its PD takes no file; a file step left for later has a need already.
-    if rows.any({ row => row.line_id == line && (row.field == name || row.field == form.id && row.kind == "confirm_pd") }) { return .None }
-    for sold in steps {
-        if sold.line_id != line || sold.step.id != name { continue }
-        return .Some(cart.types.Need {
-            code: "file_needed",
-            message: sold.step.label.clone(),
-            field: .Some(name.clone()),
-            line_id: need.line_id.clone(),
-            operation: "orders.answer",
-            status: cart.types.NeedStatus.Open,
-            input: .Some(sold.step.clone()),
-        })
-    }
-    .None
 }
 
 /// The form of a need, cut by what its line has answered already (`cut_to`).
@@ -156,7 +133,12 @@ priv fn notes_shown(shop: str, order: str, out: cart.types.Order) -> Vec<cart.ty
     }
     for line in out.lines { if line.configuration is .Some(_) { facts.configured = true } }
     for n in out.needs { if n.status is cart.types.NeedStatus.Open { facts.needs_open = true } }
-    for n in store.notes_for(store.notes_of(shop, r.storefront, out.locale)?, [cart.types.NotePlace.Order], facts) {
+    facts.on_request = sql"select total_is_partial or exists (select 1 from order_line l where l.store_id = o.store_id and l.order_id = o.id
+            and l.unit_amount is null and l.quantity > l.cancelled_quantity)
+        from orders o where o.store_id = $shop and o.id = $order".scalar<bool>()?
+    let settings = store.notes_of(shop, r.storefront, out.locale)?
+    shown = store.still_apply(shown, settings, facts)
+    for n in store.notes_for(settings, [cart.types.NotePlace.Order, cart.types.NotePlace.Returns], facts) {
         shown.push(n.clone())
     }
     shown
@@ -168,21 +150,67 @@ priv struct KeptNotes {
     notes: str,
 }
 
-/// When what is left should leave: the longest lead of the lines, in the shop's working days.
-priv fn expected_dispatch(store: str, order: str, zone: str, lines: Vec<cart.types.Line>) -> Option<str> needs { sql.Db } fails { sql.Error } {
+@derive(sql.Row)
+priv struct ChosenDay {
+    day: Option<str>,
+    dispatch_by: Option<str>,
+}
+
+/// Stores the day an order should leave, for staff to filter and sort by. A chosen day keeps the
+/// one it was placed with.
+pub fn keep_dispatch_by(store: str, order: str) needs { sql.Db, kit.Ctx } fails { sql.Error } {
+    let zone = kit.Ctx.zone()
+    let lead = sql"select coalesce(max((shown->'lead_days'->>'max')::int), 0)::bigint from order_line
+        where store_id = $store and order_id = $order".scalar<i64>()?
+    let .Some(day) = leaves_on(store, order, zone, lead)? else { return }
+    let _ = sql"update orders set dispatch_by = ${day}::date
+        where store_id = $store and id = $order and delivery_day is null".exec()?
+}
+
+priv fn leaves_on(store: str, order: str, zone: str, lead: i64) -> Option<str> needs { sql.Db } fails { sql.Error } {
     let .Some(row) = dispatch_start(store, order, zone)? else { return .None }
     let .Some(day) = row.day else { return .None }
     let .Some(time) = row.time else { return .None }
     let .Some(text) = row.dispatch else { return .None }
     let kept: store.DispatchSettings = decoded<store.DispatchSettings>(text)?
+    let week = engine.Dispatch { cutoff: kept.cutoff.clone(), days: kept.days.clone(), delivery_days: kept.delivery_days.clone(), closed: kept.closed.clone() }
+    engine.dispatch_date(week, day, time, lead)
+}
+
+/// When an order still to be sent is ready: the longest lead of its lines, counted from what is
+/// still waited for.
+priv fn estimate_of(order: cart.types.Order, day_chosen: bool, unknown: bool) -> Option<cart.types.DeliveryEstimate> {
+    let unsent: bool = order.fulfilment_status == .Unfulfilled || order.fulfilment_status == .InProgress
+    if !unsent || day_chosen || unknown || order.status == .Cancelled { return .None }
+    if order.shipping_option is .Some(s) && s.kind is cart.types.ShippingKind.Collect { return .None }
+    let longest: Option<engine.LeadRange> = .Some(engine.LeadRange.new(0u32, 0u32))
+    let after: Option<str> = .None
+    let asked: bool = order.needs.any({ n => n.status is cart.types.NeedStatus.Open })
+    let parcel: bool = order.intakes.any({ i => i.status is cart.types.IntakeStatus.AwaitingItem || i.status is cart.types.IntakeStatus.OnItsWay })
+    for line in order.lines {
+        if line.lead_days is .Some(range) { longest = engine.longest_lead(longest, .Some(range)) }
+        let private_later: bool = asked && match line.configuration {
+            .Some(c) => !c.confirm_pd.is_empty() || c.summary.any({ row => row.deferred && row.private }),
+            .None => false,
+        }
+        after = cart.first_wait(after, cart.line_wait(parcel, private_later, asked))
+    }
+    let arrives: Option<cart.types.Arrives> = match order.shipping_option {
+        .Some(s) => s.arrives.clone(),
+        .None => .None,
+    }
+    cart.estimate(order.locale.clone(), longest, after, arrives)
+}
+
+/// When what is left should leave: the longest lead of the lines, in the shop's working days.
+priv fn expected_dispatch(store: str, order: str, zone: str, lines: Vec<cart.types.Line>) -> Option<str> needs { sql.Db } fails { sql.Error } {
     let longest: u32 = 0u32
     for line in lines {
         if line.lead_days is .Some(lead) {
             if lead.max > longest { longest = lead.max }
         }
     }
-    let week = engine.Dispatch { cutoff: kept.cutoff.clone(), days: kept.days.clone(), delivery_days: kept.delivery_days.clone(), closed: kept.closed.clone() }
-    engine.dispatch_date(week, day, time, longest.to_i64())
+    leaves_on(store, order, zone, longest.to_i64())?
 }
 
 /// An order as staff's writes answer with it. The route has checked the key.
@@ -202,8 +230,6 @@ pub fn read_for_staff(id: str) -> cart.types.Order needs { payment.Desk, sql.Db,
 /// The view of an order the caller may see.
 pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error } {
     let who = kit.Ctx.caller()
-    let access = price_access_of(store, head.market_code)?
-    let sees = staff || price.may_see(access, who.customer_id is .Some(_), who.company is .Some(_))
     let balance: Option<i64> = match kit.signed_in() {
         .Some(signed) => if head.company_id is .None && (head.customer_id ?? "") == signed.id() {
             .Some(credit.available(store, signed, head.customer_id.clone(), head.company_id.clone(), head.currency)?)
@@ -213,22 +239,46 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
         .None => .None,
     }
     let sums = sums_of(store, head.id, head.currency)?
+    // Held gift cards pay when the buyer agrees to a confirmed price; they are shown what is left.
+    let waiting: Vec<credit.GiftPart> = if !staff && waits_on_buyer(store, head.id)? {
+        credit.gifts_waiting(store, head.id, head.currency, engine.smallest_charge(head.currency))?
+    } else {
+        []
+    }
+    let owed_after: i64 = sums.owed
+    for part in waiting { owed_after -= part.amount }
     let parts = parts_of(store, head)?
     let locale: str = head.locale.clone()
-    let steps = sold_steps(store, head, sees)?
-    let out = order_view(head, parts, Ledger { owed: sums.owed, credit_applied: sums.credit_applied }, Reader { sees, credit_balance: balance })
+    let steps = sold_steps(store, head)?
+    let out = order_view(head, parts, Ledger { owed: owed_after, credit_applied: sums.credit_applied }, Reader { credit_balance: balance })
     let refunds: Vec<cart.types.Refund> = []
     for r in refund_rows(store, out.id, zone)? {
-        refunds.push(refund_view(r.amount, r.currency, locale, r.to_credit, r.done, r.created_at, sees))
+        refunds.push(refund_view(r.amount, r.currency, locale, r.to_credit, r.done, r.created_at, r.gift_card))
     }
     out.refunds = move refunds
+    let paid: Vec<cart.types.OrderGiftCard> = []
+    for g in gift_rows(store, out.id, head.currency)? {
+        paid.push(cart.types.OrderGiftCard { last4: g.last4.clone(), applied: .Some(kit.money(g.applied, head.currency, locale)) })
+    }
+    for part in waiting {
+        paid.push(cart.types.OrderGiftCard { last4: part.last4.clone(), applied: .Some(kit.money(part.amount, head.currency, locale)) })
+    }
+    out.gift_cards = move paid
+    if out.refunds.len() > 0u64 {
+        if delivery_told(store, out.id)? is .Some(said) {
+            out.delivery_refund = .Some(cart.types.DeliveryRefund { amount: kit.money(said.0, head.currency, locale), included: said.1 })
+        }
+        out.kept = .Some(kit.money(std.num.max(charge_left(store, out.id, head.currency)?, 0i64), head.currency, locale))
+    }
     let hanging = hanging_of(store, out.id, zone)?
     out.shipments = decoded<Vec<cart.types.Shipment>>(hanging.shipments)?
     out.returns = decoded<Vec<cart.types.Return>>(hanging.returns)?
-    if sees && out.returns.len() > 0u64 {
+    if out.returns.len() > 0u64 {
         let left = charge_left(store, out.id, head.currency)?
         let figures = return_sums(store, out.id)?
+        let delivery: Option<(str, i64)> = if who.kind == kit.Kind.Secret { delivery_back(store, out.id)? } else { .None }
         for r in mut out.returns {
+            if delivery is .Some(found) && found.0 == r.id { r.delivery = .Some(kit.money(found.1, head.currency, locale)) }
             for sum in figures {
                 if sum.id != r.id { continue }
                 r.refunded = .Some(kit.money(sum.refunded, head.currency, locale))
@@ -237,7 +287,7 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
             }
         }
     }
-    if sees && out.returns.len() > 0u64 {
+    if out.returns.len() > 0u64 {
         let swapped = exchange_sums(store, out.id)?
         for r in mut out.returns {
             for x in swapped {
@@ -259,20 +309,19 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
             if (line.shipped ?? 0i64) > (line.returned ?? 0i64) { line.swaps = swaps_of(store, line.id)? }
         }
     }
-    out.documents = document.documents_of(store, out.id, zone, locale, sees)?
+    out.documents = document.documents_of(store, out.id, zone, locale)?
     out.intakes = decoded<Vec<cart.types.Intake>>(hanging.intakes)?
     if hanging.payment is .Some(text) {
         out.payment = .Some(told(decoded<cart.types.Payment>(text)?, locale))
     }
     let needs: Vec<cart.types.Need> = []
-    let rows = need_rows(store, out.id)?
+    let rows = need_rows(store, out.id, zone)?
     for row in rows {
         let need = need_of(row, steps, row.label, text.say(locale, "need.pd") ?? row.label)
         need.input = still_asked(need, steps, out.lines)
-        let file = offered_file(need, steps, rows)
         needs.push(move need)
-        if file is .Some(other) { needs.push(move other) }
     }
+    needs = one_need(needs, steps, rows)
     let unpaid_rest: bool = changed_after_payment(store, out.id)? && sums.owed > 0
     if unpaid_rest {
         needs.push(cart.types.Need {
@@ -283,7 +332,7 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
     out.needs = move needs
     out.notes = notes_shown(store, head.id, out)?
     // After the notes: an unpaid order is not a question about what was bought.
-    if !staff && sees && out.status is cart.types.OrderStatus.PendingPayment {
+    if !staff && out.status is cart.types.OrderStatus.PendingPayment {
         let unpaid: Option<str> = match out.payment {
             .Some(p) => if p.next == .Some(cart.types.PaymentNext.PayAgain) { .Some((p.message ?? "").clone()) } else { .None },
             .None => .None,
@@ -297,15 +346,39 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
             })
         }
     }
-    out.expected_dispatch = expected_dispatch(store, out.id, zone, out.lines)?
+    let chosen = sql"select to_char(delivery_day, 'YYYY-MM-DD') as day, to_char(dispatch_by, 'YYYY-MM-DD') as dispatch_by
+        from orders where store_id = $store and id = ${out.id}".query_one<ChosenDay>()?
+    out.delivery_day = chosen.day.clone()
+    out.expected_dispatch = if chosen.day is .Some(_) { chosen.dispatch_by.clone() } else { expected_dispatch(store, out.id, zone, out.lines)? }
+    // A line made to order with no lead time: no time is said for the order, as in the basket.
+    let unknown: bool = out.lines.any({ line => line.untimed })
+    if unknown && chosen.day is .None { out.expected_dispatch = .None }
+    out.delivery_estimate = estimate_of(out, chosen.day is .Some(_), unknown)
+    // Nobody is promised a day for what has arrived or will not come. Staff read the record.
+    if !staff && cart.view.nothing_coming(out.clone()) {
+        out.delivery_day = .None
+        out.expected_dispatch = .None
+        if out.shipping_option is .Some(s) {
+            let kept: cart.types.ChosenShipping = s.clone()
+            kept.min_days = .None
+            kept.max_days = .None
+            kept.arrives = .None
+            out.shipping_option = .Some(move kept)
+        }
+    }
     if head.company_id is .Some(_) {
-        if cart.approval_people(store, out.id)? is .Some((asked, placed)) {
-            out.requested_by = .Some(asked.clone())
-            out.placed_by = .Some(placed.clone())
+        if cart.approval_people(store, out.id)? is .Some(both) {
+            out.requested_by = both.asked.clone()
+            out.requested_by_email = .Some(both.asked_email.clone())
+            out.placed_by = both.placed.clone()
+            out.placed_by_email = .Some(both.placed_email.clone())
+        } else if orderer(store, out.id)? is .Some(who) {
+            out.placed_by = who.name.clone()
+            out.placed_by_email = .Some(who.email.clone())
         }
     }
     // An order that waits for money says how it may be paid (`orders.pay`).
-    if (out.status is cart.types.OrderStatus.PendingPayment || unpaid_rest) && sees {
+    if (out.status is cart.types.OrderStatus.PendingPayment || unpaid_rest) {
         let methods: Vec<cart.types.PaymentMethod> = []
         let settings = payment.Desk.settings()
         let currency: str = out.currency.clone()
@@ -324,6 +397,13 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
             }
         }
         if withheld.len() == 0u64 && pays_on_account(store, out.id, who.company)? { methods.push(payment.invoice_method(out.locale)) }
+        // Opened from a mail's link: nothing of the company is told beyond the way in.
+        if who.kind != kit.Kind.Secret && kit.signed_in() is .None && waits_on_buyer(store, out.id)? && company_on_terms(store, out.id)? {
+            withheld.push(cart.types.WithheldMethod {
+                code: cart.types.PaymentCode.Invoice, reason: cart.types.WithheldReason.SignIn,
+                message: text.say(out.locale, "withheld.sign_in") ?? "Sign in to order on account.",
+            })
+        }
         for m in payment.online_for(settings, owed, currency, out.locale) { methods.push(m.clone()) }
         if payment.card_withheld(settings, owed, currency, out.locale) is .Some(w) { withheld.push(w.clone()) }
         out.withheld_methods = move withheld
@@ -350,8 +430,15 @@ pub fn order_reply(id: str) -> cart.types.OrderReply needs { payment.Desk, sql.D
     cart.types.OrderReply { order: move order, order_token: kit.holder_token(kit.Holder.Order, id)?, payment }
 }
 
-/// A page of the signed-in shopper's own orders, newest first.
-pub fn my_order_list(sought: Sought, limit: Option<u64>, cursor: Option<str>) -> kit.List<cart.types.Order> needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+/// Whose orders `company=true` lists: the company the caller acts for, when they are its admin.
+pub fn company_listed(member: Option<kit.Membership>) -> Result<str, str> {
+    let .Some(m) = member else { return .Err("You are acting for no company: leave out `company` for your own orders.") }
+    if !(m.role is kit.Role.Admin) { return .Err("Only an admin of the company sees everyone's orders: leave out `company` for your own.") }
+    .Ok(m.company_id.clone())
+}
+
+/// A page of the signed-in shopper's own orders, or of their whole company's, newest first.
+pub fn my_order_list(sought: Sought, whole: bool, limit: Option<u64>, cursor: Option<str>) -> kit.List<cart.types.Order> needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
     let customer = kit.need_customer()?
     let size = kit.page_limit(limit)
@@ -370,8 +457,15 @@ pub fn my_order_list(sought: Sought, limit: Option<u64>, cursor: Option<str>) ->
         .Some(member) => member.company_id.clone(),
         .None => "",
     }
+    // Empty lists the caller's own.
+    let everyone: str = if !whole { "" } else {
+        match company_listed(kit.Ctx.caller().company.clone()) {
+            .Ok(id) => id.clone(),
+            .Err(why) => fail kit.refuse("forbidden", why),
+        }
+    }
     try {
-        let rows = own_orders(store, customer, company, sought, zone, after, size + 1u64)?
+        let rows = own_orders(store, customer, company, everyone, sought, zone, after, size + 1u64)?
         let page = kit.page(move rows, size, |r: ListRow| r.key.clone())
         let data: Vec<cart.types.Order> = []
         for row in page.data {
@@ -387,7 +481,7 @@ pub fn my_order_list(sought: Sought, limit: Option<u64>, cursor: Option<str>) ->
 
 /// The other variants of a line's product, to ask for in exchange.
 priv fn swaps_of(store: str, line: str) -> Vec<cart.types.Swap> needs { sql.Db } fails { sql.Error } {
-    let text = sql"select coalesce(jsonb_agg(jsonb_build_object('variant', v.id, 'title', coalesce(nullif(v.title, ''), p.title))
+    let text = sql"select coalesce(jsonb_agg(jsonb_build_object('variant_id', v.id, 'title', coalesce(nullif(v.title, ''), p.title))
                 order by v.position, v.id), '[]')::text
         from order_line l join variant had on had.store_id = l.store_id and had.id = l.variant_id
             join variant v on v.store_id = had.store_id and v.product_id = had.product_id and v.id <> had.id and v.status = 'active'

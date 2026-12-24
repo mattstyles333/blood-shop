@@ -109,6 +109,12 @@ pub struct StaffOrderRow {
     pub total: i64,
     @kit.Shape(example: "2026-01-05T10:00:00+00:00")
     pub created_at: str,
+    /// The day the buyer chose, `YYYY-MM-DD`.
+    @kit.Shape(example: "2026-01-09")
+    pub delivery_day: Option<str> = .None,
+    /// The day it should leave to keep what was promised, `YYYY-MM-DD`.
+    @kit.Shape(example: "2026-01-07")
+    pub dispatch_by: Option<str> = .None,
 }
 
 /// The price of a line that was on request.
@@ -116,7 +122,7 @@ pub struct StaffOrderRow {
 pub struct ConfirmLine {
     /// The order line.
     @kit.Shape(example: "oln_0123456789abcdef")
-    pub line: str,
+    pub line_id: str,
     pub unit_amount: i64,
     pub line_charge_amount: Option<i64> = .None,
 }
@@ -126,12 +132,14 @@ pub struct ConfirmInput {
     /// Every line without a price, and any to reprice.
     pub lines: Option<Vec<ConfirmLine>> = .None,
     /// Required when the delivery was on request.
+    @kit.Shape(example: "495")
     pub shipping_amount: Option<i64> = .None,
 }
 
 @derive(std.Json, kit.Shape)
 pub struct StaffCancelInput {
     /// `full` or `none`; required when money was taken.
+    @kit.Shape(example: "full")
     pub refund: Option<str> = .None,
 }
 
@@ -144,9 +152,12 @@ pub struct RefundLine {
 
 @derive(std.Json, kit.Shape)
 pub struct RefundInput {
+    @kit.Shape(example: "500")
     pub amount: Option<i64> = .None,
     /// A received return: pays its `worth` less its `refunded`; `amount` beside it says less.
     pub return_id: Option<str> = .None,
+    /// Beside `return_id`: also give back the delivery charge the return carries.
+    pub delivery: Option<bool> = .None,
     /// Units not shipped to take off the order.
     pub lines: Option<Vec<RefundLine>> = .None,
     /// `goods` or `payment`.
@@ -177,6 +188,7 @@ pub struct HoldInput {
 @derive(std.Json, kit.Shape)
 pub struct ReleaseInput {
     /// `captured` of the order as staff read it; not needed for `stock_short`.
+    @kit.Shape(example: "2999")
     pub captured: Option<i64> = .None,
 }
 
@@ -190,7 +202,7 @@ pub struct NoteInput {
 @derive(http.Api, kit.Docs)
 @http.api(prefix: "/v1", summary: "Staff orders")
 pub service StaffOrderApi {
-    /// Orders, newest first.
+    /// Orders, newest first; with `sort=dispatch_by`, those with a day to leave, soonest first.
     /// - `status`: only this status.
     /// - `payment_status`: only this.
     /// - `fulfilment_status`: only this.
@@ -200,8 +212,10 @@ pub service StaffOrderApi {
     /// - `limit`: 1 to 100, 20 by default.
     /// - `cursor`: `page.next_cursor` of the page before.
     /// Refuses: bad_request.
+    /// - `dispatch_by_to`: only orders to leave on or before this day, `YYYY-MM-DD`.
+    /// - `sort`: `created` (default) or `dispatch_by`.
     @http.get(path: "/admin/orders")
-    fn orders_list(status: Option<str>, payment_status: Option<str>, fulfilment_status: Option<str>, hold: Option<str>, email: Option<str>, short: Option<bool>, limit: Option<u64>, cursor: Option<str>) -> kit.List<StaffOrderRow> fails { http.Answered }
+    fn orders_list(status: Option<str>, payment_status: Option<str>, fulfilment_status: Option<str>, hold: Option<str>, email: Option<str>, short: Option<bool>, limit: Option<u64>, cursor: Option<str>, dispatch_by_to: Option<str>, sort: Option<str>) -> kit.List<StaffOrderRow> fails { http.Answered }
 
     /// One order with its money.
     /// - `id`: the order.

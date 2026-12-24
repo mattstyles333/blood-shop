@@ -7,9 +7,11 @@
  */
 let loading: Promise<unknown> | undefined;
 let stripe: any;
+/** One object per key and options: Stripe refuses to confirm another object's fields. */
+const made: Record<string, unknown> = {};
 let asked = 0;
 const asks: Record<number, (answer: any) => void> = {};
-const drawn: Record<string, { elements: any; element: any }> = {};
+const drawn: Record<string, { stripe: any; elements: any; element: any }> = {};
 
 const script = (src: string) =>
   (loading ??= new Promise((done, failed) => {
@@ -25,7 +27,7 @@ const script = (src: string) =>
     document.head.append(tag);
   }));
 
-export function adapter(data: any, tell: (told: any) => void, box: HTMLElement | null): void {
+export function inline(data: any, tell: (told: any) => void, box: HTMLElement | null): void {
   const name = data.box;
   const say = (is: string, more?: object) => tell({ is, box: name, ...more });
   const fail = (error?: any) => say("failed", { do: data.do, message: error?.message });
@@ -34,7 +36,12 @@ export function adapter(data: any, tell: (told: any) => void, box: HTMLElement |
     say(is, { ask: asked, ...more });
   };
   const ended = (result: any) => say("ended", { status: (result.paymentIntent ?? result.error?.payment_intent)?.status, error: result.error });
-  const pay = (confirm: object, elements: any) => stripe.confirmPayment({ ...confirm, elements, redirect: "if_required" }).then(ended, fail);
+  const pay = (confirm: object, { stripe, elements }: { stripe: any; elements: any }, sheet?: any) =>
+    stripe.confirmPayment({ ...confirm, elements, redirect: "if_required" }).then(ended, (error: any) => {
+      // Not asked at all: the wallet's sheet is told, or it waits for ever.
+      sheet?.paymentFailed();
+      fail(error);
+    });
   const remove = () => {
     drawn[name]?.element.destroy();
     delete drawn[name];
@@ -43,13 +50,15 @@ export function adapter(data: any, tell: (told: any) => void, box: HTMLElement |
     remove();
     const elements = stripe.elements(data.elements);
     const element = elements.create(type, data.element);
-    drawn[name] = { elements, element };
+    const own = { stripe, elements, element };
+    drawn[name] = own;
     element.on("ready", (event: any) => say("ready", { available: event?.availablePaymentMethods }));
     element.on("loaderror", (event: any) => fail(event.error));
-    return { elements, element };
+    return own;
   };
   const express = () => {
-    const { elements, element } = draw("expressCheckout");
+    const own = draw("expressCheckout");
+    const { elements, element } = own;
     const quoted = (event: any) => (answer: any) => {
       if (answer.update) elements.update(answer.update);
       if (answer.reply) event.resolve(answer.reply);
@@ -68,7 +77,7 @@ export function adapter(data: any, tell: (told: any) => void, box: HTMLElement |
         return ended({ error });
       }
       ask("authorise", { wallet: event.expressPaymentType, billing: event.billingDetails, shipping: event.shippingAddress, rate: event.shippingRate?.id }, (answer) => {
-        if (answer.confirm) pay(answer.confirm, elements);
+        if (answer.confirm) pay(answer.confirm, own, event);
         else event.paymentFailed(answer.reply);
       });
     });
@@ -78,13 +87,13 @@ export function adapter(data: any, tell: (told: any) => void, box: HTMLElement |
   const run: Record<string, () => unknown> = {
     load: () =>
       script(data.script).then(() => {
-        stripe = (window as any).Stripe(data.public_key, data.options);
+        stripe = made[JSON.stringify([data.public_key, data.options])] ??= (window as any).Stripe(data.public_key, data.options);
         say("ready");
       }, fail),
     express,
     card: () => draw("payment").element.mount(box),
     check: () => drawn[name]!.elements.submit().then((result: any) => say("checked", { error: result.error }), fail),
-    submit: () => pay(data.confirm, drawn[name]!.elements),
+    submit: () => pay(data.confirm, drawn[name]!),
     confirm: () => stripe.handleNextAction({ clientSecret: data.secret }).then(ended, fail),
     answer: () => {
       asks[data.ask]?.(data);
@@ -98,5 +107,3 @@ export function adapter(data: any, tell: (told: any) => void, box: HTMLElement |
     fail(error);
   }
 }
-
-export { adapter as inline };

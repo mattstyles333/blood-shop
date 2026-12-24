@@ -130,12 +130,13 @@ priv fn send_checkout(mut s: State, cart: str, move press: PayPress, mut out: Ve
 /// its own total, with its own delivery, which the server compares.
 priv fn money_as_pressed(server: cart.types.Cart, press: PayPress) -> bool {
     let due: i64 = press.shown_due ?? press.shown_total
+    let by_due: bool = server.use_credit || !server.gift_cards.is_empty()
     if press.express.is_some() {
-        return if server.use_credit { press.shown_due.is_some() } else { due == press.shown_total }
+        return if by_due { press.shown_due.is_some() } else { due == press.shown_total }
     }
     let .Some(total) = server.totals.total else { return false }
     if total.amount != press.shown_total { return false }
-    if !server.use_credit { return due == total.amount }
+    if !by_due { return due == total.amount }
     match server.totals.due {
         .Some(asked) => asked.amount == due,
         .None => false,
@@ -273,6 +274,7 @@ priv struct Fields {
     billing_address: Option<cart.types.Address>,
     delivery: str,
     codes: Vec<str>,
+    gifts: Vec<str>,
     link: str,
     use_credit: bool,
     market: str,
@@ -330,6 +332,7 @@ priv fn fields_of(c: cart.types.Cart) -> Fields {
         billing_address: c.billing_address.clone(),
         delivery: delivery,
         codes: codes,
+        gifts: c.gift_cards.map({ g => g.id.clone() }),
         link: link,
         use_credit: c.use_credit,
         market: c.market.clone(),
@@ -359,6 +362,7 @@ priv fn apply(mut f: Fields, field: Field) {
             f.codes.retain { c => !c.eq_ignore_ascii_case(v) }
             if f.link.eq_ignore_ascii_case(v) { f.link = "" }
         },
+        .RemoveGift(v) => { f.gifts.retain { g => g != v } },
         .LinkCode(v) => { f.link = v.clone() },
         .Market(v) => { f.market = v.clone() },
         .Currency(v) => { f.currency = v.clone() },
@@ -395,5 +399,5 @@ priv fn fields_as_seen(seen: Seen, now: cart.types.Cart, express: bool) -> bool 
     // A code is on the cart whether it was typed or came with a link.
     let before: Vec<str> = all_codes(was)
     let after: Vec<str> = all_codes(is)
-    before.len() == after.len() && !before.any({ c => !has_code(after, c) }) && was.po_number == is.po_number && was.note == is.note && was.marketing_consent == is.marketing_consent && was.use_credit == is.use_credit && was.market == is.market && was.currency == is.currency && was.locale == is.locale
+    before.len() == after.len() && !before.any({ c => !has_code(after, c) }) && was.po_number == is.po_number && was.note == is.note && was.marketing_consent == is.marketing_consent && was.use_credit == is.use_credit && was.gifts == is.gifts && was.market == is.market && was.currency == is.currency && was.locale == is.locale
 }

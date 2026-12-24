@@ -60,6 +60,17 @@ test "a line break in the tag's base does not break the app" {
     assert work.contains("https://api.test/v1/carts")
 }
 
+test "leaving a box of the drawer redraws nothing, so what was typed stays for the press" {
+    let state: str = started("{}")
+    let out: str = try {
+        let (_, m) = web.read("\n{\"type\":\"reply\",\"id\":\"drawer\",\"status\":200,\"body\":\"{\\\"drawer\\\":\\\"<p>box</p>\\\"}\",\"now\":2,\"online\":true,\"seed\":\"11111111111111111111111111111111\",\"kept\":{}}")?
+        let filled: str = update(state, m).split("\n")[0u64].clone()
+        let (_, left) = web.read("\n{\"type\":\"leave\",\"name\":\"\",\"body\":{\"name\":\"discount_codes\"},\"now\":3,\"online\":true,\"seed\":\"22222222222222222222222222222222\",\"kept\":{}}")?
+        update(filled, left)
+    } catch { web.Unreadable { .. } => "unreadable" }
+    assert !out.contains("<p>box</p>")
+}
+
 test "signed out, sign in leads to the page's own address, else to the account with the way back" {
     let begin: str = "{\"type\":\"start\",\"now\":1,\"online\":true,\"seed\":\"00000000000000000000000000000000\",\"kept\":{},\"url\":\"https://shop.test/p?a=1\",\"start\":{\"api\":\"https://api.test\",\"key\":\"pk_1\"}}"
     let press: str = "{\"type\":\"press\",\"data\":{\"signin\":\"\"},\"now\":2,\"online\":true,\"seed\":\"11111111111111111111111111111111\",\"kept\":{}}"
@@ -69,7 +80,7 @@ test "signed out, sign in leads to the page's own address, else to the account w
     let (other, _) = told("", begin)
     let (named, _) = told(other, "{\"type\":\"attrs\",\"attrs\":{\"signin\":\"/login\"},\"now\":2,\"online\":true,\"seed\":\"22222222222222222222222222222222\",\"kept\":{}}")
     let (_, own) = told(named, press)
-    assert own.contains("\"/login\"") && !own.contains("/account?")
+    assert own.contains("\"/login?return_url=https%3A%2F%2Fshop.test%2Fp%3Fa%3D1\"") && !own.contains("/account?")
 }
 
 test "a sign-in's basket is taken over, and signing out forgets it" {
@@ -79,4 +90,65 @@ test "a sign-in's basket is taken over, and signing out forgets it" {
     assert work.contains("[\"keep\",\"id\",\"cart_9\"]") && work.contains("/v1/carts/cart_9")
     let (_, out) = told(mine, "{\"type\":\"call\",\"name\":\"signed_out\",\"args\":[],$none")
     assert out.contains("[\"keep\",\"id\",null]")
+}
+
+test "the add under \"Goes well with\" is taken from inside the drawer" {
+    let (state, _) = told("", "{\"type\":\"start\",\"now\":1,\"online\":true,\"seed\":\"00000000000000000000000000000000\",\"kept\":{},\"start\":{\"api\":\"https://api.test\",\"key\":\"pk_1\"}}")
+    let (_, work) = told(state, "{\"type\":\"press\",\"data\":{\"shopAdd\":\"CASE-1\",\"goes\":\"case\"},\"now\":2,\"online\":true,\"seed\":\"11111111111111111111111111111111\",\"kept\":{}}")
+    assert work.contains("CASE-1") && work.contains("/v1/carts")
+}
+
+test "a basket the address asks for waits for a sign-in" {
+    let (_, work) = told("", "{\"type\":\"start\",\"now\":1,\"online\":true,\"url\":\"https://shop.test/cart?cart=cart_abc\",\"seed\":\"00000000000000000000000000000000\",\"kept\":{},\"start\":{\"api\":\"https://api.test\",\"key\":\"pk_1\"}}")
+    assert !work.contains("/v1/carts/cart_abc")
+    let (_, signed) = told("", "{\"type\":\"start\",\"now\":1,\"online\":true,\"url\":\"https://shop.test/cart?cart=cart_abc\",\"seed\":\"00000000000000000000000000000000\",\"kept\":{\"customer\":\"c1\"},\"start\":{\"api\":\"https://api.test\",\"key\":\"pk_1\"}}")
+    assert signed.contains("/v1/carts/cart_abc") && !signed.contains("Cart-Token")
+}
+
+test "a basket is moved when the tag names another market or language" {
+    let uk: str = "{\"id\":\"cart_1\",\"version\":3,\"status\":\"open\",\"market\":\"uk\",\"locale\":\"en-GB\"}"
+    assert move_body(uk, "eu", "fr", "") == .Some("{\"version\":3,\"market\":\"eu\",\"locale\":\"fr\"}")
+    assert move_body(uk, "", "fr", "") == .Some("{\"version\":3,\"locale\":\"fr\"}")
+}
+
+test "a basket is left when it is there, is not open, or the move was refused" {
+    let uk: str = "{\"id\":\"cart_1\",\"version\":3,\"status\":\"open\",\"market\":\"uk\",\"locale\":\"en-GB\"}"
+    assert move_body(uk, "", "", "") is .None
+    assert move_body(uk, "uk", "en", "") is .None
+    assert move_body(uk, "eu", "fr", "cart_1 eu fr uk en-GB") is .None
+    assert move_body(uk.replace("\"open\"", "\"completed\""), "eu", "fr", "") is .None
+}
+
+test "a visited basket is neither waited for nor told the page's base" {
+    let own: App = App { due: true, texts: "x", base: "=/fr", wallets: Wallets { places: [], queue: [], seen: [] } }
+    let visit: App = App { due: true, texts: "x", base: "=/fr", visit: "cart_2", wallets: Wallets { places: [], queue: [], seen: [] } }
+    assert move_awaited(own) && !move_awaited(visit)
+    assert base_to_tell(own, "cart_1", "") == .Some("/fr") && base_to_tell(visit, "cart_2", "") is .None
+    assert base_to_tell(own, "cart_1", "cart_1 /fr") is .None
+}
+
+test "a language the shop lacks is not asked for again, but a basket moved away since is brought back" {
+    // The shop has no en-US: the move to `us` answers in en-GB.
+    let there: str = "{\"id\":\"cart_1\",\"version\":4,\"status\":\"open\",\"market\":\"us\",\"locale\":\"en-GB\"}"
+    let kept: str = stuck_at("cart_1", "us", "en-US", parsed(there))
+    assert move_body(there, "us", "en-US", kept) is .None
+    let away: str = there.replace("\"us\"", "\"uk\"")
+    assert move_body(away, "us", "en-US", kept) == .Some("{\"version\":4,\"market\":\"us\",\"locale\":\"en-US\"}")
+    // A refused move leaves the basket where it was, and is not repeated on the next page.
+    assert move_body(away, "us", "en-US", stuck_at("cart_1", "us", "en-US", parsed(away))) is .None
+    // What was kept before this rule matches nothing.
+    assert !(move_body(there, "us", "en-US", "cart_1 us en-US") is .None)
+}
+
+priv fn code_answer(state: str, kept: str) -> (str, str) {
+    told(state, "{\"type\":\"reply\",\"id\":\"disc\",\"status\":200,\"body\":\"{\\\"code\\\":\\\"SAVE10\\\",\\\"status\\\":\\\"available\\\"}\",\"now\":4,\"online\":true,\"seed\":\"33333333333333333333333333333333\",\"kept\":$kept}")
+}
+
+test "a code is said once a visit, for a while, and goes at a press elsewhere" {
+    let (state, first) = code_answer(started("{}"), "{}")
+    assert first.contains("[\"wait\",\"news\",8000]") && first.contains("code:SAVE10")
+    let (_, again) = code_answer(state.clone(), "{\"told\":\"code:SAVE10\"}")
+    assert !again.contains("[\"wait\",\"news\"") && again.contains("discount")
+    let (_, away) = told(state, "{\"type\":\"away\",\"now\":5,\"online\":true,\"seed\":\"44444444444444444444444444444444\",\"kept\":{\"landed\":\"{}\",\"told\":\"code:SAVE10\"}}")
+    assert away.contains("landed")
 }

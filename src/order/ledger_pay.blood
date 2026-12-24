@@ -9,6 +9,8 @@ pub fn flow_checkout(store: str, order: str, use_credit: Option<bool>, expected_
     let o = lock_rows(store, order)?
     ledger(store, order, "charge", o.total, o.currency)?
     let applied: i64 = 0
+    // Gift cards first: whoever holds the code pays with it.
+    let gifts = credit.spend_gifts(store, order, o.currency, engine.smallest_charge(o.currency))?
     // Credit needs the signed-in customer, and theirs must be the order. A cart token is not enough.
     let wants: bool = use_credit ?? o.cart_use_credit
     if wants {
@@ -34,7 +36,7 @@ pub fn flow_checkout(store: str, order: str, use_credit: Option<bool>, expected_
     complete_cart(store, order)?
     if due == 0 { confirm_paid(store, order)? } else { provider_payment(store, order, due, o.currency, provider)? }
     after_ledger(store, order)?
-    "applied $applied due $due"
+    "applied $applied gifts $gifts due $due"
 }
 
 /// d8, `orders.pay`, in the lease transaction BEFORE the provider close: a wrong `expected_due`
@@ -43,6 +45,9 @@ pub fn before_close_pay(store: str, order: str, use_credit: bool, expected_due: 
     let o = lock_rows(store, order)?
     if o.hold != .None || (o.status != "pending_payment" && !changed_after_payment(store, order)?) { return "unchanged" }
     let due = credit.owed(store, order, o.currency)?
+    if waits_on_buyer(store, order)? {
+        for part in credit.gifts_waiting(store, order, o.currency, engine.smallest_charge(o.currency))? { due -= part.amount }
+    }
     if use_credit {
         if kit.signed_in() is .Some(who) {
             if o.company_id == .None && (o.customer_id ?? "") == who.id() {
@@ -63,6 +68,11 @@ pub fn before_close_pay(store: str, order: str, use_credit: bool, expected_due: 
 pub fn flow_pay(store: str, order: str, closed: str, use_credit: bool, expected_due: Option<i64>, provider: str) -> str needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered, engine.BadMoneyInput } {
     let o = lock_rows(store, order)?
     if o.hold != .None || !still_as_closed(store, order, o, closed, "")? { return "unchanged" }
+    // Staff confirmed a new price: the basket's gift cards pay their part only now that the buyer
+    // agrees to it, before store credit, as at checkout. A refusal below rolls it back.
+    if waits_on_buyer(store, order)? {
+        let _ = credit.spend_gifts(store, order, o.currency, engine.smallest_charge(o.currency))?
+    }
     let applied: i64 = 0
     let wants: bool = use_credit
     if wants {
@@ -86,6 +96,11 @@ pub fn flow_pay(store: str, order: str, closed: str, use_credit: bool, expected_
     }
     after_ledger(store, order)?
     "applied $applied due $due"
+}
+
+/// Placed and waiting for money: only a staff confirmation leaves an order so.
+pub fn waits_on_buyer(store: str, order: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select status = 'pending_payment' and placed_at is not null from orders where store_id = $store and id = $order".scalar<bool>()?
 }
 
 priv fn provider_payment(store: str, order: str, amount: i64, currency: str, provider: str) needs { sql.Db } fails { sql.Error } {
@@ -172,7 +187,7 @@ pub fn apply_capture(store: str, order: str, o: OrderNow, currency: str) -> str 
 /// may, and is held otherwise. It never returns silently. Only a capture in the order's currency
 /// tries a revival.
 pub fn arrived_late(store: str, order: str, o: OrderNow, payment: str, currency: str) -> str needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
-    if currency != o.currency || !may_revive(store, order)? { return hold_late(store, order, payment)? }
+    if currency != o.currency || !may_revive(store, order)? || credit.paid_by_gift(store, order)? { return hold_late(store, order, payment)? }
     let _ = sql"savepoint revive".exec()?
     try {
         // Credit account, then discounts, codes and stock, then the counter.

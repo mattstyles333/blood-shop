@@ -1,0 +1,279 @@
+/// Buying one product from a wallet's sheet (contract section 18, path 1), and finding out what
+/// became of an attempt whose reply was lost. The basket is left alone. Each attempt has a record
+/// of its own, saved before `carts.create` and again before `carts.checkout`. A lost checkout is
+/// never sent again.
+///
+/// Pure: a `Run` takes one answer and names the next request. Whoever runs it keeps the record
+/// (`Next.save`, `Next.drop`), holds the browser's lock of the attempt and sends.
+namespace cart.wallet
+
+/// A create's key is kept 24 hours: after that a lost one cannot be asked about.
+pub const KEY_LIFE: i64 = 86400000i64
+/// No checkout is this late: a cart still without an order then will never have one.
+const LATE: i64 = 600000i64
+
+/// What is kept of one attempt.
+@derive(Eq)
+pub struct Held {
+    pub key: str,
+    /// The body of `carts.create`.
+    pub body: str,
+    /// What was bought, to tell a repeat from the next purchase.
+    pub lines: str,
+    pub id: str = "",
+    pub token: str = "",
+    /// `carts.checkout` went out: an order may exist, or still come.
+    pub sent: bool = false,
+    /// When it was pressed, in milliseconds.
+    pub at: i64,
+}
+
+/// As it is kept. Written and read by hand: a derived codec is 12 KB of the drawer.
+pub fn held_written(h: Held) -> str {
+    let sent: str = if h.sent { "true" } else { "false" }
+    "{\"key\":${std.json.encode(h.key)},\"body\":${std.json.encode(h.body)},\"lines\":${std.json.encode(h.lines)},\"id\":${std.json.encode(h.id)},\"token\":${std.json.encode(h.token)},\"sent\":$sent,\"at\":${h.at}}"
+}
+
+/// `.None`: not an attempt's record.
+pub fn held_read(said: str) -> Option<Held> {
+    let v: std.json.Value = parsed(said)
+    let key: str = str_of(v, "key")
+    if key.is_empty() { return .None }
+    let at: i64 = match v.get_view("at") { .Some(x) => x.as_i64() ?? 0, .None => 0i64 }
+    let sent: bool = match v.get_view("sent") { .Some(x) => x.as_bool() ?? false, .None => false }
+    .Some(Held { key: key, body: str_of(v, "body"), lines: str_of(v, "lines"), id: str_of(v, "id"), token: str_of(v, "token"), sent: sent, at: at })
+}
+
+/// `Gone`: nothing is left of it. `Placed`: its order stands. `Busy`: another tab is paying.
+/// `Left`: read and not ended. `Bought`: the checkout answered. `Refused`: no order was made.
+@derive(Copy, Eq)
+pub enum Outcome {
+    Gone
+    Placed
+    Busy
+    Left
+    Pending
+    Unknown
+    Bought
+    Refused
+}
+
+/// A request to send. `key`: the `Idempotency-Key`, "" for none; `fresh`: take a new random one.
+pub struct Call {
+    pub method: str,
+    pub path: str,
+    pub body: str = "",
+    pub key: str = "",
+    pub fresh: bool = false,
+    /// The attempt's `Cart-Token`; "" for none.
+    pub token: str = "",
+}
+
+/// What to do now, in this order: keep or drop the record, then send, or end.
+pub struct Next {
+    pub save: bool = false,
+    pub drop: bool = false,
+    pub call: Option<Call> = .None,
+    pub done: Option<Outcome> = .None,
+    /// With `Placed`: the order as the cart named it. With `Bought` and `Refused`: the reply.
+    pub said: str = "",
+}
+
+@derive(Copy, Eq)
+priv enum Phase {
+    Creating
+    Reading
+    Reopening
+    /// The money was faster than the reopen: which order was paid is for the cart to say.
+    Naming
+    Removing
+    Versioning
+    Ordering
+}
+
+pub struct Run {
+    pub held: Held,
+    phase: Phase,
+    /// The attempt may be ended: this tab holds its lock, or the shopper pressed.
+    end: bool,
+    /// The body of `carts.checkout` without its version, for a purchase; "" when settling.
+    buy: str = "",
+    turn: i64 = 0i64,
+    now: i64,
+}
+
+priv fn done(outcome: Outcome, said: str, drop: bool) -> Next { Next { drop: drop, done: .Some(outcome), said: said.clone() } }
+
+priv fn call(move c: Call) -> Next { Next { call: .Some(c) } }
+
+priv fn create(h: Held) -> Next { call(Call { method: "POST", path: "/v1/carts", body: h.body.clone(), key: h.key.clone() }) }
+
+priv fn read_cart(h: Held) -> Next { call(Call { method: "GET", path: "/v1/carts/${h.id}", token: h.token.clone() }) }
+
+/// Finds out what became of a kept attempt and, when `end` allows, ends it.
+pub fn settle_run(move held: Held, end: bool, now: i64) -> (Run, Next) {
+    if held.id.is_empty() {
+        if now - held.at > KEY_LIFE { return (Run { held: held, phase: .Creating, end: end, now: now }, done(.Gone, "", true)) }
+        let next: Next = if end { create(held) } else { done(.Left, "", false) }
+        return (Run { held: held, phase: .Creating, end: end, now: now }, next)
+    }
+    let next: Next = read_cart(held)
+    (Run { held: held, phase: .Reading, end: end, now: now }, next)
+}
+
+/// A purchase: the record is kept, then the cart made, read for its version and checked out.
+/// `checkout`: the body of `carts.checkout` without `version`, as `{...}`.
+pub fn buy_run(move held: Held, checkout: str, now: i64) -> (Run, Next) {
+    let next: Next = create(held)
+    next.save = true
+    (Run { held: held, phase: .Creating, end: true, buy: checkout.clone(), now: now }, next)
+}
+
+priv fn parsed(body: str) -> std.json.Value {
+    try { std.json.Value.parse(body)? } catch { std.json.Bad { .. } => std.json.Value.Null }
+}
+
+priv fn str_of(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) { .Some(x) => x.as_str() ?? "", .None => "" }
+}
+
+priv fn has(v: std.json.Value, key: str) -> bool {
+    match v.get_view(key) { .Some(x) => !x.is_null(), .None => false }
+}
+
+priv fn member_json(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) { .Some(x) => x.encode(), .None => "" }
+}
+
+/// The cart of a reply: a member of it, or all of it.
+priv fn cart_of(v: std.json.Value) -> std.json.Value {
+    match v.get_view("cart") { .Some(c) => parsed(c.encode()), .None => parsed(v.encode()) }
+}
+
+/// A refusal that says nothing was done. A 408 does not say that, nor do these two.
+priv fn refused(status: i64, v: std.json.Value) -> bool {
+    let code: str = str_of(v, "code")
+    status >= 400i64 && status < 500i64 && status != 408i64 && code != "cart_completed" && code != "idempotency_in_flight"
+}
+
+priv fn first_line(cart: std.json.Value) -> str {
+    let .Some(lines) = cart.get_view("lines") else { return "" }
+    let .Some(line) = lines.at_view(0u64) else { return "" }
+    str_of(line, "id")
+}
+
+priv fn version(cart: std.json.Value) -> i64 {
+    match cart.get_view("version") { .Some(x) => x.as_i64() ?? 0i64, .None => 0i64 }
+}
+
+priv fn placed(cart: std.json.Value, fallback: str) -> Next {
+    let order: str = member_json(cart, "placed")
+    let said: str = if order.is_empty() || order == "null" {
+        if fallback.is_empty() { "{}" } else { "{\"order_id\":${std.json.encode(fallback)}}" }
+    } else { order }
+    done(.Placed, said, true)
+}
+
+/// The next step after the reply to the last call. Status 0: nothing came back.
+pub fn Run.answered(mut r: Run, status: i64, body: str) -> Next {
+    let v: std.json.Value = parsed(body)
+    let good: bool = status >= 200i64 && status < 300i64
+    match r.phase {
+        .Creating => {
+            let token: str = str_of(v, "token")
+            if !good || token.is_empty() {
+                let buying: bool = !r.buy.is_empty()
+                if refused(status, v) { return done(if buying { .Refused } else { .Gone }, body, true) }
+                return done(.Unknown, "", false)
+            }
+            let cart: std.json.Value = cart_of(v)
+            r.held.id = str_of(cart, "id").clone()
+            r.held.token = token.clone()
+            r.phase = if r.buy.is_empty() { .Reading } else { .Versioning }
+            let next: Next = read_cart(r.held)
+            next.save = true
+            next
+        },
+        .Versioning => {
+            let cart: std.json.Value = cart_of(v)
+            if !good { return done(.Unknown, "", false) }
+            r.held.sent = true
+            r.phase = .Ordering
+            let rest: str = r.buy[1u64..r.buy.len()].clone()
+            let next: Next = call(Call { method: "POST", path: "/v1/carts/${r.held.id}/checkout", body: "{\"version\":${version(cart)},$rest", fresh: true, token: r.held.token.clone() })
+            next.save = true
+            next
+        },
+        .Ordering => {
+            if good {
+                // Nothing left to pay: it is placed, and the next press is another purchase.
+                let nothing: bool = match v.get_view("payment") {
+                    .Some(p) => p.is_null() || (match p.get_view("action") { .Some(a) => str_of(a, "kind") == "none", .None => false }),
+                    .None => true,
+                }
+                return done(.Bought, body, nothing)
+            }
+            if refused(status, v) { return done(.Refused, body, true) }
+            done(.Unknown, body, false)
+        },
+        .Reading => r.read(status, v),
+        .Reopening => {
+            let now: str = str_of(v, "status")
+            if now == "paid" || str_of(v, "code") == "order_fixed" {
+                r.phase = .Naming
+                return read_cart(r.held)
+            }
+            if now == "open" { return done(.Gone, "", true) }
+            done(if now == "pending" { .Pending } else { .Unknown }, "", false)
+        },
+        .Naming => {
+            let cart: std.json.Value = cart_of(v)
+            placed(cart, match cart.get_view("open_order") { .Some(o) => str_of(o, "id"), .None => "" })
+        },
+        .Removing => {
+            if good { return done(.Gone, "", true) }
+            let code: str = str_of(v, "code")
+            if code != "cart_completed" && code != "version" && status != 404i64 { return done(.Unknown, "", false) }
+            r.phase = .Reading
+            read_cart(r.held)
+        },
+    }
+}
+
+priv fn Run.read(mut r: Run, status: i64, v: std.json.Value) -> Next {
+    // A session that ended is forgotten by the sender; the read is made again without it.
+    if status == 401i64 && str_of(v, "code") == "session_ended" { return r.again() }
+    // It can never be read: it must not hold express up for ever.
+    if status == 401i64 || status == 403i64 || status == 404i64 { return done(.Gone, "", true) }
+    let cart: std.json.Value = cart_of(v)
+    // Unreadable for a day: its order has expired or been paid, and the mail has gone.
+    if status != 200i64 {
+        let old: bool = r.now - r.held.at > KEY_LIFE
+        return done(if old { .Gone } else { .Unknown }, "", old)
+    }
+    let open: bool = has(cart, "open_order")
+    let state: str = str_of(cart, "status")
+    if state == "completed" && !open { return placed(cart, "") }
+    if state == "open" && !open && r.now - r.held.at > LATE { return done(.Gone, "", true) }
+    if !r.end { return done(.Left, "", false) }
+    if cart.get_view("open_order") is .Some(order) && !order.is_null() {
+        // Made and not paid: it is ended, unless the money was faster.
+        r.phase = .Reopening
+        return call(Call { method: "POST", path: "/v1/carts/${r.held.id}/reopen", body: "{\"order_id\":${std.json.encode(str_of(order, "id"))}}", fresh: true, token: r.held.token.clone() })
+    }
+    let line: str = first_line(cart)
+    // No checkout went out, or the cart has been ended already.
+    if !r.held.sent || line.is_empty() { return done(.Gone, "", true) }
+    // The checkout may still be on its way: a line is taken out, so that it has an old version.
+    r.phase = .Removing
+    call(Call { method: "DELETE", path: "/v1/carts/${r.held.id}/lines/$line?version=${version(cart)}", fresh: true, token: r.held.token.clone() })
+}
+
+priv fn Run.again(mut r: Run) -> Next {
+    r.turn += 1i64
+    if r.turn >= 3i64 { return done(.Unknown, "", false) }
+    read_cart(r.held)
+}
+
+/// Where the lasting record is kept, one per attempt, so that another tab's is never written over.
+pub fn record_name(key: str) -> str { "express.$key" }

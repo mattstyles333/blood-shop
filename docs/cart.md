@@ -34,6 +34,7 @@ sends) and one view struct.
 |---|---|
 | `basket_page`, `drawer` | the basket in every state; the drawer is a `popover` with its button |
 | `contact_page`, `code_page`, `signin_link_page` | email, the emailed code, the sign-in link |
+| `order_sign_in_page` | signing in from an order opened by its mail, to order it on account |
 | `address_page`, `delivery_page`, `pay_page` | the three checkout steps after the email |
 | `order_page` | every state of an order, its open `needs` and the shopper's own parcel |
 | `quote_page` | a quote |
@@ -42,6 +43,10 @@ sends) and one view struct.
 in its states, in three languages.
 
 ## The hosted checkout
+
+A policy or logo address that begins with `/` is a page of the storefront. `GET /v1/store` answers it
+as the shop entered it; the hosted pages put the storefront's address (and a policy's `page_base`)
+before it.
 
 A storefront with no checkout of its own sends the shopper to the `url` of `carts.checkout_link`:
 `/checkout/<storefront>` on the server (`PUBLIC_URL`), which draws these pages and works without
@@ -55,6 +60,16 @@ visit's cookie. It needs `PUBLIC_URL`. The page shows tracking, returns and a re
 invoices as PDF and what is still needed. Mail previews keep the storefront's link.
 
 A shop that runs on something else needs one page: [examples/other-shop](../examples/other-shop).
+
+### Buy links
+
+`/checkout/<storefront>/buy?lines=SKU:2,OTHER&discount=SAVE10` shows what will be bought and one
+"Go to checkout" button: for mails, posts, agents and the no-script `href` of a `data-shop-add`
+button. `variant=var_…:3` names a variant by ID; `country` and `locale` choose prices and words. At
+most 20 lines. A GET writes nothing. The press makes a cart of its own, so a basket the visitor
+already had stays as it was. It opens the hosted checkout, also on a storefront with
+`settings.checkout.own`: that shop holds no token for the new cart. A product that needs choosing, and a gift card, get a link to their
+page. Where prices are hidden the visitor signs in on the same page.
 
 ## Forms and hooks
 

@@ -136,7 +136,7 @@ priv fn write_doc(store: str, order: str, doc: Doc, names: Vec<(i64, str)>, corr
                 'email', nullif(o.email::text, ''),
                 'address', coalesce(o.billing_address, o.shipping_address),
                 'company', c.name, 'vat_number', c.vat_number, 'registration_number', c.registration_number,
-                'po_number', o.po_number, 'order_number', o.number)),
+                'po_number', o.po_number, 'order_number', o.number, 'delivery_day', to_char(o.delivery_day, 'YYYY-MM-DD'))),
             case when o.tax_exempt then 'tax_exempt' end, o.locale,
             $kind = 'invoice' and $shipment = '' and exists (select 1 from invoice x where x.store_id = o.store_id
                 and x.order_id = o.id and x.kind = 'invoice' and x.shipment_id is null)
@@ -221,14 +221,14 @@ priv struct RefRow {
 }
 
 /// An order's documents, oldest first, as its view lists them.
-pub fn documents_of(store: str, order: str, zone: str, locale: str, sees: bool) -> Vec<cart.types.OrderDocument> needs { sql.Db } fails { sql.Error } {
+pub fn documents_of(store: str, order: str, zone: str, locale: str) -> Vec<cart.types.OrderDocument> needs { sql.Db } fails { sql.Error } {
     let out: Vec<cart.types.OrderDocument> = []
     for r in sql"select id, kind, series || lpad(number::text, greatest(5, length(number::text)), '0') as number,
             shop_time(issued_at, ${zone}) as issued_at, gross, currency
         from invoice where store_id = $store and order_id = $order order by issued_at, kind desc, number".query_as<RefRow>()? {
         out.push(cart.types.OrderDocument {
             id: r.id.clone(), kind: r.kind.clone(), number: r.number.clone(), issued_at: r.issued_at.clone(),
-            gross: if sees { .Some(kit.money(r.gross, r.currency.clone(), locale)) } else { .None },
+            gross: .Some(kit.money(r.gross, r.currency.clone(), locale)),
             url: "/v1/orders/$order/documents/${r.id}",
         })
     }

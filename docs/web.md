@@ -159,15 +159,35 @@ question (`result` with an `ask` number) is answered with another `Effect.Pay`, 
 `answer`; the adapter settles the provider's promise with it. An adapter makes no decisions. Load
 the app before the button is shown (`api.ready()`), or the first press comes too late.
 
+The same adapters (`/pay-<provider>.js`, one function `inline`) serve the drawer, `<shop-express>`
+and the hosted checkout, where `pay.js` posts what they tell and the server answers
+(`src/checkout/wallet.blood`, `src/checkout/inline.blood`).
+
+| `data.do` | answered by |
+|---|---|
+| `load` | `ready` |
+| `express` | `ready` (`available`), then `opened`, `quote`, `authorise`, `ended` |
+| `card` | `ready` (`own`: it has its own button) |
+| `check` | `checked` (`error`) |
+| `submit`, `confirm` | `ended` (`status`, `error`) |
+| `answer` | nothing: it settles the `quote` or `authorise` with the same `ask` |
+| `remove` | nothing |
+
+Any of them may be told `failed` (`do`). A closed sheet is `ended` with `closed`.
+
 ## Limits
 
-`host.js` is at most 5,000 bytes brotli, minified.
+`host.js` is at most 5,600 bytes brotli, minified.
 
 ## Who is signed in
 
 A storefront's own sign-in page tells the ready parts through `window.shop.cart` of `/cart.js`, never
 by writing storage itself:
 
+- An address with `?cart=<id>`: that basket is shown for this visit to who signed in and may open
+  it; the kept one stays. Signed out, the sign-in comes first and leads back to the address (the
+  tag's `signin` gets `return_url`).
+- `use(reply)`: `{id, token}`, or the `{cart: {id}, token}` of `carts.create` and `orders.reorder`.
 - `signed_in(reply)`: the whole reply of `POST /v1/auth/sessions`, or the token. Takes over
   `reply.cart`, reads the basket and every `<shop-configurator>` again; resolves when the basket is read.
 - `signed_out()`: forgets the token and the customer's basket.

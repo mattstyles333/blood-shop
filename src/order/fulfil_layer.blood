@@ -98,7 +98,7 @@ pub layer FulfilApi.Live: FulfilApi needs { payment.Desk, sql.Db, sql.pg.Pg, kit
             let wanted: Vec<(str, i64)> = []
             for l in input.lines { wanted.push((l.line_id.clone(), l.quantity)) }
             let swaps: Vec<(str, i64)> = []
-            for s in input.replace_with ?? [] { swaps.push((s.variant.clone(), s.quantity)) }
+            for s in input.replace_with ?? [] { swaps.push((s.variant_id.clone(), s.quantity)) }
             try {
                 ask_return(store, id, wanted, input.reason.clone(), swaps)?
             } catch {
@@ -123,9 +123,9 @@ pub layer FulfilApi.Live: FulfilApi needs { payment.Desk, sql.Db, sql.pg.Pg, kit
                 fail kit.invalid([kit.field_error("answers", "required", "Send answers or tracking.")])
             }
             try {
-                match input.line {
+                match input.line_id {
                     .None => {
-                        if input.tracking is .Some(_) { fail kit.invalid([kit.field_error("line", "required", "Say which line's item the parcel holds.")]) }
+                        if input.tracking is .Some(_) { fail kit.invalid([kit.field_error("line_id", "required", "Say which line's item the parcel holds.")]) }
                         take_phone(store, id, input.answers.clone())?
                     },
                     .Some(line) => {
@@ -189,13 +189,28 @@ pub layer FulfilAdminApi.Live: FulfilAdminApi needs { payment.Desk, sql.Db, sql.
         staff_done(store, id, changed)?
     }
 
-    fn orders_deliver(id: str, shipment: str) -> cart.types.Order fails { http.Answered } {
+    fn orders_ready(id: str, shipment_id: str) -> cart.types.Order fails { http.Answered } {
         let store = kit.need_store()?
         let order = lock_for_staff(store, id)?
         let changed = order is .Some(_)
         if order is .Some(_) {
             try {
-                deliver_parcel(store, id, shipment)?
+                ready_parcel(store, id, shipment_id)?
+            } catch {
+                http.Answered { answer } => fail http.Answered { answer },
+                e => fail kit.db_error(e),
+            }
+        }
+        staff_done(store, id, changed)?
+    }
+
+    fn orders_deliver(id: str, shipment_id: str) -> cart.types.Order fails { http.Answered } {
+        let store = kit.need_store()?
+        let order = lock_for_staff(store, id)?
+        let changed = order is .Some(_)
+        if order is .Some(_) {
+            try {
+                deliver_parcel(store, id, shipment_id)?
             } catch {
                 http.Answered { answer } => fail http.Answered { answer },
                 e => fail kit.db_error(e),
@@ -210,7 +225,7 @@ pub layer FulfilAdminApi.Live: FulfilAdminApi needs { payment.Desk, sql.Db, sql.
         let changed = order is .Some(_)
         if order is .Some(order) {
             try {
-                move_intake(store, id, input.line.clone(), input.status.clone(), input.note.clone(), input.carrier.clone(), input.tracking_number.clone(), input.tracking_url.clone(), input.label_url.clone())?
+                move_intake(store, id, input.line_id.clone(), input.status.clone(), input.note.clone(), input.carrier.clone(), input.tracking_number.clone(), input.tracking_url.clone(), input.label_url.clone())?
             } catch {
                 http.Answered { answer } => fail http.Answered { answer },
                 e => fail kit.db_error(e),
@@ -225,7 +240,7 @@ pub layer FulfilAdminApi.Live: FulfilAdminApi needs { payment.Desk, sql.Db, sql.
         let changed = order is .Some(_)
         if order is .Some(order) {
             try {
-                answer_line(id, input.line.clone(), "{${std.json.encode(need)}:${input.answer.text}}", Answerer.Staff)?
+                answer_line(id, input.line_id.clone(), "{${std.json.encode(need)}:${input.answer.text}}", Answerer.Staff)?
             } catch {
                 http.Answered { answer } => fail http.Answered { answer },
                 e => fail kit.db_error(e),
@@ -240,7 +255,7 @@ pub layer FulfilAdminApi.Live: FulfilAdminApi needs { payment.Desk, sql.Db, sql.
         let changed = order is .Some(_)
         if order is .Some(order) {
             try {
-                waive_step(id, input.line.clone(), need)?
+                waive_step(id, input.line_id.clone(), need)?
             } catch {
                 http.Answered { answer } => fail http.Answered { answer },
                 e => fail kit.db_error(e),

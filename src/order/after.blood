@@ -80,7 +80,7 @@ pub fn pay(ask: Pay) -> cart.types.OrderReply needs { sql.Db, sql.pg.Pg, kit.Ctx
     pay_check(store, ask)?
     let closed = close_live(store, order)?
     if on_account {
-        kit.tx { tx => pay_on_account(tx, store, order, o.company_id ?? "") }?
+        kit.tx { tx => pay_on_account(tx, store, order, o.company_id ?? "", ask.expected_due) }?
     } else {
         let done = payment.with_payment<str>(store, payment.Want.Create,
             { tx => pay_step(tx, store, ask, way, closed, outcome, provider) },
@@ -128,17 +128,30 @@ priv fn pay_step(tx: u64, store: str, ask: Pay, way: cart.types.PaymentCode, clo
     }
 }
 
-priv fn pay_on_account(tx: u64, store: str, order: str, company_id: str) -> Result<(), http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+priv fn pay_on_account(tx: u64, store: str, order: str, company_id: str, expected_due: Option<i64>) -> Result<(), http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     provide { sql.InTx(tx) } {
         try {
             let _ = lock_rows(store, order)?
             if !payment.settled(store, order)? { fail being_paid() }
             let .Some(locked) = company.lock_company(store, company_id)? else { fail kit.not_found() }
+            let currency = sql"select currency from orders where store_id = $store and id = $order".scalar<str>()?
+            // The held gift cards pay first: the credit and order limits are asked for the rest.
+            if waits_on_buyer(store, order)? {
+                let _ = credit.spend_gifts(store, order, currency, engine.smallest_charge(currency))?
+            }
+            let due = credit.owed(store, order, currency)?
+            if expected_due is .Some(expected) {
+                if expected != due { fail kit.refuse("price_changed", "What is left to pay has changed.") }
+            }
             let terms = company.check_terms_to_pay(locked, order)?
-            give_number(store, order)?
-            let _ = sql"update orders set status = 'confirmed', payment_due_at = null,
-                terms_due_at = now() + make_interval(days => ${terms.days}::int) where store_id = $store and id = $order".exec()?
-            place_order(store, order)?
+            if due == 0 {
+                confirm_paid(store, order)?
+            } else {
+                give_number(store, order)?
+                let _ = sql"update orders set status = 'confirmed', payment_due_at = null,
+                    terms_due_at = now() + make_interval(days => ${terms.days}::int) where store_id = $store and id = $order".exec()?
+                place_order(store, order)?
+            }
             after_ledger(store, order)?
             kit.Ctx.made(order)
             .Ok(())
