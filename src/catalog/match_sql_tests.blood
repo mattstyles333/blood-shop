@@ -1,0 +1,35 @@
+/// A collection is read as a table of products, so that no caller can hand its rule a wrong one.
+namespace catalog
+
+priv fn ruled(rule: Option<Rule>) -> AdminCollection {
+    AdminCollection {
+        id: "col_1", handle: "red", title: "Red", description: "", content: kit.empty_object(), seo: kit.empty_object(),
+        media: [], rule: rule.clone(), position: 0, status: ProductStatus.Active, products: [],
+    }
+}
+
+priv fn text_of(rule: Option<Rule>) -> str fails { sql.Error } {
+    let (text, _) = member_rows("store_1", ruled(rule)).build(sql.Dialect.Postgres)?
+    text
+}
+
+test "a rule brings the table it reads the product's number from" {
+    let terms: Vec<RuleTerm> = [
+        RuleTerm { option: .Some("colour"), r#in: .Some(["red"]) },
+        RuleTerm { attribute: .Some("shape"), r#in: .Some(["round"]) },
+        RuleTerm { attribute: .Some("width"), gte: .Some(50.0) },
+        RuleTerm { brand: .Some(["Acme"]) },
+        RuleTerm { kind: .Some(["goods"]) },
+    ]
+    for term in terms {
+        let all = text_of(.Some(Rule { all: [term.clone()] }))?
+        assert all.starts_with("(select p.* from product_row p where p.store_id = ")
+        let any = text_of(.Some(Rule { any: [term.clone()] }))?
+        assert any.starts_with("(select p.* from product_row p where p.store_id = ")
+    }
+}
+
+test "a rule without terms keeps nothing but what is picked by hand" {
+    assert text_of(.Some(Rule {}))? == text_of(.None)?
+    assert text_of(.None)?.ends_with(" or false))")
+}

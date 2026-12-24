@@ -65,16 +65,20 @@ priv fn range_ids(text: str) -> Vec<str> fails { sql.Error } {
     try { std.json.decode<Vec<str>>(text)? } catch { _ => fail sql.Error.Decode }
 }
 
-/// `product p` is in one of these collections.
+/// `p.id` is a product in one of these collections.
 priv fn range_members(store: str, ids: Vec<str>) -> sql.Query needs { sql.Db } fails { sql.Error } {
     if ids.len() == 0u64 { return sql"false" }
     let wanted = std.json.encode(ids)
     let cond = sql"c.id in (select jsonb_array_elements_text(${wanted}::jsonb))"
     let rows = collection_select(store, cond).query_as<DocRow>()?
     let parts: Vec<sql.Query> = []
-    for c in decode_docs<AdminCollection>(rows)? { parts.push(member_condition(store, c)) }
+    for c in decode_docs<AdminCollection>(rows)? {
+        let members = member_rows(store, c)
+        parts.push(sql"select m.id from $members m")
+    }
     if parts.len() == 0u64 { return sql"false" }
-    sql.join_queries(parts.view_of(), " or ")
+    let every = sql.join_queries(parts.view_of(), " union all ")
+    sql"p.id in ($every)"
 }
 
 priv fn copied(ids: Vec<str>) -> Vec<str> {

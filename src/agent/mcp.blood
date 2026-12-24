@@ -58,9 +58,13 @@ pub fn member(value: std.json.Value, name: str) -> Option<std.json.Value> {
     .None
 }
 
+/// As `member`, without a copy: the document is large and is asked for every tool.
+priv fn seen(value: std.json.Value, name: str) -> Option<view std.json.Value> { value.get_first_view(name) }
+
 pub fn text_of(value: std.json.Value, name: str) -> str {
-    match member(value, name) {
-        .Some(std.json.Value.Str { value: text }) => text.clone(),
+    let .Some(found) = seen(value, name) else { return "" }
+    match found {
+        std.json.Value.Str { value: text } => text.clone(),
         _ => "",
     }
 }
@@ -137,12 +141,12 @@ priv fn refs_of(value: std.json.Value, mut names: Vec<str>) {
                     let name = target.replace("#/components/schemas/", "")
                     if !names.contains(name.clone()) { names.push(name) }
                 } else {
-                    refs_of(values[i].clone(), mut names)
+                    refs_of(values[i], mut names)
                 }
             }
         },
         std.json.Value.List { items } => {
-            for i in 0u64..items.len() { refs_of(items[i].clone(), mut names) }
+            for i in 0u64..items.len() { refs_of(items[i], mut names) }
         },
         _ => (),
     }
@@ -167,20 +171,26 @@ priv fn header_of(headers: Vec<str>, argument: str) -> Option<str> {
 }
 
 /// The operation's object in the OpenAPI document.
-pub fn operation_of_spec(spec: std.json.Value, op: ToolOp) -> std.json.Value {
-    let paths = member(spec, "paths") ?? std.json.Value.Null
-    let item = member(paths, op.path) ?? std.json.Value.Null
-    member(item, lower(op.method)) ?? std.json.Value.Null
+pub fn operation_of_spec(spec: std.json.Value, op: ToolOp) -> Option<view std.json.Value> {
+    let .Some(paths) = seen(spec, "paths") else { return .None }
+    let .Some(item) = seen(paths, op.path) else { return .None }
+    seen(item, lower(op.method))
+}
+
+/// The kinds of body an operation takes, by media type.
+priv fn content_of(operation: std.json.Value) -> Option<view std.json.Value> {
+    let .Some(body) = seen(operation, "requestBody") else { return .None }
+    seen(body, "content")
 }
 
 /// `op` with what only the OpenAPI document says: query parameters and headers added around the
 /// handler, and whether the body is a file.
 pub fn with_spec(spec: std.json.Value, move op: ToolOp) -> ToolOp {
-    let operation = operation_of_spec(spec, op)
-    if member(operation, "parameters") is .Some(std.json.Value.List { items }) {
+    let .Some(operation) = operation_of_spec(spec, op) else { return op }
+    if seen(operation, "parameters") is .Some(parameters) && parameters is std.json.Value.List { items } {
         for i in 0u64..items.len() {
-            let name = text_of(items[i].clone(), "name")
-            let at = text_of(items[i].clone(), "in")
+            let name = text_of(items[i], "name")
+            let at = text_of(items[i], "in")
             if at == "query" && !op.query.contains(name.clone()) {
                 op.query.push(name)
             } else if at == "header" && name != "Idempotency-Key" {
@@ -188,8 +198,7 @@ pub fn with_spec(spec: std.json.Value, move op: ToolOp) -> ToolOp {
             }
         }
     }
-    let content = member(member(operation, "requestBody") ?? std.json.Value.Null, "content") ?? std.json.Value.Null
-    op.file = member(content, "application/octet-stream") is .Some(_)
+    if content_of(operation) is .Some(content) { op.file = seen(content, "application/octet-stream") is .Some(_) }
     op
 }
 
@@ -217,58 +226,69 @@ priv fn lower(method: str) -> str {
 /// The `initialize` versions this server speaks.
 pub fn is_legacy(version: str) -> bool { MCP_LEGACY[0u64] == version || MCP_LEGACY[1u64] == version || MCP_LEGACY[2u64] == version }
 
+/// The component `name` of the document.
+priv fn component(spec: std.json.Value, name: str) -> Option<view std.json.Value> {
+    let .Some(components) = seen(spec, "components") else { return .None }
+    let .Some(schemas) = seen(components, "schemas") else { return .None }
+    seen(schemas, name)
+}
+
+/// The schema of an operation's JSON body, a component where it names one.
+priv fn body_schema(spec: std.json.Value, operation: std.json.Value) -> Option<view std.json.Value> {
+    let .Some(content) = content_of(operation) else { return .None }
+    let .Some(json) = seen(content, "application/json") else { return .None }
+    let .Some(schema) = seen(json, "schema") else { return .None }
+    let target = text_of(schema, "$$ref")
+    if target.len() > 0u64 { component(spec, target.replace("#/components/schemas/", "")) } else { .Some(schema) }
+}
+
 /// The arguments of one tool: path and query parameters, the tokens it takes and the body's own
 /// fields, side by side.
 pub fn input_schema(spec: std.json.Value, op: ToolOp) -> str {
-    let components = member(member(spec, "components") ?? std.json.Value.Null, "schemas") ?? std.json.Value.Null
-    let operation = operation_of_spec(spec, op)
     let properties: str = ""
     let taken: Vec<str> = []
     let required: Vec<str> = []
     let refs: Vec<str> = []
-    if member(operation, "parameters") is .Some(std.json.Value.List { items }) {
-        for i in 0u64..items.len() {
-            let parameter = items[i].clone()
-            let at = text_of(parameter.clone(), "in")
-            let name = if at == "header" {
-                header_argument(text_of(parameter.clone(), "name"))
-            } else {
-                text_of(parameter.clone(), "name")
-            }
-            let schema = member(parameter.clone(), "schema") ?? std.json.Value.Null
-            refs_of(schema.clone(), mut refs)
-            if at == "path" { required.push(name.clone()) }
-            property(mut properties, mut taken, name, local_refs(schema))
-        }
-    }
-    if member(operation, "security") is .Some(std.json.Value.List { items }) {
-        for (scheme, name) in [("cartToken", "cart_token"), ("orderToken", "order_token"), ("quoteToken", "quote_token"), ("customerToken", "customer_token")] {
-            let used = false
+    if operation_of_spec(spec, op) is .Some(operation) {
+        if seen(operation, "parameters") is .Some(parameters) && parameters is std.json.Value.List { items } {
             for i in 0u64..items.len() {
-                if member(items[i].clone(), scheme) is .Some(_) { used = true }
+                let at = text_of(items[i], "in")
+                let wire = text_of(items[i], "name")
+                let name = if at == "header" { header_argument(wire) } else { wire }
+                if at == "path" { required.push(name.clone()) }
+                match seen(items[i], "schema") {
+                    .Some(schema) => {
+                        refs_of(schema, mut refs)
+                        property(mut properties, mut taken, name, local_refs(schema))
+                    },
+                    .None => property(mut properties, mut taken, name, "null"),
+                }
             }
-            if used { property(mut properties, mut taken, name.clone(), "{\"type\":\"string\"}") }
         }
-    }
-    let content = member(member(operation, "requestBody") ?? std.json.Value.Null, "content") ?? std.json.Value.Null
-    let schema = member(member(content, "application/json") ?? std.json.Value.Null, "schema") ?? std.json.Value.Null
-    let body = match member(schema.clone(), "$$ref") {
-        .Some(std.json.Value.Str { value: target }) => member(components.clone(), target.replace("#/components/schemas/", "")) ?? std.json.Value.Null,
-        _ => schema.clone(),
-    }
-    if member(body.clone(), "properties") is .Some(std.json.Value.Object { keys, values }) {
-        for i in 0u64..keys.len() {
-            refs_of(values[i].clone(), mut refs)
-            let shown: str = if op.params.contains(keys[i].clone()) || op.query.contains(keys[i].clone()) { "body_${keys[i]}" } else { keys[i].clone() }
-            property(mut properties, mut taken, shown, local_refs(values[i].clone()))
+        if seen(operation, "security") is .Some(security) && security is std.json.Value.List { items } {
+            for (scheme, name) in [("cartToken", "cart_token"), ("orderToken", "order_token"), ("quoteToken", "quote_token"), ("customerToken", "customer_token")] {
+                let used = false
+                for i in 0u64..items.len() {
+                    if seen(items[i], scheme) is .Some(_) { used = true }
+                }
+                if used { property(mut properties, mut taken, name.clone(), "{\"type\":\"string\"}") }
+            }
         }
-    }
-    if member(body, "required") is .Some(std.json.Value.List { items }) {
-        for i in 0u64..items.len() {
-            let name = items[i].clone()
-            if name is std.json.Value.Str { value: text } {
-                let shown: str = if op.params.contains(text.clone()) || op.query.contains(text.clone()) { "body_${text}" } else { text.clone() }
-                if !required.contains(shown.clone()) { required.push(shown) }
+        if body_schema(spec, operation) is .Some(body) {
+            if seen(body, "properties") is .Some(fields) && fields is std.json.Value.Object { keys, values } {
+                for i in 0u64..keys.len() {
+                    refs_of(values[i], mut refs)
+                    let shown: str = if op.params.contains(keys[i].clone()) || op.query.contains(keys[i].clone()) { "body_${keys[i]}" } else { keys[i].clone() }
+                    property(mut properties, mut taken, shown, local_refs(values[i]))
+                }
+            }
+            if seen(body, "required") is .Some(needed) && needed is std.json.Value.List { items } {
+                for i in 0u64..items.len() {
+                    if items[i] is std.json.Value.Str { value: text } {
+                        let shown: str = if op.params.contains(text.clone()) || op.query.contains(text.clone()) { "body_${text}" } else { text.clone() }
+                        if !required.contains(shown.clone()) { required.push(shown) }
+                    }
+                }
             }
         }
     }
@@ -282,10 +302,14 @@ pub fn input_schema(spec: std.json.Value, op: ToolOp) -> str {
     while at < refs.len() {
         let name: str = refs[at].clone()
         at += 1u64
-        let found = member(components.clone(), name.clone()) ?? std.json.Value.Null
-        refs_of(found.clone(), mut refs)
         if defs.len() > 0u64 { defs.push(",") }
-        defs.push("${std.json.encode(name)}:${local_refs(found)}")
+        match component(spec, name) {
+            .Some(found) => {
+                refs_of(found, mut refs)
+                defs.push("${std.json.encode(name)}:${local_refs(found)}")
+            },
+            .None => defs.push("${std.json.encode(name)}:null"),
+        }
     }
     let out: str = "{\"type\":\"object\",\"properties\":{$properties}"
     if required.len() > 0u64 { out.push(",\"required\":${std.json.encode(required)}") }
@@ -294,13 +318,9 @@ pub fn input_schema(spec: std.json.Value, op: ToolOp) -> str {
     out
 }
 
-pub fn tools_json(spec: std.json.Value, ops: Vec<ToolOp>) -> str {
-    let out: str = ""
-    for op in ops {
-        if out.len() > 0u64 { out.push(",") }
-        out.push(tool_json(op.id, title_of(op.summary), op.summary, input_schema(spec.clone(), op.clone()), annotations(op.clone())))
-    }
-    "[$out]"
+/// One operation as `tools/list` shows it, `op` from `with_spec`.
+pub fn tool_text(spec: std.json.Value, op: ToolOp) -> str {
+    tool_json(op.id, title_of(op.summary), op.summary, input_schema(spec, op), annotations(op))
 }
 
 pub fn tool_json(id: str, title: str, description: str, schema: str, hints: str) -> str {

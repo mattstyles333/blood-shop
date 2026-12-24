@@ -312,12 +312,15 @@ export function createStore(options: Options) {
   }
 
   let draining: Promise<void> | null = null;
+  /** The last loop came to its end, and was not cut off by a fault. */
+  let ended = false;
   /** Sends the queue, one write at a time. Resolves when nothing is left to send. */
   function drain(): Promise<void> {
     draining ??= (async () => {
       let wait = 1000;
       let conflicts = 0;
       let reopens = 0;
+      ended = false;
       while (state.queue.length || state.stale) {
         const at = time;
         if (state.stale && !(await read())) {
@@ -372,9 +375,13 @@ export function createStore(options: Options) {
         }
         emit();
       }
+      ended = true;
     })().finally(() => {
       draining = null;
       emit();
+      // The page answers a saved write at once, as with its choice of delivery: what it queued after
+      // the loop had looked for the last time, and before this ran, is sent too. Not after a fault.
+      if (ended && (state.queue.length || state.stale)) return drain();
     });
     return draining;
   }
@@ -546,13 +553,15 @@ export function createStore(options: Options) {
       if (adding.sent) adding.then = quantity;
       else if (quantity) adding.item = { ...adding.item, quantity };
       else state.queue.splice(state.queue.indexOf(adding), 1);
-      return emit();
+      emit();
+      return void drain();
     }
     const line = lineOf(row);
     const queued = state.queue.find((write) => write.kind === "set" && write.line === line && !write.sent) as Extract<Write, { kind: "set" }> | undefined;
     if (queued) {
       queued.quantity = quantity;
-      return emit();
+      emit();
+      return void drain();
     }
     push({ kind: "set", key: key(), line, quantity });
   }
@@ -569,7 +578,8 @@ export function createStore(options: Options) {
         Object.assign(tail.patch, body);
         if (more.wait) tail.done.push(done);
         else done({ ok: true });
-        return emit();
+        emit();
+        return void drain();
       }
       push({ kind: "patch", key: key(), patch: body, ...(more.codes && { codes: more.codes }), ...(more.gift && { gift: more.gift }), done: more.wait ? [done] : [] });
       if (!more.wait) done({ ok: true });
