@@ -19,7 +19,7 @@ export function Delivery() {
       options={shippingOptions.map((each) => ({
         value: each.code,
         label: each.name,
-        detail: each.arrives ? days(say.locale, each.arrives.from, each.arrives.to) : (each.description ?? undefined),
+        detail: each.arrives ? days(say, each.arrives.from, each.arrives.to) : (each.description ?? undefined),
         side: <Money value={each.amount ? (each.amount.amount === 0 ? say("free") : each.amount.display) : say("onreq")} />,
       }))}
     />
@@ -34,7 +34,9 @@ function Sure() {
   const returns = store?.policies.find((each) => each.code === "returns");
   const terms = store?.policies.find((each) => each.code === "terms");
   const mail = store?.contact.email;
-  const when = cart ? deliveryLine(cart, say) : "";
+  // The delivery line again only where it says a day.
+  const dated = !!(cart?.delivery_estimate?.arrives || cart?.shipping_options.some((each) => each.selected && each.arrives));
+  const when = cart && dated ? deliveryLine(cart, say) : "";
   return (
     <div className="bsc-sure">
       {when && <p>{when}</p>}
@@ -74,6 +76,11 @@ export function Payment({ waiting }: { waiting: boolean }) {
               ? say("pay.go", { x: amount })
               : say("ck.pay");
   const busy = waiting || payment.busy;
+  const pays = !quote && !approval && !!due && due.amount > 0;
+  // A list to choose from only where the choice is a real one: a company that may pay on account.
+  const listed = payment.methods.length > 1 && payment.methods.some((each) => each.code === "invoice");
+  const main = payment.methods.find((each) => each.code === "card") ?? payment.methods[0];
+  const others = payment.methods.filter((each) => each !== main && each.code !== "none");
   const ask = async (call: () => Promise<{ ok: boolean; message?: string }>, done: string) => {
     const result = await call();
     setSaid(result.ok ? done : (result.message ?? ""));
@@ -83,14 +90,28 @@ export function Payment({ waiting }: { waiting: boolean }) {
       <h2 id="bsc-pay-h" className={quote || approval || (due && due.amount === 0) ? "bsc-sr" : undefined}>
         {say("ck.payment")}
       </h2>
-      {!quote && !approval && due && due.amount > 0 && payment.methods.length > 1 && (
+      {pays && listed && (
         <Choice legend={say("ck.payment")} value={payment.method} onChange={(code) => payment.choose(code as PaymentCode)} options={payment.methods.map((each) => ({ value: each.code, label: each.label }))} />
       )}
       {/* The provider's own fields: the element stays, so that they are drawn once. */}
-      <div className="bsc-card" ref={payment.fieldsRef} hidden={status.step !== "payment"} />
+      <div className="bsc-card" ref={payment.fieldsRef} hidden={payment.ownButton ? status.step !== "payment" : !pays} />
       {payment.fieldsState === "loading" && <div className="bsc-bone" />}
       {payment.fieldsState === "failed" && <Notice tone="bad" role="alert" title={say("broke.msg")} />}
-      {status.step === "payment" && payment.methods.find((each) => each.code === payment.method)?.provider === "test" && <p className="bsc-hint">{say("test.note")}</p>}
+      {pays && payment.methods.find((each) => each.code === payment.method)?.provider === "test" && <p className="bsc-hint">{say("test.note")}</p>}
+      {/* Card first: every other way is one quiet line under its fields. */}
+      {pays && !listed && others.length > 0 && (
+        <p className="bsc-ways">
+          {others.map((each) => {
+            const back = payment.method === each.code;
+            const to = back ? main! : each;
+            return (
+              <button key={each.code} type="button" className="bsc-link" onClick={() => payment.choose(to.code)}>
+                {!back ? say("ck.pay.with", { x: to.label }) : to.code === "card" ? say("ck.pay.card") : say("ck.pay.with", { x: to.label })}
+              </button>
+            );
+          })}
+        </p>
+      )}
       {asking && !approval && (
         <Notice title={asking.message}>
           <button type="button" className="bsc-quiet" onClick={() => void ask(() => requestApproval(), say("approval.sent"))}>

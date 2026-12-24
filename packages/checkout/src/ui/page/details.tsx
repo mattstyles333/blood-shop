@@ -174,11 +174,16 @@ export function Address({ draft, fault }: Said) {
       </div>
     );
 
+  const rest = land.fields.filter((each) => each.name !== "first_name" && each.name !== "last_name");
+  const folded = rest.filter((each) => FOLDED[each.name] && !each.required && !draft.value(each.name as Key) && !opened[each.name]);
+  // On a phone, company and second line are one link, so that the form ends higher.
+  const both = ["company", "line2"].every((name) => folded.some((each) => each.name === name));
   const field = (each: CountryField) => {
     const key = each.name as Key;
     const common = {
       key,
-      label: each.label,
+      // "Address" while the second line is folded: there is no line 2 to tell it from.
+      label: key === "line1" && folded.some((other) => other.name === "line2") ? say("ck.address") : each.label,
       name: each.name,
       autoComplete: each.autocomplete,
       required: each.required,
@@ -198,8 +203,6 @@ export function Address({ draft, fault }: Said) {
       />
     );
   };
-  const rest = land.fields.filter((each) => each.name !== "first_name" && each.name !== "last_name");
-  const folded = rest.filter((each) => FOLDED[each.name] && !each.required && !draft.value(each.name as Key) && !opened[each.name]);
   return (
     <>
       {searching ? (
@@ -219,8 +222,13 @@ export function Address({ draft, fault }: Said) {
       )}
       {!searching && folded.length > 0 && (
         <p className="bsc-more">
+          {both && (
+            <button type="button" className="bsc-link bsc-both" onClick={() => setOpened({ ...opened, company: true, line2: true })}>
+              {say("ck.more.add")}
+            </button>
+          )}
           {folded.map((each) => (
-            <button key={each.name} type="button" className="bsc-link" onClick={() => setOpened({ ...opened, [each.name]: true })}>
+            <button key={each.name} type="button" className={both && (each.name === "company" || each.name === "line2") ? "bsc-link bsc-each" : "bsc-link"} onClick={() => setOpened({ ...opened, [each.name]: true })}>
               {say(FOLDED[each.name]!)}
             </button>
           ))}
