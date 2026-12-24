@@ -1265,9 +1265,25 @@ Staff read a company's shared lists (`/v1/admin/companies/{id}/order_lists`). Er
 removes their own lists; a shared one stays with the company, without them. A company that is not
 approved (suspended or rejected) reaches none of its lists.
 
+## Safe to change together, safe to rehearse
+
+Nothing here is written per record (`src/app/guard.blood`, rules in `src/kit/version.blood`).
+
+- A staff `GET` whose path also takes a `PATCH`, `PUT` or `DELETE` answers an `ETag`, made from the
+  reply (without a query string). Such a write takes `If-Match`: the server holds an advisory lock on
+  the record, reads it through that `GET` in the write's transaction and answers 412
+  `precondition_failed` with the present `ETag` and the fields that changed. So give a record staff
+  can change a single `GET` on the same path (a list, with `limit` or `cursor`, gives no version).
+  When that read refuses or finds nothing, the write with `If-Match` is refused. An `own_tx` write refuses `If-Match`.
+- `?dry_run=true` runs the handler and never commits. It is taken on every `DELETE` and on any write
+  of the resources in `kit.REHEARSED`; never on an `own_tx` write. **A handler of those must do
+  nothing outside its database transaction.**
+- On `PUT`, `PATCH` and `DELETE` a handler need not ask `kit.replay()`: the server keeps the reply,
+  encrypted, for the key's 24 hours. A replayed answer has `Idempotency-Replayed: true`.
+
 ## Idempotency keys
 
-The server takes `Idempotency-Key` on every POST made with a key, except sign-in, `configure`, MCP
+The server takes `Idempotency-Key` on every POST, PUT, PATCH and DELETE made with a key, except sign-in, `configure`, MCP
 (`kit.takes_key`) and a POST whose doc comment says `Reads only.`. A key is 16 to 200 visible ASCII
 characters; a header that is empty or not that is 422, never ignored. A handler that makes something
 does two things:
@@ -1281,7 +1297,7 @@ kit.Ctx.made(id)                                       // in the transaction tha
 - The row is completed in that same transaction (the server's, or the `kit.tx` of an `own_tx`
   operation), so the work and the key are saved together or not at all. A repeat gets `.Some(id)`,
   runs the access checks again and builds the reply from the resource as it is now; a holder token
-  in it is the same as before. No key, reply body or token is stored, only hashes.
+  in it is the same as before. For a POST no key, reply body or token is stored, only hashes.
 - **Every POST that takes a key does both**, also one that only acts on a resource. It names what it
   made: a refund names the refund, not the order.
 - In a wrapped handler, one that did not ask or named nothing is answered `internal` and rolled back.

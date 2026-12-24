@@ -11844,4 +11844,6 @@ export type ProblemCode =
   /** 409 Credit left. Spend the credit, or send forfeit_credit. */
   | "credit_left"
   /** 409 In use. Take it off everything that names it, then delete it. */
-  | "in_use";
+  | "in_use"
+  /** 412 Changed since you read it. GET the record again, put your change on it, and send If-Match with its ETag. */
+  | "precondition_failed";

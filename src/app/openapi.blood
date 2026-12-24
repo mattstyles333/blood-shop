@@ -129,7 +129,7 @@ priv fn spec_method(method: http.Method) -> str {
     }
 }
 
-priv fn operation_json(route: kit.Route, all: Vec<Component>, split: Vec<str>) -> str {
+priv fn operation_json(route: kit.Route, all: Vec<Component>, split: Vec<str>, versioned: bool) -> str {
     let (whole, notes) = split_doc(route.doc.doc)
     let (unfiltered, filters) = take_marked(whole, "Filters:")
     let (about, refuses) = take_marked(unfiltered, "Refuses:")
@@ -189,8 +189,27 @@ priv fn operation_json(route: kit.Route, all: Vec<Component>, split: Vec<str>) -
         if params.len() > 0u64 { params.push(",") }
         params.push(IDEMPOTENCY_PARAMETER)
     }
+    if versioned {
+        if params.len() > 0u64 { params.push(",") }
+        params.push(IF_MATCH_PARAMETER)
+    }
+    if kit.takes_dry_run(kit.method_word("${route.ep.method}"), route.ep.path, route.own_tx) && !route.ep.params.any({ p => p.wire_name == "dry_run" }) {
+        if params.len() > 0u64 { params.push(",") }
+        params.push(DRY_RUN_PARAMETER)
+    }
     let codes: str = if refuses.len() > 0u64 { "\"x-problem-codes\":${code_list(refuses)}," } else { "" }
     "{$codes\"security\":${security_of(method, route.ep.path)},\"operationId\":${quoted(route.operation)},\"summary\":${quoted(summary)},\"description\":${quoted(about)},\"tags\":[${quoted(tag_of(route.operation))}],\"parameters\":[$params]$body,\"responses\":{\"${route.ep.status}\":$ok,\"4XX\":$refusal,\"default\":$refusal}}"
+}
+
+priv const IF_MATCH_PARAMETER: str = "{\"name\":\"If-Match\",\"in\":\"header\",\"required\":false,\"schema\":{\"type\":\"string\"},\"description\":\"The ETag of your read of this record. 412 when it has changed since, naming the fields.\"}"
+
+priv const DRY_RUN_PARAMETER: str = "{\"name\":\"dry_run\",\"in\":\"query\",\"required\":false,\"schema\":{\"type\":\"boolean\"},\"description\":\"true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing.\"}"
+
+/// Whether the write `route` has a version to compare: a `GET` of the same path.
+priv fn has_read(routes: Vec<kit.Route>, route: kit.Route) -> bool {
+    !route.own_tx && kit.admin_path(route.ep.path)
+        && (route.ep.method is http.Method.Patch || route.ep.method is http.Method.Put || route.ep.method is http.Method.Delete)
+        && routes.any({ r => single_read(r) && r.ep.path == route.ep.path })
 }
 
 /// `{"anyOf":[X,{"type":"null"}]}` back to `X`.
@@ -304,7 +323,7 @@ pub fn openapi(routes: Vec<kit.Route>) -> str fails { BadRoutes } {
         for route in routes {
             if route.ep.path != path { continue }
             if ops.len() > 0u64 { ops.push(",") }
-            ops.push("\"${spec_method(route.ep.method)}\":${operation_json(route, all, split)}")
+            ops.push("\"${spec_method(route.ep.method)}\":${operation_json(route, all, split, has_read(routes, route))}")
         }
         if path_json.len() > 0u64 { path_json.push(",") }
         path_json.push("${quoted(path)}:{$ops}")
