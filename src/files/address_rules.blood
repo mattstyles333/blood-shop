@@ -1,0 +1,62 @@
+/// Rules of a file fetched from an address: values in, values out.
+namespace files
+
+/// Redirects followed before giving up.
+pub const FETCH_HOPS: u64 = 3u64
+
+priv const INSTEAD: str = "Send the file itself as `file.base64` instead."
+
+/// Why an address may not be fetched, before anything is sent. A path or query may hold encoded
+/// slashes, as links to stored files do: no path leads past the check of the host. `proxied` is for a server behind
+/// the egress proxy, which takes a host by name or IPv4 address only.
+pub fn fetch_fault(url: str, proxied: bool) -> Option<str> {
+    if url.len() > 4000u64 { return .Some("Use at most 4000 characters. $INSTEAD") }
+    let parsed: Option<http.Url> = try { .Some(http.parse_url(url)?) } catch { _ => .None }
+    let .Some(u) = parsed else { return .Some("This is not an https address. $INSTEAD") }
+    if !(u.scheme is http.Scheme.Https) || u.port != 443u16 { return .Some("Use https on port 443. $INSTEAD") }
+    if events.inward_host(u.host) { return .Some("This address is not on the public internet. $INSTEAD") }
+    if proxied && u.host.starts_with("[") { return .Some("Use an address with a host name. $INSTEAD") }
+    .None
+}
+
+/// Where to ask the proxy for `u`: the host, in small letters, is the first part of the path.
+pub fn proxied_address(proxy: str, u: http.Url) -> str {
+    let bytes: [u8] = u.host
+    let small: Vec<u8> = []
+    for i in 0u64..bytes.len { small.push(if bytes[i] >= 'A' && bytes[i] <= 'Z' { bytes[i] + 32u8 } else { bytes[i] }) }
+    let host: str = std.bytes.to_str(small) ?? ""
+    let target: str = if u.target.starts_with("/") { u.target.clone() } else { "/${u.target}" }
+    "$proxy/$host$target"
+}
+
+/// What to tell the caller of a fault the proxy names in `X-Fetch-Fault`.
+pub fn proxy_fault(fault: str) -> str {
+    // The tunnel's own answers: 403 is a refused address, 503 a name or host that does not answer.
+    if fault == "Forbidden" { return "This address leads to a machine that is not on the public internet. $INSTEAD" }
+    if fault.contains("certificate") { return "This host's certificate is not valid for its name. $INSTEAD" }
+    "This host does not answer: check the name, and that it serves https on port 443. $INSTEAD"
+}
+
+/// What to tell the caller of a reply that is no file.
+pub fn status_fault(status: u16) -> str {
+    "The address answered $status, not 200: it must give the file without signing in. $INSTEAD"
+}
+
+/// The address a redirect leads to, or why it is not followed.
+pub fn next_address(from: str, location: str, proxied: bool) -> Result<str, str> {
+    let next: Option<str> = try {
+        .Some(http.url_text(http.resolve_location(http.parse_url(from)?, location)?))
+    } catch { _ => .None }
+    let .Some(url) = next else { return .Err("It redirects to something that is not an address. $INSTEAD") }
+    if fetch_fault(url, proxied) is .Some(why) { return .Err("It redirects to an address that is refused. $why") }
+    .Ok(url)
+}
+
+/// The last part of an address's path, for a file sent without a name.
+pub fn name_in(url: str) -> str {
+    let path: str = url.split("?")[0u64].split("#")[0u64].clone()
+    let parts = path.split("/")
+    // `https:`, nothing, the host: a name comes after these.
+    if parts.len() < 4u64 { return "" }
+    parts[parts.len() - 1u64].clone()
+}

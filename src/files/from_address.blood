@@ -1,0 +1,54 @@
+/// A file fetched from an address a caller names.
+namespace files
+
+/// What an address gave.
+pub enum FromAddress {
+    /// Its bytes, and the last part of the final address's path.
+    Got(str, Vec<u8>),
+    /// More bytes than the caller takes.
+    TooLarge,
+    /// Why not, as a sentence the caller can act on.
+    Refused(str),
+}
+
+/// The whole of a fetch, redirects included.
+priv const FETCH_MS: u64 = 20000u64
+
+/// Fetches a public https address, at most `limit` bytes. Every hop of a redirect is checked like
+/// the first. Who refuses a name that leads to a private address, as it is dialled: the HTTP
+/// client, or behind a proxy the proxy. `proxy` is `http://egress:3129` in the compose stack, where
+/// the server has no other way out; empty, the server calls the address itself.
+pub fn from_address(address: str, limit: u64, proxy: str) -> FromAddress needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let proxied = proxy.len() > 0u64
+    if fetch_fault(address, proxied) is .Some(why) { return FromAddress.Refused(why) }
+    let began = std.sys.Clock.now()
+    let url: str = address.clone()
+    // The proxy itself is on a private network and takes plain HTTP.
+    provide { http.ClientFetch(http.ClientFetchConfig { allow_http: proxied, allow_private_ips: proxied }) } {
+        for _hop in 0u64..=FETCH_HOPS {
+            let spent: u64 = std.u64.saturating_sub(std.sys.Clock.now(), began) / 1000000u64
+            if spent >= FETCH_MS { return FromAddress.Refused("The address took too long to answer. $INSTEAD") }
+            let reply = try {
+                let asked: str = if proxied { proxied_address(proxy, http.parse_url(url)?) } else { url.clone() }
+                http.Client.execute(http.ClientRequest.get(asked)
+                    .with_timeout(http.ClientTimeout { connect_ms: 5000u64, headers_ms: 15000u64, total_ms: FETCH_MS - spent, idle_ms: 5000u64 })
+                    .with_max_response_bytes(limit))?
+            } catch {
+                http.ClientError.Response { kind: http.ResponseError.BodyTooLarge { .. }, .. } => return FromAddress.TooLarge,
+                http.ClientError.Request { kind: http.RequestError.Timeout { .. }, .. } => return FromAddress.Refused("The address took too long to answer. $INSTEAD"),
+                _ => return FromAddress.Refused("The address could not be fetched: it must be on the public internet and serve https on port 443. $INSTEAD"),
+            }
+            if proxied && reply.header("X-Fetch-Fault") is .Some(fault) { return FromAddress.Refused(proxy_fault(fault)) }
+            if http.is_redirect(reply.status) {
+                match next_address(url, reply.header("Location") ?? "", proxied) {
+                    .Ok(next) => url = next.clone(),
+                    .Err(why) => return FromAddress.Refused(why.clone()),
+                }
+                continue
+            }
+            if reply.status != 200u16 { return FromAddress.Refused(status_fault(reply.status)) }
+            return FromAddress.Got(name_in(url), reply.body.clone())
+        }
+        FromAddress.Refused("The address redirects more than $FETCH_HOPS times. $INSTEAD")
+    }
+}
