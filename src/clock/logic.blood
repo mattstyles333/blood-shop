@@ -1,0 +1,46 @@
+/// Moving a test shop's time on: how far one call goes, and what stays where it is.
+namespace clock
+
+/// The most one call moves: 400 days.
+pub const MOST_HOURS: u64 = 9600u64
+
+/// A table (`name`) or column (`table.column`) whose moments are not moved, and why.
+pub struct Kept {
+    pub name: str,
+    pub why: str,
+}
+
+priv fn kept(name: str, why: str) -> Kept { Kept { name: name.clone(), why: why.clone() } }
+
+/// THE list of what time does not move. Every other table of a store must have `store_id` or a
+/// foreign key to a table that has it: `tools/clock` fails the push otherwise. One `kept("…` a
+/// line: the tool reads them from here.
+pub fn exceptions() -> Vec<Kept> {
+    [
+        kept("api_key", "a key's own end"),
+        kept("staff_session", "a staff session's own end"),
+        kept("installation_key", "belongs to the installation, not to a store"),
+        kept("test_proof", "belongs to the installation, not to a store"),
+        kept("schema_migrations", "which migrations this database has"),
+        kept("idempotency", "a repeated call must not run twice"),
+        kept("audit_entry", "when somebody really did something"),
+        kept("private_access", "when somebody really read private data"),
+        kept("market_currency.rate_at", "the day the exchange rate is from"),
+    ]
+}
+
+/// The hours one call moves, or `.None` when it is under 1 hour or over 400 days.
+pub fn asked_hours(days: Option<u64>, hours: Option<u64>) -> Option<u64> {
+    let d: u64 = days ?? 0u64
+    let h: u64 = hours ?? 0u64
+    if d > 400u64 || h > MOST_HOURS { return .None }
+    let all = d * 24u64 + h
+    if all < 1u64 || all > MOST_HOURS { return .None }
+    .Some(all)
+}
+
+/// How many whole days `date` columns move when a shop already moved `before` hours moves
+/// `hours` more: hours add up across calls, so that 24 calls of one hour move a date by a day.
+pub fn whole_days(before: u64, hours: u64) -> u64 {
+    (before + hours) / 24u64 - before / 24u64
+}

@@ -1,0 +1,69 @@
+/// The clock's queries.
+namespace clock
+
+/// Whether the installation set `TEST_CLOCK_ENABLED=true`.
+pub fn switched_on() -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(current_setting('bloodshop.test_clock', true), '') = 'on'".scalar<bool>()?
+}
+
+/// Whether the store has a live provider account, now or before, or money taken by a real
+/// provider on the installation's keys, which may have been live ones.
+pub fn had_live(store: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select exists (select 1 from payment_account where store_id = $store and live)
+        or exists (select 1 from payment where store_id = $store and provider in ('stripe', 'revolut') and account_id is null and captured_amount > 0)".scalar<bool>()?
+}
+
+/// Whether this database role may switch triggers off.
+pub fn may_move() -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select rolsuper or has_parameter_privilege(current_user, 'session_replication_role', 'SET') from pg_roles where rolname = current_user".scalar<bool>()?
+}
+
+pub fn moved_hours(store: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    (sql"select moved_hours from test_clock where store_id = $store".scalar_opt<i64>()?) ?? 0i64
+}
+
+/// The store's row, locked until the transaction ends, so that two calls add up.
+pub fn lock_clock(store: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into test_clock (store_id) values ($store) on conflict (store_id) do nothing".exec()?
+    sql"select moved_hours from test_clock where store_id = $store for no key update".scalar<i64>()?
+}
+
+/// Makes the store's rows older, inside the caller's transaction. Triggers are off only for this.
+pub fn move_time(store: str, hours: i64, days: i64, names: Vec<str>) -> i64 needs { sql.Db } fails { sql.Error } {
+    let _ = sql"set local statement_timeout = '120s'".exec()?
+    let _ = sql"set local session_replication_role = 'replica'".exec()?
+    let kept: str = std.json.encode(names)
+    let rows = sql"select move_store_time($store, $hours, $days, array(select jsonb_array_elements_text(${kept}::jsonb)))".scalar<i64>()?
+    let _ = sql"set local session_replication_role = 'origin'".exec()?
+    let _ = sql"update test_clock set moved_hours = moved_hours + $hours where store_id = $store".exec()?
+    rows
+}
+
+/// The database's time now, as text.
+pub fn moment() -> str needs { sql.Db } fails { sql.Error } {
+    sql"select clock_timestamp()::text".scalar<str>()?
+}
+
+pub fn events_since(store: str, since: str) -> Vec<TestClockItem> needs { sql.Db } fails { sql.Error } {
+    sql"select type as kind, subject_id as id from event where store_id = $store and created_at >= ${since}::timestamptz order by id limit 50".query_as<TestClockItem>()?
+}
+
+pub fn events_count(store: str, since: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select count(*) from event where store_id = $store and created_at >= ${since}::timestamptz".scalar<i64>()?
+}
+
+pub fn mails_since(store: str, since: str) -> Vec<TestClockItem> needs { sql.Db } fails { sql.Error } {
+    sql"select kind, id from message where store_id = $store and created_at >= ${since}::timestamptz order by created_at, id limit 50".query_as<TestClockItem>()?
+}
+
+pub fn mails_count(store: str, since: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select count(*) from message where store_id = $store and created_at >= ${since}::timestamptz".scalar<i64>()?
+}
+
+pub fn ended_since(store: str, since: str) -> Vec<TestClockItem> needs { sql.Db } fails { sql.Error } {
+    sql"select 'order.cancelled' as kind, id from orders where store_id = $store and cancelled_at >= ${since}::timestamptz order by cancelled_at, id limit 50".query_as<TestClockItem>()?
+}
+
+pub fn ended_count(store: str, since: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select count(*) from orders where store_id = $store and cancelled_at >= ${since}::timestamptz".scalar<i64>()?
+}

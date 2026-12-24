@@ -662,6 +662,7 @@ The server:
 | `IDLE_TX_TIMEOUT_MS` | `30000` | longest idle transaction |
 | `PUBLIC_URL` | `https://localhost:8443` | the address customers reach the server at |
 | `WEBHOOKS_ENABLED` | `false` | queue and send webhooks; each receiving host must be in `EGRESS_HOSTS` |
+| `TEST_CLOCK_ENABLED` | `false` | for demos and local use: a test shop's time may be moved on (`POST /v1/admin/test_clock/advance`); never with live payments; the database role needs to be a superuser or hold `SET` on `session_replication_role` |
 | `PAYMENTS_LIVE` | `false` | read only to refuse the development mail server with live money; `PAYMENTS_MODE` decides what is offered |
 | `PAYMENTS_MODE` | `off` | `off` offers no real provider, `sandbox` or `live` does (see "Revolut" and "Stripe") |
 | `STRIPE_SECRET_KEY` | | your Stripe secret or restricted key; `sandbox` takes only a test key, `live` only a live one |

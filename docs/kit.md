@@ -1551,3 +1551,11 @@ The area reads it with `kit.need_list("<name>", req, cursor)?`. `kit.list_condit
 ordinary conditions and the page's; push the `Own` ones and the store's onto them and join with
 `sql.and_all`. Select `kit.list_key` for the cursor, order by `kit.list_order`, and give
 `kit.list_cursor` to `kit.page`. Every filter needs an index.
+
+## Test clock
+
+`POST /v1/admin/test_clock/advance` makes a test shop's rows older; `now()` stays as it is. A new
+table needs nothing when it has `store_id` or a foreign key to a table that has it: every
+`timestamptz` and `date` column of it moves. To keep a table or column, add it with its reason to
+`exceptions()` in `src/clock/logic.blood`; `tools/clock` (push hook) fails on a table it cannot
+place. Moments written inside JSON, and tokens that carry their own end, do not move.

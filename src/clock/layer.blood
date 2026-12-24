@@ -1,0 +1,117 @@
+/// The test clock's operations and the one round of due jobs after a move.
+namespace clock
+
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
+    kit.serve<ClockApi.Routes>(mut w, { () -> http.ApiContract => ClockApi.contract() }, { () -> Vec<kit.OpDoc> => ClockApi.docs() }, ["clock_advance"]) { mut at => answer(mut at) }
+}
+
+priv fn answer(mut at: http.At<ClockApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
+    provide { ClockApi.Live } { ClockApi.handle(mut at) }
+}
+
+/// Why this shop's time may not be moved; empty when it may.
+priv fn why_not(store: str, live_server: bool) -> str needs { sql.Db } fails { sql.Error } {
+    if !switched_on()? { return "This installation does not move time: it runs without TEST_CLOCK_ENABLED=true." }
+    if live_server { return "This installation takes live payments." }
+    if had_live(store)? { return "This shop has or had a live payment provider, or a real provider has taken money in it." }
+    if !may_move()? { return "The server's database role may not set session_replication_role, which moving time needs." }
+    ""
+}
+
+/// The move, in one transaction.
+priv fn move_step(tx: u64, store: str, hours: u64, live_server: bool) -> Result<i64, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { sql.InTx(tx) } {
+        try {
+            let why = why_not(store, live_server)?
+            if why.len() > 0u64 { return .Err(kit.refuse("not_offered", why)) }
+            let before = std.num.max(lock_clock(store)?, 0i64).to_u64()
+            let days = whole_days(before, hours)
+            let names: Vec<str> = []
+            for k in exceptions() { names.push(k.name.clone()) }
+            let rows = move_time(store, hours.to_i64(), days.to_i64(), names)?
+            kit.Ctx.made(store)
+            .Ok(rows)
+        } catch {
+            e => .Err(kit.db_error(e)),
+        }
+    }
+}
+
+priv fn logged(job: str, ran: Result<u64, sql.Error>) -> u64 needs { std.sys.Stdio } {
+    match ran {
+        .Ok(n) => n,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"job\",\"job\":\"$job\",\"error\":\"$e\"}")
+            0u64
+        },
+    }
+}
+
+/// One round of what the runner threads do, so that the reply can say what came of the move. The
+/// threads run beside it; every job claims its rows. At most 20 batches of each.
+priv fn run_due() needs { sql.Db, sql.pg.Pg, payment.Desk, std.sys.Clock, std.sys.Stdio } {
+    for i in 0u64..20u64 {
+        if logged("payments", try order.run_payments_round()) == 0u64 { break }
+    }
+    for i in 0u64..20u64 {
+        if logged("announce_expired_quotes", try events.announce_expired_quotes()) == 0u64 { break }
+    }
+    let _ = logged("expire_sign_in_codes", try people.expire_sign_in_codes())
+    let _ = logged("expire_deliveries", try events.expire_deliveries())
+    let _ = logged("purge_deliveries", try events.purge_deliveries())
+    let _ = logged("purge_imports", try imports.purge_results())
+    for i in 0u64..20u64 {
+        if logged("settle_prices", try price.settle_pending()) == 0u64 { break }
+    }
+    let _ = logged("mail_due", try mail.queue_due())
+}
+
+priv fn list(count: i64, move data: Vec<TestClockItem>) -> TestClockList {
+    TestClockList { count: std.num.max(count, 0i64).to_u64(), data }
+}
+
+priv fn report(store: str, since: str, moved: i64) -> TestClockRun needs { sql.Db } fails { sql.Error } {
+    TestClockRun {
+        moved_hours: std.num.max(moved_hours(store)?, 0i64).to_u64(),
+        rows: std.num.max(moved, 0i64).to_u64(),
+        events: list(events_count(store, since)?, events_since(store, since)?),
+        mails: list(mails_count(store, since)?, mails_since(store, since)?),
+        holds_ended: list(ended_count(store, since)?, ended_since(store, since)?),
+    }
+}
+
+pub layer ClockApi.Live: ClockApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
+    fn clock_get() -> TestClock fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try {
+            let reason = why_not(store, payment.Desk.base().mode is payment.Mode.Live)?
+            TestClock { available: reason.len() == 0u64, reason, moved_hours: std.num.max(moved_hours(store)?, 0i64).to_u64() }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn clock_advance(input: TestClockAdvance) -> TestClockRun fails { http.Answered } {
+        let store = kit.need_scope("manage")?
+        let .Some(hours) = asked_hours(input.days, input.hours) else {
+            fail kit.invalid([kit.field_error("days", "invalid", "`days` and `hours` together: 1 hour to 400 days.")])
+        }
+        try {
+            let since = moment()?
+            // A repeat under the same key moves nothing again.
+            let rows: i64 = match kit.replay() {
+                .Some(_) => 0i64,
+                .None => {
+                    let live: bool = payment.Desk.base().mode is payment.Mode.Live
+                    let moved = kit.tx { tx => move_step(tx, store, hours, live) }?
+                    run_due()
+                    moved
+                },
+            }
+            report(store, since, rows)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+}

@@ -241,6 +241,10 @@
   {
    "name": "stores",
    "description": "stores"
+  },
+  {
+   "name": "clock",
+   "description": "clock"
   }
  ],
  "x-problem-codes": {
@@ -42860,6 +42864,171 @@
      }
     }
    }
+  },
+  "/v1/admin/test_clock": {
+   "get": {
+    "x-problem-codes": [
+     "forbidden"
+    ],
+    "security": [
+     {
+      "secretKey": []
+     }
+    ],
+    "operationId": "clock.get",
+    "summary": "Whether this shop's time may be moved on, and how far it has been.",
+    "description": "Whether this shop's time may be moved on, and how far it has been.",
+    "tags": [
+     "clock"
+    ],
+    "parameters": [],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/TestClock"
+        },
+        "example": {
+         "available": false,
+         "reason": "This installation takes live payments.",
+         "moved_hours": 0
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/admin/test_clock/advance": {
+   "post": {
+    "x-problem-codes": [
+     "invalid_input",
+     "forbidden",
+     "not_offered"
+    ],
+    "security": [
+     {
+      "secretKey": []
+     }
+    ],
+    "operationId": "clock.advance",
+    "summary": "Moves a test shop's time on, then runs the due jobs once and says what happened.",
+    "description": "Moves a test shop's time on, then runs the due jobs once and says what happened.\n\nEvery moment the store holds becomes that much older (dates by whole days as the hours add\nup), so reservations end, reminders and review requests go out, and quotes, codes and gift\ncards expire. Kept as they are: keys, staff sessions, the audit, idempotency keys and the\nday of an exchange rate. A signed link or token that carries its own end keeps it.\nOnly for a test shop: the installation sets `TEST_CLOCK_ENABLED=true`, takes no live\npayments, and the store never had a live provider account or money taken by a real\nprovider on the server's keys. Time cannot be moved back.",
+    "tags": [
+     "clock"
+    ],
+    "parameters": [
+     {
+      "name": "Idempotency-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "minLength": 16,
+       "maxLength": 200
+      },
+      "description": "Send the same key again to repeat a call without doing it twice. A random key of 16 to 200 visible ASCII characters."
+     }
+    ],
+    "requestBody": {
+     "required": false,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/TestClockAdvance"
+       },
+       "example": {
+        "days": 7
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/TestClockRun"
+        },
+        "example": {
+         "moved_hours": 0,
+         "rows": 0,
+         "events": {
+          "count": 0,
+          "data": [
+           {
+            "kind": "quote.expired",
+            "id": "quo_01hv3k"
+           }
+          ]
+         },
+         "mails": {
+          "count": 0,
+          "data": [
+           {
+            "kind": "quote.expired",
+            "id": "quo_01hv3k"
+           }
+          ]
+         },
+         "holds_ended": {
+          "count": 0,
+          "data": [
+           {
+            "kind": "quote.expired",
+            "id": "quo_01hv3k"
+           }
+          ]
+         }
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     }
+    }
+   }
   }
  },
  "components": {
@@ -71140,6 +71309,152 @@
     },
     "required": [
      "email"
+    ]
+   },
+   "TestClock": {
+    "type": "object",
+    "description": "How far a shop's time has been moved on.",
+    "additionalProperties": false,
+    "properties": {
+     "available": {
+      "type": "boolean",
+      "description": "Whether `advance` would be accepted."
+     },
+     "reason": {
+      "type": "string",
+      "example": "This installation takes live payments.",
+      "description": "Why not; empty when available."
+     },
+     "moved_hours": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "All calls together, in hours."
+     }
+    },
+    "required": [
+     "available",
+     "reason",
+     "moved_hours"
+    ]
+   },
+   "TestClockAdvance": {
+    "type": "object",
+    "description": "How far to move: the two add up, to 1 hour at least and 400 days at most.",
+    "additionalProperties": false,
+    "properties": {
+     "days": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "minimum": 0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "example": 7
+     },
+     "hours": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "minimum": 0
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    }
+   },
+   "TestClockItem": {
+    "type": "object",
+    "description": "One thing that happened: an event, a mail queued or an order that ended.",
+    "additionalProperties": false,
+    "properties": {
+     "kind": {
+      "type": "string",
+      "example": "quote.expired",
+      "description": "The event's type, the mail's kind, or `order.cancelled`."
+     },
+     "id": {
+      "type": "string",
+      "example": "quo_01hv3k",
+      "description": "What it is about."
+     }
+    },
+    "required": [
+     "kind",
+     "id"
+    ]
+   },
+   "TestClockList": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+     "count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "All there were."
+     },
+     "data": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/TestClockItem"
+      },
+      "description": "The first 50."
+     }
+    },
+    "required": [
+     "count",
+     "data"
+    ]
+   },
+   "TestClockRun": {
+    "type": "object",
+    "description": "What a call of `advance` did.",
+    "additionalProperties": false,
+    "properties": {
+     "moved_hours": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "rows": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Rows made older."
+     },
+     "events": {
+      "allOf": [
+       {
+        "$ref": "#/components/schemas/TestClockList"
+       }
+      ],
+      "description": "Events written since the call began."
+     },
+     "mails": {
+      "allOf": [
+       {
+        "$ref": "#/components/schemas/TestClockList"
+       }
+      ],
+      "description": "Mails queued since the call began; they are sent as usual."
+     },
+     "holds_ended": {
+      "allOf": [
+       {
+        "$ref": "#/components/schemas/TestClockList"
+       }
+      ],
+      "description": "Orders cancelled since the call began, which gives their reserved stock back."
+     }
+    },
+    "required": [
+     "moved_hours",
+     "rows",
+     "events",
+     "mails",
+     "holds_ended"
     ]
    }
   }

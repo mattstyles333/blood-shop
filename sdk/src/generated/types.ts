@@ -10302,6 +10302,60 @@ export interface OwnerInput {
   name?: string | null;
 }
 
+/** How far a shop's time has been moved on. */
+export interface TestClock {
+  /** Whether `advance` would be accepted. */
+  available: boolean;
+  /**
+   * Why not; empty when available.
+   * @example "This installation takes live payments."
+   */
+  reason: string;
+  /** All calls together, in hours. */
+  moved_hours: number;
+}
+
+/** How far to move: the two add up, to 1 hour at least and 400 days at most. */
+export interface TestClockAdvance {
+  /** @example 7 */
+  days?: number | null;
+  hours?: number | null;
+}
+
+/** One thing that happened: an event, a mail queued or an order that ended. */
+export interface TestClockItem {
+  /**
+   * The event's type, the mail's kind, or `order.cancelled`.
+   * @example "quote.expired"
+   */
+  kind: string;
+  /**
+   * What it is about.
+   * @example "quo_01hv3k"
+   */
+  id: string;
+}
+
+export interface TestClockList {
+  /** All there were. */
+  count: number;
+  /** The first 50. */
+  data: TestClockItem[];
+}
+
+/** What a call of `advance` did. */
+export interface TestClockRun {
+  moved_hours: number;
+  /** Rows made older. */
+  rows: number;
+  /** Events written since the call began. */
+  events: TestClockList;
+  /** Mails queued since the call began; they are sent as usual. */
+  mails: TestClockList;
+  /** Orders cancelled since the call began, which gives their reserved stock back. */
+  holds_ended: TestClockList;
+}
+
 /** Every `code` a refusal of this server can carry. */
 export type ProblemCode =
   /** 400 Bad request. Check the path, query and headers against /openapi.json. */
