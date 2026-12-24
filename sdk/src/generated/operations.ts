@@ -1,7 +1,7 @@
 // Written by tools/generate.sh from the server's OpenAPI document. Do not edit.
 
 import type { CallOptions, Operation } from "../index.ts";
-import type { AddressBookEntry, AdminCartCreate, AdminCartLines, AdminCartMade, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKey, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntry, AuditEntryList, BasketDetail, BasketList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerPut, CustomerRecord, DiscountUseList, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, FileRecordList, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, Issued, LineAnswers, MailStopList, MailWording, MailWordingList, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageView, MessageViewList, MoneyEntryList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PastOrder, PastOrderPut, PastOrderRecordList, PayInput, Payment, PaymentRecord, PaymentRecordList, PaymentSession, PaymentSessionInput, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceSeenList, PriceStatusNow, PrivateAccessList, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, RefundRecord, RefundRecordList, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummary, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, Settings, SettingsInput, ShipInput, ShipmentRecord, ShipmentRecordList, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StaffUnordered, StockAlert, StockAlertInput, StockAlertRecord, StockAlertRecordList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDelivery, WebhookDeliveryList, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret, Wording } from "./types.ts";
+import type { AddressBookEntry, AdminCartCreate, AdminCartLines, AdminCartMade, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKey, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntry, AuditEntryList, BasketDetail, BasketList, Blueprint, CancelInput, Carrier, CarrierInput, CarrierList, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerPut, CustomerRecord, DiscountUseList, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, FileRecordList, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, Issued, LineAnswers, MailStopList, MailWording, MailWordingList, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageView, MessageViewList, MoneyEntryList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PastOrder, PastOrderPut, PastOrderRecordList, PayInput, Payment, PaymentRecord, PaymentRecordList, PaymentSession, PaymentSessionInput, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceSeenList, PriceStatusNow, PrivateAccessList, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, RefundRecord, RefundRecordList, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummary, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, Settings, SettingsInput, ShipInput, ShipmentEdit, ShipmentRecord, ShipmentRecordList, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StaffUnordered, StockAlert, StockAlertInput, StockAlertRecord, StockAlertRecordList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, TrackingInput, Translation, TranslationEntryList, TranslationInput, WebhookDelivery, WebhookDeliveryList, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret, Wording } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -1018,6 +1018,43 @@ export interface Shop {
      */
     deliver(id: string, shipment_id: string, options?: CallOptions): Promise<Order>;
     /**
+     * Corrects a parcel that is not said to have arrived: carrier, number, link, or what is in
+     * it. No mail is sent; one still waiting to go says the new facts.
+     *
+     * `PATCH /v1/admin/orders/{id}/shipments/{shipment_id}`. Needs the secret key.
+     * @param id the order.
+     * @param shipment_id the parcel, `shipments[].id`.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    edit_shipment(id: string, shipment_id: string, body: ShipmentEdit, options?: CallOptions): Promise<Order>;
+    /**
+     * Cancels a parcel that is not said to have arrived: its goods are to be sent again and their
+     * stock is held again. The buyer is told only if they were told of the parcel. Not possible
+     * once an invoice names it. Saying it again changes nothing.
+     *
+     * `POST /v1/admin/orders/{id}/shipments/{shipment_id}/cancel`. Needs the secret key.
+     * @param id the order.
+     * @param shipment_id the parcel, `shipments[].id`.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    cancel_shipment(id: string, shipment_id: string, options?: CallOptions): Promise<Order>;
+    /**
+     * Records what a carrier, or an adapter in front of one, said about a parcel. Send
+     * `external_id` to make a repeat harmless. `delivered` closes the parcel as
+     * `orders.deliver` does.
+     *
+     * `POST /v1/admin/orders/{id}/shipments/{shipment_id}/events`. Needs the secret key.
+     * @param id the order.
+     * @param shipment_id the parcel, `shipments[].id`.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    track_shipment(id: string, shipment_id: string, body: TrackingInput, options?: CallOptions): Promise<Order>;
+    /**
      * Moves the service job of a line on: `received`, `in_work`, `ready`, `returned`.
      *
      * `POST /v1/admin/orders/{id}/intake`. Needs the secret key.
@@ -1195,6 +1232,25 @@ export interface Shop {
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     note(id: string, body: NoteInput, options?: CallOptions): Promise<StaffOrder>;
+    /**
+     * Rewrites a staff note.
+     *
+     * `PATCH /v1/admin/orders/{id}/notes/{note_id}`. Needs the secret key.
+     * @param id the order.
+     * @param note_id the note, `notes[].id`.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    edit_note(id: string, note_id: string, body: NoteInput, options?: CallOptions): Promise<StaffOrder>;
+    /**
+     * Removes a staff note. That it was done, and by whom, stays in the audit.
+     *
+     * `DELETE /v1/admin/orders/{id}/notes/{note_id}`. Needs the secret key.
+     * @param id the order.
+     * @param note_id the note, `notes[].id`.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    delete_note(id: string, note_id: string, options?: CallOptions): Promise<StaffOrder>;
     /**
      * On terms: keeps what a failed refund left as the company's credit.
      *
@@ -2947,6 +3003,44 @@ export interface Shop {
      */
     get(id: string, options?: CallOptions): Promise<ReturnSummary>;
   };
+  carriers: {
+    /**
+     * Carriers, by code: the release's and the shop's own.
+     *
+     * `GET /v1/admin/carriers`. Needs the secret key.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<CarrierList>;
+    /**
+     * One carrier.
+     *
+     * `GET /v1/admin/carriers/{code}`. Needs the secret key.
+     * @param code its code.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(code: string, options?: CallOptions): Promise<Carrier>;
+    /**
+     * Adds a carrier, or rewords one of the release under its code.
+     *
+     * `PUT /v1/admin/carriers/{code}`. Needs the secret key.
+     * @param code lower case letters, digits and `_`, at most 40.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    put(code: string, body: CarrierInput, options?: CallOptions): Promise<Carrier>;
+    /**
+     * Takes away the shop's own entry; a carrier of the release is then as it came. Parcels
+     * already sent keep their name and link.
+     *
+     * `DELETE /v1/admin/carriers/{code}`. Needs the secret key.
+     * @param code its code.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    delete(code: string, options?: CallOptions): Promise<void>;
+  };
   messages: {
     /**
      * The queued, sent, failed and skipped messages, newest first. A sign-in mail is never here.
@@ -3249,7 +3343,7 @@ export interface Shop {
       limit?: number;
       /** `page.next_cursor` of the page before. */
       cursor?: string;
-      /** Only these. One or several of `shipped`, `delivered`, comma separated. */
+      /** Only these. One or several of `shipped`, `delivered`, `cancelled`, comma separated. */
       status?: string;
       /** An order's ID. */
       order?: string;
@@ -3716,6 +3810,9 @@ export const operations: Record<string, Record<string, Operation>> = {
     ship: {"method":"POST","path":"/v1/admin/orders/{id}/ship","body":"json","idempotent":true},
     ready: {"method":"POST","path":"/v1/admin/orders/{id}/shipments/{shipment_id}/ready","idempotent":true},
     deliver: {"method":"POST","path":"/v1/admin/orders/{id}/shipments/{shipment_id}/deliver","idempotent":true},
+    edit_shipment: {"method":"PATCH","path":"/v1/admin/orders/{id}/shipments/{shipment_id}","body":"json"},
+    cancel_shipment: {"method":"POST","path":"/v1/admin/orders/{id}/shipments/{shipment_id}/cancel","idempotent":true},
+    track_shipment: {"method":"POST","path":"/v1/admin/orders/{id}/shipments/{shipment_id}/events","body":"json","idempotent":true},
     intake: {"method":"POST","path":"/v1/admin/orders/{id}/intake","body":"json","idempotent":true},
     answer_need: {"method":"POST","path":"/v1/admin/orders/{id}/needs/{need}/answer","body":"json","idempotent":true},
     waive_need: {"method":"POST","path":"/v1/admin/orders/{id}/needs/{need}/waive","body":"json","idempotent":true},
@@ -3729,6 +3826,8 @@ export const operations: Record<string, Record<string, Operation>> = {
     hold: {"method":"POST","path":"/v1/admin/orders/{id}/hold","body":"json","idempotent":true},
     release_hold: {"method":"POST","path":"/v1/admin/orders/{id}/release_hold","body":"json","idempotent":true},
     note: {"method":"POST","path":"/v1/admin/orders/{id}/note","body":"json","idempotent":true},
+    edit_note: {"method":"PATCH","path":"/v1/admin/orders/{id}/notes/{note_id}","body":"json"},
+    delete_note: {"method":"DELETE","path":"/v1/admin/orders/{id}/notes/{note_id}"},
     waive_refund: {"method":"POST","path":"/v1/admin/orders/{id}/needs/refund_due/waive","idempotent":true},
   },
   companies: {
@@ -3919,6 +4018,12 @@ export const operations: Record<string, Record<string, Operation>> = {
     receive: {"method":"POST","path":"/v1/admin/returns/{id}/receive","body":"json","idempotent":true},
     close: {"method":"POST","path":"/v1/admin/returns/{id}/close","body":"json","idempotent":true},
     get: {"method":"GET","path":"/v1/admin/returns/{id}"},
+  },
+  carriers: {
+    list: {"method":"GET","path":"/v1/admin/carriers","query":true},
+    get: {"method":"GET","path":"/v1/admin/carriers/{code}"},
+    put: {"method":"PUT","path":"/v1/admin/carriers/{code}","body":"json"},
+    delete: {"method":"DELETE","path":"/v1/admin/carriers/{code}","response":"none"},
   },
   messages: {
     list: {"method":"GET","path":"/v1/admin/messages","query":true},
