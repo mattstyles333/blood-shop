@@ -828,6 +828,8 @@ export function createStore(options: Options) {
     // A client that keeps nothing: its late reply takes nothing from who has signed in since.
     const last = createShop({ url: options.url, key: options.publishableKey, storage: { get: () => null, set: () => {} }, fetch: fetcher, retries: 1 });
     if (session) void last.auth.sign_out({ tokens: { customer: session } }).catch(() => {});
+    // First, so that another tab that hears of the sign-in finds the basket gone with it.
+    kept.set("id", null);
     forget(options.publishableKey, kept);
     forgetHere();
     tell();

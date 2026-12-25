@@ -54,6 +54,8 @@ export function paying(store: StoreParts) {
   /** Kept lists, newest last: two tabs may pay at once, and neither takes the other's place. */
   const listed = (name: string) => (kept.get(name) ?? "").split(",").filter(Boolean);
   const list = (name: string, all: string[]) => void kept.set(name, all.slice(-5).join(",") || null);
+  /** What this tab left for a bank's page with. */
+  const tab = saved(options.publishableKey, () => sessionStorage);
   /** This order is being paid: `paying` is the newest of them, `also` those before it. */
   const begin = (id: string) => {
     const is = kept.get("paying");
@@ -66,6 +68,7 @@ export function paying(store: StoreParts) {
     const also = listed("also").filter((each) => each !== id);
     if (kept.get("paying") === id) kept.set("paying", also.pop() ?? null);
     list("also", also);
+    if (tab.get("paying") === id) tab.set("paying", null);
   };
   /** The checkout of this basket is answered: its key is not used again. */
   const answered = (cart: string | undefined) => {
@@ -75,9 +78,6 @@ export function paying(store: StoreParts) {
       // Not ours to read.
     }
   };
-  /** What this tab left for a bank's page with. */
-  const tab = saved(options.publishableKey, () => sessionStorage);
-
   /** Which basket an order was made of: a sign-in may bring another one while it is being paid. */
   const madeOf = (order: string, cart: string) => list("from", [...listed("from").filter((each) => !each.startsWith(`${order} `)), `${order} ${cart}`]);
   const cartOf = (order: string) => listed("from").find((each) => each.startsWith(`${order} `))?.split(" ")[1];
@@ -705,7 +705,11 @@ export function paying(store: StoreParts) {
    */
   async function resume() {
     const under = [...listed("also"), ...listed("paying")];
-    const paid = under.find((each) => each === (wants ?? tab.get("paying"))) ?? (wants ? undefined : under.pop());
+    const left = tab.get("paying");
+    tab.set("paying", null);
+    // Another tab has heard already that it is paid.
+    if (left && !wants && listed("announced").includes(left)) return show(left);
+    const paid = under.find((each) => each === (wants ?? left)) ?? (wants ? undefined : under.pop());
     if (paid) return void confirm(paid);
     const shown = kept.get("placed");
     if (shown && !wants && !state.stale && !state.cart?.lines.length) await show(shown);

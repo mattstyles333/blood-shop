@@ -28,6 +28,7 @@ const OWN: Record<string, string> = {
   check_orders: "say.orders",
   order_placed: "say.placed",
   sign_in: "say.sign.in",
+  session_ended: "say.session",
 };
 /** How long a press waits for what is typed to be saved before it is dropped. */
 const PRESS_WAIT = 15_000;

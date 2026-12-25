@@ -17,6 +17,14 @@ dependency; there is nothing else.
 - `useCart().add({ sku: "MUG-STONE", title: "Stoneware mug", image: "/mug.jpg", price: "£12.00" })`:
   `title`, `image` and `price` are what your page already shows. The drawer shows them until the
   server answers, the price greyed and in no total; they are never sent. Without an `image` the row keeps the photo's room, so nothing moves when it comes.
+- `add` is the one way to put goods into the basket. It makes the basket where there is none, and its
+  promise settles once the shop has saved or refused the line: `{ ok: true, lineId, count }` or
+  `{ ok: false, code, message, file? }`. It never rejects. While an answer is lost it stays open and
+  `offline` is true: the line is sent again by itself, so do not call `add` again for it.
+- `add({ sku, configuration, files: { rx_photo: { file, purpose: "prescription" } } })` sends each file
+  first and puts its id into the answer it is named by. A refused file is named in `file` and no line is added. Files are kept in the page's memory only. The shop sees the name `upload` unless you give a `filename`.
+- A sign-in that ran out leaves the basket: the shopper goes on as a guest and the notice
+  `session_ended` says so once. `signOut()` forgets everything.
 - `onEvent` tells the site what happened, for its own measuring behind its own consent. It carries
   no name, address, email, reference or prescription.
 - With one delivery option the server's choice stands and `delivery` is never a step.
