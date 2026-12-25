@@ -371,8 +371,8 @@ export function start(config) {
     settle();
   }
 
-  function carry([kind, a, b, c, d, e, f]) {
-    if (kind === "fetch") void request(a, b, c, d, e, f);
+  function carry([kind, a, b, c, d, e, f, g, h]) {
+    if (kind === "fetch") void request(a, b, c, d, e, f, g, h);
     else if (kind === "keep") {
       kept.set(a, b);
       if (b === null) stashed.set(a, b);
@@ -428,7 +428,7 @@ export function start(config) {
     }
   }
 
-  async function request(id, method, url, headers, body, limit) {
+  async function request(id, method, url, headers, body, limit, makes, over) {
     const born = age;
     let write;
     if (headers["Idempotency-Key"]) {
@@ -441,23 +441,42 @@ export function start(config) {
       body = write.body;
       unheard.add(write);
     }
-    const stop = new AbortController();
-    const timer = setTimeout(() => stop.abort(), limit);
-    let status = 0;
-    let text = "";
+    // Another tab, or another part of this page, has kept one since.
+    const taken = () => !!makes && (kept.into({})[makes] ?? "") !== over;
+    let asked;
+    const ask = async () => {
+      asked = true;
+      let status = 0;
+      let text = "";
+      // An instance that is gone asked: the one that stands numbers its requests afresh.
+      if (born !== age) return;
+      if (!taken()) {
+        const stop = new AbortController();
+        const timer = setTimeout(() => stop.abort(), limit);
+        try {
+          const reply = await fetch(url, { method, headers, body: body || undefined, signal: stop.signal });
+          text = await reply.text();
+          status = reply.status;
+        } catch {
+          // Nothing came back.
+        } finally {
+          clearTimeout(timer);
+        }
+        if (born !== age) return;
+      }
+      // Looked at again: not every browser locks. The app keeps what came before this returns.
+      send("reply", taken() ? { id, status: 0, body: "", taken: true } : { id, status, body: text });
+      unheard.delete(write);
+    };
+    if (!makes || !navigator.locks) return ask();
     try {
-      const reply = await fetch(url, { method, headers, body: body || undefined, signal: stop.signal });
-      text = await reply.text();
-      status = reply.status;
-    } catch {
-      // Nothing came back.
-    } finally {
-      clearTimeout(timer);
+      // The React package makes its baskets under this name too.
+      await navigator.locks.request(`${config.prefix}begin`, ask);
+    } catch (error) {
+      // A page that may not lock asks without.
+      if (asked) throw error;
+      return ask();
     }
-    // An instance that is gone asked: the one that stands numbers its requests afresh.
-    if (born !== age) return;
-    send("reply", { id, status, body: text });
-    unheard.delete(write);
   }
 
   /** POSTs the file picked in the field `name`, as it is. */

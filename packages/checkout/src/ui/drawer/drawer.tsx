@@ -30,7 +30,7 @@ export interface BasketDrawerProps {
 }
 
 /** The codes the browser raises itself have no sentence from the server. */
-const OWN: Record<string, string> = { busy_paying: "say.paying", quantity_range: "say.range", not_saved: "say.not.saved", order_placed: "say.placed", ask_again: "say.again", check_orders: "say.orders", sign_in: "say.sign.in" };
+const OWN: Record<string, string> = { busy_paying: "say.paying", quantity_range: "say.range", not_saved: "say.not.saved", order_placed: "say.placed", ask_again: "say.again", check_orders: "say.orders", sign_in: "say.sign.in", session_ended: "say.session" };
 
 export function BasketDrawer({ open, onOpenChange, ...rest }: BasketDrawerProps) {
   const say = useWords();

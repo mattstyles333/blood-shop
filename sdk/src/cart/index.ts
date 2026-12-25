@@ -10,7 +10,7 @@
  * ```
  */
 import { start } from "./host.js";
-import { asker, saved, random, forget } from "./net.ts";
+import { asker, saved, random, forget, markOut } from "./net.ts";
 import { wallets } from "./wallets.ts";
 
 export interface CartOptions {
@@ -244,7 +244,10 @@ function make_(options: CartOptions) {
         return reread(cart ?? null);
       },
       /** Forgets who signed in and everything kept of them, at once: the page may leave right after. */
-      signed_out: leave,
+      signed_out() {
+        leave();
+        markOut(kept);
+      },
       /** The kept customer token, for the page's own calls. */
       customer: (): string | null => kept.get("customer") ?? null,
       /** After a change of company or an approval: basket and forms are read again. */

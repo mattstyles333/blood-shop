@@ -102,7 +102,27 @@ export interface NewItem {
   image?: string;
   /** As your page shows it, e.g. `£25.00`. */
   price?: string;
+  /**
+   * Files that answer the configurator, by the answer they fill, e.g. `rx_photo`. Sent before the
+   * line, their ids go into its answers. Kept in this page's memory only: a reload loses them.
+   */
+  files?: Record<string, NewFile>;
 }
+
+export interface NewFile {
+  file: Blob;
+  purpose: UploadFor["purpose"];
+  /** Default `upload`: a file's own name may say whose it is. */
+  filename?: string;
+}
+
+/**
+ * How an `add` ended. `lineId` is the server's (`line.line.id`), which every call here takes; null
+ * where the line could not be told from others. `count`: units in the basket as saved. `message` is
+ * the server's sentence, or null for a code of the browser's own: `busy_paying`, `check_orders`,
+ * `signed_out`, `removed`, `gone`, `file_unreadable`. `file` names the entry of `files` that was refused.
+ */
+export type Added = { ok: true; lineId: string | null; count: number } | { ok: false; code: string; message: string | null; file?: string };
 
 /**
  * Something to tell the shopper. `message` is the server's sentence, or null for the few codes the
@@ -167,6 +187,8 @@ export interface SignInState {
   /** Null for a guest, and until a kept session has been read. */
   customer: Customer | null;
   savedAddresses: SavedAddress[];
+  /** Rises when the person has left this page: a form forgets what was typed too. */
+  left: number;
   /** The address a code was mailed to and waits to be entered. */
   codeSentTo: string | null;
   busy: boolean;

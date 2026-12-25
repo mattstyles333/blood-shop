@@ -5,7 +5,7 @@
  */
 import { createShop, ShopProblem, type Shop, type TokenKind, type TokenStorage } from "../../../../sdk/src/index.ts";
 import type { CartAdd, CartCreate, CartLineInput, CartPatch, Line, Order, SavedAddress } from "../../../../sdk/src/generated/types.ts";
-import { forget, random, saved } from "../../../../sdk/src/cart/net.ts";
+import { forget, markOut, random, saved } from "../../../../sdk/src/cart/net.ts";
 import { shopSearch } from "./address.ts";
 import { arrived, type Campaign } from "./campaign.ts";
 import { fullName, namePath, splitName } from "./name.ts";
@@ -13,6 +13,7 @@ import { paying } from "./pay.ts";
 import { asSeen, isLineOf, stable } from "./seen.ts";
 import { statusOf, titleOf } from "./status.ts";
 import type {
+  Added,
   AnswersResult,
   BasketChange,
   BasketLine,
@@ -23,6 +24,7 @@ import type {
   Country,
   Customer,
   ExpressProduct,
+  NewFile,
   NewItem,
   Notice,
   PaymentCode,
@@ -80,13 +82,17 @@ export interface Snapshot {
 /**
  * One thing to do to the cart. A key goes with one request: `to` (the cart; null makes one),
  * `version` and `body` are fixed at the first send, and `renew` lets go of them with the key.
+ * `denied`: refused after a try without an answer, so the basket is read before it is believed.
  */
 export type Write = { to?: string | null; version?: number } & (
-  | { kind: "add"; key: string; item: CartLineInput; title: string; image: string | null; price: string | null; row: string; then?: number; before?: Map<string, number>; body?: object; sent?: boolean }
+  | { kind: "add"; key: string; item: CartLineInput; title: string; image: string | null; price: string | null; row: string; then?: number; before?: Map<string, number>; body?: object; sent?: boolean; files: Upload[]; empty?: CartCreate; refused?: string; denied?: ShopProblem; done: (added: Added) => void }
   | { kind: "set"; key: string; line: string; quantity: number; sent?: boolean }
   | { kind: "edit"; key: string; line: string; change: { reference?: string; answers?: unknown }; done: (result: Result) => void; sent?: boolean; body?: object }
-  | { kind: "patch"; key: string; patch: CartPatch; codes?: { add?: string; remove?: string }; gift?: string; done: ((result: Result) => void)[]; sent?: boolean; body?: CartPatch }
+  | { kind: "patch"; key: string; patch: CartPatch; empty?: CartCreate; codes?: { add?: string; remove?: string }; gift?: string; done: ((result: Result) => void)[]; sent?: boolean; body?: CartPatch }
 );
+
+/** A file of an `add`. `cart` is the basket it went to under `key`: another basket needs it anew. */
+type Upload = NewFile & { name: string; bytes?: Blob; cart?: string; key?: string; id?: string };
 
 /** What a price that moved was, and the server's sentence about it. */
 type Moved = { was: Line["was"]; problem: Line["problems"][number] };
@@ -113,14 +119,35 @@ export function createStore(options: Options) {
   const kept = saved(options.publishableKey);
   const prefix = `bs.${options.publishableKey.slice(-12)}.`;
   const names: Record<TokenKind, string> = { cart: "token", customer: "customer", order: "order_token", quote: "quote_token" };
-  const storage: TokenStorage = { get: (kind) => kept.get(names[kind]), set: (kind, token) => void kept.set(names[kind], token) };
+  /**
+   * What the client keeps by itself. The basket's token is kept here with its id, never alone. What
+   * the client forgets when a session has ended is the session only: the basket is still served to
+   * its own token.
+   */
+  const storage: TokenStorage = {
+    get: (kind) => kept.get(names[kind]),
+    set(kind, token) {
+      if (token !== null && kind !== "cart") kept.set(names[kind], token);
+      else if (token === null && kind === "customer") {
+        kept.set("customer", null);
+        sessionEnded();
+      }
+    },
+  };
   const locale = options.locale ?? globalThis.document?.documentElement.lang ?? "";
-  const fetcher = (input: string, init: RequestInit) =>
-    fetch(input, {
+  /** The write being sent: how often under its key, and the seconds a 429 asked to wait. */
+  let tried = { key: "", times: 0, later: 0 };
+  const fetcher = async (input: string, init: RequestInit) => {
+    const its = (init.headers as Record<string, string>)["Idempotency-Key"] === tried.key ? tried : null;
+    if (its) its.times++;
+    const reply = await fetch(input, {
       ...init,
       headers: { ...(init.headers as Record<string, string>), ...(locale && { "Accept-Language": locale }) },
       signal: init.signal ?? AbortSignal.timeout(PATIENCE),
     });
+    if (its) its.later = reply.status === 429 ? Math.min(Number(reply.headers.get("Retry-After")) || 0, 30) : 0;
+    return reply;
+  };
   const shop: Shop = createShop({ url: options.url, key: options.publishableKey, storage, fetch: fetcher, retries: 1 });
 
   const state = {
@@ -168,6 +195,7 @@ export function createStore(options: Options) {
     for (const write of writes) {
       if (write.kind === "patch") for (const done of write.done) done(result);
       else if (write.kind === "edit") write.done(result);
+      else if (write.kind === "add") write.done({ ok: false, code, message: null });
     }
   }
 
@@ -221,7 +249,12 @@ export function createStore(options: Options) {
     delete write.to;
     delete write.version;
     if (write.kind !== "set") delete write.body;
-    if (write.kind === "add") delete write.before;
+    if (write.kind === "add") {
+      delete write.before;
+      delete write.refused;
+      delete write.denied;
+    }
+    if ("empty" in write) delete write.empty;
   }
   /**
    * Notes what in the cart as read is not as this page last had it: nothing is paid before it is
@@ -283,21 +316,39 @@ export function createStore(options: Options) {
           note("cart", "order_placed", placed.order_id);
         }
       }
-      leaveCart();
-    } else if (cart.status === "expired") leaveCart();
+      leaveCart(cart.id);
+    } else if (cart.status === "expired") leaveCart(cart.id);
   }
 
-  /** The cart is finished with: what was to be added goes into a new one. */
-  function leaveCart() {
-    kept.set("id", null);
-    kept.set("token", null);
+  /** The id is written last and removed first: whoever finds one finds its token. */
+  function keep(id: string, token: string) {
+    kept.set("token", token);
+    kept.set("id", id);
+  }
+
+  /**
+   * The cart `of` is finished with: what was to be added goes into a new one, or into the one that
+   * another tab has begun since.
+   */
+  function leaveCart(of: string) {
+    const is = kept.get("id");
+    if (is === of) {
+      kept.set("id", null);
+      kept.set("token", null);
+    } else if (is) {
+      // What this page shows and sends is of that one already.
+      if (state.cart?.id === is) return;
+      state.stale = true;
+    }
     state.cart = null;
     state.changed = null;
     state.rows.clear();
     drop(state.queue.filter((write) => write.kind === "edit"), "gone");
     state.queue = state.queue.filter((write) => write.kind === "add" || write.kind === "patch");
-    unanswered = false;
-    for (const write of state.queue) renew(write);
+    // One on its way to another basket, or making one, stays as it was sent.
+    const its = (write?: Write) => write?.to === undefined || write.to === of;
+    if (its(state.queue[0])) unanswered = false;
+    for (const write of state.queue) if (its(write)) renew(write);
     void drain();
   }
 
@@ -327,6 +378,8 @@ export function createStore(options: Options) {
       if (state.cart?.lines.length && placed && placed !== placedBefore && !pay.waiting()) note("cart", "order_placed", placed);
       state.cart = null;
       state.stale = false;
+      // Not while a write waits for its answer: that one says when the shop is back.
+      if (!state.queue.length) state.offline = false;
       mine = false;
       unrefused();
       return true;
@@ -346,9 +399,11 @@ export function createStore(options: Options) {
     } catch (problem) {
       if (at !== time) return true;
       const { code, detail, status } = problem as ShopProblem;
+      // Forgotten by now, or another tab's sign-in stands in its place: asked again without it.
+      if (code === "session_ended") return read(own);
       const again = lost(problem) || status === 429;
       // Asked for since, as after a sign-in in another tab: the loop's next read says how it is.
-      if (!again && asked !== asks && code !== "not_found" && code !== "session_ended") {
+      if (!again && asked !== asks && code !== "not_found") {
         mine ||= own;
         outdated = true;
         return false;
@@ -361,9 +416,10 @@ export function createStore(options: Options) {
         return false;
       }
       // Gone, or another person's: start afresh.
-      if (code === "not_found") leaveCart();
-      else if (code === "session_ended") signOut(false);
-      else {
+      if (code === "not_found") {
+        state.offline = false;
+        leaveCart(id);
+      } else {
         mine ||= own;
         state.stale = true;
         // With no basket to show, the page says that it has none.
@@ -388,16 +444,24 @@ export function createStore(options: Options) {
     draining ??= (async () => {
       let wait = 1000;
       let conflicts = 0;
+      let gone = 0;
       let reopens = 0;
       ended = false;
       while (state.queue.length || state.stale) {
         const at = time;
         outdated = false;
-        if (state.stale && !(unanswered && state.queue.length && state.cart) && !(await read())) {
+        const next = state.queue[0];
+        const denied = next?.kind === "add" && !!next.denied;
+        if (state.stale && !(unanswered && next && state.cart && !denied) && !(await read())) {
           if (at !== time || outdated) continue;
           if (refused) {
-            // Nothing is paid on a basket that was not read.
+            // Nothing is paid on a basket that was not read, and nothing is added to it: that is
+            // told, but for an add whose answer is lost, which may be in it.
             pay.askAgain();
+            const said = state.notices.find((each) => each.place === "cart" && each.code === refused)?.message ?? null;
+            const adds = state.queue.filter((write, i) => write.kind === "add" && !(unanswered && !i));
+            state.queue = state.queue.filter((write) => !adds.includes(write));
+            for (const write of adds) if (write.kind === "add") write.done({ ok: false, code: refused, message: said });
             return;
           }
           await pause(wait);
@@ -407,30 +471,37 @@ export function createStore(options: Options) {
         const write = state.queue[0];
         if (!write || at !== time) continue;
         // An unpaid order holds the basket: it is ended before anything is written.
-        if (state.cart?.open_order) {
+        if (state.cart?.open_order && !(write.kind === "add" && write.denied)) {
           if (await pay.change()) reopens = 0;
           else if (++reopens < 4) await pause(wait);
           else {
-            drop(state.queue, "check_orders");
+            const { queue } = state;
             state.queue = [];
+            drop(queue, "check_orders");
             unanswered = false;
             note("cart", "check_orders");
           }
           continue;
         }
+        if (tried.key !== write.key) tried = { key: write.key, times: 0, later: 0 };
         try {
           await send(write);
           if (at !== time) continue;
           state.offline = false;
           wait = 1000;
-          conflicts = 0;
+          conflicts = gone = 0;
           tell();
         } catch (problem) {
-          if (at !== time) continue;
-          if (lost(problem)) {
+          // Taken out of the queue while its file was on its way, or meant for somebody else by now.
+          if (at !== time || state.queue[0] !== write) continue;
+          // Not done, and asked again as a guest.
+          if ((problem as ShopProblem).code === "session_ended") continue;
+          // Sent before under this key, and what became of that is not known.
+          const unsure = tried.key === write.key && tried.times > 1;
+          if (lost(problem) || (unsure && (problem as ShopProblem).status === 429)) {
             state.offline = true;
             emit();
-            await pause(wait);
+            await pause(Math.max(wait, tried.later * 1000));
             wait = Math.min(wait * 2, longest());
             continue;
           }
@@ -443,7 +514,9 @@ export function createStore(options: Options) {
             continue;
           }
           const { to } = write;
-          if (to && (code === "cart_completed" || (code === "not_found" && write.kind === "add"))) {
+          // A file is refused as a `conflict` by a basket that is ordered.
+          const closed = code === "cart_completed" || (write.kind === "add" && (code === "not_found" || (code === "conflict" && write.refused)));
+          if (to && closed && gone++ < 8) {
             renew(write);
             state.stale = true;
             // Refused by a basket that reads as open: not asked again at once.
@@ -453,9 +526,14 @@ export function createStore(options: Options) {
             }
             continue;
           }
+          // The earlier try may have put it in the basket: that is looked at first.
+          if (unsure && write.kind === "add" && !write.denied) {
+            write.denied = problem as ShopProblem;
+            unanswered = state.stale = true;
+            continue;
+          }
           state.queue.shift();
-          if (code === "session_ended") signOut(false);
-          else refuse(write, problem as ShopProblem, detail);
+          refuse(write, problem as ShopProblem, detail);
         }
         emit();
       }
@@ -494,8 +572,62 @@ export function createStore(options: Options) {
       else if (!write.done.length) note("field", problem.code, field, detail);
       for (const name of Object.keys(write.patch)) delete (state.values as Record<string, unknown>)[camel(name)];
     } else if (write.kind === "edit") write.done(failed(problem));
-    else if (write.kind === "add") note("item", problem.code, write.item.sku ?? write.item.variant_id ?? null, detail);
+    else if (write.kind === "add") {
+      note("item", problem.code, write.item.sku ?? write.item.variant_id ?? null, detail || null);
+      write.done({ ok: false, code: problem.code, message: detail || null, ...(write.refused && { file: write.refused }) });
+    }
     else note("line", problem.code, state.rows.get(write.line) ?? write.line, detail);
+  }
+
+  /**
+   * Makes a basket and keeps it, one tab at a time. Null: another one is kept by now, and what was to
+   * go into the new one goes there; or the person changed.
+   */
+  async function begin(body: CartCreate, key: string) {
+    const at = time;
+    let ours = false;
+    const make = async () => {
+      ours = true;
+      if (at !== time || kept.get("id")) return null;
+      const made = await shop.carts.create(body, { include: "pricing" }, { idempotencyKey: key });
+      // Looked at again: a browser without locks, a sign-in, or a page of the site without this package.
+      if (at !== time || kept.get("id")) return null;
+      keep(made.cart.id, made.token);
+      return made.cart;
+    };
+    try {
+      return await (globalThis.navigator?.locks ? navigator.locks.request(`${prefix}begin`, make) : make());
+    } catch (problem) {
+      // A page that may not lock begins without.
+      if (ours) throw problem;
+      return make();
+    }
+  }
+
+  /** Sends one file of an add to basket `cart`, under a key that a retry repeats. */
+  async function sendFile(write: Extract<Write, { kind: "add" }>, file: Upload, cart: string) {
+    if (file.cart !== cart) Object.assign(file, { cart, key: random() });
+    write.to = cart;
+    write.refused = file.name;
+    try {
+      // Read once: a phone may take a picked photo away again, and each try must send the same.
+      file.bytes ??= await file.file.arrayBuffer().then(
+        (bytes) => new Blob([bytes], { type: file.file.type }),
+        () => {
+          throw new ShopProblem({ status: 422, code: "file_unreadable", title: "", detail: "", fix: "", fields: [], price: null, request_id: "" });
+        },
+      );
+      const query = { cart_id: cart, purpose: file.purpose, filename: file.filename ?? "upload" };
+      // A photo on a slow line takes longer than any other call.
+      const { id } = await shop.files.create(file.bytes, query, { idempotencyKey: file.key!, signal: AbortSignal.timeout(PATIENCE * 6) });
+      file.id = id;
+      write.item = { ...write.item, answers: { ...(write.item.answers as object | undefined), [file.name]: id } as never };
+      delete write.refused;
+    } catch (problem) {
+      // Refused: the next try is another request.
+      if (!lost(problem)) delete file.cart;
+      throw problem;
+    }
   }
 
   async function send(write: Write): Promise<void> {
@@ -510,6 +642,15 @@ export function createStore(options: Options) {
       state.stale = true;
       return;
     }
+    if (write.kind === "add" && write.denied) {
+      if (!state.cart || !madeBy(write, state.cart).grown) throw write.denied;
+      return added(write, state.cart);
+    }
+    if (write.kind === "add" && id && state.cart) {
+      const file = write.files.find((each) => each.cart !== id || !each.id);
+      // One a turn: the basket may have changed meanwhile, and the line may have been taken out.
+      if (file) return sendFile(write, file, id);
+    }
     write.sent = true;
     const asked = () => {
       unanswered = true;
@@ -518,7 +659,7 @@ export function createStore(options: Options) {
       return write.version;
     };
     if (write.kind === "add") {
-      const before = (write.before ??= new Map(state.cart?.lines.map((line) => [line.id, line.quantity])));
+      write.before ??= new Map(state.cart?.lines.map((line) => [line.id, line.quantity]));
       let cart: Cart;
       if (id && state.cart) {
         const version = asked();
@@ -527,30 +668,18 @@ export function createStore(options: Options) {
         state.stale = true;
         write.sent = false;
         return;
+      } else if (write.files.length) {
+        // A file needs a basket to go to.
+        write.sent = false;
+        return first(write);
       } else {
         asked();
-        const made = await shop.carts.create((write.body ??= { lines: [write.item], ...newCart() }) as CartCreate, include, call);
-        if (at !== time) return;
-        kept.set("id", made.cart.id);
-        cart = made.cart;
+        const made = await begin((write.body ??= { lines: [write.item], ...newCart() }) as CartCreate, write.key);
+        // Asked again: its first look finds the basket kept meanwhile.
+        if (!made) return;
+        cart = made;
       }
-      if (at !== time) return;
-      const { item } = write;
-      const same = cart.lines.filter((line) => isLineOf(line, item));
-      const line = same.find((each) => each.quantity > (before.get(each.id) ?? 0)) ?? (same.length === 1 ? same[0] : undefined);
-      answered(write, cart);
-      if (line) {
-        if (!before.has(line.id)) state.rows.set(line.id, write.row);
-        const queued = state.queue.find((each) => each.kind === "set" && each.line === line.id) as Extract<Write, { kind: "set" }> | undefined;
-        // A number asked for before these units were in the line does not count them.
-        if (queued) queued.quantity = Math.min(queued.quantity + (write.then ?? item.quantity ?? 1), MOST);
-        // Changed while it was on its way: the line now has an id to say it of.
-        else if (write.then !== undefined) {
-          const wanted = Math.max(line.quantity - (item.quantity ?? 1), 0) + write.then;
-          state.queue.unshift({ kind: "set", key: `${write.key}-s`, line: line.id, quantity: Math.min(wanted, MOST) });
-        }
-      }
-      event({ type: "added", sku: line?.sku ?? item.sku ?? null, variant: line?.variant_id ?? item.variant_id ?? null, quantity: item.quantity ?? 1, total: cart.totals.total });
+      if (at === time) added(write, cart);
       return;
     }
     if (!id || !state.cart) {
@@ -563,10 +692,7 @@ export function createStore(options: Options) {
       if (write.kind === "set") state.queue.shift();
       else if (write.kind === "edit") drop([state.queue.shift()!], "gone");
       else {
-        const made = await shop.carts.create(newCart(), include, { idempotencyKey: `${write.key}-cart` });
-        if (at !== time) return;
-        kept.set("id", made.cart.id);
-        adopt(made.cart);
+        await first(write);
         write.sent = false;
       }
       return;
@@ -610,6 +736,39 @@ export function createStore(options: Options) {
     const refused = off && !off.applied ? (off as { message?: string | null; reason?: string | null }) : null;
     const result: Result = refused ? { ok: false, code: refused.reason ?? "not_found", message: refused.message ?? "", fields: {} } : { ok: true };
     for (const done of write.done) done(result);
+  }
+
+  /** The lines of an add's goods, and the one that has more than before it. */
+  function madeBy(write: Extract<Write, { kind: "add" }>, cart: Cart) {
+    const same = cart.lines.filter((line) => isLineOf(line, write.item));
+    return { same, grown: same.find((each) => each.quantity > (write.before?.get(each.id) ?? 0)) };
+  }
+
+  /** The add is in the basket. */
+  function added(write: Extract<Write, { kind: "add" }>, cart: Cart) {
+    const { item } = write;
+    const { same, grown } = madeBy(write, cart);
+    const line = grown ?? (same.length === 1 ? same[0] : undefined);
+    answered(write, cart);
+    write.done({ ok: true, lineId: line?.id ?? null, count: cart.lines.reduce((sum, each) => sum + each.quantity, 0) });
+    if (line) {
+      if (!write.before?.has(line.id)) state.rows.set(line.id, write.row);
+      const queued = state.queue.find((each) => each.kind === "set" && each.line === line.id) as Extract<Write, { kind: "set" }> | undefined;
+      // A number asked for before these units were in the line does not count them.
+      if (queued) queued.quantity = Math.min(queued.quantity + (write.then ?? item.quantity ?? 1), MOST);
+      // Changed while it was on its way: the line now has an id to say it of.
+      else if (write.then !== undefined) {
+        const wanted = Math.max(line.quantity - (item.quantity ?? 1), 0) + write.then;
+        state.queue.unshift({ kind: "set", key: `${write.key}-s`, line: line.id, quantity: Math.min(wanted, MOST) });
+      }
+    }
+    event({ type: "added", sku: line?.sku ?? item.sku ?? null, variant: line?.variant_id ?? item.variant_id ?? null, quantity: item.quantity ?? 1, total: cart.totals.total });
+  }
+
+  /** An empty basket for a write that needs one. */
+  async function first(write: Extract<Write, { kind: "add" | "patch" }>) {
+    const made = await begin((write.empty ??= newCart()), `${write.key}-cart`);
+    if (made) adopt(made);
   }
 
   /**
@@ -663,7 +822,7 @@ export function createStore(options: Options) {
     if (adding) {
       if (adding.sent) adding.then = quantity;
       else if (quantity) adding.item = { ...adding.item, quantity };
-      else state.queue.splice(state.queue.indexOf(adding), 1);
+      else drop(state.queue.splice(state.queue.indexOf(adding), 1), "removed");
       emit();
       return void drain();
     }
@@ -698,16 +857,35 @@ export function createStore(options: Options) {
   }
 
   /** Forgets the person and everything kept of them before it returns. */
-  function signOut(withServer = true) {
-    // The request carries the token it reads now, ahead of the forgetting below.
+  function signOut() {
     const session = kept.get("customer");
-    if (withServer && session) void shop.auth.sign_out({ tokens: { customer: session } }).catch(() => {});
-    time++;
-    unanswered = false;
+    // A client that keeps nothing: its late reply takes nothing from who has signed in since.
+    const last = createShop({ url: options.url, key: options.publishableKey, storage: { get: () => null, set: () => {} }, fetch: fetcher, retries: 1 });
+    if (session) void last.auth.sign_out({ tokens: { customer: session } }).catch(() => {});
+    // First, so that another tab that hears of the sign-in finds the basket gone with it.
+    kept.set("id", null);
     forget(options.publishableKey, kept);
-    drop(state.queue, "signed_out");
-    state.names = {};
+    out = markOut(kept);
+    forgetHere();
+    tell();
+  }
+
+  /** The session of the person this page shows, or is asking after; null: a guest. */
+  let who: string | null = null;
+  /** The mark of the last sign-out this page knows of. A session that ran out leaves none. */
+  let out = kept.get("out");
+  let left = 0;
+
+  /** The person is gone from this page. What is kept is left alone: another tab may use it already. */
+  function forgetHere() {
+    time++;
+    left++;
+    who = null;
+    unanswered = false;
+    const { queue } = state;
     state.queue = [];
+    drop(queue, "signed_out");
+    state.names = {};
     state.cart = null;
     state.notices = [];
     state.rows.clear();
@@ -719,23 +897,36 @@ export function createStore(options: Options) {
     state.codeSentTo = null;
     state.order = null;
     state.stale = false;
+    state.offline = false;
     refused = null;
     pay.forget();
     wake?.();
     emit();
-    tell();
+  }
+
+  /** The sign-in ran out: the shopper goes on as a guest with the basket and all that was typed. */
+  function sessionEnded() {
+    who = null;
+    state.customer = null;
+    state.savedAddresses = [];
+    // Its prices may have been the customer's own.
+    state.stale = true;
+    note("cart", "session_ended", "customer");
+    wake?.();
+    void drain();
   }
 
   async function person() {
-    if (!kept.get("customer")) return;
+    who = kept.get("customer");
+    if (!who) return;
     const at = time;
     try {
       const [me, addresses] = await Promise.all([shop.me.get(), shop.me.addresses()]);
-      if (at !== time) return;
+      if (at !== time || !kept.get("customer")) return;
       state.customer = me.customer;
       state.savedAddresses = addresses;
-    } catch (problem) {
-      if (at === time && (problem as ShopProblem).code === "session_ended") signOut(false);
+    } catch {
+      // Without them the page is a guest's. A session that has ended was told.
     }
     emit();
   }
@@ -752,7 +943,9 @@ export function createStore(options: Options) {
   /** After a sign-in: the basket is the person's now. */
   async function signedIn(reply: SignedIn) {
     time++;
-    kept.set("customer", reply.token);
+    who = reply.token;
+    kept.set("customer", who);
+    state.notices = state.notices.filter((each) => each.code !== "session_ended");
     if (reply.cart) {
       // Mostly the same basket: a write without an answer is then asked again as it was.
       if (reply.cart.id !== kept.get("id")) {
@@ -760,8 +953,7 @@ export function createStore(options: Options) {
         for (const write of state.queue) renew(write);
       }
       lastSeen = null;
-      kept.set("id", reply.cart.id);
-      kept.set("token", reply.cart.token);
+      keep(reply.cart.id, reply.cart.token);
       state.cart = null;
       state.changed = null;
     }
@@ -794,18 +986,22 @@ export function createStore(options: Options) {
     },
     getSnapshot: () => (snapshot ??= view()),
 
-    add(item: NewItem) {
-      if (pay.blocksEdits()) return note("cart", "busy_paying");
+    add(item: NewItem): Promise<Added> {
+      if (pay.blocksEdits()) {
+        note("cart", "busy_paying");
+        return Promise.resolve({ ok: false, code: "busy_paying", message: null });
+      }
       pay.reopenFirst();
       pay.closeOrder();
+      const files = Object.entries(item.files ?? {}).map(([name, file]): Upload => ({ name, file: file.file, purpose: file.purpose, ...(file.filename && { filename: file.filename }) }));
       const line: CartLineInput = {
         quantity: item.quantity ?? 1,
         ...(item.sku ? { sku: item.sku } : { variant_id: item.variant ?? null }),
-        ...(item.configuration && { answers: item.configuration as never }),
+        ...((item.configuration || files.length) && { answers: (item.configuration ?? {}) as never }),
         ...(item.reference && { reference: item.reference }),
       };
       const k = key();
-      push({ kind: "add", key: k, item: line, title: item.title ?? "", image: item.image ?? null, price: item.price ?? null, row: `pending-${k}` });
+      return new Promise((done) => push({ kind: "add", key: k, item: line, title: item.title ?? "", image: item.image ?? null, price: item.price ?? null, row: `pending-${k}`, files, done }));
     },
     setQuantity,
     remove(row: string) {
@@ -819,12 +1015,12 @@ export function createStore(options: Options) {
     use(basket: { id: string; token: string }) {
       time++;
       unanswered = false;
-      kept.set("id", basket.id);
-      kept.set("token", basket.token);
+      keep(basket.id, basket.token);
       state.cart = null;
       state.changed = null;
-      drop(state.queue, "gone");
+      const { queue } = state;
       state.queue = [];
+      drop(queue, "gone");
       state.rows.clear();
       state.stale = true;
       pay.forget();
@@ -1182,7 +1378,7 @@ export function createStore(options: Options) {
       status,
       values,
       countries: state.countries,
-      signIn: { customer: state.customer, savedAddresses: state.savedAddresses, codeSentTo: state.codeSentTo, busy: state.signingIn },
+      signIn: { customer: state.customer, savedAddresses: state.savedAddresses, left, codeSentTo: state.codeSentTo, busy: state.signingIn },
       payment,
       order: state.order,
       orderLoading: state.orderLoading,
@@ -1190,7 +1386,7 @@ export function createStore(options: Options) {
     };
   }
 
-  const pay = paying({ ...store_(), adopt, compare, signOut: () => signOut(false), locale, prefix });
+  const pay = paying({ ...store_(), adopt, compare, locale, prefix });
   function store_() {
     return { shop, options, kept, state, emit, note, event, newCart, read, drain, tell, leaveCart, time: () => time };
   }
@@ -1249,12 +1445,31 @@ export function createStore(options: Options) {
     emit();
     void drain();
   };
-  /** Another tab signed in or out, or changed the basket. */
+  /** Another person is kept now, or none. `gone`: the one shown here has signed out. */
+  function changedPerson(gone: boolean) {
+    const id = kept.get("id");
+    // Signed out by a press, so not run out: also one who was a guest here.
+    const pressed = kept.get("out") !== out;
+    out = kept.get("out");
+    if (kept.get("customer")) {
+      if (gone || pressed) forgetHere();
+      void person().then(heard);
+    }
+    // The basket is still there: only the sign-in ran out.
+    else if (!pressed && id && id === state.cart?.id) sessionEnded();
+    else {
+      forgetHere();
+      // A basket begun since is a guest's.
+      if (id) heard();
+    }
+  }
+  /** Another tab signed in or out, or changed the basket. It has forgotten what was to be forgotten. */
   const stored = (event: StorageEvent) => {
-    if (event.key === `${prefix}customer`) {
-      if (event.newValue === null) signOut(false);
-      else void person().then(heard);
-    } else if (event.key === `${prefix}id`) heard();
+    // Heard late: somebody may have signed in since the one shown here went.
+    if (event.key === `${prefix}customer`) changedPerson(event.newValue === null);
+    // Mostly told by the line above already; a guest who signs out has no session to lose.
+    else if (event.key === `${prefix}out`) kept.get("out") !== out && changedPerson(true);
+    else if (event.key === `${prefix}id`) heard();
   };
   const online = () => {
     state.offline = false;
@@ -1263,7 +1478,13 @@ export function createStore(options: Options) {
   };
   /** Looked at again: what waits is tried now, not at the end of a hidden page's long wait. */
   const seen = () => document.visibilityState === "visible" && wake?.();
-  const shown = (event: PageTransitionEvent) => event.persisted && (pay.returned(), heard());
+  /** Back from the browser's page cache, where a page hears nothing of what other tabs did. */
+  const shown = (event: PageTransitionEvent) => {
+    if (!event.persisted) return;
+    pay.returned();
+    if (kept.get("customer") === who && kept.get("out") === out) heard();
+    else changedPerson(who !== null);
+  };
   function stop() {
     started = false;
     channel?.removeEventListener("message", heard);
@@ -1281,7 +1502,6 @@ export type StoreParts = Pick<Checkout, "shop" | "options" | "kept" | "state" | 
   adopt(cart: Cart): void;
   /** Notes what in a cart about to be adopted is not as the page had it. */
   compare(cart: Cart): void;
-  signOut(): void;
   locale: string;
   prefix: string;
 };

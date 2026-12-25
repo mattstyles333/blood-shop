@@ -49,12 +49,22 @@ export function saved(key: string, box: () => Storage = () => localStorage): Sav
   };
 }
 
-/** What belongs to the browser, not the person: where it came from. Every other kept name is theirs. */
-const DEVICE = ["campaign", "landed"];
+/** What belongs to the browser, not the person: where it came from, and `out`. Every other kept name is theirs. */
+const DEVICE = ["campaign", "landed", "out"];
 
 /** Removes what is kept of a person from both storages, before it returns. */
 export function forget(key: string, kept: Saved = saved(key)) {
   for (const box of [kept, saved(key, () => sessionStorage)]) for (const name of box.names("")) if (!DEVICE.includes(name)) box.set(name, null);
+}
+
+/**
+ * After a sign-out somebody pressed, not a session that ran out: a page that was asleep or in the
+ * browser's page cache sees by the new mark that its person has left, also one it knew as a guest.
+ */
+export function markOut(kept: Saved): string {
+  const mark = random();
+  kept.set("out", mark);
+  return mark;
 }
 
 export function random(): string {
