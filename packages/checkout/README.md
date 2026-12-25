@@ -14,9 +14,9 @@ dependency; there is nothing else.
 - One `name` field is enough: `core` splits it into the server's first and last name.
 - `searchAddress` and `pickAddress` ask the shop's own address search. A site with a lookup of its
   own hands `searchAddress` to the provider; null turns the search off.
-- `useCart().add({ sku: "MUG-STONE", title: "Stoneware mug", image: "/mug.jpg" })`: `title` and
-  `image` are what your page already shows. The drawer shows them until the server answers; they are
-  never sent. Without an `image` the row keeps the photo's room, so nothing moves when it comes.
+- `useCart().add({ sku: "MUG-STONE", title: "Stoneware mug", image: "/mug.jpg", price: "£12.00" })`:
+  `title`, `image` and `price` are what your page already shows. The drawer shows them until the
+  server answers, the price greyed and in no total; they are never sent. Without an `image` the row keeps the photo's room, so nothing moves when it comes.
 - `onEvent` tells the site what happened, for its own measuring behind its own consent. It carries
   no name, address, email, reference or prescription.
 - With one delivery option the server's choice stands and `delivery` is never a step.
