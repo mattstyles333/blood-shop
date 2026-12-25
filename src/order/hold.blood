@@ -235,6 +235,33 @@ fn look_hold(store: str, payment_id: str, marked: bool) -> Option<bool> needs { 
     .Some(said is .Some(_))
 }
 
+@derive(sql.Row)
+priv struct CoverRow {
+    open: i64,
+    owed: i64,
+    releasing: bool,
+    taking: Option<i64>,
+    provider: str,
+}
+
+/// A hold of the order covers all it still owes, whatever its provider has yet to answer. Under the
+/// order's lock.
+fn held_for_all(store: str, order: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select h.amount - h.captured - h.released as open, order_owed(o.store_id, o.id, o.currency) as owed,
+            exists (select 1 from payment_capture c where c.store_id = h.store_id and c.payment_id = h.payment_id and c.status = 'pending' and c.kind = 'release') as releasing,
+            (select min(c.amount)::bigint from payment_capture c where c.store_id = h.store_id and c.payment_id = h.payment_id and c.status = 'pending' and c.kind = 'capture') as taking,
+            p.provider
+        from payment_hold h join payment p on p.store_id = h.store_id and p.id = h.payment_id join orders o on o.store_id = h.store_id and o.id = h.order_id
+        where h.store_id = $store and h.order_id = $order and h.ends_at > now() and p.status in ('held', 'paid')".query_as<CoverRow>()?
+    rows.any({ r => hold_covers(r.open, r.owed, r.releasing, r.taking, payment.takes_parts(r.provider)) })
+}
+
+/// A capture or release of the order's held money waits for its provider's answer.
+fn hold_asked(store: str, order: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let .Some(h) = open_hold(store, order)? else { return false }
+    h.pending
+}
+
 /// The order was confirmed on held money, and what it still owes is held no more.
 fn hold_gone(store: str, order: str) -> bool needs { sql.Db } fails { sql.Error } {
     sql"select exists (select 1 from orders o where o.store_id = $store and o.id = $order and o.status = 'confirmed' and o.payment_status = 'unpaid'
@@ -253,6 +280,8 @@ priv fn settle_ask(store: str, id: str, done: bool) needs { sql.Db, kit.Ctx } fa
     let payment_id: str = row.payment_id.clone()
     if !done {
         if row.kind == "capture" { kit.emit_for(store, "payment.capture_failed", "order", order, kit.empty_object())? }
+        // The hold is whole again, so the order may leave.
+        after_work(store, order)?
         return
     }
     if row.kind == "capture" {
