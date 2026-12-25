@@ -253,6 +253,7 @@ pub fn list_products(store: str, storefront: str, hidden: Hidden, prices: price.
     let pinning = ask.q is .Some(_) && ask.terms.len() > 0u64
     let from_pins: sql.Query = sql""
     if pinning && ask.sort == "relevance" { from_pins = sql"left join pinned pn on pn.id = p.id" }
+    let from_rows: sql.Query = sql"product_row"
     let from_collection: sql.Query = sql""
     // Titles in the reply's language, read only to sort by them.
     let from_titles: sql.Query = sql""
@@ -271,7 +272,7 @@ pub fn list_products(store: str, storefront: str, hidden: Hidden, prices: price.
     conditions.push(visible_condition(store, storefront, hidden.products.clone()))
     if pinning { conditions.push(sql"not exists (select 1 from pin where pin.hidden ? p.id)") }
     if ask.collection is .Some(c) {
-        conditions.push(member_condition(store, c))
+        from_rows = member_rows(store, c)
         let collection_id = c.id.clone()
         from_collection = sql"left join collection_product cp on cp.store_id = $store and cp.collection_id = $collection_id and cp.product_id = p.id"
     }
@@ -323,7 +324,7 @@ pub fn list_products(store: str, storefront: str, hidden: Hidden, prices: price.
     sql"with $searched
         base as materialized (
             select p.id, p.n, (($key)::text) collate \"C\" as key, $failed as failed
-            from product_row p $from_hits $from_pins $from_collection $from_titles $from_prices
+            from $from_rows p $from_hits $from_pins $from_collection $from_titles $from_prices
             where $where_all),
         kept as (select id, key, n from base where cardinality(failed) = 0),
         page as (select id, key from kept where (key, id) > (${after_key}::text, ${after_id}::text) order by key, id limit $take)

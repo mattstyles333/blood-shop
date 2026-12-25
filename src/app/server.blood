@@ -452,14 +452,14 @@ priv fn for_agents(plan: Plan, req: http.Request, routes: Vec<kit.Route>, plans:
     let query: str = std.bytes.to_str(req.query()) ?? ""
     let origin: str = agent.reached_at(sent_header(req, "host") ?? "", behind_proxy, sent_header(req, "x-forwarded-proto") ?? "")
     let asked_with: str = key.clone()
-    let res: http.Response = provide { Operations.Live(routes.clone(), plans_of(routes), Acting.Key { key }, client, secret.clone(), std.sync.Shared.share(counts), std.sync.Shared.share(sending)) } {
+    let res: http.Response = provide { Operations.Live(routes.clone(), plans.clone(), Acting.Key { key }, client, secret.clone(), std.sync.Shared.share(counts), std.sync.Shared.share(sending)) } {
         agent_reply(plan.operation, keyed, query_value(query, "storefront"), origin, asked_with)
     }
     Done { res, store: "" }
 }
 
 /// `POST /mcp`. The key is looked up for the tool list, and again by every tool call.
-priv fn for_mcp(req: http.Request, spec: str, routes: Vec<kit.Route>, plans: Vec<Plan>, secret: str, behind_proxy: bool, counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>) -> Done needs { sql.Db, sql.pg.Pg, payment.Desk, std.sys.Net, http.HostLookup, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
+priv fn for_mcp(req: http.Request, box: Toolbox, routes: Vec<kit.Route>, plans: Vec<Plan>, secret: str, behind_proxy: bool, counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>) -> Done needs { sql.Db, sql.pg.Pg, payment.Desk, std.sys.Net, http.HostLookup, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
     let .Some(key) = kit.bearer(sent_header(req, "authorization") ?? "") else { return refused_key() }
     let who: Option<kit.Caller> = try { identify(key, "", "req_mcp")? } catch { e => return broken(e) }
     let .Some(who) = who else { return refused_key() }
@@ -475,8 +475,8 @@ priv fn for_mcp(req: http.Request, spec: str, routes: Vec<kit.Route>, plans: Vec
         areas: query_value(std.bytes.to_str(req.query()) ?? "", "areas"),
         origin: agent.reached_at(sent_header(req, "host") ?? "", behind_proxy, sent_header(req, "x-forwarded-proto") ?? ""),
     }
-    let res: http.Response = provide { Operations.Live(routes.clone(), plans_of(routes), Acting.Key { key: key.clone() }, client, secret.clone(), std.sync.Shared.share(counts), std.sync.Shared.share(sending)) } {
-        mcp_reply(message, headers, spec, who, asked)
+    let res: http.Response = provide { Operations.Live(routes.clone(), plans.clone(), Acting.Key { key: key.clone() }, client, secret.clone(), std.sync.Shared.share(counts), std.sync.Shared.share(sending)) } {
+        mcp_reply(message, headers, box, who, asked)
     }
     Done { res, store }
 }
@@ -820,7 +820,7 @@ priv fn head_of(status: u16, content_type: str, lines: str) -> http.ResponseHead
 }
 
 /// Runs on a worker thread: the one place a request meets the database.
-priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<Plan>, spec: str, secret: str, behind_proxy: bool, move counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, move bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>>, move sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>, money: payment.Settings, move waiting: std.sync.Shared<std.sync.Mutex<u64>>, may_wait: u64): http.WorkerHandler needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
+priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<Plan>, move box: Toolbox, secret: str, behind_proxy: bool, move counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, move bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>>, move sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>, money: payment.Settings, move waiting: std.sync.Shared<std.sync.Mutex<u64>>, may_wait: u64): http.WorkerHandler needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
     defer close_slots(move slots)
     defer kit.close_counts(move counts)
     defer close_bodies(move bodies)
@@ -862,7 +862,7 @@ priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<
         } else {
             provide { sql.pg.Pooled(slots.pools[slot]), payment.Counter(money.clone(), std.sync.Shared.share(waiting), may_wait) } {
                 if at == plans.len() + MCP_ROUTE {
-                    for_mcp(req, spec, routes, plans, secret, behind_proxy, counts, sending)
+                    for_mcp(req, box, routes, plans, secret, behind_proxy, counts, sending)
                 } else if page {
                     for_checkout(req, routes, plans, secret, behind_proxy, counts, sending)
                 } else if is_mail_page(at, plans.len()) {
@@ -1256,6 +1256,7 @@ pub fn serve(config: Config, money: payment.Settings) needs { http.HostLookup, s
     let routes = routes_of(pool)?
     let spec = try { openapi(routes)? } catch { BadRoutes { why } => fail Stop { code: 1u8, message: why } }
     let plans = plans_of(routes)
+    let box = toolbox(spec, operations_of(routes, plans))
     // A route's own cap only narrows the server's, so the server's is the largest route's. A
     // path with no route is refused from its head (`check_head`), whatever it declares.
     let most: u64 = kit.MAX_BODY
@@ -1308,7 +1309,7 @@ pub fn serve(config: Config, money: payment.Settings) needs { http.HostLookup, s
     let work_routes = routes.clone()
     let import_money = money.clone()
     let apple_pay_file: str = money.apple_pay_file.clone()
-    provide { mail.Sender(config.echo_codes, config.mail, std.num.max(config.workers / 2u64, 1u64), std.sync.Shared.new_mutex(0u64)), http.SseHub.None, Work(move slots, move work_routes, move plans, spec.clone(), config.token_secret, config.behind_proxy, kit.new_counts(), move bodies, move sending, money, payment.new_waiting(), payment.waiting_limit(config.workers)) } {
+    provide { mail.Sender(config.echo_codes, config.mail, std.num.max(config.workers / 2u64, 1u64), std.sync.Shared.new_mutex(0u64)), http.SseHub.None, Work(move slots, move work_routes, move plans, move box, config.token_secret, config.behind_proxy, kit.new_counts(), move bodies, move sending, money, payment.new_waiting(), payment.waiting_limit(config.workers)) } {
         let mailer_url: str = runner_money.public_url.clone()
         scope {
             let announced = fork { announce(config.port, count, handle) }
