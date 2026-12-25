@@ -145,6 +145,11 @@ fn post(mut out: Step, m: web.Message, id: str, method: str, path: str, body: st
     all.push(("Content-Type", "application/json"))
     if !key.is_empty() { all.push(("Idempotency-Key", key.clone())) }
     let request = web.Request { id: "$id:${out.state.ui.round}", method: method.clone(), url: "${out.state.ui.url}$path", headers: all, body: body.clone() }
+    // The one basket of all tabs: `read#` is the kept one that was read first.
+    if path == "/v1/carts" {
+        request.makes = "id"
+        request.over = if id == "write" { out.state.value("read#") } else { "" }
+    }
     out.work.push(.Fetch(request))
 }
 
@@ -459,9 +464,12 @@ priv fn keep_cart(mut out: Step, m: web.Message, body: std.json.Value) {
     let cart = get(body, "cart")
     let held = if cart.is_null() { body.clone() } else { cart }
     let id = web.part(held, "id")
-    if !id.is_empty() { out.work.push(.Keep { key: "id", value: id }) }
     let token = web.part(body, "token")
-    if !token.is_empty() { out.work.push(.Keep { key: "token", value: token }) }
+    // Only a new basket's answer has a token: the id of any other is kept already.
+    if !id.is_empty() && !token.is_empty() {
+        out.work.push(.Keep { key: "token", value: token })
+        out.work.push(.Keep { key: "id", value: id })
+    }
     out.work.push(.Keep { key: "changed", value: m.seed.clone() })
     out.work.push(.Tell("changed"))
 }
@@ -472,6 +480,11 @@ priv fn uploaded(mut out: Step, m: web.Message, kind: str, status: i64, body: st
     let why: str = "${say(out.state, .NoUpload, [])} ${web.part(body, "detail")}".trim()
     if kind == "basket" {
         out.state.ui.basketing = false
+        // Another tab or the drawer made one meanwhile: the files go to that.
+        if web.yes(m.body, "taken") {
+            for step in waiting(out.state) { upload(mut out, m, step, "cart_id=${encoded(m.kept("id") ?? "")}", "") }
+            return
+        }
         if !ok {
             for step in waiting(out.state) { no_file(mut out.state, step, why.clone()) }
             return
@@ -734,8 +747,12 @@ priv fn read_cart(mut out: Step, m: web.Message) {
     }
     out.state.ui.doing = "read"
     out.state.ui.round += 1i64
+    let _ = out.state.ui.values.remove("read#")
     match m.kept("id") {
-        .Some(id) => fetch(mut out, m, "read", "/v1/carts/$id"),
+        .Some(id) => {
+            out.state.ui.values.insert("read#", id.clone())
+            fetch(mut out, m, "read", "/v1/carts/$id")
+        },
         .None => write_cart(mut out, m, .None),
     }
 }
@@ -967,6 +984,8 @@ priv fn replied(mut out: Step, m: web.Message) {
     }
     // What a later question replaced is not read. A basket written to is the shopper's all the same.
     if parts[1u64] != "${out.state.ui.round}" {
+        // Left before it was sent, for another product: said, not added unseen.
+        if kind == "write" && web.yes(m.body, "taken") { tell(mut out.state, say(out.state, .NotAdded, []), true) }
         if (kind == "write" || kind == "code") && status >= 200i64 && status < 300i64 { keep_cart(mut out, m, body) }
         return
     }
@@ -1031,7 +1050,10 @@ priv fn replied(mut out: Step, m: web.Message) {
             }
         },
         "write" => {
-            if ok {
+            if web.yes(m.body, "taken") {
+                // Another basket is kept by now: the goods go into that one, under a key of their own.
+                read_cart(mut out, m)
+            } else if ok {
                 written(mut out, m, body)
             } else if web.part(body, "code") == "version" && out.state.ui.tries < 1i64 {
                 out.state.ui.tries += 1i64
