@@ -212,7 +212,8 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
   // Without the shop's words there is nothing to say yet.
   if (!say.ready) return <Skeleton />;
   if (status.step === "done") return shown.order?.status === "cancelled" ? <Cancelled message={shown.order.cancel_message} continueUrl={continueUrl} /> : <OrderPage fresh />;
-  if (status.step === "loading") return <Skeleton />;
+  const unread = cart.offline && !cart.cart;
+  if (status.step === "loading" && !unread) return <Skeleton />;
   if (status.step === "confirming") return <Confirming />;
   const unheard = cart.notices.some((each) => each.code === "check_orders");
   // The provider said no and the order stands: it is paid again or left, not waited for.
@@ -220,7 +221,7 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
   if (unheard && (!shown.order || shown.order.status === "pending_payment") && shown.order?.payment?.status !== "failed")
     return <Unheard continueUrl={continueUrl} number={shown.order?.number ?? null} onCheck={shown.order ? shown.refresh : () => location.reload()} />;
   // Nothing was read at all: an unreadable basket is not an empty one.
-  if (cart.offline && !cart.cart) return <Unreached />;
+  if (unread) return <Unreached message={cart.notices.find((each) => each.place === "cart")?.message} />;
   if (status.step === "empty" || status.step === "unavailable") {
     const closed = status.step === "unavailable";
     // Paid in another tab: said with a way to the order, not as an empty basket.

@@ -132,7 +132,7 @@ export function createStore(options: Options) {
     queue: [] as Write[],
     notices: [] as Notice[],
     offline: false,
-    /** A read is owed before anything more is shown as current. */
+    /** A read is owed before anything more is shown as current. Stays after a refused one. */
     stale: false,
     countries: [] as Country[],
     customer: null as Customer | null,
@@ -306,7 +306,14 @@ export function createStore(options: Options) {
   const channel = typeof window !== "undefined" && typeof BroadcastChannel === "function" ? new BroadcastChannel(prefix) : null;
   const tell = () => channel?.postMessage("changed");
 
-  /** False: the basket could not be read, and is asked for again after a pause. */
+  /** Why the shop would not show the basket, as last told: not asked again until something changes. */
+  let refused: string | null = null;
+  function unrefused() {
+    if (refused) state.notices = state.notices.filter((each) => each.place !== "cart" || each.code !== refused);
+    refused = null;
+  }
+
+  /** False: the basket could not be read. Asked for again after a pause, unless it was `refused`. */
   async function read(own = mine): Promise<boolean> {
     const id = kept.get("id");
     if (!id) {
@@ -316,6 +323,7 @@ export function createStore(options: Options) {
       state.cart = null;
       state.stale = false;
       mine = false;
+      unrefused();
       return true;
     }
     const at = time;
@@ -325,12 +333,14 @@ export function createStore(options: Options) {
         if (own) mine = false;
         if (!unanswered) compare(cart, own);
         adopt(cart);
+        unrefused();
       }
       state.offline = false;
       return true;
     } catch (problem) {
       if (at !== time) return true;
-      if (lost(problem)) {
+      unrefused();
+      if (lost(problem) || (problem as ShopProblem).status === 429) {
         mine ||= own;
         state.offline = true;
         emit();
@@ -342,6 +352,10 @@ export function createStore(options: Options) {
       else if (code === "session_ended") signOut(false);
       else {
         mine ||= own;
+        state.stale = true;
+        // With no basket to show, the page says that it has none.
+        state.offline = !state.cart;
+        refused = code;
         note("cart", code, null, detail);
         return false;
       }
@@ -352,7 +366,10 @@ export function createStore(options: Options) {
   let draining: Promise<void> | null = null;
   /** The last loop came to its end, and was not cut off by a fault. */
   let ended = false;
-  /** Sends the queue, one write at a time. Resolves when nothing is left to send. */
+  /**
+   * Sends the queue, one write at a time. Resolves when nothing is left to send, or when the
+   * basket is refused: what is queued then waits for the next call, as after a sign-in.
+   */
   function drain(): Promise<void> {
     draining ??= (async () => {
       let wait = 1000;
@@ -362,6 +379,12 @@ export function createStore(options: Options) {
       while (state.queue.length || state.stale) {
         const at = time;
         if (state.stale && !(unanswered && state.queue.length && state.cart) && !(await read())) {
+          if (at !== time) continue;
+          if (refused) {
+            // Nothing is paid on a basket that was not read.
+            pay.askAgain();
+            return;
+          }
           await pause(wait);
           wait = Math.min(wait * 2, longest());
           continue;
@@ -488,7 +511,6 @@ export function createStore(options: Options) {
       } else if (id) {
         state.stale = true;
         write.sent = false;
-        await read();
         return;
       } else {
         asked();
@@ -520,7 +542,6 @@ export function createStore(options: Options) {
       if (id) {
         state.stale = true;
         write.sent = false;
-        await read();
         return;
       }
       // Fields before there is a basket are kept here and go with the first one.
@@ -683,6 +704,7 @@ export function createStore(options: Options) {
     state.codeSentTo = null;
     state.order = null;
     state.stale = false;
+    refused = null;
     pay.forget();
     wake?.();
     emit();
@@ -1123,7 +1145,7 @@ export function createStore(options: Options) {
       shippingAddress: named(merged.shippingAddress, state.names.shipping),
       billingAddress: named(merged.billingAddress, state.names.billing),
     } as CheckoutValues;
-    const status = statusOf(cart, { loading: state.loading, confirming: pay.confirming(), done: !!state.order && state.order.status !== "pending_payment" && !pay.blocksEdits(), unsaved: state.queue.length > 0, quotes: !!state.shop?.capabilities.includes("quotes") });
+    const status = statusOf(cart, { loading: state.loading || (!cart && state.stale), confirming: pay.confirming(), done: !!state.order && state.order.status !== "pending_payment" && !pay.blocksEdits(), unsaved: state.queue.length > 0, quotes: !!state.shop?.capabilities.includes("quotes") });
     // A refusal of either half of a name belongs to the one field it was typed in.
     for (const each of status.missing) {
       const place = each.field?.startsWith("shipping_address.") ? state.names.shipping : each.field?.startsWith("billing_address.") ? state.names.billing : state.names.contact;
@@ -1190,14 +1212,20 @@ export function createStore(options: Options) {
           emit();
         })
         .catch(() => {});
-      await Promise.all([read(), person()]);
+      const [found] = await Promise.all([read(), person()]);
+      if (!found) state.stale = true;
       await pay.resume();
       // A code in the address is told to the basket that is already there.
       const link = campaign?.said;
-      if (link && state.cart?.status === "open" && !state.cart.open_order) void patch({ link_code: link });
+      const tellLink = () => {
+        if (link && state.cart?.status === "open" && !state.cart.open_order) void patch({ link_code: link });
+      };
+      if (found) tellLink();
       state.loading = false;
       emit();
-      void drain();
+      // A refusal was told; what cures it asks again.
+      if (!refused) await drain();
+      if (!found) tellLink();
     })();
     return stop;
   }
