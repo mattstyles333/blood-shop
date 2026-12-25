@@ -1560,11 +1560,15 @@ export interface Shop {
      */
     pay(id: string, body: PayInput, options?: CallOptions): Promise<OrderReply>;
     /**
-     * Cancels an order of which nothing has shipped.
+     * The shopper cancels an order, while its `can_cancel` is true. Refused with `invalid_state` once
+     * work on it has begun or a parcel left, when some of the money was paid to the shop by hand,
+     * and while staff decide about it: the shopper asks the shop then. A company's viewer is
+     * refused with `forbidden`.
      *
      * `POST /v1/orders/{id}/cancel`. Any key of the store. Also reads the order or customer token.
      * @param id the order.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
      * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      * Refuses: `payment_in_progress` (409 Payment in progress). Call payments.get with the order's payment.id until it settles (or read the order until being_checked is false), then send the request again.

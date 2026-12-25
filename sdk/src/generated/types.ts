@@ -9410,7 +9410,8 @@ export interface Order {
    */
   emailed: boolean;
   /**
-   * This caller may still cancel it (`orders.cancel`): nothing of it is being made or was sent.
+   * This caller may still cancel it: nothing of it is being made or was sent, and none of it was
+   * paid by hand. While false, `orders.cancel` refuses.
    * Always false in staff reads.
    */
   can_cancel: boolean;
