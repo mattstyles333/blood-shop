@@ -268,6 +268,15 @@ priv fn drain(store: str, order: str) -> bool needs { sql.Db } fails { sql.Error
     true
 }
 
+/// Whether the cards an order sold hold less than cancelling all of it takes off them, which
+/// [[take_back]] then refuses.
+pub fn sold_spent(store: str, order: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(sum(a.balance), 0) < coalesce(sum(a.face), 0)
+            - coalesce((select sum(e.amount) from credit_entry e join credit_account c on c.store_id = e.store_id and c.id = e.account_id
+                where e.store_id = $store and c.order_id = $order and e.kind = 'remove' and e.actor = 'refund'), 0)
+        from credit_account a where a.store_id = $store and a.order_id = $order".scalar<bool>()?
+}
+
 /// Locks the cards an order sold.
 pub fn lock_sold(store: str, order: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"select id, balance from credit_account where store_id = $store and order_id = $order order by id for no key update".query_as<Held>()?

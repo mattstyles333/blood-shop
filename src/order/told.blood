@@ -23,6 +23,9 @@ pub struct CancelFacts {
     /// Some of the money came by hand (`orders.mark_paid`): only staff can send that back, and a
     /// refund of it is noted as sent the moment it is made.
     pub by_hand: bool = false,
+    /// Something was spent of a gift card it sold: only what is left on the card can be refunded,
+    /// so not the whole order, and staff decide.
+    pub gift_spent: bool = false,
     /// The caller only looks at the company's orders.
     pub viewer: bool = false,
 }
@@ -30,7 +33,7 @@ pub struct CancelFacts {
 /// Whether a shopper may cancel: until work has begun, then they talk to the shop. Both the offer
 /// and the refusal ask this ([[cancel_offered]]). Staff may go on until something is sent.
 pub fn cancel_is_offered(f: CancelFacts) -> bool {
-    if f.held || f.begun || f.by_hand || f.viewer { return false }
+    if f.held || f.begun || f.by_hand || f.gift_spent || f.viewer { return false }
     (f.status == .PendingPayment || f.status == .Confirmed) && f.fulfilment == .Unfulfilled
 }
 
@@ -61,6 +64,6 @@ priv fn cancel_offered(store: str, order: str) -> bool needs { sql.Db, kit.Ctx }
     let .Some(o) = found else { return false }
     cancel_is_offered(CancelFacts {
         status: order_status(o.status), fulfilment: fulfilment_status(o.fulfilment_status), held: o.held,
-        begun: o.begun, by_hand: o.by_hand, viewer: only_views(o.company_id.clone()),
+        begun: o.begun, by_hand: o.by_hand, gift_spent: credit.sold_spent(store, order)?, viewer: only_views(o.company_id.clone()),
     })
 }
