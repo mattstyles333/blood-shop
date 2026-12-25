@@ -2,12 +2,14 @@
  * What is typed, kept by the page until the server has it: saved a moment after the last key and
  * on leaving a field, never cleared by a reply.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useCart, useCheckout, useStore } from "../../react/index.ts";
 import type { AddressFields, CheckoutFields, Country } from "../../core/types.ts";
 
 export type Key = "email" | "name" | "company" | "line1" | "line2" | "city" | "region" | "postcode" | "country" | "phone" | "poNumber" | "note";
 const ADDRESS: Key[] = ["name", "company", "line1", "line2", "city", "region", "postcode", "country", "phone"];
+/** Typed in any of these, somebody is at the address; a name alone is typed before it. */
+const PLACE: Key[] = ["company", "line1", "line2", "city", "region", "postcode"];
 const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
 /** One save of its own. */
@@ -63,17 +65,21 @@ export function useDraft() {
   const { values, countries } = checkout;
   const at = values.shippingAddress;
 
-  // The country of the market's own language where it sends there (en-GB: GB), else its first.
-  const market = store?.markets.find((each) => each.is_default) ?? store?.markets[0];
-  const home = market?.locale.split("-")[1];
-  const marketCountry = home && market.countries.includes(home) ? home : market?.countries[0];
+  // The country of a market's own language where it sends there (en-GB: GB), else its first.
+  const countryOf = (market = store?.markets.find((each) => each.is_default) ?? store?.markets[0]) => {
+    const home = market?.locale.split("-")[1];
+    return home && market.countries.includes(home) ? home : market?.countries[0];
+  };
+  // The form starts in the market the basket is bought in, which need not be the shop's own.
+  const bought = useCart().cart?.market;
+  const start = countryOf(store?.markets.find((each) => each.code === bought));
   const value = (key: Key): string => {
     if (draft[key] !== undefined) return draft[key]!;
     if (key === "email") return values.email;
     if (key === "name") return at?.name || values.name;
     if (key === "poNumber") return values.poNumber;
     if (key === "note") return values.note;
-    if (key === "country") return at?.country ?? marketCountry ?? countries[0]?.code ?? "";
+    if (key === "country") return at?.country ?? start ?? countries[0]?.code ?? "";
     return (at as Partial<Record<Key, string | null>> | null)?.[key] ?? (key === "phone" ? values.phone : "") ?? "";
   };
   const country: Country | null = countries.find((each) => each.code === value("country")) ?? countries[0] ?? null;
@@ -132,22 +138,30 @@ export function useDraft() {
     }
   }, [who, basket]);
 
-  // Changed elsewhere: the form shows the basket as it is now, not what was typed here before.
+  // Changed elsewhere: the form shows the basket as it is now, not what was typed here before. An
+  // address being typed is kept, whole as it stood, and the other one is told with the change.
   const { changed } = useCart();
   const known = useRef(0);
-  useEffect(() => {
+  const last = useRef<{ typing: boolean; shown: Partial<Record<Key, string>> }>({ typing: false, shown: {} });
+  const [other, setOther] = useState("");
+  useLayoutEffect(() => {
     if (!changed || changed.at === known.current) return;
     known.current = changed.at;
-    const gone: Key[] = [...(changed.what.includes("address") ? ADDRESS : []), ...(changed.what.includes("email") ? (["email"] as const) : [])];
-    if (!gone.length) return;
+    const moved = changed.what.includes("address");
+    const keep = moved && last.current.typing;
+    // What the shown fields took from the basket stands with them: half of each would be sent.
+    const stood = keep ? last.current.shown : {};
+    if (moved) setOther(keep && at ? [at.name, at.line1, at.city, at.postcode].filter(Boolean).join(", ") : "");
+    const gone: Key[] = [...(moved && !keep ? ADDRESS : []), ...(changed.what.includes("email") ? (["email"] as const) : [])];
+    if (!gone.length && !keep) return;
     const without = <T,>(all: Record<string, T>, names: string[]) => Object.fromEntries(Object.entries(all).filter(([name]) => !names.includes(name)));
     const sections = [...(changed.what.includes("address") ? ["address", "name"] : []), ...(changed.what.includes("email") ? ["email"] : [])];
-    live.current.draft = without(live.current.draft as Record<string, string>, gone);
+    live.current.draft = { ...stood, ...without(live.current.draft as Record<string, string>, gone) };
     sent.current = without(sent.current, sections);
     setTaken((was) => without(was, sections));
-    setDraft((was) => without(was as Record<string, string>, gone));
+    setDraft((was) => ({ ...stood, ...without(was as Record<string, string>, gone) }));
     setRefused((was) => without(was, gone));
-    if (changed.what.includes("address")) setManual(false);
+    if (moved) setManual(keep);
   }, [changed]);
 
   /** Sends what is complete enough to send. Resolves when the server has answered it all. */
@@ -184,6 +198,10 @@ export function useDraft() {
   // form shows others, or a field of them emptied.
   const now = parts(live.current);
   const owed = !now.email || !now.address || now.ready.some((part) => taken[part.name] !== JSON.stringify(part.fields));
+  const unsaved = !now.address || now.ready.some((part) => part.name === "address" && taken.address !== JSON.stringify(part.fields));
+  useLayoutEffect(() => {
+    last.current = { typing: unsaved && PLACE.some((key) => draft[key] !== undefined), shown: Object.fromEntries(ADDRESS.map((key) => [key, value(key)])) };
+  });
   const { owe } = checkout;
   useEffect(() => {
     owe(owed);
@@ -203,11 +221,13 @@ export function useDraft() {
     flush,
     /** How many saves the server has refused: a press compares it before and after. */
     refusals: () => bad.current,
+    /** The address another tab saved while one was typed here, in one line; else empty. */
+    other,
     country,
     /** Whether the goods need an address; else none is asked for. */
     posted,
     /** The shop's own country: the address search is offered there. */
-    home: marketCountry,
+    home: countryOf(),
     /** The server's refusal of what was sent, by field. */
     refused: (key: string): string | undefined => refused[key]?.split("\n")[1],
   };

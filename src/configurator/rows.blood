@@ -8,6 +8,23 @@ priv fn said(locale: str, en: str, fr: str, de: str) -> str {
     text
 }
 
+/// Shown for an eye that has no such value, beside its other values.
+priv const NONE_HERE: str = "—"
+
+priv fn is_null(v: std.json.Value) -> bool { v is std.json.Value.Null }
+
+/// Digits with at most one point and one sign before them, `,` and a true minus sign included.
+priv fn is_number(written: str) -> bool {
+    let plain: str = written.replace("−", "-").replace(",", ".")
+    let b: [u8] = plain
+    let digits: u64 = 0
+    let points: u64 = 0
+    for i in 0u64..b.len {
+        if b[i] >= '0' && b[i] <= '9' { digits += 1 } else if b[i] == '.' { points += 1 } else if i > 0u64 || (b[i] != '-' && b[i] != '+') { return false }
+    }
+    digits > 0u64 && points <= 1u64
+}
+
 /// A written number with `places` decimals, `,` in French and German, and a true minus sign.
 /// `signed` adds `+` to what is above zero.
 priv fn number(written: str, places: u64, signed: bool, locale: str) -> str {
@@ -16,7 +33,7 @@ priv fn number(written: str, places: u64, signed: bool, locale: str) -> str {
     let bare: str = plain.replace("-", "").replace("+", "")
     let parts: Vec<str> = []
     for p in bare.split(".") { parts.push(p.clone()) }
-    let whole: str = if parts.is_empty() { "0" } else { parts[0u64].clone() }
+    let whole: str = if parts.is_empty() || parts[0u64].is_empty() { "0" } else { parts[0u64].clone() }
     let part: str = if parts.len() > 1u64 { parts[1u64].clone() } else { "" }
     while part.len() < places { part.push("0") }
     let point: str = if locale.starts_with("fr") || locale.starts_with("de") { "," } else { "." }
@@ -38,19 +55,55 @@ priv fn option_label(step: engine.configure.Step, id: str) -> str {
 }
 
 /// A number or choice of a form's field as it is shown. A form's powers are known by their names,
-/// whether it came from the optical preset or not.
-priv fn field_value(field: engine.configure.Field, v: std.json.Value, locale: str) -> str {
+/// whether it came from the optical preset or not. What is no number is shown as written, and
+/// `.None` is no value at all.
+priv fn field_value(field: engine.configure.Field, v: std.json.Value, locale: str) -> Option<str> {
+    if is_null(v) { return .None }
     let raw: str = text_of(v)
+    if raw.trim().is_empty() { return .None }
     for o in field.options {
-        if o.id == raw { return o.label.clone() }
+        if o.id == raw { return .Some(o.label.clone()) }
     }
-    if field.kind != .Number { return raw }
-    match field.id.replace("right_", "").replace("left_", "") {
+    if field.kind != .Number { return .Some(raw) }
+    if !is_number(raw) {
+        let word: str = std.text.lower(raw.trim())
+        return if word == "null" || word == "nan" { .None } else { .Some(raw) }
+    }
+    let shown: str = match field.id.replace("right_", "").replace("left_", "") {
         "sphere" | "cylinder" | "add" | "intermediate_add" => number(raw, 2u64, true, locale),
         "prism" | "prism_2" | "prism_h" | "prism_v" => number(raw, 2u64, false, locale),
         "pd" => "${number(raw, 0u64, false, locale)} mm",
         _ => number(raw, 0u64, false, locale),
     }
+    .Some(shown)
+}
+
+priv fn has_value(held: std.json.Value, key: str) -> bool {
+    match held.get_view(key) { .Some(v) => !is_null(v.to_owned()), .None => false }
+}
+
+/// True when anything was entered for this eye.
+priv fn eye_entered(step: engine.configure.Step, held: std.json.Value, side: str) -> bool {
+    step.fields.any({ f => f.id.starts_with("${side}_") && has_value(held, f.id) })
+}
+
+/// A zero cylinder is stored as null ([[engine.configure.minus_form]]): the eye has a sphere and
+/// a cylinder that is there without a value.
+priv fn zero_cylinder(held: std.json.Value, side: str) -> bool {
+    let key: str = "${side}_cylinder"
+    has_value(held, "${side}_sphere") && held.get_view(key) is .Some(_) && !has_value(held, key)
+}
+
+/// One eye's side of a pair: `.None` where nothing was asked of that eye, a dash where the eye has
+/// no such value.
+priv fn eye_value(step: engine.configure.Step, field: engine.configure.Field, held: std.json.Value, side: str, quantity: str, locale: str) -> Option<str> {
+    if !eye_entered(step, held, side) { return .None }
+    let zero: bool = zero_cylinder(held, side)
+    let found = held.get_view("${side}_$quantity")
+    if found is .None && !(zero && quantity == "axis") { return .None }
+    if found is .Some(v) && field_value(field, v.to_owned(), locale) is .Some(shown) { return .Some(shown) }
+    if zero && quantity == "cylinder" { return .Some(number("0", 2u64, true, locale)) }
+    .Some(NONE_HERE)
 }
 
 /// What the two eyes' fields of one quantity are called together.
@@ -78,20 +131,17 @@ priv fn form_rows(mut out: Vec<files.AnswerRow>, step: engine.configure.Step, he
         if paired {
             done.insert("right_$quantity")
             done.insert("left_$quantity")
-            let right: Option<str> = match held.get_view("right_$quantity") {
-                .Some(v) => .Some(field_value(field, v.to_owned(), locale)),
-                .None => .None,
-            }
-            let left: Option<str> = match held.get_view("left_$quantity") {
-                .Some(v) => .Some(field_value(field, v.to_owned(), locale)),
-                .None => .None,
-            }
-            if right is .None && left is .None { continue }
+            let right: Option<str> = eye_value(step, field, held, "right", quantity, locale)
+            let left: Option<str> = eye_value(step, field, held, "left", quantity, locale)
+            // No value on either side is no row; only the axis of a zero cylinder says so itself.
+            let empty: bool = (right ?? NONE_HERE) == NONE_HERE && (left ?? NONE_HERE) == NONE_HERE
+            let said_none: bool = quantity == "axis" && (zero_cylinder(held, "right") || zero_cylinder(held, "left"))
+            if empty && !said_none { continue }
             out.push(files.AnswerRow { step: step.id.clone(), label: quantity_label(quantity, field.label, locale), kind: "pair", right, left })
         } else {
             let .Some(v) = held.get_view(field.id) else { continue }
             let label: str = if field.id == "pd" { quantity_label("pd", field.label, locale) } else { field.label.clone() }
-            let value: str = field_value(field, v.to_owned(), locale)
+            let .Some(value) = field_value(field, v.to_owned(), locale) else { continue }
             out.push(files.AnswerRow { step: step.id.clone(), label, kind: "text", value: .Some(value) })
         }
     }
@@ -151,6 +201,7 @@ priv fn given_once(doc: engine.configure.Doc, answers: std.json.Value, purged: V
 /// `.None` where `step` has no answer, else whether it says "later".
 priv fn put_off(answers: std.json.Value, step: str) -> Option<bool> {
     let .Some(found) = answers.get_view(step) else { return .None }
+    if is_null(found.to_owned()) { return .None }
     .Some(found.to_owned().get_view("defer") is .Some(_))
 }
 
@@ -179,6 +230,7 @@ pub fn answer_rows(
         }
         let .Some(found) = answers.get_view(step.id) else { continue }
         let held: std.json.Value = found.to_owned()
+        if is_null(held) { continue }
         if held.get_view("defer") is .Some(_) {
             let later: str = said(locale, "To be sent later", "À envoyer plus tard", "Wird nachgereicht")
             out.push(files.AnswerRow { step: at.clone(), label: label.clone(), kind: "later", value: .Some(later) })
@@ -202,7 +254,9 @@ pub fn answer_rows(
             .MultiChoice => {
                 let labels: Vec<str> = []
                 if held is std.json.Value.List { items } {
-                    for i in 0u64..items.len() { labels.push(option_label(step, text_of(items[i].clone()))) }
+                    for i in 0u64..items.len() {
+                        if !is_null(items[i]) { labels.push(option_label(step, text_of(items[i].clone()))) }
+                    }
                 }
                 if labels.is_empty() { continue }
                 let value: str = std.text.join(labels, ", ")

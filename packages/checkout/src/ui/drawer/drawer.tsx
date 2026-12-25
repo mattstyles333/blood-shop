@@ -7,6 +7,7 @@ import { useCart, useCheckout, useStore } from "../../react/index.ts";
 import type { BasketLine, Cart, Line, Notice as CartNotice } from "../../core/types.ts";
 import { useParts } from "../context.ts";
 import { chosen, Picture } from "../parts/lines.tsx";
+import { ShopNotes } from "../notes.tsx";
 import { deliveryLine } from "../page/summary.tsx";
 import { useShell } from "../shop.tsx";
 import { useWords } from "../words.ts";
@@ -85,6 +86,8 @@ function Basket({ checkoutUrl = "/checkout", onCheckout, changeHref, close }: Om
   const [going, setGoing] = useState<number | null>(null);
   const unplugged = useOffline();
   const offline = unplugged || cart.offline;
+  // Something was added on the page beside this basket, and is not read yet: it is not said to be empty.
+  const reading = status.step === "loading" || (!cart.amountsCurrent && !cart.saving && !offline);
   // A press while offline is answered at the button, spoken anew each time, and lets go of it.
   const [refused, setRefused] = useState(0);
   const refuse = () => {
@@ -148,10 +151,10 @@ function Basket({ checkoutUrl = "/checkout", onCheckout, changeHref, close }: Om
         </div>
       )}
       {!lines.length ? (
-        <div className="bsc-drawer-body" aria-busy={status.step === "loading"}>
+        <div className="bsc-drawer-body" aria-busy={reading}>
           {offline && !full ? (
             down
-          ) : status.step === "loading" ? (
+          ) : reading ? (
             <div className="bsc-bone" />
           ) : (
             <>
@@ -211,14 +214,7 @@ function Basket({ checkoutUrl = "/checkout", onCheckout, changeHref, close }: Om
                 <span>{say("credit.have", { x: full.credit.available.display })}</span>
               </label>
             )}
-            {full?.notes
-              .filter((each) => each.place === "basket")
-              .map((each) => (
-                <p key={each.key} className="bsc-offer bsc-soft">
-                  {each.title && <strong>{each.title} </strong>}
-                  {each.text}
-                </p>
-              ))}
+            <ShopNotes place="basket" />
           </div>
           <div className="bsc-drawer-foot" style={{ marginBottom: bottomInset || undefined }}>
             <div aria-live="polite">
@@ -273,11 +269,20 @@ function Row({ row, one, fault, href, onRemove, onFixed }: { row: BasketLine; on
   const variant = line?.variant_title === name ? null : line?.variant_title;
   const summary = line?.configuration?.summary.length || !variant ? chosen(line) : "";
   return (
-    <li data-bare={photo ? undefined : ""}>
+    <li data-bare={photo || !line ? undefined : ""}>
       {photo && <Picture src={photo} srcset={image?.srcset} sizes={one ? "(min-width:600px) 440px, 100vw" : "72px"} alt={image?.alt ?? ""} eager />}
+      {/* Until the server answers, the photo it will most likely have keeps its room. */}
+      {!photo && !line && <span className="bsc-picture bsc-bone" aria-hidden="true" />}
       <div className="bsc-row-name">
-        <p className="bsc-row-title">{name}</p>
-        <Money value={line ? (line.total?.display ?? say("onreq")) : null} current={cart.amountsCurrent && !row.pending} />
+        {name ? (
+          <p className="bsc-row-title">{name}</p>
+        ) : (
+          <p className="bsc-row-title bsc-row-unnamed">
+            <span className="bsc-sr">{say("sync.saving")}</span>
+            <span className="bsc-bone" aria-hidden="true" />
+          </p>
+        )}
+        <Money value={line ? (line.total?.display ?? say("onreq")) : row.price} current={cart.amountsCurrent && !row.pending} />
       </div>
       <div className="bsc-row-more">
         {variant && <p>{variant}</p>}

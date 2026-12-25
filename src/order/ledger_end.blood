@@ -60,21 +60,29 @@ pub fn flow_expire(store: str, order: str, closed: str, reason: str) -> str need
     "expired, note $note"
 }
 
-/// d8, `orders.cancel`, BEFORE the provider close: a hold stops the shopper, and money taken
+/// d8, `orders.cancel`, BEFORE the provider close: a shopper is stopped where no cancel is offered, and money taken
 /// needs a refund choice, while the live payment is still open. `flow_cancel` checks again.
-pub fn before_close_cancel(store: str, order: str, choice: str, by: str) -> str needs { sql.Db } fails { sql.Error, http.Answered } {
+pub fn before_close_cancel(store: str, order: str, choice: str, by: str) -> str needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
     let o = lock_rows(store, order)?
     may_ask_cancel(store, order, o, choice, by)?
     "close"
 }
 
-/// What refuses a cancel before anything is closed.
-priv fn may_ask_cancel(store: str, order: str, o: OrderNow, choice: str, by: str) needs { sql.Db } fails { sql.Error, http.Answered } {
-    if by == "shopper" && o.hold != .None { fail kit.refuse("invalid_state", "Staff decide about this order.") }
-    if o.status == "cancelled" || o.status == "completed" { fail kit.refuse("invalid_state", "This order is over.") }
+/// What refuses a cancel, under the order's lock. A shopper's is refused wherever `can_cancel` is
+/// false: money paid by hand cannot be sent back from here, and work may have begun. Only staff
+/// may keep money that was taken.
+priv fn may_ask_cancel(store: str, order: str, o: OrderNow, choice: str, by: str) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    if o.status == "cancelled" { fail kit.refuse("invalid_state", "This order is over.") }
+    if by == "shopper" && !cancel_offered(store, order)? {
+        fail kit.refuse("invalid_state", "This order cannot be cancelled here any more. Please ask the shop.")
+    }
+    if o.status == "completed" { fail kit.refuse("invalid_state", "This order is over.") }
     if shipped_units(store, order)? > 0 { fail kit.refuse("invalid_state", "Units have shipped: return them, or take the rest off.") }
     if choice != "full" && choice != "none" && (choice != "" || money_held(store, order, o.currency)?) {
         fail kit.refuse("invalid_input", "Money was taken: choose refund full or none.")
+    }
+    if by == "shopper" && choice == "none" && money_held(store, order, o.currency)? {
+        fail kit.refuse("invalid_input", "Money was taken: a shopper's cancel sends all of it back. Leave `refund` out, or send full.")
     }
 }
 
@@ -101,10 +109,10 @@ priv fn may_cancel(store: str, order: str, o: OrderNow, closed: str, seen: str) 
 }
 
 /// d8, `orders.cancel {refund: full|none}`, by `shopper` or `staff`, of an order with nothing
-/// shipped, after the live payment `closed` was closed. A hold stops the shopper, not staff; for a
+/// shipped, after the live payment `closed` was closed. `may_ask_cancel` says what stops whom; for a
 /// held or confirmed order d8 reads `seen` (see `still_as_closed`) when the cancel is asked. The
 /// cart stays `completed` and the quote `accepted`: only expiry and `carts.reopen` give them back.
-pub fn flow_cancel(store: str, order: str, closed: str, choice: str, by: str, seen: str, key: str) -> str needs { sql.Db } fails { sql.Error, http.Answered, engine.BadMoneyInput, engine.RefundTooLarge } {
+pub fn flow_cancel(store: str, order: str, closed: str, choice: str, by: str, seen: str, key: str) -> str needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered, engine.BadMoneyInput, engine.RefundTooLarge } {
     let o = lock_rows(store, order)?
     may_ask_cancel(store, order, o, choice, by)?
     if !may_cancel(store, order, o, closed, seen)? { return "unchanged" }

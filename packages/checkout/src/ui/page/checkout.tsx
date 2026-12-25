@@ -1,9 +1,11 @@
 /** The checkout on one page: the dark summary, then what is typed, then Pay. */
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { useCart, useCheckout, useOrder, usePayment, useStore } from "../../react/index.ts";
+import { hasField } from "../../core/adapters.ts";
 import type { Notice as CartNotice, ShippingOption } from "../../core/types.ts";
 import { useParts } from "../context.ts";
 import { OrderPage } from "../order/order.tsx";
+import { ShopNotes } from "../notes.tsx";
 import { useShell } from "../shop.tsx";
 import { useWords, type Said } from "../words.ts";
 import { Address, Contact } from "./details.tsx";
@@ -133,28 +135,35 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
   };
   // A press that cannot be saved soon is dropped: nothing is charged later without a new one.
   const waiting = !!press;
-  const lost = cart.offline && cart.saving;
   useEffect(() => {
     if (!press) return;
     const drop = () => {
       setPress(null);
       setNote("again");
     };
-    if (lost) return drop();
+    // The browser itself has no network: said at once. A shop that does not answer is asked again
+    // until the time is over, and the same press goes on when it does.
+    if (!navigator.onLine) return drop();
     const timer = setTimeout(drop, Math.max(0, press.until - Date.now()));
     addEventListener("offline", drop);
     return () => {
       clearTimeout(timer);
       removeEventListener("offline", drop);
     };
-  }, [press, lost]);
+  }, [press]);
   useEffect(() => {
     if (!press?.ready || cart.saving || !cart.amountsCurrent) return;
     setPress(null);
     // A computer that slept past the limit runs this before the timer does.
     if (Date.now() > press.until) return setNote("again");
     // Changed elsewhere since the press: that is said, and the next press is for it.
-    if (cart.changed && cart.changed.at !== press.seen) return;
+    if (cart.changed && cart.changed.at !== press.seen) {
+      // Another tab's unpaid order took the card field away: ended now, so the next press can pay.
+      const way = payment.methods.find((each) => each.code === payment.method);
+      const field = way?.code === "card" && way.kind !== "page" && hasField(cart.cart?.payment_setup.find((each) => each.provider === way.provider));
+      if (field && cart.cart?.open_order && payment.fieldsState === "none") payment.change();
+      return;
+    }
     const wrong = form.current?.querySelector<HTMLElement>('[aria-invalid="true"]');
     if (status.step !== "payment" || wrong || press.refused) {
       const where = wrong ?? (status.step !== "payment" ? form.current?.querySelector<HTMLElement>("input:invalid") : null);
@@ -203,7 +212,8 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
   // Without the shop's words there is nothing to say yet.
   if (!say.ready) return <Skeleton />;
   if (status.step === "done") return shown.order?.status === "cancelled" ? <Cancelled message={shown.order.cancel_message} continueUrl={continueUrl} /> : <OrderPage fresh />;
-  if (status.step === "loading") return <Skeleton />;
+  const unread = cart.offline && !cart.cart;
+  if (status.step === "loading" && !unread) return <Skeleton />;
   if (status.step === "confirming") return <Confirming />;
   const unheard = cart.notices.some((each) => each.code === "check_orders");
   // The provider said no and the order stands: it is paid again or left, not waited for.
@@ -211,7 +221,7 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
   if (unheard && (!shown.order || shown.order.status === "pending_payment") && shown.order?.payment?.status !== "failed")
     return <Unheard continueUrl={continueUrl} number={shown.order?.number ?? null} onCheck={shown.order ? shown.refresh : () => location.reload()} />;
   // Nothing was read at all: an unreadable basket is not an empty one.
-  if (cart.offline && !cart.cart) return <Unreached />;
+  if (unread) return <Unreached message={cart.notices.find((each) => each.place === "cart")?.message} />;
   if (status.step === "empty" || status.step === "unavailable") {
     const closed = status.step === "unavailable";
     // Paid in another tab: said with a way to the order, not as an empty basket.
@@ -279,6 +289,7 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
             <Wallets />
           </div>
           <form ref={form} tabIndex={-1} onSubmit={submit} noValidate>
+            <ShopNotes place="checkout" />
             <Contact draft={draft} fault={fault} />
             {status.step !== "quote" && (
               <>
@@ -305,7 +316,7 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
             {changed && !halted && (
               <div ref={alert} tabIndex={-1}>
                 <Notice role="alert">
-                  <p>{say("ck.changed", { x: changed.what.map((each) => say(`ck.changed.${each}`, { was: changed.was ?? "" })).join(", ") })}</p>
+                  <p>{say("ck.changed", { x: changed.what.map((each) => say(`ck.changed.${each}`, { was: changed.was ?? "" }) + (each === "address" && draft.other ? ` (${draft.other})` : "")).join(", ") })}</p>
                 </Notice>
               </div>
             )}

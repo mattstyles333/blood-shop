@@ -59,12 +59,19 @@ priv fn line_refused(path: str, code: str, message: str) -> http.Answered {
     kit.invalid([kit.field_error(path, code, message)])
 }
 
+priv fn need_leave(store: str, order: LockedOrder) needs { sql.Db } fails { sql.Error, http.Answered } {
+    if may_ship(order.status, order.payment_status, order.held) { return }
+    if hold_gone(store, order.id)? { fail kit.refuse("conflict", "The money held for this order is gone, so it cannot ship.") }
+    if order.status == "confirmed" && !order.held && order.payment_status == "unpaid" && hold_asked(store, order.id)? {
+        fail kit.refuse("conflict", "The held payment is being released or partly taken. Try again when the payment provider has answered.")
+    }
+    fail kit.refuse("conflict", "Only a confirmed order that is paid or on account, with no hold, can ship.")
+}
+
 /// Sends `wanted` (line ID and units), or everything still to send when empty, as one parcel.
 /// Returns the shipment's ID. The caller has locked the order.
 pub fn send_parcel(store: str, order: LockedOrder, wanted: Vec<(str, i64)>, carrier: Option<str>, number: Option<str>, url: Option<str>) -> str needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
-    if !may_ship(order.status, order.payment_status, order.held) {
-        fail kit.refuse("conflict", "Only a confirmed order that is paid or on account, with no hold, can ship.")
-    }
+    need_leave(store, order)?
     let id = order.id.clone()
     let said = parcel_carrier(store, carrier.clone(), number.clone(), url.clone())?
     let shipment = sql"insert into shipment (store_id, order_id, carrier, carrier_code, tracking_number, tracking_url)
@@ -111,9 +118,7 @@ pub fn parcel_carrier(store: str, move carrier: Option<str>, move number: Option
 /// Puts `wanted`, or everything still to send when empty, into a parcel that holds nothing yet.
 /// The caller has locked the order.
 pub fn fill_parcel(store: str, order: LockedOrder, shipment: str, wanted: Vec<(str, i64)>) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
-    if !may_ship(order.status, order.payment_status, order.held) {
-        fail kit.refuse("conflict", "Only a confirmed order that is paid or on account, with no hold, can ship.")
-    }
+    need_leave(store, order)?
     let id = order.id.clone()
     let rows = ship_rows(store, id)?
     let asked: Map<str, i64> = Map.new()

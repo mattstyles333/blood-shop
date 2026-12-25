@@ -14,3 +14,65 @@ pub fn parcel_share(parcel: i64, last: bool, open: i64, owed: i64) -> i64 {
     let most: i64 = std.num.max(std.num.min(open, owed), 0)
     if last { most } else { std.num.max(std.num.min(parcel, most), 0) }
 }
+
+/// Whether goods may leave on a hold: `open` is still held and `owed` is what the order owes.
+/// `releasing`: a release waits for its answer. `taking`: the least of the captures that wait for
+/// theirs. Without `parts` one capture is all there is, so one of less than is owed loses the rest.
+pub fn hold_covers(open: i64, owed: i64, releasing: bool, taking: Option<i64>, parts: bool) -> bool {
+    if releasing || open < owed { return false }
+    parts || (taking ?? owed) >= owed
+}
+
+/// What the provider says of a hold.
+@derive(Eq)
+pub enum HoldNews {
+    /// Still held, until `ends_s` (Unix seconds; 0: it does not say).
+    Held { ends_s: i64 },
+    /// Taken there, once and for all: what was not taken went back.
+    Taken { amount: i64 },
+    /// Let go or run out.
+    Gone,
+    /// No answer, or none that says.
+    Unsure,
+}
+
+pub fn hold_news(said: Option<payment.Said>, currency: str) -> HoldNews {
+    let .Some(word) = said else { return .Unsure }
+    match word {
+        payment.Said.Authorised { ends_s, .. } => .Held { ends_s },
+        payment.Said.Captured { amount, currency: theirs } => if amount > 0 && theirs == currency { .Taken { amount } } else { .Unsure },
+        payment.Said.Closed | payment.Said.Expired => .Gone,
+        _ => .Unsure,
+    }
+}
+
+/// What is to be done about a hold.
+@derive(Eq)
+pub enum HoldStep {
+    /// It stands until `ends_s`.
+    Keep { ends_s: i64 },
+    /// Write a capture made there.
+    Take { amount: i64 },
+    LetGo,
+    /// Ask again soon.
+    Again,
+}
+
+/// How long after its end a hold the provider says nothing about still counts as open.
+pub const HOLD_SILENCE_S: i64 = 86400i64
+
+/// `pending`: a capture or release of ours waits for its answer. A sum taken may then be that
+/// capture's, so its own answer writes it; a hold that is gone is gone for both.
+pub fn hold_step(news: HoldNews, ends_s: i64, now_s: i64, pending: bool) -> HoldStep {
+    match news {
+        .Taken { amount } => if pending { .Again } else { .Take { amount } },
+        .Gone => .LetGo,
+        .Held { ends_s: theirs } => {
+            let end: i64 = if theirs > 0i64 { theirs } else { ends_s }
+            // It names an end that has passed and still says held: it is about to let go.
+            let closing: bool = theirs > 0i64 && now_s - end < HOLD_SILENCE_S
+            if end > now_s { .Keep { ends_s: end } } else if pending || closing { .Again } else { .LetGo }
+        },
+        .Unsure => if !pending && now_s - ends_s >= HOLD_SILENCE_S { .LetGo } else { .Again },
+    }
+}

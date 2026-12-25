@@ -1,0 +1,65 @@
+/// One return, opened from the list of returns: what comes back, and the same actions its order's
+/// page offers.
+namespace admin
+
+/// The ID of the return at the address, empty when none is open.
+fn return_at(route: str) -> str {
+    let parts = parts_of(route)
+    if parts.len() == 2u64 && parts[0u64] == "returns" { parts[1u64].clone() } else { "" }
+}
+
+fn return_path(id: str) -> str { "/v1/admin/returns/${seg(id)}" }
+
+/// The order whose forms are on the screen: the one that is open, or the one of the open return.
+pub fn acted_order(a: App) -> Option<StaffOrder> {
+    let id: str = return_at(a.route)
+    if id.is_empty() { return open_order(a) }
+    let .Some(r) = a.reply(return_path(id)) else { return .None }
+    let .Some(o) = a.reply(order_path(web.part(parsed(r.body), "order_id"))) else { return .None }
+    staff_order(o.body)
+}
+
+pub fn return_screen(mut a: App, mut turn: Turn, id: str) -> Screen {
+    let v: std.json.Value = match read(mut a, mut turn, return_path(id)) {
+        .Refused(p) => return failed(p),
+        .Wait => return loading("Return"),
+        .Ok(b) => parsed(b),
+    }
+    let order_: str = web.part(v, "order_id")
+    let got: Option<StaffOrder> = match read(mut a, mut turn, order_path(order_)) {
+        .Refused(p) => return failed(p),
+        .Wait => return loading("Return"),
+        .Ok(b) => staff_order(b),
+    }
+    let .Some(s) = got else { return unreadable() }
+    let title: str = match s.order.number { .Some(n) => "Return of order #$n", .None => "Return" }
+    let body: Vec<cart.html.Html> = [el("p", [cls("crumbs")], [link("/returns", [], [t("Returns")])]), heading(title)]
+    for i in 0u64..s.order.returns.len() {
+        if s.order.returns[i].id != id { continue }
+        let r = s.order.returns[i].clone()
+        let c: str = s.order.currency.clone()
+        body.push(el("p", [], [state(r.status)]))
+        let acts: Vec<cart.html.Html> = []
+        let due: i64 = std.num.max(r.worth - r.refunded, 0i64)
+        if r.status == "received" && (due > 0i64 || r.delivery > 0i64) {
+            acts.push(action(if due > 0i64 { "Refund ${money(due, c)}" } else { "Refund delivery" }, "return:refund:$id", "primary"))
+        }
+        for verb in return_verbs(r.status) { acts.push(action(words(verb), "return:$verb:$id", if verb == "approve" { "primary" } else { "" })) }
+        if !acts.is_empty() { body.push(el("div", [cls("actions"), a_("role", "group"), a_("aria-label", "Return actions")], acts)) }
+        let items: Vec<cart.html.Html> = []
+        for n in 0u64..r.lines.len() { items.push(el("li", [], [t("${r.lines[n].quantity} × ${line_name(s, r.lines[n].line_id)}")])) }
+        body.push(section("back", "Comes back", [el("ul", [], items)]))
+        if !r.instead.is_empty() {
+            let wished: Vec<cart.html.Html> = []
+            for n in 0u64..r.instead.len() { wished.push(el("li", [], [t("${r.instead[n].quantity} × ${r.instead[n].title}")])) }
+            body.push(section("instead", if r.status == "requested" { "Asked for instead" } else { "Exchanged for" }, [el("ul", [], wished)]))
+        }
+        body.push(facts([
+            ("Reason", web.part(v, "reason")), ("Note", web.part(v, "note")), ("Asked", when(web.part(v, "created_at"))),
+            ("Worth", money(r.worth, c)), ("Refunded", if r.refunded > 0i64 { money(r.refunded, c) } else { "" }),
+        ]))
+    }
+    body.push(el("p", [], [link("/orders/${seg(order_)}", [], [t("Open the order")])]))
+    body.push(order_dialog(a, s))
+    Screen { title: title, body: body }
+}

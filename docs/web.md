@@ -92,6 +92,10 @@ as it is now. Every message has the page's address as `url` in its body.
 | `call` | a public method | `name`, `args` |
 | `pay` | an adapter's answer | `name`, `result` |
 
+What the page tells while the app's HTML is put in place (a focused field that is taken out is left)
+waits, in its order, until the effects of that answer are done. A `leave` of a field that is no
+longer drawn is dropped.
+
 A `#` link is a `press`: answer `Go("#…")` and a `url` message follows.
 
 `data` holds every `data-*` of the element and of those around it, the nearest winning.

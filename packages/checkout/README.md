@@ -14,6 +14,9 @@ dependency; there is nothing else.
 - One `name` field is enough: `core` splits it into the server's first and last name.
 - `searchAddress` and `pickAddress` ask the shop's own address search. A site with a lookup of its
   own hands `searchAddress` to the provider; null turns the search off.
+- `useCart().add({ sku: "MUG-STONE", title: "Stoneware mug", image: "/mug.jpg", price: "£12.00" })`:
+  `title`, `image` and `price` are what your page already shows. The drawer shows them until the
+  server answers, the price greyed and in no total; they are never sent. Without an `image` the row keeps the photo's room, so nothing moves when it comes.
 - `onEvent` tells the site what happened, for its own measuring behind its own consent. It carries
   no name, address, email, reference or prescription.
 - With one delivery option the server's choice stands and `delivery` is never a step.
@@ -29,7 +32,7 @@ where each goes (`examples/checkout-html`; a whole shop: `examples/demo/site`):
 
 | Element | Shows | Attributes |
 | --- | --- | --- |
-| `<bloodshop-basket>` | A button with the count; it opens the drawer. So does an add by `cart.js` or the lens form on the same page, or `shop.cart.open()`. It stands in for `<shop-cart>`, which is hidden beside it. It has no way to add goods of its own. | `checkout-url` (`/checkout`) |
+| `<bloodshop-basket>` | A button with the count; it opens the drawer. So does an add by `cart.js` or the lens form on the same page, or `shop.cart.open()`. It stands in for `<shop-cart>`, which is hidden beside it. It has no way to add goods of its own. An add by `cart.js` that the shop has not answered (offline, or no reply for 5 seconds) is said beside it until it arrives or the next press. | `checkout-url` (`/checkout`) |
 | `<bloodshop-checkout>` | The checkout, then the thank you. | `continue-url` (`/`) |
 | `<bloodshop-order>` | The order named by the page's address: `/orders/<id>#token=…` as the shop's mails link it, or `?order=<id>`. Without one, the order this browser placed last. | `continue-url`, `order`, `order-token` |
 
@@ -43,6 +46,22 @@ The store setting `checkout_ui: "react"` makes the server's own checkout address
 
 Inside this repository the package imports `sdk/` by a relative path, so the npm way
 (`examples/checkout-astro`) works from a checkout of the repository, not yet from a published package.
+
+## In a site's own repository
+
+`sh tools/site-package.sh <site>/vendor/bloodshop-checkout` writes four files to commit there:
+`index.js` (the pages, the provider with its hooks, the bare store and the client of the server;
+React and react-dom stay the site's own), `checkout.css`, `index.d.ts` (the public types in one
+file) and `VERSION` (commit, its date, sizes). The same commit gives the same bytes, so taking a
+newer checkout is that one command and a commit. `dist-tools/site.ts` says what is exported.
+
+```tsx
+import { BloodShop, CheckoutPage } from "../vendor/bloodshop-checkout/index.js";
+import "../vendor/bloodshop-checkout/checkout.css";
+```
+
+It draws in the browser (`client:only="react"` in Astro). A part of a page without React puts goods
+into the same basket with `createStore({ url, publishableKey })`, then `start()` and `add(…)`.
 
 `tools/checkout.sh` type-checks, builds and says the compressed sizes. `dev/serve.sh` serves a page
 without styles that goes the whole way against a shop.

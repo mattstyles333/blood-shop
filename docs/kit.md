@@ -167,9 +167,10 @@ The table needs a `store_id` column, and its constraints names.
 
 ## Tests
 
-Rules go in `logic.blood` (values in, values out) and are tested beside it in `logic_tests.blood`;
-`blood test` reruns only what a change reaches. SQL, transactions and HTTP are proved on a running
-server: a test that touches a database, network or clock is never cached.
+Rules go in `logic.blood` (values in, values out). Write new tests only for price and tax sums,
+beside them in `logic_tests.blood`; the tests that exist stay and run once, on the joined release.
+`blood test` reruns only what a change reaches. A test that touches a database, network or clock is
+never cached.
 
 `src/note/logic.blood` and `src/note/logic_tests.blood`:
 

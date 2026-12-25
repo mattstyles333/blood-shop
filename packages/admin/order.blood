@@ -128,7 +128,16 @@ fn line_view(line: Line, unsent: i64, gone: i64, tax_included: bool) -> cart.htm
     el("article", [cls("line")], kids)
 }
 
+/// Shown for what has no value, as the shopper reads it.
+const NO_VALUE: str = "—"
+
+/// A zero cylinder is stored as null: the same eye has a sphere.
+fn zero_cylinder(form: std.json.Value, key: str) -> bool {
+    key.ends_with("cylinder") && member_of(form, key).is_null() && !member_of(form, std.text.replace(key, "cylinder", "sphere")).is_null()
+}
+
 fn answer_text(v: std.json.Value) -> cart.html.Html {
+    if v.is_null() { return t(NO_VALUE) }
     if v.as_str() is .Some(s) { return t(s) }
     if v.as_i64() is .Some(n) { return t("$n") }
     if v.as_bool() is .Some(b) { return t("$b") }
@@ -136,14 +145,14 @@ fn answer_text(v: std.json.Value) -> cart.html.Html {
     if keys.is_empty() {
         let out: Vec<str> = []
         for i in 0u64..v.len() {
-            if v.at_view(i) is .Some(x) { out.push(x.as_str() ?? std.json.encode(x)) }
+            if v.at_view(i) is .Some(x) { out.push(if x.is_null() { NO_VALUE.clone() } else { x.as_str() ?? std.json.encode(x) }) }
         }
         if out.is_empty() { return t(std.json.encode(v)) }
         return t(std.text.join(out, ", "))
     }
     let rows: Vec<cart.html.Html> = []
     for k in keys {
-        if v.get_view(k) is .Some(x) { rows.push(pair(words(k), answer_text(x))) }
+        if v.get_view(k) is .Some(x) { rows.push(pair(words(k), if zero_cylinder(v, k) { t("0.00") } else { answer_text(x) })) }
     }
     el("dl", [cls("config")], rows)
 }
@@ -197,6 +206,8 @@ fn money_view(s: StaffOrder) -> Vec<cart.html.Html> {
     rows.push(pair("Total", tag("strong", if total.is_empty() { "Price on request" } else { total })))
     rows.push(pair("Money received", t(money(s.captured, o_currency))))
     rows.push(pair("Still owed", t(money(s.owed, o_currency))))
+    if s.amount_held != 0i64 { rows.push(pair("Held", t(money(s.amount_held, o_currency)))) }
+    if s.hold_gone { rows.push(pair("Held", tag("strong", "The held money is gone. Do not send."))) }
     rows.push(pair("Refund due", if s.refund_due != 0i64 { tag("strong", money(s.refund_due, o_currency)) } else { t(money(0i64, o_currency)) }))
     if s.given_off != 0i64 { rows.push(pair("Given off", t(money(s.given_off, o_currency)))) }
     if s.order.payment_due_at is .Some(x) { rows.push(pair("Payment due", t(when(x)))) }

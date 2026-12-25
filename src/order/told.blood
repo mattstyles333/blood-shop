@@ -1,0 +1,69 @@
+/// What an order's own page may say and offer: that a mail went out, and that it can be cancelled.
+namespace order
+
+/// Whether mail given to `t` leaves for the shopper: not in `log` mode, nor without a sender.
+pub fn mail_leaves(t: mail.Transport) -> bool { t.mode != mail.Mode.Log && t.from.len() > 0u64 }
+
+/// A mail about the order went to the address it shows, or waits to go and will.
+priv fn was_emailed(store: str, order: str) -> bool needs { sql.Db, mail.Mailer } fails { sql.Error } {
+    let leaves: bool = mail_leaves(mail.Mailer.current())
+    sql"select exists (select 1 from message m join orders o on o.store_id = m.store_id and o.id = m.subject_id
+        where m.store_id = $store and m.subject_type = 'order' and m.subject_id = $order and m.to_email = o.email
+            and (m.status = 'sent' or (m.status = 'queued' and $leaves)))".scalar<bool>()?
+}
+
+/// What decides whether a shopper may cancel.
+pub struct CancelFacts {
+    pub status: cart.types.OrderStatus,
+    pub fulfilment: cart.types.FulfilmentStatus,
+    /// Staff decide about it first.
+    pub held: bool = false,
+    /// Any of its jobs has left the workshop's first stage.
+    pub begun: bool = false,
+    /// Some of the money came by hand (`orders.mark_paid`): only staff can send that back, and a
+    /// refund of it is noted as sent the moment it is made.
+    pub by_hand: bool = false,
+    /// Something was spent of a gift card it sold: only what is left on the card can be refunded,
+    /// so not the whole order, and staff decide.
+    pub gift_spent: bool = false,
+    /// The caller only looks at the company's orders.
+    pub viewer: bool = false,
+}
+
+/// Whether a shopper may cancel: until work has begun, then they talk to the shop. Both the offer
+/// and the refusal ask this ([[cancel_offered]]). Staff may go on until something is sent.
+pub fn cancel_is_offered(f: CancelFacts) -> bool {
+    if f.held || f.begun || f.by_hand || f.gift_spent || f.viewer { return false }
+    (f.status == .PendingPayment || f.status == .Confirmed) && f.fulfilment == .Unfulfilled
+}
+
+/// The caller only looks at the orders of the company this order belongs to.
+priv fn only_views(company: Option<str>) -> bool needs { kit.Ctx } {
+    company is .Some(owner) && kit.Ctx.caller().company is .Some(m) && m.company_id == owner && m.role is kit.Role.Viewer
+}
+
+@derive(sql.Row)
+priv struct CancelRow {
+    status: str,
+    fulfilment_status: str,
+    held: bool,
+    company_id: Option<str>,
+    begun: bool,
+    by_hand: bool,
+}
+
+/// `can_cancel` of an order, and what `orders.cancel` decides by under the order's lock, which
+/// moving a job and `orders.mark_paid` take too.
+priv fn cancel_offered(store: str, order: str) -> bool needs { sql.Db, kit.Ctx } fails { sql.Error } {
+    let found = sql"select o.status, o.fulfilment_status, o.hold is not null as held, o.company_id,
+            exists (select 1 from work_job j join work_history h on h.store_id = j.store_id and h.job_id = j.id
+                where j.store_id = o.store_id and j.order_id = o.id group by j.id having count(*) > 1) as begun,
+            exists (select 1 from payment p where p.store_id = o.store_id and p.order_id = o.id
+                and p.provider = 'manual' and p.status = 'paid') as by_hand
+        from orders o where o.store_id = $store and o.id = $order".query_opt<CancelRow>()?
+    let .Some(o) = found else { return false }
+    cancel_is_offered(CancelFacts {
+        status: order_status(o.status), fulfilment: fulfilment_status(o.fulfilment_status), held: o.held,
+        begun: o.begun, by_hand: o.by_hand, gift_spent: credit.sold_spent(store, order)?, viewer: only_views(o.company_id.clone()),
+    })
+}

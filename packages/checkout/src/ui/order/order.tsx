@@ -8,6 +8,7 @@ import type { Order } from "../../core/types.ts";
 import { useParts } from "../context.ts";
 import { chosen, Picture } from "../parts/lines.tsx";
 import { Skeleton } from "../page/checkout.tsx";
+import { ShopNotes } from "../notes.tsx";
 import { days, useWords } from "../words.ts";
 import { Action, Said, type NextStep } from "./action.tsx";
 
@@ -47,7 +48,7 @@ export function OrderPage({ order: asked, fresh }: OrderPageProps) {
     ) : (
       <Skeleton />
     );
-  const thank = order.status !== "pending_payment" && (fresh ?? (order.status !== "cancelled" && Date.now() - Date.parse(order.created_at) < 86_400_000));
+  const thank = order.status !== "pending_payment" && order.status !== "cancelled" && (fresh ?? (Date.now() - Date.parse(order.created_at) < 86_400_000));
   const name = order.shipping_address?.first_name || order.billing_address?.first_name;
   const needs = order.needs_you;
   return (
@@ -56,7 +57,7 @@ export function OrderPage({ order: asked, fresh }: OrderPageProps) {
         <Logo />
         <div className="bsc-o-lead">
           <h1 ref={head} tabIndex={-1}>{thank && name ? say("ck.thanks", { name }) : order.headline}</h1>
-          {order.number && <p>{thank ? say("ck.emailed", { n: order.number, email: order.email }) : say("order.h", { n: order.number })}</p>}
+          {order.number && <p>{!thank ? say("order.h", { n: order.number }) : order.emailed ? say("ck.emailed", { n: order.number, email: order.email }) : say("ck.kept", { n: order.number })}</p>}
           {thank && order.headline && !needs && <p className="bsc-o-head">{order.headline}</p>}
           {needs && <Action key={needs.code} step={needs} order={order} use={use} />}
         </div>
@@ -74,10 +75,13 @@ export function OrderPage({ order: asked, fresh }: OrderPageProps) {
         </ol>
       </div>
       <div className="bsc-o-rest">
+        <ShopNotes place="order" order={order} />
+        <ShopNotes place="pay" order={order} />
         <Going order={order} />
         <Bought order={order} use={use} />
         <Sums order={order} use={use} />
         <Return order={order} use={use} />
+        <Cancel order={order} use={use} onDone={() => head.current?.focus()} />
         <Contact />
       </div>
     </div>
@@ -252,6 +256,7 @@ function Return({ order, use }: { order: Order; use: UseOrder }) {
   return (
     <section>
       <h2>{say("returns.h")}</h2>
+      <ShopNotes place="returns" order={order} />
       <p role="status">{said}</p>
       <button type="button" className="bsc-link" aria-expanded={open} onClick={() => setOpen(!open)}>
         {say("return.start")}
@@ -269,6 +274,80 @@ function Return({ order, use }: { order: Order; use: UseOrder }) {
             {say("return.ask")}
           </button>
         </form>
+      )}
+    </section>
+  );
+}
+
+/** Cancel the whole order: offered while the server says it may be, and asked twice. */
+function Cancel({ order, use, onDone }: { order: Order; use: UseOrder; onDone: () => void }) {
+  const say = useWords();
+  const [open, setOpen] = useState(false);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const start = useRef<HTMLButtonElement>(null);
+  const sure = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (open) sure.current?.focus();
+  }, [open]);
+  // A refusal takes the offer away; what it said stays, and has the focus the button lost.
+  const refused = !order.can_cancel && !!error;
+  const why = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (refused) why.current?.focus();
+  }, [refused]);
+  if (refused)
+    return (
+      <p ref={why} tabIndex={-1} className="bsc-error" role="alert">
+        {error}
+      </p>
+    );
+  if (!order.can_cancel) return null;
+  const keep = () => {
+    setOpen(false);
+    setError("");
+    // The button is drawn again before it can take focus.
+    requestAnimationFrame(() => start.current?.focus());
+  };
+  const cancel = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    const result = await use.cancel();
+    setBusy(false);
+    // The button is gone with the offer: the headline says what became of the order.
+    if (result.ok) onDone();
+    else if (result.code === "internal" || result.code === "unavailable") setError(say("broke.msg"));
+    else {
+      setError(result.message || say("broke.msg"));
+      // Refused: the order is not as it was drawn.
+      use.refresh();
+    }
+  };
+  return (
+    <section>
+      {!open ? (
+        <button ref={start} type="button" className="bsc-link" onClick={() => setOpen(true)}>
+          {say("agree_cancel")}
+        </button>
+      ) : (
+        <>
+          <h2 ref={sure} tabIndex={-1}>
+            {say("ck.cancel.sure")}
+          </h2>
+          {order.payment_status === "paid" && <p>{say("ck.cancel.back")}</p>}
+          <p className="bsc-error" role="alert">
+            {error}
+          </p>
+          <div className="bsc-o-sure">
+            <button type="button" className="bsc-quiet" aria-busy={busy} onClick={() => void cancel()}>
+              {say("agree_cancel")}
+            </button>
+            <button type="button" className="bsc-link" onClick={keep}>
+              {say("ck.cancel.keep")}
+            </button>
+          </div>
+        </>
       )}
     </section>
   );

@@ -1,12 +1,12 @@
 # Running Blood Shop
 
-**Read this first.** Blood Shop is written in Blood 0.0.19, a pre-alpha language. The compiler,
+**Read this first.** Blood Shop is written in Blood 0.0.22, a pre-alpha language. The compiler,
 its standard library and its TLS and Postgres packages are young and unaudited, and they change
 without backward compatibility. For you that means:
 
 - A fault can stop the whole server process (a panic or a failed overflow check is not caught).
   Docker starts it again; requests in flight are lost.
-- A newer Blood will not build this code unchanged. The image pins 0.0.19 by checksum.
+- A newer Blood will not build this code unchanged. The image pins 0.0.22 by checksum.
 - TLS never runs inside the server: Caddy does it, in and out.
 - Do not put money or personal data you cannot afford to lose behind it without your own review.
 
@@ -21,7 +21,8 @@ without backward compatibility. For you that means:
 | `migrate` | applies `migrations/`, then exits; `app` waits for it |
 | `app` | the server, as an unprivileged user with a read-only file system |
 | `caddy` | TLS in front of the server, the only published ports |
-| `egress` | adds TLS to outgoing calls; refuses every host that is not listed |
+| `egress` | adds TLS to outgoing calls; refuses every host that is not listed, except for files (below) |
+| `gate` | lets `egress` fetch a file from any public host, and from nothing private |
 | `relay` | only when a mail provider is set: Postfix, hands mail to it over TLS with your login |
 | `mailpit` | only with `COMPOSE_PROFILES=dev`: a developer's mailbox that sends nothing |
 | `backup` | one `pg_dump` a day, the newest 14 daily and 14 manual dumps kept |
@@ -428,6 +429,23 @@ EGRESS_HOSTS=api.stripe.com merchant.revolut.com sandbox-merchant.revolut.com ap
 
 Setting `EGRESS_HOSTS` replaces the default, so keep the payment hosts in it.
 
+### Files from an address
+
+An agent with a secret key may name a file by its address (`file.url` of an MCP tool) instead of
+sending it. That host cannot be listed beforehand, so these calls take a second port,
+`http://egress:3129/<host>/<path>`:
+
+- `GET` only, https on port 443 only, at most 5 MB and 20 seconds; up to three redirects, each checked anew.
+- `egress` makes and checks TLS through a tunnel of `gate` (Squid). `gate` looks the name up itself
+  and refuses it when any of its addresses is private, local or reserved. Nothing else can reach
+  `gate`.
+- `EGRESS_HOSTS` does not apply here and is not widened by it: payments, webhooks, mail and tax
+  checks go through port 3128 and reach listed hosts only.
+
+The refused addresses are in `deploy/gate/squid.conf`. To switch these fetches off, stop `gate`:
+the caller is then told to send the file itself. After changing `deploy/gate/`, run
+`docker compose build gate` and `docker compose up -d --force-recreate gate`.
+
 ## A store's own payment keys
 
 The settings under Revolut and Stripe below are what every store of the installation uses until it
@@ -696,6 +714,7 @@ The stack:
 | `RELAY_HOST`, `RELAY_PORT` | , `587` | your mail provider; `465` for TLS from the first byte |
 | `RELAY_USER`, `RELAY_PASSWORD` | | your login there; only `relay` gets the password |
 | `RELAY_IMAGE` | `bloodshop-relay:local` | name of the relay image built and run |
+| `GATE_IMAGE` | `bloodshop-gate:local` | name of the `gate` image built and run |
 
 The server:
 
@@ -734,7 +753,7 @@ reads what it missed from `GET /v1/admin/events`. After repairing a receiver, `P
 again to send at once.
 
 Set by the stack, not by you: `DATABASE_URL` (built from the made password), `PORT` (8080),
-`MIGRATIONS_DIR`, `WEBHOOK_PROXY`, `MAIL_WEBHOOK_PROXY`, `STRIPE_API_BASE` and `REVOLUT_API_BASE` (through `egress`). The database
+`MIGRATIONS_DIR`, `WEBHOOK_PROXY`, `FETCH_PROXY`, `MAIL_WEBHOOK_PROXY`, `STRIPE_API_BASE` and `REVOLUT_API_BASE` (through `egress`). The database
 password is made once and is not a setting.
 
 ## Invoices and credit notes

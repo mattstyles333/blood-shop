@@ -24,6 +24,25 @@ fn to_hold(store: str, payment_id: str) -> bool needs { sql.Db } {
     try { sql"select exists (select 1 from payment_hold where store_id = $store and payment_id = $payment_id)".scalar<bool>()? } catch { _ => false }
 }
 
+/// What the provider says of a hold now. `None`: no answer. The `test` provider's holds change here
+/// only, so it is not asked.
+pub fn hold_read(store: str, payment_id: str, provider: str, ref: str) -> Option<Said> needs { sql.Db, sql.pg.Pg, Desk, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
+    if takes_parts(provider) { return .Some(.Authorised { amount: 0i64, currency: "", later: true, ends_s: 0i64 }) }
+    let own: Settings = payment_settings(Desk.base(), store, payment_id)?
+    provide { StoreDesk(own) } { provide { Adapters(Desk.settings()) } {
+        if !Desk.enter() { return .None }
+        defer Desk.leave()
+        try {
+            match Provider.read_hold(provider, ref)? {
+                .Some(found) => .Some(found.said.clone()),
+                .None => .None,
+            }
+        } catch {
+            ProviderError {} => .None,
+        }
+    } }
+}
+
 /// A capture or release to be sent.
 pub struct HoldAsk {
     pub payment_id: str,

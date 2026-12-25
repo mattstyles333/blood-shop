@@ -51,6 +51,19 @@ export function paying(store: StoreParts) {
   };
   const keepOrder = (id: string, token: string) => void kept.set(`order.${id}`, token);
 
+  /** Which basket an order was made of: a sign-in may bring another one while it is being paid. */
+  const madeOf = (order: string, cart: string) => void kept.set("from", `${order} ${cart}`);
+  /** The page no longer has the basket this order was made of: the one it has is left alone. */
+  const elsewhere = (id: string) => {
+    const [order, cart] = (kept.get("from") ?? "").split(" ");
+    const is = kept.get("id");
+    return order === id && cart !== is && (!!is || !state.cart);
+  };
+  /** Rises when everything about the person is forgotten: nothing is asked for them any more. */
+  let life = 0;
+  /** The newest asking after each order; an older one of the same order stops. */
+  const asks = new Map<string, object>();
+
   /** The order an order page pays, in place of the basket. */
   let target: string | null = null;
   const targeted = () => (target && state.order?.id === target ? state.order : null);
@@ -132,8 +145,9 @@ export function paying(store: StoreParts) {
     // An order page draws once its order has answered `submit`.
     if (target) return null;
     const basket = cart as Cart;
-    if (basket.status !== "open" || basket.open_order) return null;
+    // Bound to no order: they stay, with what is typed, while an order of another tab holds the basket.
     if (early()) return { key: earlyKey(), message: async () => fieldMessage(setup, store.locale, "") };
+    if (basket.status !== "open" || basket.open_order) return null;
     if (!statusOf(basket, { loading: false, confirming: false, done: false, unsaved: false, quotes: false }).ready) return null;
     return {
       key: stable({ cart: basket.id, due, use_credit: basket.use_credit, locale: store.locale }),
@@ -239,7 +253,10 @@ export function paying(store: StoreParts) {
       // Paying an order leaves the basket as it is, unless it is the order made of this basket:
       // kept, because a bank's page may come in between.
       kept.set("beside", order.id);
-      if (state.cart?.open_order?.id === order.id) kept.set("own", order.id);
+      if (state.cart?.open_order?.id === order.id) {
+        kept.set("own", order.id);
+        madeOf(order.id, state.cart.id);
+      }
       event({ type: "payment_tried", method: code, total: order.totals.total });
       for (let wait = 1000; ; wait *= 2) {
         try {
@@ -294,7 +311,10 @@ export function paying(store: StoreParts) {
       if (!(await checked(fromProvider))) return end(null);
       await Promise.race([store.drain(), sleep(PRESS_LIFE)]);
       // Found changed while the press was on its way: that is said first.
-      if (state.changed) return end(null);
+      if (state.changed) {
+        await giveBack();
+        return end(null);
+      }
       let fresh = state.cart;
       if (off || !fresh || Date.now() - at >= PRESS_LIFE) return end("ask_again");
       const same = (is: Cart) => {
@@ -373,10 +393,14 @@ export function paying(store: StoreParts) {
       ...(code === "card" && inField() && session && { payment_session: session.id }),
     };
     const key = keyFor(cart);
+    const token = kept.get("token");
+    const mine = life;
     event({ type: "payment_tried", method: code, total: cart.totals.total });
     for (let wait = 1000; ; wait *= 2) {
-      try {
+      // After a sign-in to another basket nothing is ordered any more, only asked.
+      if (kept.get("id") === cart.id) try {
         const made = await shop.carts.checkout(cart.id, body, { idempotencyKey: key });
+        madeOf(made.order.id, cart.id);
         return await placed(made);
       } catch (problem) {
         if (!lost(problem)) {
@@ -385,6 +409,7 @@ export function paying(store: StoreParts) {
           // The session may be over with the refusal: the field is asked for anew.
           if (session && !early()) undraw();
           await store.read();
+          await giveBack();
           return end(refused === "price_changed" ? "total_changed" : refused === "version" ? "ask_again" : refused, detail);
         }
         state.offline = true;
@@ -392,19 +417,34 @@ export function paying(store: StoreParts) {
       }
       // Nothing came back: the cart says whether an order was made.
       await sleep(wait);
-      if (!(await store.read())) {
+      const read = await store.read();
+      // The basket read as ordered, and its order is being asked for.
+      if (mine !== life || now.confirming) return;
+      let is = read ? state.cart : null;
+      const other = read && is?.id !== cart.id;
+      if (other) {
+        try {
+          is = await shop.carts.get(cart.id, {}, token ? { tokens: { cart: token } } : {});
+        } catch (problem) {
+          if (!lost(problem) && (problem as ShopProblem).status !== 429) return end("check_orders");
+          is = null;
+        }
+        if (mine !== life) return;
+      }
+      if (!is) {
         if (Date.now() - at >= PRESS_LIFE) return end("check_orders");
         continue;
       }
-      const is = state.cart;
-      if (!is || is.id !== cart.id) return void changed({ busy: false });
-      if (is.open_order) {
-        const { id, order_token } = is.open_order;
-        if (order_token) keepOrder(id, order_token);
+      const made = is.open_order ?? (is.placed && { id: is.placed.order_id, order_token: is.placed.order_token });
+      if (made) {
+        if (made.order_token) keepOrder(made.id, made.order_token);
+        madeOf(made.id, cart.id);
         end("check_orders");
-        return confirm(id);
+        return confirm(made.id);
       }
-      if (is.version !== cart.version || Date.now() - at >= PRESS_LIFE) return end("ask_again");
+      // The request without an answer may still be at work.
+      if (other && wait < 8000) continue;
+      if (other || is.version !== cart.version || Date.now() - at >= PRESS_LIFE) return end("ask_again");
     }
   }
 
@@ -491,10 +531,11 @@ export function paying(store: StoreParts) {
     armed = null;
     kept.set("paying", null);
     event({ type: "declined", method: method()?.code ?? null });
+    const other = elsewhere(id);
+    if (other || kept.get("beside") !== id) kept.set("sent", null);
     // An order paid beside the basket is read again; the basket and its own order stay.
-    if (kept.get("beside") === id) await show(id);
+    if (other || kept.get("beside") === id) await show(id);
     else {
-      kept.set("sent", null);
       await store.read();
       // The basket is the shopper's again at once, so the next press is for what is on screen: a
       // closed cart does not show all of it (a code that was not taken).
@@ -511,12 +552,15 @@ export function paying(store: StoreParts) {
   async function confirm(id: string) {
     kept.set("paying", id);
     changed({ confirming: true, busy: false });
-    const at = store.time();
+    // Goes on over a sign-in; ends when the person is forgotten or a newer asking has begun.
+    const mine = {};
+    asks.set(id, mine);
+    const over = () => asks.get(id) !== mine;
     for (const wait of [0, ...POLLS]) {
       await sleep(wait * 1000);
-      if (at !== store.time()) return;
+      if (over()) return;
       const order = await shop.orders.get(id, orderCall(id)).catch(() => null);
-      if (at !== store.time()) return;
+      if (over()) return;
       if (!order) continue;
       if (order.status === "cancelled") return declined(id, order.cancel_message);
       if (order.status !== "pending_payment") return done(order);
@@ -524,6 +568,7 @@ export function paying(store: StoreParts) {
       if (order.payment?.error_code && location.search.includes(order.payment.id)) return wants === id ? changed({ confirming: false, declined: true, message: order.payment.message ?? null }) : declined(id, order.payment.message); // Refused on the bank's page this one came back from.
     }
     const order = await shop.orders.get(id, orderCall(id)).catch(() => null);
+    if (over()) return;
     if (order && order.status !== "pending_payment") return done(order);
     // Nothing says it was paid: the basket stays, and the order is there to look at.
     if (order) {
@@ -548,9 +593,17 @@ export function paying(store: StoreParts) {
     undraw();
     Object.assign(now, { busy: false, confirming: false, declined: false, message: null });
     // A product bought by a wallet beside the basket leaves the basket as it is.
-    if (kept.get("beside") !== order.id || kept.get("own") === order.id) store.leaveCart();
+    if (!elsewhere(order.id) && (kept.get("beside") !== order.id || kept.get("own") === order.id)) store.leaveCart();
     store.tell();
     emit();
+  }
+
+  /**
+   * After a press that another tab's unpaid order stopped: a card field drawn for the basket went
+   * with that order, so it is ended now and the next press finds the field.
+   */
+  async function giveBack() {
+    if (state.cart?.open_order && inField() && !early() && (await change())) undraw();
   }
 
   /** Ends an unpaid order, which gives the basket back. False: it could not be. */
@@ -562,6 +615,7 @@ export function paying(store: StoreParts) {
     try {
       const back = await shop.carts.reopen(cart.id, { order_id: order.id });
       if (back.status === "paid") {
+        madeOf(order.id, cart.id);
         await confirm(order.id);
         return false;
       }
@@ -586,16 +640,29 @@ export function paying(store: StoreParts) {
   /** The order a page asked for by its id, beside the basket's own. */
   let wants: string | null = null;
 
+  /** A link's token is kept once the shop has taken it: one cut short does not replace a good one. */
+  async function openOrder(id: string, token?: string): Promise<Order> {
+    if (!token || token === tokenOf(id)) return shop.orders.get(id, orderCall(id));
+    const at = store.time();
+    try {
+      const order = await shop.orders.get(id, { tokens: { order: token } });
+      if (at === store.time()) keepOrder(id, token);
+      return order;
+    } catch (problem) {
+      if (lost(problem) || !tokenOf(id)) throw problem;
+      return shop.orders.get(id, orderCall(id));
+    }
+  }
+
   async function show(id?: string, token?: string) {
     if (!id) return;
     wants = id;
-    if (token) keepOrder(id, token);
     state.orderLoading = true;
     state.orderError = null;
     emit();
     const at = store.time();
     try {
-      const order = await shop.orders.get(id, orderCall(id));
+      const order = await openOrder(id, token);
       if (at === store.time()) state.order = order;
     } catch (problem) {
       if (at === store.time()) state.orderError = failed(problem);
@@ -612,7 +679,7 @@ export function paying(store: StoreParts) {
     const paid = kept.get("paying");
     if (paid && (!wants || wants === paid)) return void confirm(paid);
     const shown = kept.get("placed");
-    if (shown && !wants && !state.cart?.lines.length) await show(shown);
+    if (shown && !wants && !state.stale && !state.cart?.lines.length) await show(shown);
   }
 
   // Wallets.
@@ -685,8 +752,8 @@ export function paying(store: StoreParts) {
             return tell({ busy: false });
           }
           state.changed = null;
-          // An address was saved and the page shows another, or a part of it emptied.
-          if (owed && cart.shipping_address) {
+          // The basket could not be read; or an address was saved and the page shows another, or a part of it emptied.
+          if (state.stale || state.queue.length || (owed && cart.shipping_address)) {
             send(null);
             tell({ busy: false });
             return note("pay", "ask_again");
@@ -722,6 +789,7 @@ export function paying(store: StoreParts) {
         order_ = order.id;
         basket = !item;
         if (item) kept.set("beside", order.id);
+        else madeOf(order.id, cart.id);
         keepOrder(order.id, reply.order_token);
         kept.set("paying", order.id);
         event({ type: "payment_tried", method: told.wallet, total: order.totals.total });
@@ -788,8 +856,9 @@ export function paying(store: StoreParts) {
                 const id = order_;
                 order_ = "";
                 kept.set("paying", null);
-                if (basket && (await store.read())) await change();
-                else await shop.orders.cancel(id, {}, orderCall(id)).catch(() => {});
+                if (basket && !elsewhere(id) && (await store.read())) await change();
+                // `none` is refused once money was taken: an order that was paid after all stays.
+                else await shop.orders.cancel(id, { refund: "none" }, orderCall(id)).catch(() => {});
                 tell({ busy: false, message: told.error?.message ?? null });
               } else if (told.is === "ended") {
                 opened = 0;
@@ -881,8 +950,9 @@ export function paying(store: StoreParts) {
     blocksEdits: () => now.busy || now.confirming,
     confirming: () => now.confirming,
     waiting: () => now.busy || !!kept.get("sent") || !!kept.get("paying"),
-    async ordered(id: string, token: string) {
+    async ordered(id: string, token: string, cart: string) {
       keepOrder(id, token);
+      madeOf(id, cart);
       await confirm(id);
     },
     closeOrder() {
@@ -896,6 +966,8 @@ export function paying(store: StoreParts) {
       changed({ busy: false });
     },
     forget() {
+      life++;
+      asks.clear();
       off = true;
       asked = 0;
       undraw();

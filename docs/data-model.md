@@ -1008,7 +1008,8 @@ First close the live payment at the provider and read it back, outside any trans
 runs `before_close_cancel` before that, so that nothing is closed for a request it refuses. Cancel
 with `refund: full` notes everything left of the charge at once, so a refund that fails leaves the
 order saying what the shop owes; expiry does the same with the store credit. `cancel` with
-`refund: none` keeps the money and notes what it keeps or was never paid.
+`refund: none` keeps the money and notes what it keeps or was never paid; only
+staff may ask that once money was taken.
 
 ```blood
 priv fn spent_credit(store: str, order: str) -> bool needs { sql.Db } fails { sql.Error } {
