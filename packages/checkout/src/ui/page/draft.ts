@@ -117,11 +117,12 @@ export function useDraft() {
 
   // Shared devices: what one person typed or had saved is not left for the next.
   const basket = useCart().cart?.id ?? null;
-  const before = useRef({ who, basket });
+  const { left } = checkout.signIn;
+  const before = useRef({ who, basket, left });
   useEffect(() => {
     const was = before.current;
-    before.current = { who, basket };
-    if (was.who && was.who !== who) {
+    before.current = { who, basket, left };
+    if ((was.who && was.who !== who) || was.left !== left) {
       clearTimeout(timer.current);
       live.current.draft = {};
       sent.current = {};
@@ -136,7 +137,7 @@ export function useDraft() {
       setTaken({});
       if (basket) void flush();
     }
-  }, [who, basket]);
+  }, [who, basket, left]);
 
   // Changed elsewhere: the form shows the basket as it is now, not what was typed here before. An
   // address being typed is kept, whole as it stood, and the other one is told with the change.

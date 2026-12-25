@@ -5,7 +5,7 @@
  */
 import { createShop, ShopProblem, type Shop, type TokenKind, type TokenStorage } from "../../../../sdk/src/index.ts";
 import type { CartAdd, CartCreate, CartLineInput, CartPatch, Line, Order, SavedAddress } from "../../../../sdk/src/generated/types.ts";
-import { forget, random, saved } from "../../../../sdk/src/cart/net.ts";
+import { forget, markOut, random, saved } from "../../../../sdk/src/cart/net.ts";
 import { shopSearch } from "./address.ts";
 import { arrived, type Campaign } from "./campaign.ts";
 import { fullName, namePath, splitName } from "./name.ts";
@@ -865,16 +865,21 @@ export function createStore(options: Options) {
     // First, so that another tab that hears of the sign-in finds the basket gone with it.
     kept.set("id", null);
     forget(options.publishableKey, kept);
+    out = markOut(kept);
     forgetHere();
     tell();
   }
 
   /** The session of the person this page shows, or is asking after; null: a guest. */
   let who: string | null = null;
+  /** The mark of the last sign-out this page knows of. A session that ran out leaves none. */
+  let out = kept.get("out");
+  let left = 0;
 
   /** The person is gone from this page. What is kept is left alone: another tab may use it already. */
   function forgetHere() {
     time++;
+    left++;
     who = null;
     unanswered = false;
     const { queue } = state;
@@ -1373,7 +1378,7 @@ export function createStore(options: Options) {
       status,
       values,
       countries: state.countries,
-      signIn: { customer: state.customer, savedAddresses: state.savedAddresses, codeSentTo: state.codeSentTo, busy: state.signingIn },
+      signIn: { customer: state.customer, savedAddresses: state.savedAddresses, left, codeSentTo: state.codeSentTo, busy: state.signingIn },
       payment,
       order: state.order,
       orderLoading: state.orderLoading,
@@ -1443,12 +1448,15 @@ export function createStore(options: Options) {
   /** Another person is kept now, or none. `gone`: the one shown here has signed out. */
   function changedPerson(gone: boolean) {
     const id = kept.get("id");
+    // Signed out by a press, so not run out: also one who was a guest here.
+    const pressed = kept.get("out") !== out;
+    out = kept.get("out");
     if (kept.get("customer")) {
-      if (gone) forgetHere();
+      if (gone || pressed) forgetHere();
       void person().then(heard);
     }
     // The basket is still there: only the sign-in ran out.
-    else if (id && id === state.cart?.id) sessionEnded();
+    else if (!pressed && id && id === state.cart?.id) sessionEnded();
     else {
       forgetHere();
       // A basket begun since is a guest's.
@@ -1459,6 +1467,8 @@ export function createStore(options: Options) {
   const stored = (event: StorageEvent) => {
     // Heard late: somebody may have signed in since the one shown here went.
     if (event.key === `${prefix}customer`) changedPerson(event.newValue === null);
+    // Mostly told by the line above already; a guest who signs out has no session to lose.
+    else if (event.key === `${prefix}out`) kept.get("out") !== out && changedPerson(true);
     else if (event.key === `${prefix}id`) heard();
   };
   const online = () => {
@@ -1472,7 +1482,7 @@ export function createStore(options: Options) {
   const shown = (event: PageTransitionEvent) => {
     if (!event.persisted) return;
     pay.returned();
-    if (kept.get("customer") === who) heard();
+    if (kept.get("customer") === who && kept.get("out") === out) heard();
     else changedPerson(who !== null);
   };
   function stop() {
