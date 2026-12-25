@@ -313,6 +313,11 @@ export function createStore(options: Options) {
     refused = null;
   }
 
+  /** Rises with each call of `drain`: a refusal of a read begun before the last one is out of date. */
+  let asks = 0;
+  /** The last refusal was out of date: not told, and the loop reads once more. */
+  let outdated = false;
+
   /** False: the basket could not be read. Asked for again after a pause, unless it was `refused`. */
   async function read(own = mine): Promise<boolean> {
     const id = kept.get("id");
@@ -327,6 +332,7 @@ export function createStore(options: Options) {
       return true;
     }
     const at = time;
+    const asked = asks;
     try {
       const cart = await shop.carts.get(id, { include: "pricing" });
       if (at === time && kept.get("id") === id) {
@@ -339,15 +345,22 @@ export function createStore(options: Options) {
       return true;
     } catch (problem) {
       if (at !== time) return true;
+      const { code, detail, status } = problem as ShopProblem;
+      const again = lost(problem) || status === 429;
+      // Asked for since, as after a sign-in in another tab: the loop's next read says how it is.
+      if (!again && asked !== asks && code !== "not_found" && code !== "session_ended") {
+        mine ||= own;
+        outdated = true;
+        return false;
+      }
       unrefused();
-      if (lost(problem) || (problem as ShopProblem).status === 429) {
+      if (again) {
         mine ||= own;
         state.offline = true;
         emit();
         return false;
       }
       // Gone, or another person's: start afresh.
-      const { code, detail } = problem as ShopProblem;
       if (code === "not_found") leaveCart();
       else if (code === "session_ended") signOut(false);
       else {
@@ -371,6 +384,7 @@ export function createStore(options: Options) {
    * basket is refused: what is queued then waits for the next call, as after a sign-in.
    */
   function drain(): Promise<void> {
+    asks++;
     draining ??= (async () => {
       let wait = 1000;
       let conflicts = 0;
@@ -378,8 +392,9 @@ export function createStore(options: Options) {
       ended = false;
       while (state.queue.length || state.stale) {
         const at = time;
+        outdated = false;
         if (state.stale && !(unanswered && state.queue.length && state.cart) && !(await read())) {
-          if (at !== time) continue;
+          if (at !== time || outdated) continue;
           if (refused) {
             // Nothing is paid on a basket that was not read.
             pay.askAgain();
