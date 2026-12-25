@@ -187,6 +187,8 @@ export interface SignInState {
   /** Null for a guest, and until a kept session has been read. */
   customer: Customer | null;
   savedAddresses: SavedAddress[];
+  /** Rises when the person has left this page: a form forgets what was typed too. */
+  left: number;
   /** The address a code was mailed to and waits to be entered. */
   codeSentTo: string | null;
   busy: boolean;

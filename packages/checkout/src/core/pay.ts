@@ -417,6 +417,8 @@ export function paying(store: StoreParts) {
       ...(chosen?.provider === "test" && outcome && { test_outcome: outcome }),
       ...(code === "card" && inField() && session && { payment_session: session.id }),
     };
+    // Signed out in another tab at this moment: no key is left behind for who comes next.
+    if (kept.get("id") !== cart.id) return end("ask_again");
     const key = keyFor(cart);
     const token = kept.get("token");
     const mine = life;
@@ -564,8 +566,9 @@ export function paying(store: StoreParts) {
     else {
       await store.read();
       // The basket is the shopper's again at once, so the next press is for what is on screen: a
-      // closed cart does not show all of it (a code that was not taken).
-      await change();
+      // closed cart does not show all of it (a code that was not taken). An order another tab has
+      // made of it since is not this one's to end.
+      if (state.cart?.open_order?.id === id) await change();
       // A field or button drawn for the ended order is drawn again; inputs bound to none stay as typed.
       if (early() && run && box) drawn = earlyKey();
       else undraw();
