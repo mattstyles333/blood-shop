@@ -857,7 +857,8 @@ export function paying(store: StoreParts) {
                 order_ = "";
                 kept.set("paying", null);
                 if (basket && !elsewhere(id) && (await store.read())) await change();
-                else await shop.orders.cancel(id, {}, orderCall(id)).catch(() => {});
+                // `none` is refused once money was taken: an order that was paid after all stays.
+                else await shop.orders.cancel(id, { refund: "none" }, orderCall(id)).catch(() => {});
                 tell({ busy: false, message: told.error?.message ?? null });
               } else if (told.is === "ended") {
                 opened = 0;
