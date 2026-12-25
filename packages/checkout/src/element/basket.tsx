@@ -22,10 +22,12 @@ let show: (() => void) | null = null;
 
 export function Basket({ checkoutUrl, first }: { checkoutUrl: string; first: boolean }) {
   const say = useWords();
-  const { count } = useCart();
+  const { cart, count, amountsCurrent } = useCart();
+  // Not read yet: no number is said, which would be 0.
+  const unread = !cart && !count && !amountsCurrent;
   return (
     <>
-      <button type="button" className="bsc-basket" aria-haspopup="dialog" aria-label={say("cart.h") && `${say("cart.h")}, ${say(count === 1 ? "items.short.one" : "items.short", { n: count })}`} onClick={() => show?.()}>
+      <button type="button" className="bsc-basket" aria-haspopup="dialog" aria-label={unread ? say("cart.h") : say("cart.h") && `${say("cart.h")}, ${say(count === 1 ? "items.short.one" : "items.short", { n: count })}`} onClick={() => show?.()}>
         <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinejoin="round" aria-hidden="true">
           <path d="M4 8h16l-1 12H5zM8.5 8V7a3.5 3.5 0 0 1 7 0v1" />
         </svg>

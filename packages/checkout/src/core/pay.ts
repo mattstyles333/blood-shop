@@ -679,7 +679,7 @@ export function paying(store: StoreParts) {
     const paid = kept.get("paying");
     if (paid && (!wants || wants === paid)) return void confirm(paid);
     const shown = kept.get("placed");
-    if (shown && !wants && !state.cart?.lines.length) await show(shown);
+    if (shown && !wants && !state.stale && !state.cart?.lines.length) await show(shown);
   }
 
   // Wallets.
@@ -752,8 +752,8 @@ export function paying(store: StoreParts) {
             return tell({ busy: false });
           }
           state.changed = null;
-          // An address was saved and the page shows another, or a part of it emptied.
-          if (owed && cart.shipping_address) {
+          // The basket could not be read; or an address was saved and the page shows another, or a part of it emptied.
+          if (state.stale || state.queue.length || (owed && cart.shipping_address)) {
             send(null);
             tell({ busy: false });
             return note("pay", "ask_again");

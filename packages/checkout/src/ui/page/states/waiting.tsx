@@ -75,12 +75,12 @@ export function Cancelled({ message, continueUrl }: { message: string | null | u
   );
 }
 
-/** The shop could not be read at all: there is no basket to show yet. */
-export function Unreached() {
+/** The basket could not be read at all, or the shop refused it with a `message`: there is none to show yet. */
+export function Unreached({ message }: { message: string | null | undefined }) {
   const say = useWords();
   return (
     <Screen title={say(navigator.onLine ? "ck.down" : "sync.offline.h")}>
-      <p role="alert">{say("ck.down.msg")}</p>
+      <p role="alert">{message || say("ck.down.msg")}</p>
       <button type="button" className="bsc-button" onClick={() => location.reload()}>
         {say("pay.again.plain")}
       </button>
