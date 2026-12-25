@@ -69,7 +69,8 @@ pub fn before_close_cancel(store: str, order: str, choice: str, by: str) -> str 
 }
 
 /// What refuses a cancel, under the order's lock. A shopper's is refused wherever `can_cancel` is
-/// false: money paid by hand cannot be sent back from here, and work may have begun.
+/// false: money paid by hand cannot be sent back from here, and work may have begun. Only staff
+/// may keep money that was taken.
 priv fn may_ask_cancel(store: str, order: str, o: OrderNow, choice: str, by: str) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
     if o.status == "cancelled" { fail kit.refuse("invalid_state", "This order is over.") }
     if by == "shopper" && !cancel_offered(store, order)? {
@@ -79,6 +80,9 @@ priv fn may_ask_cancel(store: str, order: str, o: OrderNow, choice: str, by: str
     if shipped_units(store, order)? > 0 { fail kit.refuse("invalid_state", "Units have shipped: return them, or take the rest off.") }
     if choice != "full" && choice != "none" && (choice != "" || money_held(store, order, o.currency)?) {
         fail kit.refuse("invalid_input", "Money was taken: choose refund full or none.")
+    }
+    if by == "shopper" && choice == "none" && money_held(store, order, o.currency)? {
+        fail kit.refuse("invalid_input", "Money was taken: a shopper's cancel sends all of it back. Leave `refund` out, or send full.")
     }
 }
 

@@ -9410,8 +9410,8 @@ export interface Order {
    */
   emailed: boolean;
   /**
-   * This caller may still cancel it: nothing of it is being made or was sent, and none of it was
-   * paid by hand. While false, `orders.cancel` refuses.
+   * This caller may still cancel it: nothing of it is being made or was sent, none of it was
+   * paid by hand, and nothing was spent of a gift card it sold. While false, `orders.cancel` refuses.
    * Always false in staff reads.
    */
   can_cancel: boolean;
@@ -9546,7 +9546,8 @@ export interface PayInput {
 /** What `orders.cancel` sends. */
 export interface CancelInput {
   /**
-   * `full` or `none`; needed once money was taken.
+   * `full`, also when left out: all the money taken goes back. `none` is refused with
+   * `invalid_input` once money was taken: only staff may keep it (`orders.admin_cancel`).
    * @example "full"
    */
   refund?: string | null;

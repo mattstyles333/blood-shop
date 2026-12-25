@@ -1562,8 +1562,9 @@ export interface Shop {
     /**
      * The shopper cancels an order, while its `can_cancel` is true. Refused with `invalid_state` once
      * work on it has begun or a parcel left, when some of the money was paid to the shop by hand,
-     * and while staff decide about it: the shopper asks the shop then. A company's viewer is
-     * refused with `forbidden`.
+     * when something was spent of a gift card it sold, and while staff decide about it: the shopper
+     * asks the shop then. All the money taken goes back, also when `refund` is left out; `none` is
+     * then refused with `invalid_input`. A company's viewer is refused with `forbidden`.
      *
      * `POST /v1/orders/{id}/cancel`. Any key of the store. Also reads the order or customer token.
      * @param id the order.
