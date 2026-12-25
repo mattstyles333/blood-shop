@@ -1,5 +1,6 @@
 /** What the hooks return. This is the surface the `ui` layer is built on. */
 import type {
+  Added,
   AddressSearch,
   AnswersResult,
   BasketChange,
@@ -67,7 +68,12 @@ export interface UseCart {
    * dropped, and the next one agrees to it. Null when there is nothing to say.
    */
   changed: BasketChange | null;
-  add(item: NewItem): void;
+  /**
+   * The one way to put goods into the basket: it makes the basket where there is none. Settles once
+   * the shop has saved or refused the line, and never rejects. While an answer is lost it stays open
+   * and `offline` is true: the line is sent again by itself, so do not call it twice.
+   */
+  add(item: NewItem): Promise<Added>;
   /** 0 removes nothing: it raises `confirm_remove`. */
   setQuantity(lineId: string, quantity: number): void;
   remove(lineId: string): void;
