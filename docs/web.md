@@ -70,6 +70,12 @@ What the host does around a restart:
   behave as where wasm cannot run: the drawer's Checkout then asks for the hosted checkout of the
   kept basket itself (`cart.js`).
 
+## One of a kind over all tabs
+
+A `Fetch` with `makes` (a kept name, the basket's `id`) goes one at a time over all tabs, under the browser
+lock `<prefix>begin` that the React package takes too, and only while `over` is what is kept under
+that name. When something else is, the `reply` has `taken: true`: read `m.kept` and use that one.
+
 ## Messages
 
 `web.read` gives `kind`, `now`, `online`, `seed` (random) and `body`. `m.kept(key)` reads storage

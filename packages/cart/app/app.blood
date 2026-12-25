@@ -405,6 +405,7 @@ priv fn send(a: App, mut t: Turn, r: cart.state.Request) {
         url: "${a.api}$full",
         headers: headers(a, t, false, r.key ?? "", !sent.is_empty()),
         body: sent,
+        makes: if kind == "c" { "id" } else { "" },
     }))
 }
 
@@ -437,8 +438,8 @@ priv fn carry(mut a: App, mut t: Turn, e: cart.state.Effect) {
         .SaveCart { cart: id, token } => {
             t.id = id.clone()
             t.token = token.clone()
-            t.work.push(.Keep { key: "id", value: id.clone() })
             t.work.push(.Keep { key: "token", value: token.clone() })
+            t.work.push(.Keep { key: "id", value: id.clone() })
         },
         .ForgetCart => forget(mut a, mut t),
         .ForgetSession => {
@@ -1343,7 +1344,12 @@ pub fn update(state: str, m: web.Message) -> str {
             let id: str = web.part(m.body, "id")
             let status: i64 = web.whole(m.body, "status")
             let body: str = web.part(m.body, "body")
-            if id == "drawer" { drawer_reply(mut a, mut t, status, body) }
+            if web.yes(m.body, "taken") {
+                // Another tab or the lens form made the basket: what was to go into a new one goes there.
+                if id == "new" { a.making = false }
+                again(mut a, mut t)
+            }
+            else if id == "drawer" { drawer_reply(mut a, mut t, status, body) }
             else if id == "disc" {
                 if status == 200i64 {
                     let came: str = body.replace("\n", " ")
@@ -1497,8 +1503,8 @@ priv fn take(mut a: App, mut t: Turn, id: str, token: str) {
     let other: bool = t.id != id
     t.id = id.clone()
     t.token = token.clone()
-    t.work.push(.Keep { key: "id", value: id.clone() })
     t.work.push(.Keep { key: "token", value: token.clone() })
+    t.work.push(.Keep { key: "id", value: id.clone() })
     a.ordered = false
     a.pressed = 0i64
     if other {
@@ -1525,6 +1531,7 @@ priv fn hand_out(mut a: App, mut t: Turn) {
             url: "${a.api}/v1/carts",
             headers: headers(a, t, false, t.seed, true),
             body: "${creating(a)}\"lines\":[]}",
+            makes: "id",
         }))
     }
 }
