@@ -709,7 +709,7 @@ export function paying(store: StoreParts) {
     tab.set("paying", null);
     // Another tab has heard already that it is paid.
     if (left && !wants && listed("announced").includes(left)) return show(left);
-    const paid = under.find((each) => each === (wants ?? left)) ?? (wants ? undefined : under.pop());
+    const paid = wants ? under.find((each) => each === wants) : left && tokenOf(left) ? left : under.pop();
     if (paid) return void confirm(paid);
     const shown = kept.get("placed");
     if (shown && !wants && !state.stale && !state.cart?.lines.length) await show(shown);

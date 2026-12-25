@@ -1403,9 +1403,13 @@ export function createStore(options: Options) {
   const stored = (event: StorageEvent) => {
     if (event.key === `${prefix}customer`) {
       const id = kept.get("id");
-      if (kept.get("customer")) void person().then(heard);
+      if (kept.get("customer")) {
+        // Heard late: somebody has signed in since the one shown here went.
+        if (event.newValue === null) forgetHere();
+        void person().then(heard);
+      }
       // The basket is still there: only the sign-in ran out.
-      else if (id && id === (state.cart?.id ?? id)) sessionEnded();
+      else if (id && id === state.cart?.id) sessionEnded();
       else {
         forgetHere();
         // A basket begun since is a guest's.
