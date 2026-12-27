@@ -408,7 +408,8 @@ export function paying(store: StoreParts) {
         await store.read();
         if (mine !== life) return;
         changed({ confirming: false });
-        return end(code, failed(problem).message);
+        // A checkout closed meanwhile says nothing of the payment: it is still on its way.
+        return end(code === "checkout_closed" ? "payment_in_progress" : code, failed(problem).message);
       }
       await store.read();
       if (mine !== life) return;

@@ -3,7 +3,7 @@
  * itself when the host page adds something (`useCart().add`).
  */
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { useCart, useCheckout, useStore } from "../../react/index.ts";
+import { useCart, useCheckout, useConsent, useStore } from "../../react/index.ts";
 import type { BasketLine, Cart, Line, Notice as CartNotice } from "../../core/types.ts";
 import { useParts } from "../context.ts";
 import { chosen, Picture } from "../parts/lines.tsx";
@@ -63,7 +63,14 @@ function Basket({ checkoutUrl = "/checkout", onCheckout, changeHref, close }: Om
   const cart = useCart();
   const { status } = useCheckout();
   const store = useStore();
-  const { bottomInset } = useShell();
+  const { bottomInset, head, drawerWallets } = useShell();
+  // A yes while it is open brings the buttons; one taken back counts from the next opening, as a
+  // wallet's sheet may be up.
+  const consent = useConsent();
+  const [agreed, setAgreed] = useState(consent);
+  useEffect(() => {
+    if (consent) setAgreed(true);
+  }, [consent]);
   const root = useRef<HTMLDivElement>(null);
   const { lines } = cart;
   const full = cart.cart;
@@ -137,7 +144,7 @@ function Basket({ checkoutUrl = "/checkout", onCheckout, changeHref, close }: Om
 
   return (
     <div className="bsc-drawer" ref={root}>
-      <div className="bsc-drawer-logo">{logo ? <img className="bsc-logo" src={logo.url} alt={logo.alt || store!.name} width={logo.width} height={logo.height} /> : <p className="bsc-logo">{store?.name}</p>}</div>
+      {head && <div className="bsc-drawer-logo">{logo ? <img className="bsc-logo" src={logo.url} alt={logo.alt || store!.name} width={logo.width} height={logo.height} /> : <p className="bsc-logo">{store?.name}</p>}</div>}
       {notices.length > 0 && (
         <div className="bsc-drawer-notices">
           {notices.map((each: CartNotice) => (
@@ -225,7 +232,7 @@ function Basket({ checkoutUrl = "/checkout", onCheckout, changeHref, close }: Om
             <button type="button" className="bsc-button" data-old={cart.amountsCurrent ? undefined : ""} aria-busy={going !== null} onClick={() => setGoing(notices.length)}>
               {amount ? say("ck.check.out", { x: amount }) : say("checkout")}
             </button>
-            <Wallets />
+            {(drawerWallets === "always" || (drawerWallets === "after_consent" && agreed)) && <Wallets />}
           </div>
         </>
       )}

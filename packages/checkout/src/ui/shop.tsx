@@ -24,11 +24,18 @@ export interface BloodShopProps extends CheckoutProviderProps {
   bottomInset?: number;
   /** For a page drawn on a server: what it read there, so that both sides paint the same. */
   initial?: { brand?: Store["brand"]; words?: WordsReply };
+  /**
+   * Wallet buttons in the basket drawer load the payment provider. `after_consent`: only once the
+   * site has called `keepTags`' `keep`. The checkout page has them whatever this says.
+   */
+  drawerWallets?: "always" | "after_consent" | "never";
+  /** False: no logo row of ours on the checkout, the order page and the drawer. */
+  head?: boolean;
   /** The host's own page, inside the provider and outside our styles, beside e.g. a basket drawer. */
   around?: ReactNode;
 }
 
-const ShellContext = createContext({ bottomInset: 0 });
+export const ShellContext = createContext<{ bottomInset: number; head: boolean; drawerWallets: NonNullable<BloodShopProps["drawerWallets"]> }>({ bottomInset: 0, head: true, drawerWallets: "always" });
 export const useShell = () => useContext(ShellContext);
 
 const PARTS: Parts = { Field, Select, Choice, Money, Lines, Notice, Sheet, PayBar, Wallets };
@@ -66,8 +73,8 @@ function Shell({ url, publishableKey, locale, words, components, initial, childr
 }
 
 export function BloodShop(props: BloodShopProps & { children: ReactNode }) {
-  const { words: _words, components: _components, bottomInset = 0, initial: _initial, around, children, ...provider } = props;
-  const shell = useMemo(() => ({ bottomInset }), [bottomInset]);
+  const { words: _words, components: _components, bottomInset = 0, head = true, drawerWallets = "always", initial: _initial, around, children, ...provider } = props;
+  const shell = useMemo(() => ({ bottomInset, head, drawerWallets }), [bottomInset, head, drawerWallets]);
   return (
     <CheckoutProvider {...provider}>
       <ShellContext.Provider value={shell}>

@@ -22,6 +22,17 @@ dependency; there is nothing else.
   adds `keep-tags` on the yes and sets `keep-tags="no"` for no. Tags go only with a new cart: a yes
   given after the cart was made does not add them to it or its order; they are kept for the next
   cart. A `?discount=` code is sent either way.
+- `<BloodShop drawerWallets="after_consent">` keeps the payment provider out of the basket drawer
+  until the site calls `keepTags`' `keep()`: a yes while the drawer is open brings the wallet buttons,
+  and after `forget()` they are gone at its next opening. Without `keepTags` they never come.
+  `"never"` leaves them out, `"always"` (default) draws them. The checkout page has them in all three.
+- `<BloodShop head={false}>` leaves out our logo row on the checkout, the order page and the drawer,
+  for a site that draws its own header around them.
+- A cancelled order says its number and, from `order.refunds`, how much goes back and where.
+  `cancel()` whose answer is lost reads the order and answers `ok: true` when it is cancelled.
+- A line removed before its `add` was answered settles that `add` with `{ ok: false, code: "removed" }`.
+- The basket's id and token are written together under `bs.<key>.pair`, then under the two names
+  `cart.js` reads; a tab that died in between is finished by the next page with this package.
 - One `name` field is enough: `core` splits it into the server's first and last name.
 - `searchAddress` and `pickAddress` ask the shop's own address search. A site with a lookup of its
   own hands `searchAddress` to the provider; null turns the search off.
@@ -51,7 +62,7 @@ where each goes (`examples/checkout-html`; a whole shop: `examples/demo/site`):
 
 | Element | Shows | Attributes |
 | --- | --- | --- |
-| `<bloodshop-basket>` | A button with the count; it opens the drawer. So does an add by `cart.js` or the lens form on the same page, or `shop.cart.open()`. It stands in for `<shop-cart>`, which is hidden beside it. It has no way to add goods of its own. An add by `cart.js` that the shop has not answered (offline, or no reply for 5 seconds) is said beside it until it arrives or the next press. | `checkout-url` (`/checkout`) |
+| `<bloodshop-basket>` | A button with the count; it opens the drawer. So does an add by `cart.js` or the lens form on the same page, or `shop.cart.open()`. It stands in for `<shop-cart>`, which is hidden beside it. It has no way to add goods of its own. An add by `cart.js` that the shop has not answered (offline, or no reply for 5 seconds) is said beside it until it arrives or the next press. | `checkout-url` (`/checkout`), `drawer-wallets` (`always`, `after_consent` with `keep-tags` as the yes, `never`; the first basket element's holds) |
 | `<bloodshop-checkout>` | The checkout, then the thank you. | `continue-url` (`/`) |
 | `<bloodshop-order>` | The order named by the page's address: `/orders/<id>#token=…` as the shop's mails link it, or `?order=<id>`. Without one, the order this browser placed last. | `continue-url`, `order`, `order-token` |
 

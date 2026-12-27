@@ -43,7 +43,7 @@ export function OrderDue({ link, continueUrl, placed }: { link: { id: string; to
       </Screen>
     );
   }
-  if (order.status === "cancelled") return <Cancelled message={order.cancel_message} continueUrl={continueUrl} />;
+  if (order.status === "cancelled") return <Cancelled order={order} continueUrl={continueUrl} />;
   if (order.status !== "pending_payment") return placed;
   const last = order.payment;
   // While a press is sent the provider's field stays on the page.

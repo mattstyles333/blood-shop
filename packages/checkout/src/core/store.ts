@@ -8,6 +8,7 @@ import type { CartAdd, CartCreate, CartLineInput, CartPatch, Line, Order, SavedA
 import { forget, markOut, random, saved } from "../../../../sdk/src/cart/net.ts";
 import { shopSearch } from "./address.ts";
 import { arrived, type Campaign } from "./campaign.ts";
+import { finishKeep, keepBasket } from "./keep.ts";
 import { fullName, namePath, splitName } from "./name.ts";
 import { paying } from "./pay.ts";
 import { asSeen, isLineOf, stable } from "./seen.ts";
@@ -76,6 +77,8 @@ export interface Snapshot {
   useCredit: boolean;
   saving: boolean;
   offline: boolean;
+  /** The site has said `keep` and not `forget` since. */
+  agreed: boolean;
   notices: Notice[];
   /** Changed elsewhere and not yet agreed to by a press. */
   changed: BasketChange | null;
@@ -169,6 +172,7 @@ export function createStore(options: Options) {
     queue: [] as Write[],
     notices: [] as Notice[],
     offline: false,
+    agreed: false,
     /** A read is owed before anything more is shown as current. Stays after a refused one. */
     stale: false,
     countries: [] as Country[],
@@ -331,11 +335,7 @@ export function createStore(options: Options) {
     } else if (cart.status === "expired") leaveCart(cart.id);
   }
 
-  /** The id is written last and removed first: whoever finds one finds its token. */
-  function keep(id: string, token: string) {
-    kept.set("token", token);
-    kept.set("id", id);
-  }
+  const keep = (id: string, token: string) => keepBasket(kept, id, token);
 
   /**
    * The cart `of` is finished with: what was to be added goes into a new one, or into the one that
@@ -382,6 +382,7 @@ export function createStore(options: Options) {
 
   /** False: the basket could not be read. Asked for again after a pause, unless it was `refused`. */
   async function read(own = mine): Promise<boolean> {
+    finishKeep(kept);
     const id = kept.get("id");
     if (!id) {
       // Another tab placed it and let the basket go: its order is said here too.
@@ -599,6 +600,7 @@ export function createStore(options: Options) {
     let ours = false;
     const make = async () => {
       ours = true;
+      finishKeep(kept);
       if (at !== time || kept.get("id")) return null;
       const made = await shop.carts.create(body, { include: "pricing" }, { idempotencyKey: key });
       // Looked at again: a browser without locks, a sign-in, or a page of the site without this package.
@@ -761,7 +763,9 @@ export function createStore(options: Options) {
     const { same, grown } = madeBy(write, cart);
     const line = grown ?? (same.length === 1 ? same[0] : undefined);
     answered(write, cart);
-    write.done({ ok: true, lineId: line?.id ?? null, count: cart.lines.reduce((sum, each) => sum + each.quantity, 0) });
+    // Removed while it was on its way: what was asked for is not in the basket.
+    if (write.then === 0) write.done({ ok: false, code: "removed", message: null });
+    else write.done({ ok: true, lineId: line?.id ?? null, count: cart.lines.reduce((sum, each) => sum + each.quantity, 0) });
     if (line) {
       if (!write.before?.has(line.id)) state.rows.set(line.id, write.row);
       const queued = state.queue.find((each) => each.kind === "set" && each.line === line.id) as Extract<Write, { kind: "set" }> | undefined;
@@ -1274,12 +1278,20 @@ export function createStore(options: Options) {
     },
     async cancel(): Promise<Result> {
       if (!state.order) return { ok: false, code: "not_found", message: "", fields: {} };
+      const { id } = state.order;
       try {
-        state.order = (await shop.orders.cancel(state.order.id, { refund: "full" }, pay.orderCall(state.order.id))).order;
+        state.order = (await shop.orders.cancel(id, { refund: "full" }, pay.orderCall(id))).order;
         emit();
         return { ok: true };
       } catch (problem) {
-        return failed(problem);
+        if (!lost(problem)) return failed(problem);
+        // The answer is lost, not refused: the order says whether it was done.
+        const is = await shop.orders.get(id, pay.orderCall(id)).catch(() => null);
+        if (is && state.order?.id === id) {
+          state.order = is;
+          emit();
+        }
+        return is?.status === "cancelled" ? { ok: true } : failed(problem);
       }
     },
     async reorder(): Promise<Result> {
@@ -1384,6 +1396,7 @@ export function createStore(options: Options) {
       useCredit: state.queue.reduce((use, write) => (write.kind === "patch" && write.patch.use_credit !== undefined ? !!write.patch.use_credit : use), cart?.use_credit ?? false),
       saving: unsaved,
       offline: state.offline,
+      agreed: state.agreed,
       notices: state.notices,
       changed: state.changed,
       status,
@@ -1412,8 +1425,13 @@ export function createStore(options: Options) {
     addEventListener("online", online);
     addEventListener("pageshow", shown);
     document.addEventListener("visibilitychange", seen);
-    campaign = arrived(location.href, kept, options.tagsNeedConsent ?? !!options.keepTags);
-    options.keepTags?.(campaign.keep, campaign.forget);
+    const here = (campaign = arrived(location.href, kept, options.tagsNeedConsent ?? !!options.keepTags));
+    const agree = (yes: boolean) => {
+      (yes ? here.keep : here.forget)();
+      state.agreed = yes;
+      emit();
+    };
+    options.keepTags?.(() => agree(true), () => agree(false));
     try {
       state.moved = JSON.parse(kept.get("moved") ?? "{}");
     } catch {

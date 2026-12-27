@@ -6,11 +6,13 @@ import { useSyncExternalStore, type CSSProperties, type ReactNode } from "react"
 import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { forget, saved } from "../../../../sdk/src/cart/net.ts";
+import { keepBasket } from "../core/keep.ts";
 import { useStore } from "../react/index.ts";
 import type { Store } from "../core/types.ts";
 import { variables } from "../ui/brand.ts";
 import css from "checkout-styles";
 import { BloodShop, CheckoutPage, useWords } from "../ui/index.ts";
+import { ShellContext, useShell } from "../ui/shop.tsx";
 import { Basket } from "./basket.tsx";
 import { named, OrderElement } from "./order.tsx";
 
@@ -23,6 +25,8 @@ export interface Config {
   continueUrl: string;
   /** Where the basket's "Check out" leads. */
   checkoutUrl: string;
+  /** `after_consent` or `never` for the basket drawer's wallet buttons; empty or `always` loads them at once. */
+  drawerWallets: string;
   /** The order to show, where the page's address does not name it. */
   order: string | null;
   orderToken: string | null;
@@ -41,9 +45,19 @@ const OWN = `:root:has(bloodshop-basket) shop-cart{display:none}@layer bsc{.bsc-
 
 const PAGES: Record<Kind, (config: Config, first: boolean) => ReactNode> = {
   checkout: (config) => <CheckoutPage {...(config.continueUrl && { continueUrl: config.continueUrl })} />,
-  basket: (config, first) => <Basket checkoutUrl={config.checkoutUrl || "/checkout"} first={first} />,
+  basket: (config, first) => (
+    <DrawerSetting said={config.drawerWallets}>
+      <Basket checkoutUrl={config.checkoutUrl || "/checkout"} first={first} />
+    </DrawerSetting>
+  ),
   order: (config) => <OrderElement config={config} />,
 };
+
+/** The drawer's setting of the element that draws it. A value not known waits for consent. */
+function DrawerSetting({ said, children }: { said: string; children: ReactNode }) {
+  const drawerWallets = !said || said === "always" ? "always" : said === "never" ? "never" : "after_consent";
+  return <ShellContext.Provider value={{ ...useShell(), drawerWallets }}>{children}</ShellContext.Provider>;
+}
 
 interface Placed {
   element: HTMLElement;
@@ -99,8 +113,7 @@ function take({ key, cart, cartToken }: Config) {
   const kept = saved(key);
   if (kept.get("id") !== cart) forget(key, kept);
   // Without storage the store keeps nothing either; the page then shows an empty basket.
-  kept.set("id", cart);
-  kept.set("token", cartToken);
+  keepBasket(kept, cart, cartToken);
 }
 
 /**
