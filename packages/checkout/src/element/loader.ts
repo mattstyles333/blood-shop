@@ -25,6 +25,7 @@ for (const [name, kind] of Object.entries(KINDS)) {
           locale: said("locale"),
           continueUrl: said("continue-url"),
           checkoutUrl: said("checkout-url"),
+          drawerWallets: said("drawer-wallets"),
           order: this.getAttribute("order"),
           orderToken: this.getAttribute("order-token"),
           brand: this.getAttribute("brand"),

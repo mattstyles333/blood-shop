@@ -27,6 +27,8 @@ export declare function start(config: {
   blank?: string;
   /** Attributes of the tag the app is told at the start. */
   observed?: string[];
+  /** Attributes any element of the page may say, told with the tag's own. */
+  page?: string[];
   /** A press or a call that wasm cannot take; the address to go to, if any. */
   lost?: (more: { href?: string } | undefined, host?: Element) => string | undefined;
 }): Part;

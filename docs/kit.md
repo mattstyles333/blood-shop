@@ -133,7 +133,7 @@ The table needs a `store_id` column, and its constraints names.
   warnings) is marked `@kit.Shape(read_only: true)`; a `PUT` ignores it, changed or not, where its
   body type has no field of that name. It looks at the replies of the `PUT` and of the `GET` on the
   same path. Mark it on the type; write nothing in the handler. A changed value is ignored and the reply shows
-  what holds, except where it names the record (a `handle`, `code` or `key` that differs from the
+  what holds and `Ignored-Fields` names each field passed over (dotted paths), except where it names the record (a `handle`, `code` or `key` that differs from the
   path): that is refused, since a `PUT` renames nothing.
 - **A refusal teaches**, made in one place from the shapes and routes (`src/kit/teach.blood`,
   `query.blood`, `path.blood`); write nothing per operation. An unknown field names the closest one

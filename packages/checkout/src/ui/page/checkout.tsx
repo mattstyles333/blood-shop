@@ -38,13 +38,14 @@ const sentence = (notice: CartNotice, say: Said) => notice.message || say(OWN[no
 /** The shape of the page while the basket is read. */
 export function Skeleton() {
   const say = useWords();
+  const { head } = useShell();
   return (
     <div className="bsc-page" aria-busy="true">
       <div className="bsc-top">
         <p className="bsc-sr" role="status">
           {say("ck.loading")}
         </p>
-        <div className="bsc-bone bsc-bone-logo" />
+        {head && <div className="bsc-bone bsc-bone-logo" />}
         <div className="bsc-bone bsc-bone-picture" />
         <div className="bsc-bone bsc-bone-amount" />
       </div>
@@ -203,7 +204,7 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
 
   // Without the shop's words there is nothing to say yet.
   if (!say.ready) return <Skeleton />;
-  if (status.step === "done") return shown.order?.status === "cancelled" ? <Cancelled message={shown.order.cancel_message} continueUrl={continueUrl} /> : <OrderPage fresh />;
+  if (status.step === "done") return shown.order?.status === "cancelled" ? <Cancelled order={shown.order} continueUrl={continueUrl} /> : <OrderPage fresh />;
   const unread = cart.offline && !cart.cart;
   if (status.step === "loading" && !unread) return <Skeleton />;
   if (status.step === "confirming") return <Confirming />;
@@ -213,7 +214,7 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
   if (unheard && (!shown.order || shown.order.status === "pending_payment") && shown.order?.payment?.status !== "failed")
     return <Unheard continueUrl={continueUrl} number={shown.order?.number ?? null} onCheck={shown.order ? shown.refresh : () => location.reload()} />;
   // Nothing was read at all: an unreadable basket is not an empty one.
-  if (unread) return <Unreached message={cart.notices.find((each) => each.place === "cart")?.message} />;
+  if (unread) return <Unreached notice={cart.notices.find((each) => each.place === "cart")} />;
   if (status.step === "empty" || status.step === "unavailable") {
     const closed = status.step === "unavailable";
     // Paid in another tab: said with a way to the order, not as an empty basket.
@@ -237,6 +238,7 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
         <div className="bsc-top">
           <h1>{say(closed ? "closed.h" : "empty.msg")}</h1>
           {closed && <p>{say("closed.msg")}</p>}
+          {closed && cart.notices.some((each) => each.code === "check_orders" || each.code === "payment_in_progress") && <p role="alert">{say("ck.closed.paying")}</p>}
           <a className="bsc-button" href={continueUrl}>
             {say("empty.keep")}
           </a>

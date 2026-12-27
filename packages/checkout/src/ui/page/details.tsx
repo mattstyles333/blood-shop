@@ -14,7 +14,7 @@ export interface Said {
   fault(key: string): string | undefined;
 }
 
-function SignIn({ email }: { email: string }) {
+export function SignIn({ email }: { email: string }) {
   const say = useWords();
   const { Field } = useParts();
   const { signIn, requestCode, enterCode, signOut } = useCheckout();

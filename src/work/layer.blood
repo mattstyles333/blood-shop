@@ -28,6 +28,11 @@ pub fn tell_ready(store: str, order: str, ready: bool) needs { sql.Db } fails { 
 
 priv fn may_send(store: str, id: str) -> bool needs { sql.Db } fails { sql.Error } { order.may_send(store, id)? }
 
+/// Why it may not yet, when trying again later is all it takes.
+priv fn waiting(store: str, id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    if order.hold_waits(store, id)? { .Some(order.HOLD_WAITS) } else { .None }
+}
+
 priv fn like_id(id: str, prefix: str) -> bool { id.starts_with(prefix) && id.len() < 60u64 }
 
 priv fn one_job(store: str, id: str) -> Job needs { sql.Db } fails { sql.Error, http.Answered } {
@@ -123,7 +128,10 @@ pub layer WorkApi.Live: WorkApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
             let status = sql"select status from orders where store_id = $store and id = $order for no key update".scalar_opt<str>()?
             let .Some(s) = status else { fail kit.not_found() }
             if s != "confirmed" { fail kit.refuse("conflict", "Only a confirmed order gets jobs.") }
-            if !may_send(store, order)? { fail kit.refuse("conflict", "Only an order that is paid or on account, with no hold, gets jobs.") }
+            if !may_send(store, order)? {
+                if waiting(store, order)? is .Some(why) { fail kit.refuse("conflict", why) }
+                fail kit.refuse("conflict", "Only an order that is paid or on account, with no hold, gets jobs.")
+            }
             if stages(store)?.len() == 0u64 { fail kit.refuse("conflict", "Set the stages first: PUT /v1/admin/work_stages.") }
             if kit.replay() is .None {
                 open_jobs(store, order, true)?

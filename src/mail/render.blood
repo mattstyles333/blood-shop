@@ -250,7 +250,14 @@ priv fn order_parts(mut parts: Vec<Part>, shop: Shop, locale: str, order: OrderF
         let key: str = if collected { "order.collect_on" } else { "order.delivery_on" }
         parts.push(Part.Para(say(locale, key, [("date", day(locale, d.clone()))])))
     }
-    if order.ready is .Some(said) { parts.push(Part.Para(said.clone())) }
+    if order.ready is .Some(said) {
+        let line: str = said.clone()
+        if order.delivery_on_top {
+            line.push(". ")
+            line.push(say(locale, "ready_delivery", []))
+        }
+        parts.push(Part.Para(line))
+    }
     if order.credit_used is .Some(c) && c > 0 { sum(mut parts, locale, "credit_used", .Some(0 - c), order.currency, false) }
     for (last4, amount) in order.gift_used {
         parts.push(Part.Sum(say(locale, "gift_used", [("last4", last4.clone())]), engine.money_display(0 - amount, order.currency, locale), false))
@@ -357,6 +364,7 @@ priv fn refund_content(shop: Shop, locale: str, r: RefundFacts, most: u64) -> (s
         }
         if r.parts.len() > 1u64 { sum(mut parts, locale, "to.sum", .Some(total), r.currency, true) }
     }
+    if r.parts.any({ p => p.0 == RefundTo.Card }) { parts.push(Part.Para(say(locale, "refunded.when", []))) }
     if r.delivery_told is .Some(told) {
         let key: str = if told.1 { "delivery.back" } else { "delivery.kept" }
         parts.push(Part.Para(say(locale, key, [("amount", engine.money_display(told.0, r.currency, locale))])))
@@ -485,14 +493,19 @@ priv fn content(shop: Shop, locale: str, facts: Facts, most: u64) -> (str, Vec<P
             order_parts(mut parts, shop, locale, order, most)
             (referred(mut parts, locale, say(locale, "order_confirmed.subject", values), po), parts, say(locale, "order.why", values))
         },
-        Facts.AnswerNeeded { number, page, asked } => {
+        Facts.AnswerNeeded { number, page, asked, pd } => {
             let values: Vec<(str, str)> = [("shop", name.clone()), ("number", clean(number, 40u64))]
             parts.push(Part.Title(say(locale, "answer_needed.title", [])))
             parts.push(Part.Para(say(locale, "answer_needed.intro", values)))
+            let explained = false
             for i in 0u64..std.num.min(asked.len(), 30u64) {
                 let line: str = "• "
                 line.push(clean(asked[i], 200u64))
                 parts.push(Part.Para(line))
+                if !explained && pd == .Some(asked[i].clone()) {
+                    parts.push(Part.Para(say(locale, "answer_needed.pd", [])))
+                    explained = true
+                }
             }
             button(mut parts, say(locale, "order_button", []), address(shop, page))
             (say(locale, "answer_needed.subject", values), parts, say(locale, "order.why", values))
@@ -600,7 +613,17 @@ priv fn news_content(shop: Shop, locale: str, told: NewsFacts, most: u64) -> (st
     }
     parts.push(Part.Gap)
     if told.news == .ReturnReceived { parts.push(Part.Para(say(locale, "return_received.money", []))) }
-    if told.refunding { parts.push(Part.Para(say(locale, "order_cancelled.money", []))) }
+    for back in told.back {
+        let key: str = match back.to {
+            RefundTo.Card => "order_cancelled.to_card",
+            RefundTo.ByHand => "order_cancelled.by_hand",
+            RefundTo.StoreCredit => "order_cancelled.as_credit",
+            RefundTo.GiftCard => "order_cancelled.to_gift_card",
+            // A cancel takes nothing off an invoice this way.
+            RefundTo.Invoice => continue,
+        }
+        parts.push(Part.Para(say(locale, key, [("amount", engine.money_display(back.amount, back.currency, locale)), ("last4", clean(back.last4, 8u64))])))
+    }
     if told.credit_note { parts.push(Part.Para(say(locale, "credit_note_there", []))) }
     if told.news == .ReturnAsked && shop.returns is .Some(pair) {
         let (title, url) = pair.clone()

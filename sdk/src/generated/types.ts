@@ -6329,6 +6329,12 @@ export interface LensStep {
   add?: boolean | LensCondition;
   /** `false` leaves the fields out; a condition asks them only while it holds. */
   prism?: boolean | LensCondition;
+  /** Only with `preset`: the shop's own words on the preset's fields, by field ID (`pd`, `right_sphere`, `left_add`, ...). An ID the preset does not make here is refused, and the refusal lists those it does. For example `{"pd":{"help":"Not sure? We can measure it."}}`. */
+  field_words?: Record<string, {
+  label?: string;
+  /** Empty takes the preset's hint away. */
+  help?: string;
+}>;
   /** Preset: two prisms per eye. */
   second_prism?: boolean;
   /** `form`, `file`: may be sent after ordering. Such a step has no price. */
@@ -10764,6 +10770,127 @@ export interface ClaimSummary {
 export interface ClaimSummaryList {
   data: ClaimSummary[];
   page: PageInfo;
+}
+
+/** The order view (contract section 19). */
+export interface ClaimOpened {
+  /** The new claim, for `claims.answer`. */
+  claim_id: string;
+  id: string;
+  /** Null until the order is placed. */
+  number: string | null;
+  status: OrderStatus;
+  cancel_reason: CancelReason | null;
+  /** `cancel_reason` as a sentence for the shopper. */
+  cancel_message?: string;
+  payment_status: OrderPaymentStatus;
+  fulfilment_status: FulfilmentStatus;
+  being_checked: boolean;
+  /** RFC 3339 with the shop's offset, as every time here. */
+  created_at: string;
+  placed_at: string | null;
+  payment_due_at: string | null;
+  terms_due_at: string | null;
+  completed_at: string | null;
+  cancelled_at: string | null;
+  market: string;
+  currency: string;
+  locale: string;
+  email: string;
+  phone: string | null;
+  company: CompanyRef | null;
+  /** On an order that was approved, who asked for it: their name, null when they gave none. */
+  requested_by: string | null;
+  requested_by_email: string | null;
+  /** On a company's order, who placed it: their name, null when they gave none. */
+  placed_by: string | null;
+  placed_by_email: string | null;
+  /** The branch of the company it was bought for. */
+  company_location_id: string | null;
+  po_number: string | null;
+  note: string | null;
+  shipping_address: Address | null;
+  billing_address: Address | null;
+  shipping_option: ChosenShipping | null;
+  /**
+   * When what is made or worked on to order is ready; null once it is sent, and for what leaves
+   * at once, and left out of a cancelled, delivered or returned order. `after` names what
+   * the shop still waits for, a photo it has not typed in included; no date is given then.
+   */
+  delivery_estimate?: DeliveryEstimate;
+  lines: Line[];
+  totals: Totals;
+  tax_included: boolean;
+  tax_words: TaxWords;
+  /** Ways of paying that are not offered, each with its reason. */
+  withheld_methods: WithheldMethod[];
+  /**
+   * The market shows amounts only to someone signed in or approved and this caller is not:
+   * every amount is null. When false, a null amount is on request or not known yet.
+   */
+  prices_hidden: boolean;
+  taxes: Tax[];
+  tax_estimated: boolean;
+  tax_exempt: boolean;
+  total_is_partial: boolean;
+  duties_unpaid: boolean;
+  discounts: Discount[];
+  credit: OrderCredit | null;
+  refunded: Money | null;
+  /** After a refund: what the order still costs, which is what the shop holds once all due is sent. */
+  kept?: Money;
+  /** Of a wholly returned order: the delivery charge and whether the refunds hold it. */
+  delivery_refund?: DeliveryRefund;
+  refunds: Refund[];
+  shipments: Shipment[];
+  returns: Return[];
+  claims?: Claim[];
+  /** What a claim may give as its reason, while something sent can be claimed. */
+  claim_reasons?: ClaimChoice[];
+  /** Of a replacement at no charge: the order it replaces. */
+  replaces_order_id?: string;
+  /** Invoices and credit notes, oldest first. */
+  documents: OrderDocument[];
+  intakes: Intake[];
+  needs: Need[];
+  /** The newest one with a provider. */
+  payment: Payment | null;
+  payment_methods: PaymentMethod[];
+  payment_setup: PaymentSetup[];
+  /**
+   * The date it should leave the shop; absent while something is awaited, and on a cancelled,
+   * delivered or returned order.
+   */
+  expected_dispatch?: string;
+  /** What the shopper was shown at `pay`, as it was, then the shop's notes for `order`. */
+  notes: ShopNote[];
+  /** What gift cards paid; `credit` is the customer's own store credit only. */
+  gift_cards?: OrderGiftCard[];
+  /**
+   * The day the shopper chose for delivery or collection, `YYYY-MM-DD`; say it in place of a
+   * span of dates. Left out of a cancelled, delivered or returned order.
+   */
+  delivery_day?: string;
+  /**
+   * What happens next, in the order it happens, in the order's language; at most one step per
+   * code. Said to the shopper; empty in staff reads.
+   */
+  next_steps?: NextStep[];
+  /** One short sentence a page can lead with. */
+  headline?: string;
+  /** The most urgent thing the shopper has to do, or null. */
+  needs_you: NextStep | null;
+  /**
+   * A mail about this order has gone to `email`, or is about to: only then say so. False on a
+   * server that sends no mail, and always false in staff reads.
+   */
+  emailed: boolean;
+  /**
+   * This caller may still cancel it: nothing of it is being made or was sent, none of it was
+   * paid by hand, and nothing was spent of a gift card it sold. While false, `orders.cancel` refuses.
+   * Always false in staff reads.
+   */
+  can_cancel: boolean;
 }
 
 /** The answer to a claim. */

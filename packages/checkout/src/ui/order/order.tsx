@@ -6,6 +6,8 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useOrder, useStore, type UseOrder } from "../../react/index.ts";
 import type { Order } from "../../core/types.ts";
 import { useParts } from "../context.ts";
+import { MoneyBack } from "../parts/back.tsx";
+import { useShell } from "../shop.tsx";
 import { chosen, Picture } from "../parts/lines.tsx";
 import { Skeleton } from "../page/checkout.tsx";
 import { ShopNotes } from "../notes.tsx";
@@ -60,6 +62,7 @@ export function OrderPage({ order: asked, fresh }: OrderPageProps) {
           <h1 ref={head} tabIndex={-1}>{thank && name ? say("ck.thanks", { name }) : order.headline}</h1>
           {order.number && <p>{!thank ? say("order.h", { n: order.number }) : order.emailed ? say("ck.emailed", { n: order.number, email: order.email }) : say("ck.kept", { n: order.number })}</p>}
           {thank && order.headline && !needs && <p className="bsc-o-head">{order.headline}</p>}
+          {order.status === "cancelled" && <MoneyBack order={order} />}
           {needs && <Action key={needs.code} step={needs} order={order} use={use} />}
         </div>
         <div className="bsc-o-pictures">
@@ -92,6 +95,8 @@ export function OrderPage({ order: asked, fresh }: OrderPageProps) {
 function Logo() {
   const store = useStore();
   const logo = store?.brand.logo;
+  const { head } = useShell();
+  if (!head) return null;
   return <div className="bsc-head">{logo ? <img className="bsc-logo" src={logo.url} alt={logo.alt || store.name} width={logo.width} height={logo.height} /> : <p className="bsc-logo">{store?.name}</p>}</div>;
 }
 
@@ -307,6 +312,8 @@ function Cancel({ order, use, onDone }: { order: Order; use: UseOrder; onDone: (
   useEffect(() => {
     if (refused) why.current?.focus();
   }, [refused]);
+  // Cancelled, also where its answer was lost: nothing said of a try stays beside it.
+  if (order.status === "cancelled") return null;
   if (refused)
     return (
       <p ref={why} tabIndex={-1} className="bsc-error" role="alert">
@@ -328,9 +335,8 @@ function Cancel({ order, use, onDone }: { order: Order; use: UseOrder; onDone: (
     setBusy(false);
     // The button is gone with the offer: the headline says what became of the order.
     if (result.ok) onDone();
-    else if (result.code === "internal" || result.code === "unavailable") setError(say("broke.msg"));
     else {
-      setError(result.message || say("broke.msg"));
+      setError(result.code === "internal" || result.code === "unavailable" ? say("broke.msg") : result.message || say("broke.msg"));
       // Refused: the order is not as it was drawn.
       use.refresh();
     }

@@ -61,6 +61,7 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
     blank: `<p role="alert">${failed}</p><button type="button" data-do="again">${again}</button>`,
     prefix: `bs.${options.key.slice(-12)}.`,
     start,
+    page: ["keep-tags", "ask-tags"],
     observed: ["product", "variant", "line", "order", "need", "layout", "signin"],
     file: () =>
       (file ??= (async () => {

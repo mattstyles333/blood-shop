@@ -231,7 +231,8 @@ pub fn check_body(body: [u8], check: BodyCheck, shopper: Option<str>) -> Option<
     if refused_json_number(body, sent) is .Some(refused) { return .Some(move refused) }
     // What was read can be saved. The handler's decoder passes over a field its type does not have.
     let value: std.json.Value = sent.clone()
-    for reply in check.replies { value = without_read_only(value, check.target, check.defs, reply.target, reply.defs) }
+    let gone: Vec<str> = []
+    for reply in check.replies { value = without_read_only(value, check.target, check.defs, reply.target, reply.defs, "", mut gone) }
     let found: Vec<engine.ProblemField> = []
     walk_value(value, check.target, check.defs, "", mut found)
     if found.len() == 0u64 { return .None }
@@ -240,6 +241,18 @@ pub fn check_body(body: [u8], check: BodyCheck, shopper: Option<str>) -> Option<
         tell_shopper(locale, mut lesson)
     }
     .Some(lesson_response(move lesson, "The body has a field this operation does not take."))
+}
+
+/// The fields of a body that `check_body` passes over because only the server writes them, by
+/// path, each once. A reply names them in `Ignored-Fields`.
+pub fn ignored_fields(body: [u8], check: BodyCheck) -> Vec<str> {
+    let gone: Vec<str> = []
+    if check.replies.len() == 0u64 { return gone }
+    let parsed: Option<std.json.Value> = try { .Some(std.json.decode_value_bytes(body, std.json.MAX_DEPTH)?) } catch { _ => .None }
+    let .Some(value) = parsed else { return gone }
+    let kept: std.json.Value = value.clone()
+    for reply in check.replies { kept = without_read_only(kept, check.target, check.defs, reply.target, reply.defs, "", mut gone) }
+    gone
 }
 
 /// The refusal of a dropped field that names the record itself and says another one than the path
@@ -280,12 +293,12 @@ priv fn dropped(name: str, check: BodyCheck) -> bool {
 }
 
 /// The body less the fields that the reply type marks `read_only` and the body type does not have.
-priv fn without_read_only(value: std.json.Value, target: str, defs: Vec<kit.SchemaDef>, read: str, read_defs: Vec<kit.SchemaDef>) -> std.json.Value {
+priv fn without_read_only(value: std.json.Value, target: str, defs: Vec<kit.SchemaDef>, read: str, read_defs: Vec<kit.SchemaDef>, at: str, mut gone: Vec<str>) -> std.json.Value {
     if target.len() == 0u64 || read.len() == 0u64 { return value.clone() }
     match value {
         std.json.Value.List { items } => {
             let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
-            for i in 0u64..items.len() { out.push(without_read_only(items[i], target, defs, read, read_defs)) }
+            for i in 0u64..items.len() { out.push(without_read_only(items[i], target, defs, read, read_defs, at, mut gone)) }
             std.json.Value.List { items: move out }
         },
         std.json.Value.Object { keys, values } => {
@@ -306,10 +319,14 @@ priv fn without_read_only(value: std.json.Value, target: str, defs: Vec<kit.Sche
                     .Some(t) => {
                         names.push(keys[i].clone())
                         let next: str = match out { .Some(o) => o.target.clone(), .None => "" }
-                        kept.push(without_read_only(values[i], t.target, defs, next, read_defs))
+                        kept.push(without_read_only(values[i], t.target, defs, next, read_defs, "$at${keys[i]}.", mut gone))
                     },
                     .None => {
-                        if out is .Some(o) && o.read_only { continue }
+                        if out is .Some(o) && o.read_only {
+                            let path: str = "$at${keys[i]}"
+                            if !gone.contains(path) { gone.push(path) }
+                            continue
+                        }
                         names.push(keys[i].clone())
                         kept.push(values[i].clone())
                     },

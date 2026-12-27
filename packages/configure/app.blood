@@ -30,10 +30,13 @@ pub fn update(move state: State, m: web.Message) -> Step {
         "start" => start(mut out, m),
         "attrs" => {
             let before = about(out.state)
+            let element = element_said(out.state)
+            let consented = heard(mut out, m, get(m.body, "attrs"))
             attrs(mut out.state, get(m.body, "attrs"))
-            // Another look at the same thing keeps what was entered.
+            // Another look at the same thing keeps what was entered. A change of consent alone
+            // asks for nothing.
             let same = about(out.state) == before
-            load(mut out, m, same)
+            if !consented || element_said(out.state) != element { load(mut out, m, same) }
         },
         "change" => changed(mut out, m),
         "leave" | "input" => {
@@ -61,6 +64,33 @@ priv fn attrs(mut s: State, given: std.json.Value) {
     s.ui.attrs = held
 }
 
+/// The element's attributes as last told.
+fn element_said(s: State) -> str {
+    "${about(s)}\n${s.attr("variant")}\n${s.attr("layout")}\n${s.attr("quantity")}\n${s.attr("token")}\n${s.attr("signin")}"
+}
+
+/// Where the shopper came from, as far as the page's consent lets it, and the text to keep. A
+/// site that does not ask and says nothing is kept from in full, as ever.
+priv fn came(s: State, m: web.Message) -> (cart.app.Campaign, Option<str>) {
+    let kept: str = m.kept("campaign") ?? ""
+    let c: cart.app.Consent = s.ui.consent
+    if !c.asks && c.said is .None { return cart.app.arrived(s.ui.came_url, kept, s.ui.came_at) }
+    cart.app.visit(s.ui.came_url, kept, s.ui.came_at, c)
+}
+
+/// Takes what the page says of consent, and keeps or deletes accordingly when it is another than
+/// before (true).
+priv fn heard(mut out: Step, m: web.Message, given: std.json.Value) -> bool {
+    let now: cart.app.Consent = cart.app.consent(given)
+    // An attribute taken away says nothing: what was said last stands.
+    if now.said is .None { now.said = out.state.ui.consent.said }
+    if now == out.state.ui.consent { return false }
+    out.state.ui.consent = now
+    let (_, keep) = came(out.state, m)
+    if keep is .Some(text) { out.work.push(.Keep { key: "campaign", value: text }) }
+    true
+}
+
 /// What the entries are about.
 fn about(s: State) -> str { "${s.attr("product")}\n${s.attr("line")}\n${s.attr("order")}\n${s.attr("need")}" }
 
@@ -76,7 +106,10 @@ priv fn start(mut out: Step, m: web.Message) {
     // The form may be all of the shop a page has: it keeps where the shopper came from, as the
     // drawer does, and puts a discount link's code on a basket made before it.
     let url = web.part(m.body, "url")
-    let (_, keep) = cart.app.arrived(url, m.kept("campaign") ?? "", m.now)
+    out.state.ui.came_url = url.clone()
+    out.state.ui.came_at = m.now
+    out.state.ui.consent = cart.app.consent(get(config, "attrs"))
+    let (_, keep) = came(out.state, m)
     if keep is .Some(text) { out.work.push(.Keep { key: "campaign", value: text }) }
     if cart.app.link_patch(url) is .Some(body) && m.kept("id") is .Some(id) {
         post(mut out, m, "code", "PATCH", "/v1/carts/$id", body, m.seed)
@@ -173,6 +206,9 @@ priv fn load(mut out: Step, m: web.Message, same: bool) {
     held.ui.market = out.state.ui.market.clone()
     held.ui.locale = out.state.ui.locale.clone()
     held.ui.attrs = out.state.ui.attrs.clone()
+    held.ui.came_url = out.state.ui.came_url.clone()
+    held.ui.came_at = out.state.ui.came_at
+    held.ui.consent = out.state.ui.consent.clone()
     // A reply to what was asked before is no longer wanted.
     held.ui.round = out.state.ui.round + 1i64
     held.ui.quantity = held.ui.attrs.lookup("quantity") ?? "1"
@@ -767,16 +803,22 @@ priv fn item(s: State) -> str {
 
 /// The body of a new cart, as the drawer makes it: where the shopper is and came from.
 priv fn created(s: State, m: web.Message, inner: str) -> str {
-    let (came, _) = cart.app.arrived(web.part(m.body, "url"), m.kept("campaign") ?? "", m.now)
-    cart.app.create_body(came, s.ui.market, s.ui.locale, inner)
+    let (given, _) = came(s, m)
+    cart.app.create_body(given, s.ui.market, s.ui.locale, inner)
 }
 
 priv fn write_cart(mut out: Step, m: web.Message, cart: Option<std.json.Value>) {
     out.state.ui.doing = "write"
     let line = out.state.attr("line")
     let version: i64 = match cart { .Some(c) => web.whole(c, "version"), .None => 0i64 }
-    let open = match cart { .Some(c) => get(c, "placed").is_null() || !web.yes(c, "placed"), .None => false }
     let id = m.kept("id") ?? ""
+    let open = !id.is_empty() && (match cart { .Some(c) => web.part(c, "status") != "completed", .None => false })
+    // The line to change went with its basket.
+    if !line.is_empty() && id.is_empty() {
+        out.state.ui.doing = ""
+        out.state.ui.phase = "gone"
+        return
+    }
     let (method, path, body) = if !line.is_empty() {
         let reference = if out.state.attr("layout") == "form" { "\"reference\":${std.json.encode(out.state.ui.reference.trim())}," } else { "" }
         ("PATCH", "/v1/carts/$id/lines/${encoded(line)}", "{$reference\"quantity\":${quantity(out.state)},\"answers\":${answers(out.state, false)},\"version\":$version}")
@@ -1041,7 +1083,10 @@ priv fn replied(mut out: Step, m: web.Message) {
         "price" => priced_reply(mut out, m, status, raw),
         // A basket that could not be read is not one that is gone: starting another would lose it.
         "read" => {
-            if status == 200i64 {
+            // Ordered, or another taken, while it was read: what is kept now is what counts.
+            if (m.kept("id") ?? "") != out.state.value("read#") {
+                read_cart(mut out, m)
+            } else if status == 200i64 {
                 write_cart(mut out, m, .Some(body))
             } else if status == 404i64 {
                 write_cart(mut out, m, .None)
@@ -1055,7 +1100,7 @@ priv fn replied(mut out: Step, m: web.Message) {
                 read_cart(mut out, m)
             } else if ok {
                 written(mut out, m, body)
-            } else if web.part(body, "code") == "version" && out.state.ui.tries < 1i64 {
+            } else if (web.part(body, "code") == "version" || web.part(body, "code") == "cart_completed") && out.state.ui.tries < 1i64 {
                 out.state.ui.tries += 1i64
                 read_cart(mut out, m)
             } else {
