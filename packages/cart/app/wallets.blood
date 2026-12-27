@@ -62,6 +62,10 @@ pub struct Wallets {
     open: bool = false,
     /// The last `places` call that came while it was.
     waiting: str = "",
+    /// The last `places` call taken.
+    said: str = "",
+    /// Rises at a sign-out: a reply asked for before it is nobody's.
+    era: i64 = 0i64,
     turns: i64 = 0i64,
     /// The attempts still to be settled, and whether the shopper asked.
     queue: Vec<cart.wallet.Held>,
@@ -176,6 +180,7 @@ priv fn places(mut a: App, mut t: Turn, said: str) {
     }
     let v: std.json.Value = try { std.json.Value.parse(said)? } catch { std.json.Bad { .. } => return }
     let .Some(all) = v.at_view(0u64) else { return }
+    a.wallets.said = said.clone()
     let kept: Vec<Place> = []
     let n: u64 = 0u64
     loop {
@@ -256,6 +261,38 @@ priv fn wallet_timer(mut a: App, mut t: Turn, name: str) {
     if !a.wallets.places[i].boxes[k].drawn { give_up(mut a, mut t, i, k) }
 }
 
+// ---- a sign-out ----
+
+/// Ends all the former person's wallet had going: a waiting `buy` is answered, a sheet not yet
+/// sent to the server is never sent, an attempt or order under way is let be, and the places are
+/// quoted afresh. A payment the provider was not told to take is not taken.
+priv fn wallets_left(mut a: App, mut t: Turn) {
+    let tags: Vec<str> = []
+    if !a.wallets.tag.is_empty() { tags.push(a.wallets.tag.clone()) }
+    if a.wallets.buying is .Some(b) { tags.push(b.tag.clone()) }
+    a.wallets.tag = ""
+    a.wallets.buying = .None
+    for tag in tags { answer_buy(mut a, mut t, tag.clone(), false, problem(a, "unreached")) }
+    if a.wallets.working is .Some(w) { record_drop(mut t, w.run.held.key) }
+    if a.wallets.next is .Some(h) { record_drop(mut t, h.key) }
+    forget_last(mut a, mut t)
+    a.wallets.working = .None
+    a.wallets.next = .None
+    a.wallets.queue = []
+    a.wallets.seen = []
+    a.wallets.press = false
+    a.wallets.fresh = ""
+    a.wallets.follow = ""
+    a.wallets.reads = 0i64
+    a.wallets.era += 1i64
+    let again: str = if a.wallets.waiting.is_empty() { a.wallets.said.clone() } else { a.wallets.waiting.clone() }
+    for i in 0u64..a.wallets.places.len() { take_away(mut a, mut t, i) }
+    a.wallets.places = []
+    a.wallets.open = false
+    a.wallets.waiting = ""
+    if !again.is_empty() { places(mut a, mut t, again) }
+}
+
 // ---- what an adapter tells ----
 
 priv fn wallet_told(mut a: App, mut t: Turn, provider: str, told: std.json.Value) {
@@ -265,7 +302,11 @@ priv fn wallet_told(mut a: App, mut t: Turn, provider: str, told: std.json.Value
         return
     }
     let name: str = web.part(told, "box")
-    let .Some((i, k)) = box_at(a, name) else { return }
+    let .Some((i, k)) = box_at(a, name) else {
+        // A sheet whose button is gone is not left waiting for its order.
+        if is == "authorise" { refuse_sheet(mut t, provider, name, cart.wallet.express_ask(told)) }
+        return
+    }
     let id: str = a.wallets.places[i].id.clone()
     match is {
         "ready" => {
@@ -443,7 +484,7 @@ priv fn read_order(a: App, mut t: Turn) {
     let out: Vec<(str, str)> = headers(a, t, true, "", false)
     if !parts[2u64].is_empty() { out.push(("Order-Token", parts[2u64].clone())) }
     if !t.customer.is_empty() { out.push(("Customer-Token", t.customer.clone())) }
-    t.work.push(.Fetch(web.Request { id: "o", method: "GET", url: "${a.api}/v1/orders/${parts[1u64]}", headers: out }))
+    t.work.push(.Fetch(web.Request { id: "o ${a.wallets.era}", method: "GET", url: "${a.api}/v1/orders/${parts[1u64]}", headers: out }))
 }
 
 /// When it is read again, after a read that did not show the money.
@@ -552,7 +593,7 @@ priv fn send_call(a: App, mut t: Turn, c: cart.wallet.Call) {
     let out: Vec<(str, str)> = headers(a, t, true, key, !c.body.is_empty())
     if !c.token.is_empty() { out.push(("Cart-Token", c.token.clone())) }
     if !t.customer.is_empty() { out.push(("Customer-Token", t.customer.clone())) }
-    t.work.push(.Fetch(web.Request { id: "x", method: c.method.clone(), url: "${a.api}${c.path}", headers: out, body: c.body.clone() }))
+    t.work.push(.Fetch(web.Request { id: "x ${a.wallets.era}", method: c.method.clone(), url: "${a.api}${c.path}", headers: out, body: c.body.clone() }))
 }
 
 priv fn carry_out(mut a: App, mut t: Turn, next: cart.wallet.Next) {

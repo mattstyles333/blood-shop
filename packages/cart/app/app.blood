@@ -31,6 +31,9 @@ pub struct App {
     pub create: str = "{",
     /// The address the page was opened at and when: where the shopper came from is read from it
     /// again when the page's consent changes.
+    /// The key of the last basket asked for and how its body began.
+    pub first_key: str = "",
+    pub first_body: str = "",
     pub came_url: str = "",
     pub came_at: i64 = 0i64,
     pub consent: Consent = Consent {},
@@ -396,7 +399,7 @@ priv fn machine_seed(a: App) -> str {
     match a.machine { .Some(s) => s.nonce.clone(), .None => "" }
 }
 
-priv fn send(a: App, seed: str, mut t: Turn, r: cart.state.Request) {
+priv fn send(mut a: App, seed: str, mut t: Turn, r: cart.state.Request) {
     let (verb, path, body) = cart.wire.http(r.op)
     let (kind, about) = match r.op {
         .Read { .. } => ("g", ""),
@@ -409,7 +412,17 @@ priv fn send(a: App, seed: str, mut t: Turn, r: cart.state.Request) {
         .Update { .. } => ("w", ""),
     }
     let full: str = cart.wire.asked_at(path, r.include_pricing)
-    let sent: str = if kind == "c" && !body.is_empty() { "${creating(a)}${body[1u64..body.len()]}" } else { body.clone() }
+    let sent: str = body.clone()
+    if kind == "c" && !body.is_empty() {
+        // A retry under one key says what the first send said, whatever the page says by now:
+        // the server refuses the key with another body.
+        let key: str = (r.key ?? "").clone()
+        if key.is_empty() || a.first_key != key {
+            a.first_key = key
+            a.first_body = creating(a)
+        }
+        sent = "${a.first_body}${body[1u64..body.len()]}"
+    }
     t.work.push(.Fetch(web.Request {
         id: "m ${r.ticket} $kind $seed $about",
         method: verb,
@@ -444,7 +457,10 @@ priv fn show_order(mut a: App, mut t: Turn, order: str, token: Option<str>, numb
 
 priv fn carry(mut a: App, mut t: Turn, e: cart.state.Effect) {
     match e {
-        .Send(r) => send(a, machine_seed(a), mut t, r),
+        .Send(r) => {
+                let seed: str = machine_seed(a)
+                send(mut a, seed, mut t, r)
+            },
         .Say(_) => {},
         .SaveCart { cart: id, token } => {
             t.id = id.clone()
@@ -1416,8 +1432,8 @@ pub fn update(state: str, m: web.Message) -> str {
                 machine_reply(mut a, mut t, id, status, body)
                 reread_done(mut a, mut t)
             }
-            else if id == "x" { attempt_reply(mut a, mut t, status, body) }
-            else if id == "o" { order_read(mut a, mut t, status, body) }
+            else if id == "x ${a.wallets.era}" { attempt_reply(mut a, mut t, status, body) }
+            else if id == "o ${a.wallets.era}" { order_read(mut a, mut t, status, body) }
             else if id.starts_with("q ") || id.starts_with("s ") {
                 let words: Vec<str> = id.split(" ")
                 if words.len() == 3u64 {
@@ -1615,10 +1631,12 @@ priv fn sign_out_waits(mut a: App, mut t: Turn) {
     a.refusal = ""
     a.ordered = false
     reread_done(mut a, mut t)
-    if a.wallet.is_empty() { return }
-    let who: str = a.wallet.clone()
-    a.wallet = ""
-    ordered(mut a, mut t, who, false, "{}")
+    if !a.wallet.is_empty() {
+        let who: str = a.wallet.clone()
+        a.wallet = ""
+        ordered(mut a, mut t, who, false, "{}")
+    }
+    wallets_left(mut a, mut t)
 }
 
 /// A method of the page's `shop` object.
