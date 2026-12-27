@@ -208,8 +208,8 @@ page or be put there later by the site's consent banner.
 - Removing `keep-tags` says nothing: what was said last stands. To take consent back, set
   `keep-tags="no"`.
 - `ask-tags`: the site asks. Until a yes, this address's tags are neither kept nor sent; what an
-  earlier yes left is still sent. Without `ask-tags` and without a `keep-tags`, the tags of this page
-  view are sent though not kept.
+  earlier yes left is still sent. Without `ask-tags` and without a `keep-tags`, `cart.js` sends the
+  tags of this page view and does not keep them; `configure.js` sends and keeps them.
 
 To take consent back from a script, `setAttribute("keep-tags", "no")`: the signal the checkout package takes too.
 
