@@ -12,7 +12,7 @@ brand text on labels has been blanked. Checked 27 December 2026.
 |---|---|---|---|
 | `tee-mint.jpg` | <https://unsplash.com/photos/a-light-green-t-shirt-with-cotton-branches-oLSnyhU2BVU> | tian dayong (<https://unsplash.com/@tonnnyj>) | square crop, label text blanked |
 | `tee-black.jpg` | <https://unsplash.com/photos/two-t-shirts-black-and-light-green-with-cotton-sprigs-EFCpLBQbxIU> | tian dayong (<https://unsplash.com/@tonnnyj>) | square close crop, label text blanked |
-| `tee-white.jpg` | <https://unsplash.com/photos/Az7co_KPQsE> | tian dayong (<https://unsplash.com/@tonnnyj>) | square crop |
+| `tee-white.jpg` | <https://unsplash.com/photos/Az7co_KPQsE> | tian dayong (<https://unsplash.com/@tonnnyj>) | square crop, label text blanked |
 | `tee-pair.jpg` | <https://unsplash.com/photos/two-t-shirts-black-and-light-green-with-cotton-stems-Uo7pif9YBxA> | tian dayong (<https://unsplash.com/@tonnnyj>) | square crop, label text blanked |
 | `socks-green.jpg` | <https://unsplash.com/photos/a-pair-of-green-socks-laying-on-top-of-a-white-surface-8Al2ylhlCYk> | NIKHIL (<https://unsplash.com/@vinikhill>) | square crop |
 | `socks-mustard.jpg` | <https://unsplash.com/photos/a-pair-of-socks-laying-on-top-of-a-yellow-surface-Xd_YG4iJLUo> | NIKHIL (<https://unsplash.com/@vinikhill>) | square crop |
@@ -40,8 +40,8 @@ brand text on labels has been blanked. Checked 27 December 2026.
 | `vase-detail.jpg` | <https://unsplash.com/photos/a-white-vase-sitting-on-top-of-a-table-giRMqme_f-Q> | Jocelyn Morales (<https://unsplash.com/@molnj>) | square close crop |
 | `candle.jpg` | <https://unsplash.com/photos/a-fish-in-a-white-bowl-bOEo5FF6RwM> | choose your stories (<https://unsplash.com/@chooseyourstories>) | square crop, brightened |
 | `candle-detail.jpg` | <https://unsplash.com/photos/a-plant-in-a-white-bowl-My3tXLxcG3I> | choose your stories (<https://unsplash.com/@chooseyourstories>) | square crop, brightened |
-| `cushion.jpg` | <https://unsplash.com/photos/a-white-pillow-sitting-on-top-of-a-bed-next-to-a-plant-UC2M_SdOUUA> | personalgraphic.com (<https://unsplash.com/@personal_graphic>) | square crop |
-| `cushion-detail.jpg` | <https://unsplash.com/photos/a-white-pillow-sitting-on-top-of-a-bed-next-to-a-plant-UC2M_SdOUUA> | personalgraphic.com (<https://unsplash.com/@personal_graphic>) | square close crop |
+| `cushion.jpg` | <https://unsplash.com/photos/white-and-brown-throw-pillow-on-white-couch-wIcn6k6nPwo> | Deconovo (<https://unsplash.com/@deconovo>) | square close crop |
+| `cushion-detail.jpg` | <https://unsplash.com/photos/white-and-brown-throw-pillow-on-white-couch-wIcn6k6nPwo> | Deconovo (<https://unsplash.com/@deconovo>) | square close crop |
 | `throw.jpg` | <https://unsplash.com/photos/a-stack-of-blankets-folded-on-top-of-each-other-4S96_YvLd64> | Sergey Sokolov (<https://unsplash.com/@svsokolov>) | square crop |
 | `throw-detail.jpg` | <https://unsplash.com/photos/a-stack-of-blankets-folded-on-top-of-each-other-4S96_YvLd64> | Sergey Sokolov (<https://unsplash.com/@svsokolov>) | square close crop |
 | `notebook.jpg` | <https://unsplash.com/photos/a-green-notebook-sitting-on-top-of-a-wooden-table-KAnmK-kavKM> | Prophsee Journals (<https://unsplash.com/@prophsee>) | square crop |
