@@ -755,7 +755,7 @@ export function start(config) {
   const page = () => {
     const said = {};
     for (const name of config.page ?? []) {
-      const all = [...D.querySelectorAll(`[${name}]`)].map((at) => attr(at, name));
+      const all = Array.from(D.querySelectorAll(`[${name}]`), (at) => attr(at, name));
       if (all.length) said[name] = all.find((value) => value && value !== "true") ?? "";
     }
     return said;
@@ -784,12 +784,10 @@ export function start(config) {
     },
   };
   if (config.page) {
-    let was = JSON.stringify(page());
+    let was = String(Object.entries(page()));
     // Before the app is there, `start` says them.
     new MutationObserver(() => {
-      const now = JSON.stringify(page());
-      if (now !== was && run) api.attrs();
-      was = now;
+      if (was !== (was = String(Object.entries(page()))) && run) api.attrs();
     }).observe(D.documentElement, { subtree: true, childList: true, attributeFilter: config.page });
   }
   for (const name of config.calls ?? []) api[name] = (...args) => send("call", { name, args });
