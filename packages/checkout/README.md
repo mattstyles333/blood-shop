@@ -12,7 +12,8 @@ dependency; there is nothing else.
 - The basket is kept under the same storage keys as `cart.js`, so both see one basket.
   So is a `?discount=` link, kept 30 days.
 - The `utm_` tags of the page's address are sent with a cart made on that page view, and kept 30
-  days only once the site says the visitor agreed. A site that asks for consent gives
+  days from that visit (a later discount link does not renew them; new tags replace the set), only
+  once the site says the visitor agreed. A site that asks for consent gives
   `<CheckoutProvider keepTags={(keep, forget) => …}>` and calls `keep()` on the yes (at once if it
   was given before): until then a new cart takes no tags of the address, only those an earlier yes
   kept. `forget()` is for a visitor who declines or takes consent back: it deletes the kept tags and
