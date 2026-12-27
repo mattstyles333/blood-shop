@@ -29,10 +29,11 @@ dependency; there is nothing else.
 - `<BloodShop head={false}>` leaves out our logo row on the checkout, the order page and the drawer,
   for a site that draws its own header around them.
 - A cancelled order says its number and, from `order.refunds`, how much goes back and where.
-  `cancel()` whose answer is lost reads the order and answers `ok: true` when it is cancelled.
+  `cancel()` that is refused, or whose answer is lost, reads the order and answers `ok: true` when it
+  is cancelled, also when that was done elsewhere.
 - A line removed before its `add` was answered settles that `add` with `{ ok: false, code: "removed" }`.
-- The basket's id and token are written together under `bs.<key>.pair`, then under the two names
-  `cart.js` reads; a tab that died in between is finished by the next page with this package.
+- A new basket is kept under the two names `cart.js` reads, the old id removed first: a tab that dies
+  half way leaves no basket, never an old id beside a new token.
 - One `name` field is enough: `core` splits it into the server's first and last name.
 - `searchAddress` and `pickAddress` ask the shop's own address search. A site with a lookup of its
   own hands `searchAddress` to the provider; null turns the search off.

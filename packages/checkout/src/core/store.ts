@@ -8,7 +8,7 @@ import type { CartAdd, CartCreate, CartLineInput, CartPatch, Line, Order, SavedA
 import { forget, markOut, random, saved } from "../../../../sdk/src/cart/net.ts";
 import { shopSearch } from "./address.ts";
 import { arrived, type Campaign } from "./campaign.ts";
-import { finishKeep, keepBasket } from "./keep.ts";
+import { keepBasket } from "./keep.ts";
 import { fullName, namePath, splitName } from "./name.ts";
 import { paying } from "./pay.ts";
 import { asSeen, isLineOf, stable } from "./seen.ts";
@@ -382,7 +382,6 @@ export function createStore(options: Options) {
 
   /** False: the basket could not be read. Asked for again after a pause, unless it was `refused`. */
   async function read(own = mine): Promise<boolean> {
-    finishKeep(kept);
     const id = kept.get("id");
     if (!id) {
       // Another tab placed it and let the basket go: its order is said here too.
@@ -600,7 +599,6 @@ export function createStore(options: Options) {
     let ours = false;
     const make = async () => {
       ours = true;
-      finishKeep(kept);
       if (at !== time || kept.get("id")) return null;
       const made = await shop.carts.create(body, { include: "pricing" }, { idempotencyKey: key });
       // Looked at again: a browser without locks, a sign-in, or a page of the site without this package.
@@ -1284,8 +1282,7 @@ export function createStore(options: Options) {
         emit();
         return { ok: true };
       } catch (problem) {
-        if (!lost(problem)) return failed(problem);
-        // The answer is lost, not refused: the order says whether it was done.
+        // Refused, as when it was cancelled elsewhere, or the answer is lost: the order says how it is.
         const is = await shop.orders.get(id, pay.orderCall(id)).catch(() => null);
         if (is && state.order?.id === id) {
           state.order = is;
