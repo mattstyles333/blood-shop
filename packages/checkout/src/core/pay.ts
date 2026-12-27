@@ -408,8 +408,10 @@ export function paying(store: StoreParts) {
         await store.read();
         if (mine !== life) return;
         changed({ confirming: false });
-        // A checkout closed meanwhile says nothing of the payment: it is still on its way.
-        return end(code === "checkout_closed" ? "payment_in_progress" : code, failed(problem).message);
+        // A shop closed meanwhile refuses the basket (`cart_not_ready`), which says nothing of the
+        // payment: it is still on its way.
+        if (statusOf(state.cart, { loading: false, confirming: false, done: false, unsaved: false, quotes: false }).step === "unavailable") return end("payment_in_progress", detail);
+        return end(code, failed(problem).message);
       }
       await store.read();
       if (mine !== life) return;
