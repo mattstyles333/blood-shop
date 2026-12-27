@@ -22,7 +22,7 @@ start if two different types share a name).
 namespace note
 
 @derive(http.Api, kit.Docs)
-@http.api(prefix: "/v1", summary: "Notes")
+@http.Api(prefix: "/v1", description: "Notes")
 pub service Notes {
     /// Notes, by ID.
     /// - `limit`: page size, 1 to 100, default 20.
@@ -68,12 +68,12 @@ pub fn insert_note(store: str, text: str) -> Note needs { sql.Db } fails { sql.E
 ```blood
 namespace note
 
-priv fn answer(mut at: http.At<Notes.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
-    provide { Notes.Live } { Notes.handle(mut at) }
+priv fn answer(mut at: http.At<Notes.Http.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { Notes.Live } { Notes.Http.handle(mut at) }
 }
 
 pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
-    kit.serve<Notes.Routes>(mut w, { () -> http.ApiContract => Notes.contract() }, { () -> Vec<kit.OpDoc> => Notes.docs() }, []) { mut at =>
+    kit.serve<Notes.Http.Routes>(mut w, { () -> http.ApiContract => Notes.Http.contract() }, { () -> Vec<kit.OpDoc> => Notes.docs() }, []) { mut at =>
         answer(mut at)
     }
 }
