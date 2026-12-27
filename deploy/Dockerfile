@@ -41,8 +41,9 @@ COPY tools tools
 COPY admin admin
 COPY sdk/src sdk/src
 COPY --from=checkout /out /checkout
-RUN CHECKOUT_UI_DIR=/checkout ESBUILD=esbuild BLOOD=/opt/blood/blood BLOOD_CC=clang-23 BLOOD_WASM_LD=wasm-ld-23 tools/engine.sh
-RUN /opt/blood/blood build shop.main -o /out/bloodshop
+# One RUN: in a later layer /src has another device and inode, and Blood 0.0.24 then tries to rename its cache for it, which overlayfs refuses (errno 18).
+RUN CHECKOUT_UI_DIR=/checkout ESBUILD=esbuild BLOOD=/opt/blood/blood BLOOD_CC=clang-23 BLOOD_WASM_LD=wasm-ld-23 tools/engine.sh \
+    && /opt/blood/blood build shop.main -o /out/bloodshop
 
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 LABEL org.opencontainers.image.title="Blood Shop" org.opencontainers.image.licenses="MIT" \
