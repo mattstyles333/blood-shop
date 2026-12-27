@@ -1,5 +1,9 @@
 /// Where the shopper came from: the `discount` link and the `utm_` tags of the page's address,
 /// kept for 30 days and sent with a new cart.
+///
+/// The record holds two dates, each part ending 30 days after its own: `at`, the visit the
+/// discount code came from, and `tags_at`, the visit the tags came from. One without `tags_at`
+/// (kept by the release before) has `at` for both.
 namespace cart.app
 
 /// Kept longer than this it says nothing any more, in milliseconds.
@@ -10,8 +14,10 @@ const ATTRIBUTION_MOST: u64 = 3500u64
 pub struct Campaign {
     pub link_code: Option<str> = .None,
     pub attribution: Vec<(str, str)> = [],
-    /// When the address last said something, in Unix milliseconds.
+    /// When the visit that named the discount code was, in Unix milliseconds.
     pub at: i64 = 0i64,
+    /// When the visit that named the tags was, in Unix milliseconds.
+    pub tags_at: i64 = 0i64,
 }
 
 /// A value of a query as written, `+` for a space. By hand: the standard library's decoder is a
@@ -100,6 +106,8 @@ priv fn kept(text: str) -> Campaign {
     let v: std.json.Value = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => return out }
     if v.get_view("link_code") is .Some(x) { out.link_code = x.as_str() }
     if v.get_view("at") is .Some(x) { out.at = x.as_i64() ?? 0i64 }
+    out.tags_at = out.at
+    if v.get_view("tags_at") is .Some(x) { out.tags_at = x.as_i64() ?? 0i64 }
     if v.get_view("tags") is .Some(list) {
         for i in 0u64..list.len() {
             let .Some(pair) = list.at_view(i) else { continue }
@@ -117,24 +125,35 @@ priv fn kept(text: str) -> Campaign {
     out
 }
 
+/// Whether what a visit at `at` named still counts. A date ahead of the clock does not: it would
+/// be kept for longer than 30 days.
+priv fn live(at: i64, now: i64) -> bool { at <= now && now - at <= CAMPAIGN_LIFE }
+
 /// The campaign after the shopper arrived at `url`, and the text to keep when the address added
-/// to it.
+/// to it. Tags in the address replace the kept ones as a whole.
 pub fn arrived(url: str, before: str, now: i64) -> (Campaign, Option<str>) {
     let came: Campaign = kept(before)
-    if came.at > 0i64 && now - came.at > CAMPAIGN_LIFE { came = Campaign {} }
-    let said: bool = false
+    if !live(came.at, now) { came.link_code = .None }
+    if !live(came.tags_at, now) { came.attribution = [] }
+    let coded: bool = false
+    let named: bool = false
+    let here: Vec<(str, str)> = []
     for (name, value) in query(url) {
         if name == "discount" && !value.is_empty() {
             came.link_code = .Some(cut(value, 200u64))
-            said = true
+            came.at = now
+            coded = true
         } else if name.starts_with("utm_") {
-            set(mut came.attribution, cut(name, 40u64), cut(value, 200u64))
-            said = true
+            set(mut here, cut(name, 40u64), cut(value, 200u64))
+            named = true
         }
     }
+    if named {
+        came.attribution = here
+        came.tags_at = now
+    }
     if attribution_json(came.attribution).len() > ATTRIBUTION_MOST { came.attribution = [] }
-    if !said { return (came, .None) }
-    came.at = now
+    if !coded && !named { return (came, .None) }
     let code: str = match came.link_code { .Some(c) => std.json.encode(c), .None => "null" }
     let tags: str = ""
     for i in 0u64..came.attribution.len() {
@@ -142,7 +161,10 @@ pub fn arrived(url: str, before: str, now: i64) -> (Campaign, Option<str>) {
         if i > 0u64 { tags.push(",") }
         tags.push("[${std.json.encode(name)},${std.json.encode(value)}]")
     }
-    let text: str = "{\"link_code\":$code,\"tags\":[$tags],\"at\":$now}"
+    // The release before reads `at` alone: without a code it is the tags' date.
+    let at: i64 = if came.link_code is .Some(_) { came.at } else if tags.is_empty() { 0i64 } else { came.tags_at }
+    let dated: str = if tags.is_empty() { "" } else { ",\"tags_at\":${came.tags_at}" }
+    let text: str = "{\"link_code\":$code,\"tags\":[$tags],\"at\":$at$dated}"
     (came, .Some(text))
 }
 
