@@ -168,6 +168,61 @@ pub fn arrived(url: str, before: str, now: i64) -> (Campaign, Option<str>) {
     (came, .Some(text))
 }
 
+/// What the page says of consent, as told in its attributes: whether the site asks for it
+/// (`ask-tags` on any element) and what `keep-tags` says.
+@derive(Eq)
+pub struct Consent {
+    pub asks: bool = false,
+    /// True for a yes, false for consent taken back or refused, none where no element says.
+    pub said: Option<bool> = .None,
+}
+
+/// The consent among a message's attributes. Only `keep-tags` with no value, an empty one or
+/// `true` is a yes.
+pub fn consent(attrs: std.json.Value) -> Consent {
+    let said: Option<bool> = match attrs.get_view("keep-tags") {
+        .Some(x) => {
+            let value: str = x.as_str() ?? ""
+            .Some(value.is_empty() || value == "true")
+        },
+        .None => .None,
+    }
+    Consent { asks: attrs.get_view("ask-tags") is .Some(_), said: said }
+}
+
+/// What was kept, without its tags and their date; the discount code and its date stay.
+priv fn without_tags(before: str) -> str {
+    let was: Campaign = kept(before)
+    if was.attribution.is_empty() { return before.clone() }
+    let code: str = match was.link_code { .Some(c) => std.json.encode(c), .None => "null" }
+    let at: i64 = if was.link_code is .Some(_) { was.at } else { 0i64 }
+    "{\"link_code\":$code,\"tags\":[],\"at\":$at}"
+}
+
+/// [[arrived]] as far as `consent` lets it: what a new cart is told, and the text to keep. With a
+/// yes, the address and the kept record as they are. Without one only the address's discount code
+/// is kept, and a site that asks is sent only what an earlier yes left. A no deletes the kept
+/// tags and sends none.
+pub fn visit(url: str, before: str, now: i64, consent: Consent) -> (Campaign, Option<str>) {
+    if consent.said is .Some(true) { return arrived(url, before, now) }
+    let refused: bool = consent.said is .Some(_)
+    let held: str = if refused { without_tags(before) } else { before.clone() }
+    let only: str = "/"
+    if said_code(url) is .Some(code) {
+        only = "/?discount="
+        std.enc.push_percent(mut only, code, std.enc.PercentSet.Component)
+    }
+    let (earlier, code_kept) = arrived(only, held, now)
+    let keep: Option<str> = match code_kept {
+        .Some(text) => .Some(text),
+        .None => if held == before { .None } else { .Some(held.clone()) },
+    }
+    if consent.asks && !refused { return (earlier, keep) }
+    let (came, _) = arrived(url, held, now)
+    if refused { came.attribution = [] }
+    (came, keep)
+}
+
 /// The body of `carts.create` around `lines`, the JSON of a body holding `lines` and whatever
 /// else: where the shopper is and where they came from are added.
 pub fn create_body(came: Campaign, market: str, locale: str, inner: str) -> str {

@@ -181,6 +181,8 @@ async function engine(url, hash) {
  * - `tag`: the custom element it draws in (in its shadow root), made at the end of the page when
  *   there is none
  * - `start`: what the app is told with the first message
+ * - `page`: names of attributes any element of the page may say, told in `attrs` with the drawing
+ *   element's own; a value other than empty or `true` wins
  * - `css`: the look before the app sends its own
  * - `outside`: a selector of presses outside the root that are the app's
  * - `calls`: names of the public methods; `events` come by `on`
@@ -750,7 +752,15 @@ export function start(config) {
   else if ("requestIdleCallback" in window) requestIdleCallback(() => void load(), { timeout: 2000 });
   else setTimeout(() => void load(), 200);
 
-  const attributes = () => Object.fromEntries(Array.from(host.attributes, (a) => [a.name, a.value]));
+  const page = () => {
+    const said = {};
+    for (const name of config.page ?? []) {
+      const all = [...D.querySelectorAll(`[${name}]`)].map((at) => attr(at, name));
+      if (all.length) said[name] = all.find((value) => value && value !== "true") ?? "";
+    }
+    return said;
+  };
+  const attributes = () => ({ ...Object.fromEntries(Array.from(host.attributes, (a) => [a.name, a.value])), ...page() });
   let changing, changed;
 
   const api = {
@@ -773,6 +783,15 @@ export function start(config) {
       return () => void listeners[event].delete(fn);
     },
   };
+  if (config.page) {
+    let was = JSON.stringify(page());
+    // Before the app is there, `start` says them.
+    new MutationObserver(() => {
+      const now = JSON.stringify(page());
+      if (now !== was && run) api.attrs();
+      was = now;
+    }).observe(D.documentElement, { subtree: true, childList: true, attributeFilter: config.page });
+  }
   for (const name of config.calls ?? []) api[name] = (...args) => send("call", { name, args });
   return api;
 }

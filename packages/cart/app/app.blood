@@ -29,8 +29,11 @@ pub struct App {
     pub url: str = "",
     /// What a new cart's body begins with: where the shopper is and came from.
     pub create: str = "{",
-    /// The campaign's text with this address's `utm_` tags, held until the tag says `keep-tags`.
-    pub unkept: str = "",
+    /// The address the page was opened at and when: where the shopper came from is read from it
+    /// again when the page's consent changes.
+    pub came_url: str = "",
+    pub came_at: i64 = 0i64,
+    pub consent: Consent = Consent {},
     /// The drawer as the server drew it last, the empty one, and the row of an add.
     pub html: str = "",
     pub empty: str = "",
@@ -387,7 +390,13 @@ priv fn what(lines: Vec<cart.state.NewLine>) -> str {
     lines[0u64].sku.clone() ?? lines[0u64].variant.clone() ?? ""
 }
 
-priv fn send(a: App, mut t: Turn, r: cart.state.Request) {
+/// The seed of the machine that stands. A sign-out starts another, whose tickets begin again, so
+/// every request it sends is named with it and an answer to another's is not taken.
+priv fn machine_seed(a: App) -> str {
+    match a.machine { .Some(s) => s.nonce.clone(), .None => "" }
+}
+
+priv fn send(a: App, seed: str, mut t: Turn, r: cart.state.Request) {
     let (verb, path, body) = cart.wire.http(r.op)
     let (kind, about) = match r.op {
         .Read { .. } => ("g", ""),
@@ -402,7 +411,7 @@ priv fn send(a: App, mut t: Turn, r: cart.state.Request) {
     let full: str = cart.wire.asked_at(path, r.include_pricing)
     let sent: str = if kind == "c" && !body.is_empty() { "${creating(a)}${body[1u64..body.len()]}" } else { body.clone() }
     t.work.push(.Fetch(web.Request {
-        id: "m ${r.ticket} $kind $about",
+        id: "m ${r.ticket} $kind $seed $about",
         method: verb,
         url: "${a.api}$full",
         headers: headers(a, t, false, r.key ?? "", !sent.is_empty()),
@@ -435,7 +444,7 @@ priv fn show_order(mut a: App, mut t: Turn, order: str, token: Option<str>, numb
 
 priv fn carry(mut a: App, mut t: Turn, e: cart.state.Effect) {
     match e {
-        .Send(r) => send(a, mut t, r),
+        .Send(r) => send(a, machine_seed(a), mut t, r),
         .Say(_) => {},
         .SaveCart { cart: id, token } => {
             t.id = id.clone()
@@ -588,13 +597,20 @@ priv fn add(mut a: App, mut t: Turn, sku: str, variant: str, quantity: i64, answ
     }
     if !reference.is_empty() { line = "$line,\"reference\":${std.json.encode(reference)}" }
     if !title.is_empty() || !picture.is_empty() { a.names = put_row(a.names, key, "$title\t$picture") }
+    // A row that stood before may have a new number by now (moved into another tab's basket):
+    // it keeps the line it was asked with.
+    let before: Vec<str> = []
+    if a.machine is .Some(s) {
+        for row in cart.state.shown(s).adding { before.push(row.id.clone()) }
+    }
     press(mut a, mut t, .Add(cart.state.NewLine {
         sku: given(sku), variant: given(variant), quantity: quantity, answers: given(answers), reference: given(reference),
     }), true)
     // The rows this press made are said to be added when the server takes them.
     if a.machine is .Some(s) {
         for row in cart.state.shown(s).adding {
-            if found(a.adds, row.id) is .None { a.adds = put_row(a.adds, row.id, "{$line}") }
+            let stood: bool = before.contains(row.id) || row.aliases.any({ x => before.contains(x) })
+            if !stood && found(a.adds, row.id) is .None { a.adds = put_row(a.adds, row.id, "{$line}") }
         }
     }
 }
@@ -865,12 +881,13 @@ priv fn drawer_reply(mut a: App, mut t: Turn, status: i64, body: str) {
 /// What a reply to the machine's request came to, as the machine reads it.
 priv fn machine_reply(mut a: App, mut t: Turn, id: str, status: i64, text: str) {
     let words: Vec<str> = web.split(id, " ")
-    if words.len() < 4u64 { return }
+    // Asked by a machine that is gone: nothing of it is this shopper's.
+    if words.len() < 5u64 || words[3u64] != machine_seed(a) { return }
     let ticket: i64 = number(words[1u64])
     let kind: str = words[2u64].clone()
     let about: str = ""
-    for i in 3u64..words.len() {
-        if i > 3u64 { about.push(" ") }
+    for i in 4u64..words.len() {
+        if i > 4u64 { about.push(" ") }
         about.push(words[i])
     }
     let v: Option<std.json.Value> = try { .Some(std.json.Value.parse(text)?) } catch { std.json.Bad { .. } => .None }
@@ -1205,10 +1222,25 @@ priv fn sign_in(a: App, mut t: Turn, known: bool) {
     t.work.push(.Go(to))
 }
 
-/// Whether the page says the visitor agreed to keeping where they came from.
-priv fn agreed(said: std.json.Value) -> bool {
+/// Carries out what the page says of consent for where this shopper came from: what is kept,
+/// and what a new cart is told.
+priv fn came(mut a: App, mut t: Turn, m: web.Message) {
+    let (given, keep) = visit(a.came_url, m.kept("campaign") ?? "", a.came_at, a.consent)
+    if keep is .Some(text) { t.work.push(.Keep { key: "campaign", value: text }) }
+    let body: str = create_body(given, a.market, a.locale, "{}")
+    a.create = body[0u64..body.len() - 1u64].clone()
+    expose_create(a, mut t)
+}
+
+/// Whether the page's consent is another than before. An attribute taken away says nothing: what
+/// was said last stands.
+priv fn heard(mut a: App, said: std.json.Value) -> bool {
     let .Some(all) = said.get_view("attrs") else { return false }
-    all.get_view("keep-tags") is .Some(_)
+    let now: Consent = consent(all)
+    if now.said is .None { now.said = a.consent.said }
+    if now == a.consent { return false }
+    a.consent = now
+    true
 }
 
 /// The tag as it is now: a framework may change it at any time.
@@ -1219,11 +1251,8 @@ priv fn look(mut a: App, mut t: Turn, m: web.Message) {
         "attrs" => written(m.body),
         _ => { return },
     }
-    // Agreed after the page was opened: what this address said is kept now.
-    if m.kind == "attrs" && !a.unkept.is_empty() && agreed(m.body) {
-        t.work.push(.Keep { key: "campaign", value: a.unkept.clone() })
-        a.unkept = ""
-    }
+    // Said or taken back after the page was opened.
+    if m.kind == "attrs" && heard(mut a, m.body) { came(mut a, mut t, m) }
     a.signin = match m.kind {
         "start" => match m.body.get_view("start") { .Some(x) => attribute(x, "signin"), .None => "" },
         _ => attribute(m.body, "signin"),
@@ -1303,25 +1332,10 @@ pub fn update(state: str, m: web.Message) -> str {
             a.tag_locale = a.locale.clone()
             a.due = !(a.tag_market.is_empty() && a.tag_locale.is_empty()) && !t.id.is_empty()
             if a.locale.is_empty() { a.locale = web.part(m.body, "lang") }
-            let before: str = m.kept("campaign") ?? ""
-            let (came, keep) = arrived(a.url, before, t.now)
-            if keep is .Some(text) {
-                if (match m.body.get_view("start") { .Some(x) => agreed(x), .None => false }) {
-                    t.work.push(.Keep { key: "campaign", value: text })
-                } else {
-                    // Without a yes the tags count for this page view only; a discount code is kept.
-                    a.unkept = text
-                    if said_code(a.url) is .Some(code) {
-                        let only: str = "/?discount="
-                        std.enc.push_percent(mut only, code, std.enc.PercentSet.Component)
-                        let (_, plain) = arrived(only, before, t.now)
-                        if plain is .Some(kept) { t.work.push(.Keep { key: "campaign", value: kept }) }
-                    }
-                }
-            }
-            let body: str = create_body(came, a.market, a.locale, "{}")
-            a.create = body[0u64..body.len() - 1u64].clone()
-            expose_create(a, mut t)
+            a.came_url = a.url.clone()
+            a.came_at = t.now
+            if m.body.get_view("start") is .Some(x) { let _ = heard(mut a, x) }
+            came(mut a, mut t, m)
             // On the order's own page it has been seen.
             if last_order(t.last) is .Some(v) {
                 if a.url.contains("/orders/${web.part(v, "id")}") { close_order(mut t) } else { t.work.push(.Expose { name: "last_order", value: t.last.clone() }) }
@@ -1373,7 +1387,7 @@ pub fn update(state: str, m: web.Message) -> str {
             let body: str = web.part(m.body, "body")
             if web.yes(m.body, "taken") {
                 // Another tab or the lens form made the basket: what was to go into a new one goes there.
-                if id == "new" { a.making = false }
+                if id == "new ${machine_seed(a)}" { a.making = false }
                 again(mut a, mut t)
             }
             else if id == "drawer" { drawer_reply(mut a, mut t, status, body) }
@@ -1395,7 +1409,7 @@ pub fn update(state: str, m: web.Message) -> str {
             else if id.starts_with("ans ") { answers_reply(mut a, id, status, body) }
             else if id.starts_with("move ") { move_reply(mut a, mut t, id, status, body) }
             else if id.starts_with("visit ") { visit_reply(mut a, mut t, id, status) }
-            else if id == "new" { made(mut a, mut t, status, body) }
+            else if id == "new ${machine_seed(a)}" { made(mut a, mut t, status, body) }
             else if id.starts_with("base ") { base_reply(mut a, mut t, id, status) }
             else if id.starts_with("link ") { link_reply(mut a, mut t, id, status, body) }
             else if id.starts_with("m ") {
@@ -1553,7 +1567,7 @@ priv fn hand_out(mut a: App, mut t: Turn) {
     } else if !a.making && a.adds.is_empty() {
         a.making = true
         t.work.push(.Fetch(web.Request {
-            id: "new",
+            id: "new ${machine_seed(a)}",
             method: "POST",
             url: "${a.api}/v1/carts",
             headers: headers(a, t, false, t.seed, true),
@@ -1589,6 +1603,22 @@ priv fn number_at(args: std.json.Value, i: u64) -> i64 {
 
 priv fn yes_at(args: std.json.Value, i: u64) -> bool {
     match args.at_view(i) { .Some(x) => x.as_bool() ?? false, .None => false }
+}
+
+/// What waited for an answer of the former person's machine, which is not taken any more: its
+/// rows (the new machine numbers its own from the start again), calls and a wallet's sheet.
+priv fn sign_out_waits(mut a: App, mut t: Turn) {
+    a.adds = ""
+    a.making = false
+    a.pressed = 0i64
+    a.unsaid = false
+    a.refusal = ""
+    a.ordered = false
+    reread_done(mut a, mut t)
+    if a.wallet.is_empty() { return }
+    let who: str = a.wallet.clone()
+    a.wallet = ""
+    ordered(mut a, mut t, who, false, "{}")
 }
 
 /// A method of the page's `shop` object.
@@ -1630,6 +1660,7 @@ priv fn called(mut a: App, mut t: Turn, m: web.Message) {
             leave_visit(mut a, mut t)
             t.customer = ""
             forget(mut a, mut t)
+            sign_out_waits(mut a, mut t)
             begin(mut a, mut t, 0i64)
         },
         "use" => {

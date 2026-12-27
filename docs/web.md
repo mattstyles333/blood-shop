@@ -191,14 +191,27 @@ Any of them may be told `failed` (`do`). A closed sheet is `ended` with `closed`
 
 ## Where a visitor came from
 
-`cart.js` sends the `utm_` tags of the page's address with a cart made on that page view. It keeps
-them in the browser, for 30 days from the visit that named them (a later discount link does not
-renew them; new tags replace the kept set), only once the page says the visitor agreed:
-`<shop-cart keep-tags>`, put there with the page or by the site's consent banner later. It has no
-way to be told that a site is still asking, so the tags of this page view are sent without that
-yes; the checkout package can wait for it (`packages/checkout/README.md`). A
-`?discount=` code is kept either way, 30 days from its own link: the visitor followed a link to get
-it.
+`cart.js` and `configure.js` send the `utm_` tags of the page's address with a cart made on that
+page view. They keep them in the browser, for 30 days from the visit that named them (`tags_at`; a
+later discount link does not renew them, new tags replace the kept set), only once the page says the
+visitor agreed. A `?discount=` code is kept either way, 30 days from its own link: the visitor
+followed a link to get it.
+
+The page says it with two attributes, on `<shop-cart>`, on a `<shop-configurator>` or, for both
+apps, on any other element of the document (`<html>`, the script tag). They may be there with the
+page or be put there later by the site's consent banner.
+
+- `keep-tags`: with no value, an empty one or `true`, the visitor agreed. Any other value
+  (`keep-tags="no"`) is not a yes: kept tags and `tags_at` are deleted, and the tags of this address
+  go with no new cart. The discount code and its date stay. A later yes keeps this address's tags
+  again. Where several elements say it, a value that is not a yes wins.
+- Removing `keep-tags` says nothing: what was said last stands. To take consent back, set
+  `keep-tags="no"`.
+- `ask-tags`: the site asks. Until a yes, this address's tags are neither kept nor sent; what an
+  earlier yes left is still sent. Without `ask-tags` and without a `keep-tags`, the tags of this page
+  view are sent though not kept.
+
+To take consent back from a script, `setAttribute("keep-tags", "no")`: the signal the checkout package takes too.
 
 ## Who is signed in
 
