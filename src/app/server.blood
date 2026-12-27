@@ -27,7 +27,7 @@ priv fn finished(move res: http.Response, id: str, cors: bool) -> http.Response 
     let shaped: http.Response = if own { res } else { kit.finish_problem(move res, id) }
     let out = shaped.with_header("X-Request-Id", id)
     if !cors { return move out }
-    out.with_header("Access-Control-Allow-Origin", "*").with_header("Access-Control-Expose-Headers", "X-Request-Id, Retry-After, ETag, Idempotency-Replayed")
+    out.with_header("Access-Control-Allow-Origin", "*").with_header("Access-Control-Expose-Headers", "X-Request-Id, Retry-After, ETag, Idempotency-Replayed, Ignored-Fields")
 }
 
 /// A request is received whole within this long, however slowly it drips.
@@ -606,6 +606,7 @@ priv fn serve_scoped(plan: Plan, mut req: http.Request, move who: kit.Caller, ap
                 }
             }
         }
+        let ignored: Vec<str> = []
         if plan.check is .Some(check) {
             let shopper: Option<str> = if who.kind == kit.Kind.Secret {
                 .None
@@ -619,6 +620,7 @@ priv fn serve_scoped(plan: Plan, mut req: http.Request, move who: kit.Caller, ap
             if kit.moved_address(checked, check, sent_path) is .Some(refused) {
                 return Done { res: move refused, store }
             }
+            ignored = kit.ignored_fields(checked, check)
         }
         // A call from inside counts against whoever made the request it serves.
         let client: str = match outer_client {
@@ -771,7 +773,9 @@ priv fn serve_scoped(plan: Plan, mut req: http.Request, move who: kit.Caller, ap
             if !kit.admin_path(plan.path) { localise(mut w, plan.operation == "store.cart_drawer") }
             if plan.operation == "products.configurator" { drawn_form(mut w, form) }
         }
-        Done { res: w.response.take() ?? kit.problem_response(kit.problem("not_found", "Nothing is served here.")), store, retry }
+        let res: http.Response = w.response.take() ?? kit.problem_response(kit.problem("not_found", "Nothing is served here."))
+        if ignored.len() == 0u64 || res.status >= 300u16 { return Done { res: move res, store, retry } }
+        Done { res: res.with_header("Ignored-Fields", std.text.join(ignored, ", ")), store, retry }
 }
 
 @derive(std.Json)
@@ -1160,7 +1164,7 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
         if head.status == 503u16 && !admin && !head.headers.contains("Access-Control-Allow-Origin") {
             try {
                 head.headers.set("Access-Control-Allow-Origin", "*")?
-                head.headers.set("Access-Control-Expose-Headers", "Retry-After, ETag, Idempotency-Replayed")?
+                head.headers.set("Access-Control-Expose-Headers", "Retry-After, ETag, Idempotency-Replayed, Ignored-Fields")?
             } catch {
                 _ => (),
             }
