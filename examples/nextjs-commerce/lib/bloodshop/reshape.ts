@@ -10,6 +10,7 @@ import type { Collection, Image, Money, Product } from "./types";
 
 const NO_IMAGE: Image = { url: "", altText: "", width: 0, height: 0 };
 const GONE = ["out_of_stock", "unavailable"];
+const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" };
 
 /** The template formats money itself, from major units. */
 export function money(value: ShopMoney | null, currency = "GBP"): Money {
@@ -114,8 +115,13 @@ export function reshapeProduct(
   const unit = money(product.price.unit);
   // Markdown or HTML, whichever the shop holds.
   const descriptionHtml = marked.parse(product.description, { async: false });
+  // Plain text for `<meta>` and JSON-LD: without tags, and with `marked`'s entities read back.
   const description = descriptionHtml
     .replace(/<[^>]*>/g, " ")
+    .replace(
+      /&(amp|lt|gt|quot|#39);/g,
+      (_, name: keyof typeof ENTITIES) => ENTITIES[name],
+    )
     .replace(/\s+/g, " ")
     .trim();
   return {

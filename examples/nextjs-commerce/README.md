@@ -10,11 +10,13 @@ With a Blood Shop server on port 8080 (see the repository's README) and Node 22,
 
 ```sh
 npm install
-seed/load.sh http://127.0.0.1:8080 "$SECRET_KEY"   # the demo catalogue; skip for your own
+seed/load.sh http://127.0.0.1:8080 "$SECRET_KEY"   # the demo catalogue
 SHOP_URL=http://127.0.0.1:8080 SHOP_PUBLISHABLE_KEY=pk_… npm run dev
 ```
 
-Then open <http://localhost:3000>.
+Then open <http://localhost:3000>. `seed/` is the demo catalogue; with your own, leave the second
+command out. The home page shows the collections `homepage-featured` (three products) and
+`homepage-carousel`, so give your shop those two.
 
 | Variable | |
 | --- | --- |
@@ -37,7 +39,7 @@ to the shop server and everything else here, and set `SHOP_PUBLIC_URL` to that h
 
 ## What differs from the original
 
-- `lib/bloodshop` (471 lines, in place of `lib/shopify`) reads the Store API with the publishable
+- `lib/bloodshop` (477 lines, in place of `lib/shopify`) reads the Store API with the publishable
   key. Its function names and the shapes it returns are the template's.
 - The basket drawer, checkout and order page are [`packages/checkout`](../../packages/checkout),
   themed with the template's colours, in place of `components/cart`. "Add To Cart", the count badge

@@ -13,8 +13,8 @@ RUN npm run build
 FROM node:22-alpine
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOSTNAME=0.0.0.0 PORT=3000
 WORKDIR /app
-COPY --from=build /repo/examples/nextjs-commerce/.next/standalone ./
-COPY --from=build /repo/examples/nextjs-commerce/.next/static examples/nextjs-commerce/.next/static
+COPY --from=build --chown=node:node /repo/examples/nextjs-commerce/.next/standalone ./
+COPY --from=build --chown=node:node /repo/examples/nextjs-commerce/.next/static examples/nextjs-commerce/.next/static
 USER node
 EXPOSE 3000
 CMD ["node", "examples/nextjs-commerce/server.js"]
