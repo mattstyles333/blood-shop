@@ -187,14 +187,24 @@ priv fn checkup_reply(front: str, served: Vec<agent.Served>, local: bool, store:
     }
     for market in facts.markets {
         if market.status != "active" || !facts.front.markets.contains(market.code.clone()) { continue }
-        if read<agent.FactShown>("products.list", [], [arg("market", market.code), arg("limit", "100")], "") is .Some(list) {
-            let bare: Vec<str> = []
+        let bare: Vec<str> = []
+        let next: str = ""
+        for _ in 0u64..20u64 {
+            let query: Vec<kit.Arg> = [arg("market", market.code), arg("limit", "100")]
+            if !next.is_empty() { query.push(arg("cursor", next)) }
+            let .Some(list) = read<agent.FactShown>("products.list", [], query, "") else { break }
             for card in list.data {
                 if card.price.status == "unpriced" { bare.push(card.handle.clone()) }
             }
-            if bare.len() > 0u64 { facts.unpriced.push((market.code.clone(), bare)) }
+            next = list.page.next_cursor.clone() ?? ""
+            if next.is_empty() { break }
         }
+        if !next.is_empty() { facts.unpriced_cut.push(market.code.clone()) }
+        if bare.len() > 0u64 { facts.unpriced.push((market.code.clone(), bare)) }
     }
+    let mode = payment.Desk.base().mode
+    facts.sandbox = mode is payment.Mode.Sandbox
+    facts.live = mode is payment.Mode.Live
     let report = agent.checkup(facts, served)
     for found in apple_pay_findings(payment.Desk.settings(), facts.front.urls.clone(), local) { report.findings.push(found.clone()) }
     for found in late_findings(store, facts.sends_mail || server_sends) { report.findings.push(found.clone()) }

@@ -5,6 +5,7 @@ namespace agent
 pub struct FactStorefront {
     pub code: str = "",
     pub status: str = "active",
+    pub kind: str = "both",
     pub urls: Vec<str> = [],
     pub locales: Vec<str> = [],
     pub markets: Vec<str> = [],
@@ -171,6 +172,12 @@ pub struct FactCheck {
     pub unchecked: Vec<str> = [],
     /// Open market and the handles with no price in it.
     pub unpriced: Vec<(str, Vec<str>)> = [],
+    /// Markets of `unpriced` whose products were not all read, so there may be more.
+    pub unpriced_cut: Vec<str> = [],
+    /// The server's `PAYMENTS_MODE` is `sandbox`: test payments are what it is for.
+    pub sandbox: bool = false,
+    /// The server's `PAYMENTS_MODE` is `live`: `localhost` is then no `return_url`.
+    pub live: bool = false,
 }
 
 @derive(std.Json)
@@ -202,6 +209,7 @@ pub struct FactAudited {
 @derive(std.Json)
 pub struct FactShown {
     pub data: Vec<FactShownCard> = [],
+    pub page: FactNext = FactNext {},
 }
 
 @derive(std.Json)
@@ -404,12 +412,14 @@ pub fn checkup(facts: FactCheck, served: Vec<Served>) -> Checkup {
         finding(mut found, "no_payment", true, "Nothing can be paid: no way of paying is offered.", "PUT /v1/admin/payment_providers/{provider}, then POST /v1/admin/payment_providers/{provider}/check; the server needs PAYMENTS_MODE sandbox or live")
     }
     if facts.payment_methods is .Some(methods) && methods.len() > 0u64 {
+        // `invoice` takes no provider: it is a way to pay only where every shopper is a company.
         let real = false
         for method in methods {
-            if (method.provider.clone() ?? "") != "test" { real = true }
+            let provider: str = method.provider.clone() ?? ""
+            if provider != "test" && (provider != "" || facts.front.kind == "trade") { real = true }
         }
         if !real {
-            finding(mut found, "only_test_payment", false, "Shoppers can place orders and no money is taken: the only way of paying is a test.", "PUT /v1/admin/payment_providers/{stripe or revolut} with live keys, or set them on the server, and start it with PAYMENTS_MODE=live")
+            finding(mut found, "test_payments_only", !facts.sandbox, "Shoppers can place orders and no money is taken: the only way of paying online is a test.", "Start the server with PAYMENTS_MODE=live, then PUT /v1/admin/payment_providers/{stripe or revolut} with live keys and POST /v1/admin/payment_providers/{provider}/check. While building against test payments, run the server with PAYMENTS_MODE=sandbox: this then does not block")
         }
     }
     if !facts.sends_mail {
@@ -434,10 +444,16 @@ pub fn checkup(facts: FactCheck, served: Vec<Served>) -> Checkup {
         settled_by(mut found, "payment.providers_check", "{\"provider\":${std.json.encode(provider)}}", "")
     }
     for (market, handles) in facts.unpriced {
-        finding(mut found, "no_price", false, "No price in market $market for ${comma(handles, 8u64)}.", "PUT /v1/admin/price_lists/{code} in this market's currency: what they cost is yours to say")
+        let more: str = if facts.unpriced_cut.contains(market.clone()) { " or more" } else { "" }
+        finding(mut found, "no_price", false, "Published products that can be neither bought nor quoted in market $market, as no variant has a price there: ${handles.len()}$more (${comma(handles, 5u64)}).", "PUT /v1/admin/price_lists/{code} in this market's currency: what they cost is yours to say")
     }
     if facts.front.urls.len() == 0u64 {
-        finding(mut found, "no_urls", false, "Links in mails and after payment lead nowhere, and return_url is refused.", "PUT /v1/admin/storefronts/{code} with urls")
+        let back: str = if facts.live {
+            "a return_url of yours is refused"
+        } else {
+            "return_url is taken only for http://localhost, 127.0.0.1 or [::1] (at checkout, orders.pay and sign-in; not by carts.checkout_link)"
+        }
+        finding(mut found, "no_urls", false, "Links in mails and after payment lead nowhere, and $back.", "PUT /v1/admin/storefronts/{code} with urls; while you build, http://localhost:<port> can be one")
     }
     if facts.settings.contact.email is .None {
         finding(mut found, "no_contact", false, "There is no address to write to.", "PUT /v1/admin/settings with contact.email")

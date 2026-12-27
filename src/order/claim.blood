@@ -67,6 +67,41 @@ pub struct ClaimReasonInput {
     pub words: str,
 }
 
+/// The order a claim was recorded on, and which claim it is.
+@derive(std.Json)
+pub struct ClaimOpened {
+    @std.Json(flatten: true)
+    pub order: cart.types.Order,
+    /// The new claim, for `claims.answer`.
+    pub claim_id: str,
+}
+
+/// On the wire it is an `Order` with one field more, so its schema is made from that one.
+impl kit.Shape for ClaimOpened {
+    fn shape(mut seen: Vec<str>) -> kit.SchemaNode {
+        let out = kit.Shape.shape<cart.types.Order>(mut seen)
+        let claim: str = "\"claim_id\":{\"type\":\"string\",\"description\":\"The new claim, for `claims.answer`.\"}"
+        let defs: Vec<kit.SchemaDef> = []
+        for d in out.defs {
+            if d.name != out.target { continue }
+            let props: Vec<kit.Prop> = d.props.clone()
+            props.push(kit.Prop { key: "claim_id", target: "" })
+            let reply: str = if d.response.len() > 0u64 { d.response.clone() } else { d.json.clone() }
+            defs.push(kit.SchemaDef { name: "ClaimOpened", json: with_claim(d.json, claim), response: with_claim(reply, claim), props })
+        }
+        for d in defs { out.defs.push(d.clone()) }
+        out.json = "{\"$$ref\":\"#/components/schemas/ClaimOpened\"}"
+        out.target = "ClaimOpened"
+        out
+    }
+}
+
+/// An object schema with `claim` as one more property, always there.
+priv fn with_claim(schema: str, claim: str) -> str {
+    let marked: str = schema.replace("\"properties\":{\"id\":", "\"properties\":{$claim,\"id\":")
+    if marked.ends_with("]}") { "${marked[0u64..marked.len() - 2u64]},\"claim_id\"]}" } else { marked }
+}
+
 /// Claims, for staff.
 @derive(http.Api, kit.Docs)
 @http.Api(prefix: "/v1/admin", description: "Claims")
@@ -80,11 +115,13 @@ pub service ClaimsApi {
     @http.request(req)
     fn claims_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<ClaimSummary> fails { http.Answered }
 
-    /// Records a claim a shopper made by phone or mail.
+    /// Records a claim a shopper made by phone or mail. The reply is the order, with `claim_id`,
+    /// the new claim. Next: answer it with `claims.answer`
+    /// (`POST /v1/admin/claims/{claim_id}/answer`).
     /// - `id`: the order.
     /// Refuses: not_found, invalid_input, conflict.
     @http.post(path: "/orders/{id}/claims")
-    fn orders_open_claim(id: str, input: ClaimInput) -> cart.types.Order fails { http.Answered }
+    fn orders_open_claim(id: str, input: ClaimInput) -> ClaimOpened fails { http.Answered }
 
     /// Answers an open claim. A replacement is an order of its own at no charge, which holds stock
     /// and is shipped like any other; it never counts as a sale. A refund goes the way of

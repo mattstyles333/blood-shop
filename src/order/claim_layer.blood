@@ -28,7 +28,7 @@ priv struct ClaimRoom {
 }
 
 /// Records a claim. The caller has locked the order.
-pub fn open_claim(store: str, order: str, input: ClaimInput, by: str) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+pub fn open_claim(store: str, order: str, input: ClaimInput, by: str) -> str needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
     let words: str = (input.words ?? "").trim().clone()
     let faults = claim_faults(input.lines.len(), words, input.files.len())
     if !faults.is_empty() { fail kit.invalid(faults) }
@@ -75,6 +75,7 @@ pub fn open_claim(store: str, order: str, input: ClaimInput, by: str) needs { sq
         }
     }
     kit.emit("order.claim_opened", "order", order, kit.empty_object())?
+    id
 }
 
 @derive(sql.Row)
@@ -204,11 +205,18 @@ priv fn claims_by_id(store: str, ids: str, order: sql.Query) -> Vec<ClaimSummary
     out
 }
 
-/// Opens a claim on an order that has sent something.
-pub fn claim_order(store: str, order: str, input: ClaimInput, by: str) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+/// Opens a claim on an order that has sent something; the claim's ID.
+pub fn claim_order(store: str, order: str, input: ClaimInput, by: str) -> str needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
     let o = lock_order_row(store, order)?
     if o.status != "confirmed" && o.status != "completed" { fail kit.refuse("conflict", "Nothing of this order can be claimed.") }
     open_claim(store, order, input, by)?
+}
+
+/// The claim a finished request made. A key stored by an earlier release names the order: its
+/// newest claim then.
+priv fn claim_made(store: str, order: str, made: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select id from claim where store_id = $store and order_id = $order and (id = $made or order_id = $made)
+        order by (id = $made) desc, created_at desc, id desc limit 1".scalar<str>()?
 }
 
 priv fn answered(id: str, input: ClaimAnswerInput) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, mail.Mailer } fails { http.Answered } {
@@ -245,12 +253,15 @@ pub layer ClaimsApi.Live: ClaimsApi needs { payment.Desk, sql.Db, sql.pg.Pg, kit
         }
     }
 
-    fn orders_open_claim(id: str, input: ClaimInput) -> cart.types.Order fails { http.Answered } {
+    fn orders_open_claim(id: str, input: ClaimInput) -> ClaimOpened fails { http.Answered } {
         let store = kit.need_scope("write")?
         try {
-            if kit.replay() is .None { claim_order(store, id, input, "staff")? }
-            kit.Ctx.made(id)
-            read_for_staff(id)?
+            let claim_id: str = match kit.replay() {
+                .None => claim_order(store, id, input, "staff")?,
+                .Some(made) => claim_made(store, id, made)?,
+            }
+            kit.Ctx.made(claim_id)
+            ClaimOpened { order: read_for_staff(id)?, claim_id }
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),
