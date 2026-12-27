@@ -20,8 +20,8 @@ brand text on labels has been blanked. Checked 27 December 2026.
 | `hoodie-detail.jpg` | <https://unsplash.com/photos/white-hoodie-and-distressed-jeans-kJXGTOY1wLQ> | Mediamodifier (<https://unsplash.com/@mediamodifier>) | square close crop |
 | `beanie.jpg` | <https://unsplash.com/photos/a-brown-knit-hat-Sied4fp3-Dc> | Nynne Schrøder (<https://unsplash.com/@seasonsdiary>) | square crop |
 | `beanie-detail.jpg` | <https://unsplash.com/photos/a-brown-knit-hat-Sied4fp3-Dc> | Nynne Schrøder (<https://unsplash.com/@seasonsdiary>) | square close crop |
-| `backpack.jpg` | <https://unsplash.com/photos/white-and-black-leather-handbag-VDow9qDDMKc> | K8 (<https://unsplash.com/@_k8_>) | square crop, label text blanked, brightened |
-| `backpack-open.jpg` | <https://unsplash.com/photos/white-and-black-nike-backpack-VCuSV_UJbBU> | K8 (<https://unsplash.com/@_k8_>) | square crop, brightened |
+| `backpack.jpg` | <https://unsplash.com/photos/white-and-black-leather-handbag-VDow9qDDMKc> | K8 (<https://unsplash.com/@_k8_>) | square crop, label text blanked, brightened, small flag tab covered |
+| `backpack-open.jpg` | <https://unsplash.com/photos/white-and-black-nike-backpack-VCuSV_UJbBU> | K8 (<https://unsplash.com/@_k8_>) | square crop, brightened, small flag tab covered |
 | `tote-tan.jpg` | <https://unsplash.com/photos/beige-eco-bag-1Pgq9ZpIatI> | Kelly Sikkema (<https://unsplash.com/@kellysikkema>) | square crop |
 | `tote-detail.jpg` | <https://unsplash.com/photos/beige-eco-bag-1Pgq9ZpIatI> | Kelly Sikkema (<https://unsplash.com/@kellysikkema>) | square close crop |
 | `wallet.jpg` | <https://unsplash.com/photos/a-black-wallet-sitting-on-top-of-a-white-table-lIbyDnJBi54> | Nubelson Fernandes (<https://unsplash.com/@nublson>) | square crop |
@@ -45,6 +45,6 @@ brand text on labels has been blanked. Checked 27 December 2026.
 | `throw.jpg` | <https://unsplash.com/photos/a-stack-of-blankets-folded-on-top-of-each-other-4S96_YvLd64> | Sergey Sokolov (<https://unsplash.com/@svsokolov>) | square crop |
 | `throw-detail.jpg` | <https://unsplash.com/photos/a-stack-of-blankets-folded-on-top-of-each-other-4S96_YvLd64> | Sergey Sokolov (<https://unsplash.com/@svsokolov>) | square close crop |
 | `notebook.jpg` | <https://unsplash.com/photos/a-green-notebook-sitting-on-top-of-a-wooden-table-KAnmK-kavKM> | Prophsee Journals (<https://unsplash.com/@prophsee>) | square crop |
-| `notebook-open.jpg` | <https://unsplash.com/photos/an-open-notebook-sitting-on-top-of-a-wooden-table-mtKV-bjjaGk> | Prophsee Journals (<https://unsplash.com/@prophsee>) | square crop |
+| `notebook-open.jpg` | <https://unsplash.com/photos/a-green-notebook-sitting-on-top-of-a-wooden-table-KAnmK-kavKM> | Prophsee Journals (<https://unsplash.com/@prophsee>) | square close crop |
 | `giftcard.jpg` | <https://unsplash.com/photos/brown-cardboard-box-on-white-table-PcyrQsX5f4w> | Ryul Davidson (<https://unsplash.com/@ryuldavidson>) | square crop |
 | `giftcard-note.jpg` | <https://unsplash.com/photos/white-paper-and-brown-envelope-xmddEHyCisc> | Kate Macate (<https://unsplash.com/@katemacate>) | square crop |

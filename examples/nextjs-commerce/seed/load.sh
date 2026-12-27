@@ -5,7 +5,7 @@
 #
 #   examples/nextjs-commerce/seed/load.sh <server address> <secret key>
 #
-# STOREFRONT_URL, when set, becomes the storefront's address (without it, it has none).
+# STOREFRONT_URL, when set, becomes the storefront's address (without it, the one it has stays).
 #
 # The pictures are uploaded, not served by the storefront, so that the file holds no storefront
 # address and the server knows their sizes and makes the smaller widths itself. Needs sh, curl and
@@ -42,7 +42,14 @@ for file in pictures/*.jpg; do
     echo "s|{{$name}}|$url|g" >>"$work/urls.sed"
 done
 # Where the storefront is served, for links in mails and after payment.
-[ -z "${STOREFRONT_URL:-}" ] || echo "s|\"urls\":\[\]|\"urls\":[\"${STOREFRONT_URL%/}\"]|" >>"$work/urls.sed"
+# A line without `urls` would clear them: without STOREFRONT_URL, send back the ones it has
+# (none before the first run, when this asks for a storefront that is not there yet).
+if [ -n "${STOREFRONT_URL:-}" ]; then
+    urls="\"${STOREFRONT_URL%/}\""
+else
+    urls=$(call "$api/v1/admin/storefronts/main" 2>/dev/null | sed -n 's/.*"urls":\[\([^]]*\)\].*/\1/p') || urls=
+fi
+[ -z "$urls" ] || echo "s|\"kind\":\"both\",|&\"urls\":[$urls],|" >>"$work/urls.sed"
 sed -f "$work/urls.sed" shop.jsonl >"$work/shop.jsonl"
 
 reply=$(call -H 'Content-Type: application/x-ndjson' --data-binary "@$work/shop.jsonl" \
