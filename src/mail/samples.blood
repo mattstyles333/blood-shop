@@ -79,7 +79,15 @@ pub fn sample_forms() -> Vec<(str, Facts)> {
     taken.delivery = .None
     taken.taken_off = [cloth()]
     taken.to_come = [glasses()]
+    let made = sample_order()
+    made.ready = .Some("Ready 5 to 10 working days after we have your prescription")
+    made.delivery_on_top = true
+    let by_card = sample_news_back([Back { to: .GiftCard, amount: 1000, currency: "GBP", last4: "7Q4K" }, Back { to: .Card, amount: 5495, currency: "GBP" }])
     [
+        ("order_placed.made_to_order", Facts.OrderPlaced { order: made }),
+        ("answer_needed.pd", Facts.AnswerNeeded { number: "A-1042", page: "/orders/ord_2f9c1a", asked: ["We still need your pupillary distance (PD)."], pd: .Some("We still need your pupillary distance (PD).") }),
+        ("order_cancelled.gift_card", by_card),
+        ("order_cancelled.unpaid", sample_news_back([])),
         ("order_paid.part", Facts.OrderPaid { order: part_paid }),
         ("refunded.taken_off", Facts.Refunded { refund: taken }),
         ("refunded.credit", Facts.Refunded { refund: sample_refund([(RefundTo.StoreCredit, 2895)]) }),
@@ -113,9 +121,32 @@ fn sample_news(news: News) -> Facts {
         told.items = []
         told.amount = .Some((4497, "GBP"))
     }
-    if news == .Cancelled { told.refunding = true }
+    if news == .Cancelled { told.back = [Back { to: .Card, amount: 6495, currency: "GBP" }] }
     if news == .ReturnRejected { told.message = .Some("Worn items cannot come back.") }
     Facts.Order { told }
+}
+
+priv fn sample_news_back(back: Vec<Back>) -> Facts {
+    Facts.Order { told: NewsFacts { news: .Cancelled, number: "A-1042", page: "/orders/ord_2f9c1a", items: [glasses()], back: back.clone() } }
+}
+
+/// A form whose facts hold words of the shopper's language, as they are read for that language.
+priv fn in_language(facts: Facts, locale: str) -> Facts {
+    match facts {
+        Facts.OrderPlaced { order } => {
+            let held = order.clone()
+            if held.ready is .Some(_) && cart.estimate(locale.clone(), .Some(engine.LeadRange.new(5u32, 10u32)), .Some(cart.AFTER_PRESCRIPTION.clone()), .None) is .Some(said) {
+                held.ready = .Some(said.text.clone())
+            }
+            Facts.OrderPlaced { order: held }
+        },
+        Facts.AnswerNeeded { number, page, asked, pd } => {
+            if pd is .None { return facts.clone() }
+            let said: str = text.say(locale, "need.pd") ?? ""
+            Facts.AnswerNeeded { number: number.clone(), page: page.clone(), asked: [said.clone()], pd: .Some(said) }
+        },
+        _ => facts.clone(),
+    }
 }
 
 priv fn without_quantity(item: Item) -> Item {
@@ -139,7 +170,7 @@ pub fn sample_facts() -> Vec<Facts> {
         Facts.OrderPaid { order: invoice_paid() },
         Facts.OrderChanged { order: invoice_paid() },
         Facts.OrderConfirmed { order: sample_order(), waits: true },
-        Facts.AnswerNeeded { number: "A-1042", page: "/orders/ord_2f9c1a", asked: ["Name to engrave", "Proof of trade"] },
+        Facts.AnswerNeeded { number: "A-1042", page: "/orders/ord_2f9c1a", asked: ["Name to engrave", "Proof of trade"], pd: .None },
         Facts.Shipped { number: "A-1042", page: "/orders/ord_2f9c1a", items: [glasses(), cloth()], to_come: [], carrier: .Some("Example Post"), tracking_number: .Some("EP123456789GB"), tracking_url: .Some("https://post.example/track/EP123456789GB") },
         Facts.Refunded { refund: sample_refund([(RefundTo.Card, 2895)]) },
         Facts.QuoteOffered { number: "Q-77", page: "/quotes/quo_2f9c1a", currency: "GBP", items: [glasses(), cloth()], sums: Sums { subtotal: .Some(6300), delivery: .Some(495), tax: .Some(1359), tax_included: false, total: 8154 }, expires_at: .Some("2027-01-31") },
@@ -167,7 +198,7 @@ pub fn sample_files() -> Vec<(str, str)> {
     for (name, facts) in sample_forms() { all.push((name.clone(), facts.clone())) }
     for (kind, facts) in all {
         for locale in ["en", "fr", "de"] {
-            let mail = render(sample_shop_in(locale), locale, facts.clone())
+            let mail = render(sample_shop_in(locale), locale, in_language(facts, locale))
             let subject: str = escaped(mail.subject)
             index.push("<h2>$kind $locale: $subject</h2>\n<p><a href=\"$kind.$locale.html\">HTML</a> <a href=\"$kind.$locale.txt\">text</a></p>\n<iframe src=\"$kind.$locale.html\" title=\"$kind $locale\" loading=\"lazy\"></iframe>\n")
             let plain: str = mail.text.clone()
