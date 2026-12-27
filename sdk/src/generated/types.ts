@@ -11264,7 +11264,7 @@ export interface MailWording {
   subject: string;
   /** @example "Thank you for choosing {shop}." */
   opening: string;
-  /** @example "Questions? Reply to this mail." */
+  /** @example "Questions? Reply to this email." */
   closing: string;
   /**
    * What may be written in braces in this mail.
@@ -11292,7 +11292,7 @@ export interface Wording {
   opening?: string;
   /**
    * A paragraph at the end, before the shop's notes.
-   * @example "Questions? Reply to this mail."
+   * @example "Questions? Reply to this email."
    */
   closing?: string;
 }
