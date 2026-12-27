@@ -20,8 +20,8 @@ brand text on labels has been blanked. Checked 27 December 2026.
 | `hoodie-detail.jpg` | <https://unsplash.com/photos/white-hoodie-and-distressed-jeans-kJXGTOY1wLQ> | Mediamodifier (<https://unsplash.com/@mediamodifier>) | square close crop |
 | `beanie.jpg` | <https://unsplash.com/photos/a-brown-knit-hat-Sied4fp3-Dc> | Nynne Schrøder (<https://unsplash.com/@seasonsdiary>) | square crop |
 | `beanie-detail.jpg` | <https://unsplash.com/photos/a-brown-knit-hat-Sied4fp3-Dc> | Nynne Schrøder (<https://unsplash.com/@seasonsdiary>) | square close crop |
-| `backpack.jpg` | <https://unsplash.com/photos/white-and-black-leather-handbag-VDow9qDDMKc> | K8 (<https://unsplash.com/@_k8_>) | square crop, label text blanked |
-| `backpack-open.jpg` | <https://unsplash.com/photos/white-and-black-nike-backpack-VCuSV_UJbBU> | K8 (<https://unsplash.com/@_k8_>) | square crop |
+| `backpack.jpg` | <https://unsplash.com/photos/white-and-black-leather-handbag-VDow9qDDMKc> | K8 (<https://unsplash.com/@_k8_>) | square crop, label text blanked, brightened |
+| `backpack-open.jpg` | <https://unsplash.com/photos/white-and-black-nike-backpack-VCuSV_UJbBU> | K8 (<https://unsplash.com/@_k8_>) | square crop, brightened |
 | `tote-tan.jpg` | <https://unsplash.com/photos/beige-eco-bag-1Pgq9ZpIatI> | Kelly Sikkema (<https://unsplash.com/@kellysikkema>) | square crop |
 | `tote-detail.jpg` | <https://unsplash.com/photos/beige-eco-bag-1Pgq9ZpIatI> | Kelly Sikkema (<https://unsplash.com/@kellysikkema>) | square close crop |
 | `wallet.jpg` | <https://unsplash.com/photos/a-black-wallet-sitting-on-top-of-a-white-table-lIbyDnJBi54> | Nubelson Fernandes (<https://unsplash.com/@nublson>) | square crop |
@@ -38,8 +38,8 @@ brand text on labels has been blanked. Checked 27 December 2026.
 | `bowls-detail.jpg` | <https://unsplash.com/photos/five-round-white-ceramic-bowls-on-white-surface-SITGdvztUdg> | Tom Crew (<https://unsplash.com/@tomcrewceramics>) | square close crop |
 | `vase.jpg` | <https://unsplash.com/photos/a-white-vase-sitting-on-top-of-a-table-giRMqme_f-Q> | Jocelyn Morales (<https://unsplash.com/@molnj>) | square crop |
 | `vase-detail.jpg` | <https://unsplash.com/photos/a-white-vase-sitting-on-top-of-a-table-giRMqme_f-Q> | Jocelyn Morales (<https://unsplash.com/@molnj>) | square close crop |
-| `candle.jpg` | <https://unsplash.com/photos/a-fish-in-a-white-bowl-bOEo5FF6RwM> | choose your stories (<https://unsplash.com/@chooseyourstories>) | square crop |
-| `candle-detail.jpg` | <https://unsplash.com/photos/a-plant-in-a-white-bowl-My3tXLxcG3I> | choose your stories (<https://unsplash.com/@chooseyourstories>) | square crop |
+| `candle.jpg` | <https://unsplash.com/photos/a-fish-in-a-white-bowl-bOEo5FF6RwM> | choose your stories (<https://unsplash.com/@chooseyourstories>) | square crop, brightened |
+| `candle-detail.jpg` | <https://unsplash.com/photos/a-plant-in-a-white-bowl-My3tXLxcG3I> | choose your stories (<https://unsplash.com/@chooseyourstories>) | square crop, brightened |
 | `cushion.jpg` | <https://unsplash.com/photos/a-white-pillow-sitting-on-top-of-a-bed-next-to-a-plant-UC2M_SdOUUA> | personalgraphic.com (<https://unsplash.com/@personal_graphic>) | square crop |
 | `cushion-detail.jpg` | <https://unsplash.com/photos/a-white-pillow-sitting-on-top-of-a-bed-next-to-a-plant-UC2M_SdOUUA> | personalgraphic.com (<https://unsplash.com/@personal_graphic>) | square close crop |
 | `throw.jpg` | <https://unsplash.com/photos/a-stack-of-blankets-folded-on-top-of-each-other-4S96_YvLd64> | Sergey Sokolov (<https://unsplash.com/@svsokolov>) | square crop |
