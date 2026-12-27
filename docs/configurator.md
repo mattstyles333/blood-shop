@@ -35,6 +35,24 @@ to it is refused as `not_applicable`), and a line with no `line_total` has no fi
 
 Read `hidden_fields` before a field's `required`: a hidden field is not asked, whatever that says.
 
+## Your own words on the preset's fields
+
+The preset's labels and hints are the platform's. `field_words` puts the shop's own in their place,
+in the shop's language, by field ID:
+
+```json
+{"id":"rx","kind":"form","label":"Prescription","preset":"optical_rx",
+ "field_words":{"pd":{"help":"Not on your prescription? We'll help you measure it."},
+                "right_sphere":{"label":"Right sphere (SPH)"}}}
+```
+
+Only the fields this step's own settings make can be named (`add`, `prism`, `second_prism` and `pd`
+change which); another ID is refused and the refusal lists them. An empty `help` takes the preset's
+hint away, an empty `label` is refused (200 bytes at most, a `help` 2000). Without `preset` the
+words stand on the fields themselves. A translation of `steps.<step>.fields.<id>.label` or `help`
+still wins in its language, and turns `stale` when these words change; a language without one shows
+the shop's words, as it does a shop's own fields.
+
 ## What an order keeps
 
 A cart keeps everything typed. An order is placed with `counted_answers`, which drops hidden fields,

@@ -269,6 +269,38 @@ priv fn add_rules(mut f: Faults, v: std.json.Value, path: str, mut steps: Vec<St
     }
 }
 
+/// The shop's own labels and hints on the fields the preset has just made, so that everything that
+/// reads the form shows them. An empty hint takes the preset's away.
+priv fn read_field_words(mut f: Faults, v: std.json.Value, path: str, mut step: Step) {
+    let .Some(found) = member(v, "field_words") else { return }
+    let words: std.json.Value = found.to_owned()
+    let here: str = "$path.field_words"
+    if !words.is_object() {
+        f.add(here, "invalid_type", "Must be an object.")
+        return
+    }
+    for i in 0..member_count(words) {
+        let id: str = member_key(words, i)
+        let at: str = "$here.$id"
+        // The database keeps the last of two, and only the first would be checked here.
+        for j in 0..i {
+            if member_key(words, j) == id { f.add(at, "duplicate", "Key written twice.") }
+        }
+        let .Some(n) = find_field(step.fields, id) else {
+            let ids: Vec<str> = []
+            for field in step.fields { ids.push(field.id.clone()) }
+            let listed: str = std.text.join(ids, ", ")
+            f.add(at, "unknown_field", "The preset of step `${step.id}` makes no such field. It makes: $listed.")
+            continue
+        }
+        let .Some(own) = member(words, id) else { continue }
+        let entry: std.json.Value = own.to_owned()
+        if !check_object(mut f, entry, at, ["label", "help"]) { continue }
+        if member(entry, "label").is_some() { step.fields[n].label = required_text(mut f, entry, at, "label") }
+        if member(entry, "help").is_some() { step.fields[n].help = text_at(mut f, entry, at, "help", 2000) }
+    }
+}
+
 /// `{"<key>": <array>}` for the preset's generated text.
 priv fn wrapped(key: str, array: str) -> std.json.Value {
     try { std.json.Value.parse("{\"$key\":$array}")? } catch { std.json.Bad { .. } => std.json.Value.Null }
@@ -280,7 +312,7 @@ priv fn kind_keys(kind: StepKind) -> Vec<str> {
         .Choice => ["options"],
         .MultiChoice => ["options", "min", "max"],
         .Text => ["max_length", "price", "status", "charge"],
-        .Form => ["fields", "rules", "preset", "sph_cyl", "pd", "add", "prism", "pd_blank", "second_prism", "price", "status", "charge", "may_defer", "private", "read_from"],
+        .Form => ["fields", "rules", "preset", "sph_cyl", "pd", "add", "prism", "pd_blank", "second_prism", "field_words", "price", "status", "charge", "may_defer", "private", "read_from"],
         .File => ["accept", "price", "status", "charge", "may_defer", "private"],
     }
 }
@@ -410,6 +442,9 @@ pub fn read_step(mut f: Faults, v: std.json.Value, path: str, mut steps: Vec<Ste
             add_fields(mut f, wrapped("fields", optical_fields(pd != .None, add, prism, second)), path, mut step)
             ask_when(mut step, add_when, ["add"])
             ask_when(mut step, prism_when, ["prism", "base", "prism_2", "base_2"])
+            read_field_words(mut f, v, path, mut step)
+        } else if member(v, "field_words").is_some() {
+            f.add("$path.field_words", "invalid_value", "Only on an optical_rx form; write the words on the fields themselves.")
         }
         add_fields(mut f, v, path, mut step)
         if step.fields.is_empty() { f.add("$path.fields", "required", "A form needs fields.") }

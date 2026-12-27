@@ -6329,6 +6329,12 @@ export interface LensStep {
   add?: boolean | LensCondition;
   /** `false` leaves the fields out; a condition asks them only while it holds. */
   prism?: boolean | LensCondition;
+  /** Only with `preset`: the shop's own words on the preset's fields, by field ID (`pd`, `right_sphere`, `left_add`, ...). An ID the preset does not make here is refused, and the refusal lists those it does. For example `{"pd":{"help":"Not sure? We can measure it."}}`. */
+  field_words?: Record<string, {
+  label?: string;
+  /** Empty takes the preset's hint away. */
+  help?: string;
+}>;
   /** Preset: two prisms per eye. */
   second_prism?: boolean;
   /** `form`, `file`: may be sent after ordering. Such a step has no price. */
