@@ -55,8 +55,10 @@ A second prism without a first is refused. A product limit on `right_prism` does
 
 ## A PD asked for after ordering
 
-The preset's `pd` field has a `help` that says what a PD is, in millimetres, and where to find it,
-in English, French and German. A translation of `steps.<step>.fields.pd.help` replaces it.
+The preset's `pd` field has a `help` that says what a PD is, in millimetres, and that it is not
+always on the prescription, in English, French and German. A translation of
+`steps.<step>.fields.pd.help` replaces it. A translation is only for another language than the shop's
+own.
 
 ```json
 {"id":"rx","kind":"form","label":"Prescription","preset":"optical_rx",
