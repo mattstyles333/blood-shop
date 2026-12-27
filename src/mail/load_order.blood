@@ -689,8 +689,8 @@ priv struct BackRow {
     amount: i64,
 }
 
-/// The refunds asked for with the cancel or since, done or still with the provider, by where the
-/// money goes.
+/// The refunds still with the provider, whenever asked, and those done since the cancel, by where
+/// the money goes.
 priv fn going_back(store: str, order: str) -> Vec<Back> needs { sql.Db } fails { sql.Error } {
     let rows = sql"select way, last4, currency, sum(amount)::bigint as amount from (
             select case when g.last4 is not null then 'gift_card'
@@ -704,7 +704,7 @@ priv fn going_back(store: str, order: str) -> Vec<Back> needs { sql.Db } fails {
                 join payment p on p.store_id = r.store_id and p.id = r.payment_id
                 left join lateral (select c.last4 from credit_entry e join credit_account c on c.store_id = e.store_id and c.id = e.account_id
                     where e.store_id = p.store_id and e.payment_id = p.id and e.kind = 'spend' and c.kind = 'gift_card' limit 1) g on true
-            where r.store_id = $store and r.order_id = $order and r.status in ('pending', 'done') and r.created_at >= o.cancelled_at
+            where r.store_id = $store and r.order_id = $order and (r.status = 'pending' or (r.status = 'done' and r.created_at >= o.cancelled_at))
         ) x group by way, last4, currency order by way, last4".query_as<BackRow>()?
     let out: Vec<Back> = []
     for r in rows {
