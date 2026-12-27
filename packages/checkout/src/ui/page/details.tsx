@@ -152,7 +152,8 @@ export function Address({ draft, fault }: Said) {
   // A person known to the shop has the address there, without a press.
   const used = useRef<string>(undefined);
   useEffect(() => {
-    if (!saved || values.shippingAddress || used.current === saved.id) return;
+    // What was typed here stands, also after a look at collection.
+    if (!saved || values.shippingAddress || draft.value("line1") || used.current === saved.id) return;
     used.current = saved.id;
     const a = saved.address;
     draft.fill({ ...a, name: `${a.first_name} ${a.last_name}`.trim() } as Partial<Record<Key, string>>);

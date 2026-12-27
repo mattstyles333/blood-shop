@@ -1,0 +1,55 @@
+namespace engine
+
+/// A frame at 100.00 (`std`, 20%) with lenses at 60.00 (`zero`) on one line.
+priv fn pair(inclusive: bool) -> CartFacts {
+    let line = money_item("pair", 16000, 1, "std")
+    line.split = [ClassPrice { tax_class: "std", unit: 10000, charge: 0 }, ClassPrice { tax_class: "zero", unit: 6000, charge: 0 }]
+    let c = money_cart(inclusive, [line])
+    c.zones = money_delivery(0, .None)
+    c
+}
+
+/// `class net+tax` for each part of the first line, then the total.
+priv fn parts_said(c: CartFacts) -> str {
+    let r = try { total_cart(c)? } catch { _ => return "failed" }
+    let out: str = ""
+    for p in r.lines[0u64].tax_parts {
+        out.push("${p.tax_class} ${p.net}+${p.tax}, ")
+    }
+    "$out${r.total}"
+}
+
+test "each class is taxed at its own rate, in or on top of the price" {
+    // 10000 holds 10000/6 = 1666.67 of tax; on top of 10000 the tax is 2000.
+    assert parts_said(pair(true)) == "std 8333+1667, zero 6000+0, 16000"
+    assert parts_said(pair(false)) == "std 10000+2000, zero 6000+0, 18000"
+}
+
+test "a discount is shared over the classes by value" {
+    // 16.00 off 160.00: 10.00 off the frame, 6.00 off the lenses.
+    let c = pair(true)
+    c.discounts = [money_off("d", .Amount, 1600)]
+    assert parts_said(c) == "std 7500+1500, zero 5400+0, 14400"
+}
+
+test "the odd penny of a discount goes to the largest class" {
+    // 1.00 off 3.00 of 2.00 and 1.00: 0.66 and 0.33, the penny to the first: 1.33 and 0.67.
+    let c = pair(true)
+    c.lines[0u64].unit_amount = .Some(300)
+    c.lines[0u64].split = [ClassPrice { tax_class: "std", unit: 200, charge: 0 }, ClassPrice { tax_class: "zero", unit: 100, charge: 0 }]
+    c.discounts = [money_off("d", .Amount, 100)]
+    assert parts_said(c) == "std 111+22, zero 67+0, 200"
+}
+
+test "an exempt buyer pays each class without its own tax" {
+    let c = pair(true)
+    c.tax_exempt = true
+    assert parts_said(c) == "std 8333+0, zero 6000+0, 14333"
+}
+
+test "a price set over the configured one is shared the same way" {
+    // Half of 160.00: 50.00 and 30.00; 50.00 holds 8.33.
+    let c = pair(true)
+    c.lines[0u64].unit_amount = .Some(8000)
+    assert parts_said(c) == "std 4167+833, zero 3000+0, 8000"
+}

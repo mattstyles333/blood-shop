@@ -1,0 +1,94 @@
+/// The words of the Tax page: percents, shares, classes and schemes. Values in, values out.
+namespace admin
+
+/// Parts per million as a percent, exactly: 462500 is "46.25".
+pub fn percent_of(ppm: i64) -> str {
+    let part: str = "${ppm % 10000i64}"
+    while part.len() < 4u64 {
+        part = "0$part"
+    }
+    while part.ends_with("0") {
+        part = part[0u64..part.len() - 1u64].clone()
+    }
+    if part.is_empty() { "${ppm / 10000i64}" } else { "${ppm / 10000i64}.$part" }
+}
+
+/// A percent as a person types it, 0 to 100 with at most four places, as parts per million.
+pub fn ppm_of(text: str) -> Option<i64> {
+    let s: str = std.text.replace(text.trim(), ",", ".")
+    if s.ends_with("%") { s = s[0u64..s.len() - 1u64].trim().clone() }
+    let halves = s.split(".")
+    if halves.len() > 2u64 { return .None }
+    let whole: str = halves[0u64].clone()
+    let part: str = if halves.len() > 1u64 { halves[1u64].clone() } else { "" }
+    if whole.len() + part.len() == 0u64 || whole.len() > 3u64 || part.len() > 4u64 { return .None }
+    while part.len() < 4u64 {
+        part.push("0")
+    }
+    let digits: str = "$whole$part"
+    for i in 0u64..digits.len() {
+        if digits.byte(i) < 48u8 || digits.byte(i) > 57u8 { return .None }
+    }
+    let n: i64 = try { std.num.parse_i64(digits)? } catch { std.Malformed { .. } => -1i64, std.Overflow { .. } => -1i64 }
+    if n < 0i64 || n > 1000000i64 { .None } else { .Some(n) }
+}
+
+fn untaxed_words(code: str) -> str {
+    match code { "zero_rated" => "zero-rated", "outside_scope" => "outside the tax", _ => "exempt" }
+}
+
+/// What a rate row does to a price, in one sentence.
+pub fn share_sentence(rate_ppm: i64, taxable_ppm: i64, taxable_of: str, untaxed_as: str) -> str {
+    if rate_ppm == 0i64 { return "The whole price is ${untaxed_words(untaxed_as)}" }
+    if taxable_ppm >= 1000000i64 { return "The whole price is taxed at ${percent_of(rate_ppm)}%" }
+    let of_: str = if taxable_of == "net" { "the price before tax" } else { "the price" }
+    "${percent_of(taxable_ppm)}% of $of_ is taxed at ${percent_of(rate_ppm)}%, the rest is ${untaxed_words(untaxed_as)}"
+}
+
+/// What one part of an amount is charged as.
+pub fn part_words(treatment: str, rate_ppm: i64) -> str {
+    match treatment {
+        "taxed" => "Taxed at ${percent_of(rate_ppm)}%",
+        "zero_rated" => "Zero-rated",
+        "outside_scope" => "Outside the tax",
+        "reverse_charge" => "Reverse charge: the buyer accounts for it",
+        _ => "Exempt",
+    }
+}
+
+/// A class's name for staff; a class nobody named shows its code as a word.
+pub fn class_name(name: str, code: str) -> str {
+    if name.is_empty() || name == code { words(code) } else { name.clone() }
+}
+
+fn schemes() -> Vec<(str, str)> {
+    [("domestic", "Registered in that country"), ("oss", "EU One Stop Shop (OSS)"), ("ioss", "EU Import One Stop Shop (IOSS)")]
+}
+
+fn scheme_words(code: str) -> str {
+    for (value, label) in schemes() {
+        if value == code { return label.clone() }
+    }
+    code.clone()
+}
+
+/// A day as `27 Dec 2026`.
+fn day_of(date: str) -> str { when("${date}T00:00").split(",")[0u64].clone() }
+
+/// A code made from a name: lower case letters and digits, `_` between.
+fn code_from(name: str) -> str {
+    let lower: str = std.text.lower(name.trim())
+    let out: str = ""
+    let gap: bool = false
+    for i in 0u64..lower.len() {
+        let b = lower.byte(i)
+        if (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) {
+            if gap && !out.is_empty() { out.push("_") }
+            gap = false
+            out.push(lower[i..i + 1u64])
+        } else if b < 128u8 {
+            gap = true
+        }
+    }
+    out
+}

@@ -62,6 +62,9 @@ pub struct Good {
     /// How the shop says the price of one unit is made up; a custom line only.
     pub parts: Vec<CustomPart> = [],
     pub tax_class: str,
+    /// The unit price and once-only charge by tax class, when the configurator names another class
+    /// than `tax_class`; else empty.
+    pub split: Vec<engine.ClassPrice> = [],
     pub weight_g: i64,
     /// The shopper sends an item in first, so no delivery time can be said.
     pub sent_in: bool,
@@ -131,12 +134,14 @@ priv fn price_context(has_group_lists: bool, move company: Option<str>, move cus
     price.cart_context(price.context()?, company, priced_for, currency)
 }
 
-priv fn variants(store: str, storefront: str, hidden: str, ids: Vec<str>) -> Map<str, VariantRow> needs { sql.Db } fails { sql.Error } {
+priv fn variants(store: str, storefront: str, hidden: str, country: str, ids: Vec<str>) -> Map<str, VariantRow> needs { sql.Db } fails { sql.Error } {
     let out: Map<str, VariantRow> = Map.new()
     if ids.len() == 0u64 { return out }
     let wanted = std.json.encode(ids)
     let open = catalog.open_condition(sql"p.id", hidden)
-    let rows = sql"select v.id, v.sku::text as sku, v.title, v.options::text as options, v.weight_g::bigint as weight_g, v.stock_policy,
+    let free = stock.free_of(store, sql"v.id", country)
+    let policy = stock.policy_for(store, country)
+    let rows = sql"select v.id, v.sku::text as sku, v.title, v.options::text as options, v.weight_g::bigint as weight_g, $policy as stock_policy,
             p.id as product_id, p.handle, p.title as product_title, p.kind, p.tax_class, p.requires_configuration,
             p.intake_required, p.gift_amounts::text as gift_amounts,
             p.lead_min_days::bigint as lead_min_days, p.lead_max_days::bigint as lead_max_days,
@@ -145,7 +150,7 @@ priv fn variants(store: str, storefront: str, hidden: str, ids: Vec<str>) -> Map
                 where ps.store_id = v.store_id and ps.product_id = p.id and ps.storefront_id = $storefront))) as shown,
             m.id as image_id, m.url as image_url, m.alt as image_alt, m.kind as image_kind, m.role as image_role,
             m.width::bigint as image_width, m.height::bigint as image_height,
-            coalesce((select sum(s.on_hand - s.reserved) from stock s where s.store_id = v.store_id and s.variant_id = v.id), 0)::bigint as free
+            $free as free
         from variant v
         join product p on p.store_id = v.store_id and p.id = v.product_id
         left join lateral (select * from media m where m.store_id = v.store_id and m.product_id = p.id and m.kind = 'image'
@@ -346,7 +351,8 @@ pub fn read(head: HeadRow, cart_id: str, lines: Vec<LineRow>, ladders: bool, lim
     for line in lines {
         if line.variant_id is .Some(id) { ids.push(id.clone()) }
     }
-    let found = variants(store, storefront, kept.products.clone(), ids)?
+    let country = stock.cart_country(store, cart_id, head.market_id)?
+    let found = variants(store, storefront, kept.products.clone(), country, ids)?
 
     let wanted: Vec<price.Wanted> = []
     let priced: Vec<str> = []
@@ -512,6 +518,7 @@ pub fn read(head: HeadRow, cart_id: str, lines: Vec<LineRow>, ladders: bool, lim
                     let c = done.configuration.clone()
                     good.unit = amount_of(c.unit.clone())
                     good.line_charge = amount_of(c.line_charge.clone())
+                    good.split = by_class(done.tax_split.view_of(), good.tax_class, good.unit ?? 0, good.line_charge ?? 0)
                     good.on_request = c.status is engine.ConfigurationStatus.OnRequest
                     // With no price of its own here, the line says the basket's one sentence for that,
                     // and not the engine's as well.
@@ -530,6 +537,23 @@ pub fn read(head: HeadRow, cart_id: str, lines: Vec<LineRow>, ladders: bool, lim
     }
     price_bundles(store, ctx.currency, lines, prices, mut by_line)?
     Goods { sees: ctx.sees, by_line }
+}
+
+/// A configured price by tax class: what the configurator named, and the rest in the product's
+/// class. Empty when all of it is the product's.
+pub fn by_class(named: [engine.ClassPrice], tax_class: str, unit: i64, charge: i64) -> Vec<engine.ClassPrice> {
+    let others: Vec<engine.ClassPrice> = []
+    let rest = engine.ClassPrice { tax_class: tax_class.clone(), unit, charge }
+    for c in named {
+        if c.tax_class == tax_class { continue }
+        rest.unit = rest.unit.saturating_sub(c.unit)
+        rest.charge = rest.charge.saturating_sub(c.charge)
+        others.push(c.clone())
+    }
+    if others.is_empty() { return [] }
+    let out: Vec<engine.ClassPrice> = [rest]
+    for c in others { out.push(c.clone()) }
+    out
 }
 
 /// Of the private answers a line kept, those `doc` still asks for: a step that is gone, or a
@@ -668,6 +692,13 @@ priv fn fault(path: str, code: str, message: str) -> engine.ProblemField {
 /// Checks every wish at once, in a fixed number of queries. Anything that cannot be bought here,
 /// or answers that are wrong or missing, is a fault, and then nothing is picked.
 pub fn pick(head: HeadRow, cart_id: str, wishes: Vec<Wish>) -> Picks needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let country = stock.cart_country(kit.Ctx.caller().store_id ?? "", cart_id, head.market_id)?
+    pick_for(head, cart_id, wishes, country)?
+}
+
+/// `pick` for a parcel going to `country`, where the cart's own address no longer says: an order
+/// that is being changed.
+pub fn pick_for(head: HeadRow, cart_id: str, wishes: Vec<Wish>, country: str) -> Picks needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
     let HeadRow { company_id: company, customer_id: customer, currency, storefront_id: storefront, .. } = head.clone()
     let kept = catalog.hidden_for_basket(kit.Ctx.caller().store_id ?? "", head.has_ranges, company.clone(), customer.clone())?
     let ctx = price_context(head.has_group_lists, move company, customer.clone(), move currency)?
@@ -692,7 +723,7 @@ pub fn pick(head: HeadRow, cart_id: str, wishes: Vec<Wish>) -> Picks needs { sql
     for id in ids {
         if id.len() > 0u64 { known.push(id.clone()) }
     }
-    let found = variants(store, storefront, kept.products.clone(), known)?
+    let found = variants(store, storefront, kept.products.clone(), country, known)?
 
     let wanted: Vec<price.Wanted> = []
     for i in 0u64..wishes.len() { wanted.push(price.Wanted { variant_id: ids[i].clone(), quantity: wishes[i].quantity }) }

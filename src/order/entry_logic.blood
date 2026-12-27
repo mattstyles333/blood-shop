@@ -1,0 +1,66 @@
+/// The tax a charge or credit note of the ledger bears, part by part (pure).
+namespace order
+
+/// `a` less `b`, one row for each treatment, rate and share.
+pub fn parts_less(a: Vec<engine.TaxPart>, b: Vec<engine.TaxPart>) -> Vec<engine.TaxPart> {
+    let all: Vec<engine.TaxPart> = a.clone()
+    for p in b { all.push(engine.part_of(p.clone(), 0 - p.net, 0 - p.tax)) }
+    engine.tax_sums(all)
+}
+
+priv fn gross_in(parts: Vec<engine.TaxPart>) -> i64 {
+    let sum: i64 = 0
+    for p in parts { sum += p.net + p.tax }
+    sum
+}
+
+/// `gross` of the parts `of`, its tax the share that `of` holds.
+priv fn share_of(of: Vec<engine.TaxPart>, gross: i64) -> Vec<engine.TaxPart> fails { std.Overflow, engine.BadMoneyInput } {
+    let net: i64 = 0
+    let tax: i64 = 0
+    for p in of {
+        net += std.num.max(p.net, 0)
+        tax += std.num.max(p.tax, 0)
+    }
+    if net + tax <= 0 || gross <= 0 { return [] }
+    let split = engine.spread(gross, [tax, net])?
+    engine.apportion(of.clone(), gross, split[0u64])?
+}
+
+/// The units `before + 1` to `before + units` of a line sold as `sold`, counted as `unit_share`
+/// counts them: what the units before them leave, less what they leave too. So the units that stay
+/// have exactly the parts their invoice gives them.
+pub fn units_parts(sold: Vec<engine.TaxPart>, total: i64, tax: i64, quantity: i64, before: i64, units: i64) -> Vec<engine.TaxPart> fails { std.Overflow, engine.BadMoneyInput } {
+    if quantity <= 0 || units <= 0 { return [] }
+    let upper: i64 = quantity - before
+    let lower: i64 = upper - units
+    let had = engine.apportion(sold.clone(), total * upper / quantity, tax * upper / quantity)?
+    let kept = engine.apportion(sold.clone(), total * lower / quantity, tax * lower / quantity)?
+    parts_less(had, kept)
+}
+
+/// The parts of a credit note of `amount`. `known` says what is given back, empty for money that is
+/// for no thing in particular. `left` is what charges less credit notes still have by row, none
+/// where an entry from before does not say. No row gives back more than it has left, and what no
+/// thing accounts for is shared over what is left. Empty where the parts cannot be told.
+pub fn credit_parts(known: Vec<engine.TaxPart>, left: Option<Vec<engine.TaxPart>>, amount: i64) -> Vec<engine.TaxPart> fails { std.Overflow, engine.BadMoneyInput } {
+    let said = engine.tax_sums(known)
+    let taken: Vec<engine.TaxPart> = if gross_in(said.clone()) > amount { share_of(said.clone(), amount)? } else { said }
+    if left is .Some(open) {
+        let inside: Vec<engine.TaxPart> = []
+        for p in taken {
+            for q in open {
+                if !engine.same_row(q.clone(), p.clone()) { continue }
+                inside.push(engine.part_of(p.clone(), std.num.max(std.num.min(p.net, q.net), 0), std.num.max(std.num.min(p.tax, q.tax), 0)))
+                break
+            }
+        }
+        taken = inside
+        let rest: i64 = amount - gross_in(taken.clone())
+        if rest > 0 {
+            for p in share_of(parts_less(open.clone(), taken.clone()), rest)? { taken.push(p.clone()) }
+        }
+    }
+    if gross_in(taken.clone()) != amount { return [] }
+    engine.tax_sums(taken)
+}

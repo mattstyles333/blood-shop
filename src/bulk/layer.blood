@@ -79,6 +79,18 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         need_export(store, id)?
     }
 
+    fn exports_list(req: http.Request, limit: Option<u64>, cursor: Option<str>) -> kit.List<Export> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let given = kit.need_list("exports", req, cursor)?
+        let parts = kit.list_conditions(given)
+        let found = try { export_page(store, mut parts, kit.list_key(given), kit.list_order(given), size + 1u64)? } catch { e => fail kit.db_error(e) }
+        let page = kit.page(move found, size, |r: PageRow| kit.list_cursor(given, r.sort_key, r.id))
+        let data: Vec<Export> = []
+        for r in page.data { data.push(need_export(store, r.id)?) }
+        kit.List { data, page: page.page.clone() }
+    }
+
     fn exports_file(token: str) -> http.Response fails { http.Answered } {
         let found = try { export_by_token(token)? } catch { e => fail kit.db_error(e) }
         let .Some(e) = found else { fail kit.not_found() }
@@ -116,6 +128,18 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         }
         kit.Ctx.made(made)
         need_change(store, made)?
+    }
+
+    fn bulk_list(req: http.Request, limit: Option<u64>, cursor: Option<str>) -> kit.List<BulkChange> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let given = kit.need_list("bulk_changes", req, cursor)?
+        let parts = kit.list_conditions(given)
+        let found = try { change_page(store, mut parts, kit.list_key(given), kit.list_order(given), size + 1u64)? } catch { e => fail kit.db_error(e) }
+        let page = kit.page(move found, size, |r: PageRow| kit.list_cursor(given, r.sort_key, r.id))
+        let data: Vec<BulkChange> = []
+        for r in page.data { data.push(need_change(store, r.id)?) }
+        kit.List { data, page: page.page.clone() }
     }
 
     fn bulk_get(id: str) -> BulkChange fails { http.Answered } {

@@ -17,6 +17,8 @@ priv struct Listed {
     dispatch_by: Option<str>,
     sort_key: str,
     capture_failed: bool,
+    taxes: str,
+    country: str,
 }
 
 priv fn row_of(r: Listed) -> StaffOrderRow {
@@ -25,6 +27,8 @@ priv fn row_of(r: Listed) -> StaffOrderRow {
         payment_status: r.payment_status.clone(), fulfilment_status: r.fulfilment_status.clone(), hold: r.hold.clone(),
         currency: r.currency.clone(), total: r.total, created_at: r.created_at.clone(),
         delivery_day: r.delivery_day.clone(), dispatch_by: r.dispatch_by.clone(), capture_failed: r.capture_failed,
+        country: r.country.clone(),
+        taxes: try { std.json.decode<Vec<cart.types.Tax>>(r.taxes)? } catch { _ => [] },
     }
 }
 
@@ -68,7 +72,8 @@ pub fn staff_list(req: http.Request, limit: Option<u64>, cursor: Option<str>) ->
                     and not exists (select 1 from order_line l where l.store_id = o.store_id and l.order_id = o.id and l.unit_amount is not null)
                     then null else o.total end as total,
                 shop_time(o.created_at, ${zone}) as created_at,
-                o.delivery_day::text as delivery_day, o.dispatch_by::text as dispatch_by,
+                o.delivery_day::text as delivery_day, o.dispatch_by::text as dispatch_by, o.taxes::text as taxes,
+                coalesce(o.shipping_address->>'country', o.billing_address->>'country', '') as country,
                 ${key} as sort_key
             from orders o where ${wanted} order by ${order} limit $take".query_as<Listed>()?
         let page = kit.page(move rows, size, |r: Listed| kit.list_cursor(given, r.sort_key, r.id))
@@ -108,6 +113,7 @@ pub fn staff_order(store: str, id: str) -> StaffOrder needs { payment.Desk, sql.
                 - (select coalesce(sum(total * cancelled_quantity / quantity), 0) from order_line
                     where store_id = $store and order_id = $id), 0)::bigint".scalar<i64>()?
         StaffOrder {
+            answerable: answerable(store, id)?,
             order: view,
             version: sql"select version::bigint from orders where store_id = $store and id = $id".scalar<i64>()?,
             hold,

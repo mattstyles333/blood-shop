@@ -165,7 +165,7 @@ fn line_in(v: std.json.Value, mut bad: Miss) -> cart.types.Line {
         id: txt(v, "id", mut bad), sku: otxt(v, "sku", mut bad), variant_id: otxt(v, "variant_id", mut bad),
         product: move product, title: txt(v, "title", mut bad), variant_title: otxt(v, "variant_title", mut bad),
         options: options, image: media_in(v, mut bad), quantity: int(v, "quantity", mut bad),
-        unit: opt_money_in(v, "unit", mut bad), total: opt_money_in(v, "total", mut bad), tax: opt_money_in(v, "tax", mut bad), subtotal: opt_money_in(v, "subtotal", mut bad),
+        unit: opt_money_in(v, "unit", mut bad), total: opt_money_in(v, "total", mut bad), tax: opt_money_in(v, "tax", mut bad), tax_parts: tax_parts_in(v, mut bad), subtotal: opt_money_in(v, "subtotal", mut bad),
         discount: opt_money_in(v, "discount", mut bad), compare_at: opt_money_in(v, "compare_at", mut bad), was: move was,
         configuration: configuration_in(v, mut bad), availability: availability_in(v, mut bad),
         reference: otxt(v, "reference", mut bad), lead_days: lead_days_in(v, mut bad), max_quantity: oint(v, "max_quantity", mut bad), service: bit(v, "service", mut bad), untimed: bit(v, "untimed", mut bad),
@@ -173,6 +173,24 @@ fn line_in(v: std.json.Value, mut bad: Miss) -> cart.types.Line {
         shipped: oint(v, "shipped", mut bad), returned: oint(v, "returned", mut bad),
         gift: line_gift_in(v, mut bad),
     }
+}
+
+fn tax_parts_in(v: std.json.Value, mut bad: Miss) -> Vec<engine.TaxPart> {
+    let out: Vec<engine.TaxPart> = []
+    for i in 0u64..rows(v, "tax_parts", mut bad) {
+        let p = row(v, "tax_parts", i, mut bad)
+        let components: Vec<engine.TaxComponent> = []
+        for j in 0u64..rows(p, "components", mut bad) {
+            let c = row(p, "components", j, mut bad)
+            components.push(engine.TaxComponent { name: txt(c, "name", mut bad), rate_ppm: int(c, "rate_ppm", mut bad) })
+        }
+        out.push(engine.TaxPart {
+            tax_class: txt(p, "tax_class", mut bad), name: txt(p, "name", mut bad), rate_ppm: int(p, "rate_ppm", mut bad),
+            treatment: txt(p, "treatment", mut bad), net: int(p, "net", mut bad), tax: int(p, "tax", mut bad),
+            taxable_ppm: int(p, "taxable_ppm", mut bad), taxable_of: txt(p, "taxable_of", mut bad), components,
+        })
+    }
+    out
 }
 
 fn line_gift_in(v: std.json.Value, mut bad: Miss) -> Option<cart.types.LineGift> {
@@ -312,7 +330,8 @@ fn cart_in(v: std.json.Value, mut bad: Miss) -> cart.types.Cart {
     let taxes: Vec<cart.types.Tax> = []
     for i in 0u64..rows(v, "taxes", mut bad) {
         let t = row(v, "taxes", i, mut bad)
-        taxes.push(cart.types.Tax { name: txt(t, "name", mut bad), rate_ppm: int(t, "rate_ppm", mut bad), amount: opt_money_in(t, "amount", mut bad) })
+        taxes.push(cart.types.Tax { name: txt(t, "name", mut bad), rate_ppm: int(t, "rate_ppm", mut bad), amount: opt_money_in(t, "amount", mut bad),
+            treatment: txt(t, "treatment", mut bad), net: opt_money_in(t, "net", mut bad) })
     }
     let credit: Option<cart.types.CartCredit> = .None
     if opt(v, "credit") is .Some(c) {

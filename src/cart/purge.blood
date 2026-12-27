@@ -1,0 +1,57 @@
+/// Baskets that nothing hangs on are deleted 30 days after their last change, with their lines,
+/// private answers and files (the database cascades them). All stores: for the job runner only.
+namespace cart
+
+@derive(sql.Row)
+priv struct Due {
+    store_id: str,
+    id: str,
+}
+
+/// Whether the basket `c` is due. It is kept while it is an order's or a quote's (also the one a
+/// quote still open was asked from), waits for an
+/// approval, or has a card payment that may still pay or holds money. Held stock, credit and gift
+/// cards belong to orders.
+priv fn due_basket() -> sql.Query {
+    sql"c.order_id is null and c.updated_at <= now() - interval '30 days' and c.expires_at <= now()
+        and not exists (select 1 from orders o where o.store_id = c.store_id and o.cart_id = c.id)
+        and not exists (select 1 from quote q where q.store_id = c.store_id and (q.cart_id = c.id
+            or (q.source_cart_id = c.id and q.status in ('requested', 'offered'))))
+        and not exists (select 1 from cart_approval a where a.store_id = c.store_id and a.cart_id = c.id
+            and (a.status = 'requested' or a.order_id is not null))
+        and not exists (select 1 from payment_session s where s.store_id = c.store_id and s.cart_id = c.id
+            and s.state in ('open', 'ending', 'captured', 'refunding', 'unreadable'))"
+}
+
+priv fn claim_baskets(limit: i64) -> Vec<Due> needs { sql.Db } fails { sql.Error } {
+    sql"select c.store_id, c.id from cart c where ${due_basket()}
+        order by c.updated_at limit $limit for update of c skip locked".query_as<Due>()?
+}
+
+/// Deletes one claimed basket, asking again in the same statement whether it is still due. An open
+/// basket with lines leaves its counts in `basket_purged`.
+priv fn delete_basket(store: str, id: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"with held as (
+            select coalesce(sum(quantity), 0)::bigint as units,
+                coalesce(sum(coalesce(fixed_unit_amount, custom_unit_amount, seen_unit_amount, 0) * quantity
+                    + coalesce(fixed_line_charge, seen_line_charge, 0)), 0)::bigint as worth
+            from cart_line where store_id = $store and cart_id = $id),
+        gone as (
+            delete from cart c where c.store_id = $store and c.id = $id and ${due_basket()}
+            returning c.store_id, c.status, c.currency, c.updated_at, c.email is not null as with_contact),
+        counted as (
+            insert into basket_purged (store_id, at, currency, units, worth, with_contact)
+            select g.store_id, date_bin('15 minutes', g.updated_at, timestamptz '2000-01-01 00:00:00+00'), g.currency, h.units, h.worth, g.with_contact
+            from gone g, held h where g.status = 'open' and h.units > 0)
+        select count(*)::bigint from gone".scalar<i64>()?
+}
+
+/// One batch of at most `limit` baskets; how many went. Run it in a transaction of its own. A
+/// basket a request holds, or another server's batch, is left for later.
+pub fn purge_baskets(limit: u64) -> u64 needs { sql.Db } fails { sql.Error } {
+    let gone: i64 = 0i64
+    for one in claim_baskets(limit.to_i64())? {
+        gone += delete_basket(one.store_id, one.id)?
+    }
+    std.num.max(gone, 0i64).to_u64()
+}

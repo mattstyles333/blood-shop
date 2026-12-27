@@ -53,7 +53,7 @@ function parts({ draft: typed, value: read, country: land, who, posted }: Typed)
   return { ready, email: !mail || EMAIL.test(email), address: whole };
 }
 
-export function useDraft() {
+export function useDraft(collecting = false) {
   const checkout = useCheckout();
   const store = useStore();
   const [draft, setDraft] = useState<Partial<Record<Key, string>>>({});
@@ -86,7 +86,8 @@ export function useDraft() {
 
   // The newest of everything, for a save that runs after a timer.
   const who = checkout.signIn.customer?.id ?? null;
-  const posted = !!at || checkout.status.missing.some((each) => each.step === "address");
+  // Nothing of an address is saved while the goods are collected: that would turn back to sending.
+  const posted = !collecting && (!!at || checkout.status.missing.some((each) => each.step === "address"));
   const live = useRef({ draft, value, country, checkout, who, posted });
   live.current = { draft, value, country, checkout, who, posted };
   const sent = useRef<Record<string, string>>({});
@@ -172,6 +173,25 @@ export function useDraft() {
     await running.current;
   }, []);
 
+  // The server keeps no delivery address for a collection: the page does, and saves it again.
+  const held = useRef(false);
+  const hold = () => {
+    held.current = true;
+    const { checkout: now_, value: read } = live.current;
+    if (now_.values.shippingAddress) {
+      const kept = Object.fromEntries(ADDRESS.map((key) => [key, read(key)] as const).filter(([, text]) => text));
+      setDraft((was) => ({ ...kept, ...was }));
+    }
+    delete sent.current.address;
+    delete sent.current.name;
+    setTaken(({ address: _, name: __, ...rest }) => rest);
+  };
+  useEffect(() => {
+    if (!posted || !held.current) return;
+    held.current = false;
+    void flush();
+  }, [posted, flush]);
+
   const change = (key: Key, text: string) => {
     setDraft((was) => ({ ...was, [key]: text }));
     setRefused((was) => {
@@ -220,6 +240,8 @@ export function useDraft() {
     change,
     fill,
     flush,
+    /** Before turning to collection. */
+    hold,
     /** How many saves the server has refused: a press compares it before and after. */
     refusals: () => bad.current,
     /** The address another tab saved while one was typed here, in one line; else empty. */

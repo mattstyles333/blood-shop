@@ -449,7 +449,13 @@ pub fn take_express(id: str, locale: str, sent: ExpressAnswer) needs { sql.Db, k
     // A cart the shopper collects: the sheet asked for no delivery address.
     let held: Option<str> = sql"select c.shipping_rate_code from cart c join shipping_rate r on r.store_id = c.store_id
             and r.code = c.shipping_rate_code and r.kind = 'collect' where c.store_id = $store and c.id = $id limit 1".scalar_opt<str>()?
-    if held is .Some(code) && (sent.shipping_option.is_empty() || sent.shipping_option == code) {
+    // A way to collect may also be chosen here: an address sent with it is not kept.
+    let collected: Option<str> = if sent.shipping_option.is_empty() {
+        held
+    } else {
+        sql"select code from shipping_rate where store_id = $store and code = ${sent.shipping_option} and kind = 'collect' limit 1".scalar_opt<str>()?
+    }
+    if collected is .Some(code) {
         let first: str = match sent.billing_address { .Some(a) => a.first_name.clone(), .None => "" }
         let last: str = match sent.billing_address { .Some(a) => a.last_name.clone(), .None => "" }
         write_express(store, id, sent.email, sent.phone, first, last, .None, billing, code.clone())?
@@ -702,6 +708,10 @@ priv fn update(id: str, head: HeadRow, input: CartPatch) -> bool needs { sql.Db,
             locale: if input.locale is .Some(_) { .Some(locale.clone()) } else { .None },
             page_base: input.page_base.clone(),
         })?
+        // A branch's goods go to the branch again once they are no longer collected.
+        if input.shipping_option is .Some(_) && !collecting && !dropped && input.shipping_address is .None {
+            let _ = branch_address_back(store, id)?
+        }
         change_gifts(store, id, input.gift_cards.clone())?
         change_codes(store, head.storefront_id.clone(), id, input.discount_codes.clone(), link)?
     } catch {

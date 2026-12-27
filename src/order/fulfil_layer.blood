@@ -305,6 +305,25 @@ pub layer FulfilAdminApi.Live: FulfilAdminApi needs { payment.Desk, sql.Db, sql.
         staff_done(store, id, changed)?
     }
 
+    fn orders_replace_answer(id: str, field: str, input: ReplaceAnswerInput) -> cart.types.Order fails { http.Answered } {
+        let store = kit.need_store()?
+        let order = lock_for_staff(store, id)?
+        let changed = false
+        if order is .Some(_) {
+            let note: str = input.note.trim().clone()
+            if note.len() == 0u64 || note.char_count() > 300u64 {
+                fail kit.invalid([kit.field_error("note", "invalid", "Say why, in up to 300 characters.")])
+            }
+            try {
+                changed = replace_line_answer(store, id, input.line_id.clone(), field, input.answer.text.clone(), note)?
+            } catch {
+                http.Answered { answer } => fail http.Answered { answer },
+                e => fail kit.db_error(e),
+            }
+        }
+        staff_done(store, id, changed)?
+    }
+
     fn orders_waive_need(id: str, need: str, input: NeedWaiveInput) -> cart.types.Order fails { http.Answered } {
         let store = kit.need_store()?
         let order = lock_for_staff(store, id)?
@@ -319,6 +338,29 @@ pub layer FulfilAdminApi.Live: FulfilAdminApi needs { payment.Desk, sql.Db, sql.
         }
         staff_done(store, id, changed)?
     }
+}
+
+@derive(sql.Row)
+priv struct ReplacedLine {
+    title: str,
+    gone: bool,
+}
+
+/// `orders.replace_answer` on a locked order: the line must be all still to send. History keeps
+/// the note and who, never a value.
+priv fn replace_line_answer(store: str, order: str, line: str, field: str, answer: str, note: str) -> bool needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    let found = sql"select title, shipped_quantity > 0 or cancelled_quantity >= quantity as gone from order_line
+        where store_id = $store and order_id = $order and id = $line".query_opt<ReplacedLine>()?
+    let .Some(row) = found else {
+        fail kit.invalid([kit.field_error("line_id", "unknown", "This order has no such line that takes answers.")])
+    }
+    if row.gone { fail kit.refuse("conflict", "This line was sent or cancelled: its answers stay as they are.") }
+    if !replace_answer(order, line, field, answer)? { return false }
+    let who: str = kit.Ctx.caller().actor_name.clone()
+    let by: str = if who.len() == 0u64 || who.contains("@") { "" } else { " by $who" }
+    add_note(store, order, "Answer of ${row.title} replaced$by: $note")?
+    kit.emit("order.answer_replaced", "order", order, kit.json("{\"line_id\":${std.json.encode(line)},\"field\":${std.json.encode(field)}}"))?
+    true
 }
 
 /// Locks the order of a return and runs one step on it.
@@ -359,8 +401,8 @@ priv fn approved(id: str, input: ReturnApproveInput) -> cart.types.Order needs {
     let store = kit.need_store()?
     kit.need_scope("write")?
     let message = buyer_message(input.message.clone())?
-    if (input.refund_now || input.dry_run) && input.replace_with is .None {
-        fail kit.invalid([kit.field_error("replace_with", "required", "`dry_run` and `refund_now` go with `replace_with`.")])
+    if (input.refund_now || input.dry_run || input.price is .Some(_)) && input.replace_with is .None {
+        fail kit.invalid([kit.field_error("replace_with", "required", "`dry_run`, `price` and `refund_now` go with `replace_with`.")])
     }
     try {
         let order = order_of_return(store, id)?
@@ -370,7 +412,7 @@ priv fn approved(id: str, input: ReturnApproveInput) -> cart.types.Order needs {
         let _ = lock_order_row(store, order)?
         let _ = sql"savepoint exchange_try".exec()?
         if input.replace_with is .Some(wanted) {
-            approve_exchange(store, order, id, wanted.clone(), input.refund_now, (input.note ?? "").clone())?
+            approve_exchange(store, order, id, wanted.clone(), input.price ?? .Paid, input.refund_now, (input.note ?? "").clone())?
         } else {
             // A wish that was not taken up is not shown as agreed.
             let _ = sql"update return_request set replace_with = null where store_id = $store and id = $id and status = 'requested'".exec()?

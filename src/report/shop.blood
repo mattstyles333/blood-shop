@@ -183,15 +183,21 @@ pub fn search_report(from: Option<str>, to: Option<str>, limit: Option<u64>) -> 
     SearchReport { from: days.first.clone(), to: days.last.clone(), timezone: zone.clone(), counts: SEARCH_COUNTS, rows }
 }
 
+/// Baskets still there, and the counts of those deleted with their age.
 priv fn left_rows(store: str, zone: str, first: str, last: str, hours: i64) -> Vec<LeftRow> needs { sql.Db } fails { sql.Error } {
-    sql"select (c.updated_at at time zone $zone)::date::text as day, c.currency, count(*)::bigint as baskets,
-            sum(l.units)::bigint as units, sum(l.value)::bigint as value, count(c.email)::bigint as with_email
-        from cart c join lateral (
-            select sum(quantity) as units, sum(coalesce(fixed_unit_amount, custom_unit_amount, seen_unit_amount, 0) * quantity
-                + coalesce(fixed_line_charge, seen_line_charge, 0)) as value
-            from cart_line where store_id = c.store_id and cart_id = c.id) l on l.units > 0
-        where c.store_id = $store and c.status = 'open' and c.updated_at <= now() - make_interval(hours => $hours::int)
-            and (c.updated_at at time zone $zone)::date between $first::date and $last::date
+    sql"select (t.at at time zone $zone)::date::text as day, t.currency, count(*)::bigint as baskets,
+            sum(t.units)::bigint as units, sum(t.worth)::bigint as value, count(*) filter (where t.with_contact)::bigint as with_email
+        from (
+            select c.updated_at as at, c.currency, l.units, l.value as worth, c.email is not null as with_contact
+            from cart c join lateral (
+                select sum(quantity) as units, sum(coalesce(fixed_unit_amount, custom_unit_amount, seen_unit_amount, 0) * quantity
+                    + coalesce(fixed_line_charge, seen_line_charge, 0)) as value
+                from cart_line where store_id = c.store_id and cart_id = c.id) l on l.units > 0
+            where c.store_id = $store and c.status = 'open'
+            union all
+            select p.at, p.currency, p.units, p.worth, p.with_contact from basket_purged p where p.store_id = $store) t
+        where t.at <= now() - make_interval(hours => $hours::int)
+            and (t.at at time zone $zone)::date between $first::date and $last::date
         group by 1, 2 order by 1, 2".query_as<LeftRow>()?
 }
 

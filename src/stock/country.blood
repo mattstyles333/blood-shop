@@ -1,0 +1,55 @@
+/// Which locations serve a country: the one rule that reserving and every "in stock" share. A
+/// country is its ISO 3166 alpha-2 code; "" is a parcel with none (a collected one), which any
+/// location may fill.
+namespace stock
+
+/// Whether the location `l` names `country` among those it serves, or names none.
+pub fn serves_first(country: str) -> sql.Query {
+    sql"(${country}::text = '' or cardinality(l.countries) = 0 or ${country}::text = any(l.countries))"
+}
+
+/// Whether the location `l` may be reserved from for `country`.
+pub fn may_send(country: str) -> sql.Query {
+    let first = serves_first(country)
+    sql"(l.status = 'active' and ($first or l.also_elsewhere))"
+}
+
+/// What can be had of the variant `variant` (a column of the outer query) for `country`: on the
+/// shelf less what is held, over the locations that may send there.
+pub fn free_of(store: str, variant: sql.Query, country: str) -> sql.Query {
+    let sends = may_send(country)
+    sql"coalesce((select sum(s.on_hand - s.reserved) from stock s
+        join location l on l.store_id = s.store_id and l.id = s.location_id
+        where s.store_id = $store and s.variant_id = $variant and $sends), 0)::bigint"
+}
+
+/// The stock policy of the variant `v` for `country`: where no location may send there, a
+/// `backorder` variant cannot be ordered either, so it counts as `tracked` with nothing free.
+pub fn policy_for(store: str, country: str) -> sql.Query {
+    let sends = may_send(country)
+    sql"(case when v.stock_policy = 'backorder' and not exists (select 1 from location l
+        where l.store_id = $store and $sends) then 'tracked' else v.stock_policy end)"
+}
+
+/// Whether any location may send to `country`.
+pub fn served(store: str, country: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let sends = may_send(country)
+    sql"select exists (select 1 from location l where l.store_id = $store and $sends)".scalar<bool>()?
+}
+
+/// The country a market is shown for where no address says one: its first, as for tax.
+pub fn market_country(store: str, market_id: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce((select countries[1] from market where store_id = $store and id = $market_id), '')".scalar<str>()?
+}
+
+/// The country a cart's parcel is reserved for: none when it is collected, else the address's,
+/// else its market's.
+pub fn cart_country(store: str, cart_id: str, market_id: str) -> str needs { sql.Db } fails { sql.Error } {
+    let held = sql"select case when exists (select 1 from shipping_rate r where r.store_id = c.store_id
+                and r.code = c.shipping_rate_code and r.kind = 'collect') then ''
+            else coalesce(c.shipping_address ->> 'country', m.countries[1], '') end
+        from cart c join market m on m.store_id = c.store_id and m.id = c.market_id
+        where c.store_id = $store and c.id = $cart_id".scalar_opt<str>()?
+    let .Some(country) = held else { return market_country(store, market_id)? }
+    country
+}

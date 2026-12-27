@@ -134,8 +134,10 @@ priv fn batch(
         for i in 0u64..configured.len() { from.insert(configured[i].clone(), found[i].clone()) }
     }
 
-    let stock: Map<str, i64> = Map.new()
-    for row in catalog.stock_of(store, id_list)? { stock.insert(row.variant_id.clone(), row.available) }
+    let levels: Map<str, i64> = Map.new()
+    let country = stock.market_country(store, market.id)?
+    let unserved = !stock.served(store, country)?
+    for row in catalog.stock_of(store, id_list, country)? { levels.insert(row.variant_id.clone(), row.available) }
     let pictures = picture_rows(store, id_list)?
     let types = type_rows(store, front.front_id, closed, id_list)?
     let type_ids: Vec<str> = []
@@ -176,7 +178,7 @@ priv fn batch(
             let .Some(low) = lowest else { continue }
             for i in first..end {
                 if !(own[i].unit is .Some(money) && money.amount == low) { continue }
-                let status: str = status_of(kind, variants[i], stock)
+                let status: str = status_of(kind, variants[i], levels, unserved)
                 if status != "out_of_stock" {
                     listed.push((i, price_from.clone(), status))
                     break
@@ -185,7 +187,7 @@ priv fn batch(
         } else {
             for i in first..end {
                 if own[i].min_quantity != 1 { continue }
-                listed.push((i, own[i].clone(), status_of(kind, variants[i], stock)))
+                listed.push((i, own[i].clone(), status_of(kind, variants[i], levels, unserved)))
             }
         }
 
@@ -219,10 +221,10 @@ priv fn batch(
     }
 }
 
-priv fn status_of(kind: catalog.ProductKind, v: VariantRow, stock: Map<str, i64>) -> str {
+priv fn status_of(kind: catalog.ProductKind, v: VariantRow, stock: Map<str, i64>, unserved: bool) -> str {
     let policy: catalog.StockPolicy = match v.stock_policy {
         "untracked" => catalog.StockPolicy.Untracked,
-        "backorder" => catalog.StockPolicy.Backorder,
+        "backorder" => if unserved { catalog.StockPolicy.Tracked } else { catalog.StockPolicy.Backorder },
         _ => catalog.StockPolicy.Tracked,
     }
     let free: i64 = stock.lookup(v.id) ?? 0i64

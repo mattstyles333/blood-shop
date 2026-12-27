@@ -54,6 +54,14 @@ pub fn place(ask: Checkout) -> cart.types.OrderReply needs { sql.Db, sql.pg.Pg, 
     }
     let due_sent: i64 = ask.expected_due ?? ask.expected_total ?? 0
     let on_account = ask.payment_method == .Some(cart.types.PaymentCode.Invoice)
+    // A card field of this basket may still be payable: it is closed before another way to pay
+    // is made. Its holder alone may, and only for the basket as they saw it.
+    if !on_account && due_sent != 0 && ask.quote_id is .None {
+        let head = cart.open_cart(ask.cart_id, true)?
+        if head.status == "open" && (ask.version ?? head.version) == head.version {
+            payment.close_sessions(store, ask.cart_id, ask.payment_session ?? "")?
+        }
+    }
     let order: str = if on_account || due_sent == 0 {
         let step = kit.tx { tx => first_step(tx, store, ask, outcome) }?
         match step {
@@ -313,6 +321,10 @@ priv fn first(store: str, ask: Checkout, outcome: Option<payment.TestOutcome>) -
     kit.Ctx.made(order)
     // The card field was drawn for one provider order and one sum: that order is paid, or none is.
     // A refusal here undoes the whole checkout.
+    // Another one made since they were closed: a repeat closes it.
+    if !(way is Way.OnAccount) && due > 0 && payment.session_left(store, ask.cart_id, ask.payment_session ?? "")? {
+        fail kit.refuse("unavailable", "This basket's payment is being prepared; send the request again.")
+    }
     match ask.payment_session {
         .Some(session) => {
             if chosen != .Some(cart.types.PaymentCode.Card) || !payment.bind_session(store, session, ask.cart_id, order)? {

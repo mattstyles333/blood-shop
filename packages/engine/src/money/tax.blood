@@ -1,6 +1,16 @@
 /// Tax rates and the tax on one amount.
 namespace engine
 
+/// One name inside one rate, such as GST beside PST.
+@derive(Eq, std.Json)
+pub struct TaxComponent {
+    /// What it is called on the invoice.
+    @kit.Shape(example: "State tax")
+    pub name: str,
+    /// Its share of the rate, in parts per million of the amount; the names of a rate add up to it.
+    pub rate_ppm: i64,
+}
+
 /// One row of a store's tax table.
 @derive(Eq, std.Json)
 pub struct TaxRule {
@@ -12,6 +22,40 @@ pub struct TaxRule {
     pub tax_class: str,
     /// Rate in parts per million: 200000 is 20%.
     pub rate_ppm: i64,
+    /// What the shopper reads, such as VAT.
+    pub name: str = "",
+    /// The share of the price that is taxed, 1 to 1,000,000: 400000 is 40%.
+    pub taxable_ppm: i64 = 1000000,
+    /// `paid`: a share of what the customer pays, tax included. `net`: of the price before tax.
+    pub taxable_of: str = "paid",
+    /// What the untaxed share is, or the whole at a rate of 0: `exempt`, `zero_rated` or
+    /// `outside_scope`.
+    pub untaxed_as: str = "exempt",
+    /// The names inside the rate; empty when it has one.
+    pub components: Vec<TaxComponent> = [],
+}
+
+/// One part of the tax of an amount: what is taxed at a rate, or what is not and why.
+@derive(Eq, std.Json)
+pub struct TaxPart {
+    /// Tax class of the goods or delivery it is of.
+    pub tax_class: str,
+    /// The tax's name; empty when no rate row says one.
+    pub name: str,
+    /// Parts per million; 0 for a part that bears no tax.
+    pub rate_ppm: i64,
+    /// `taxed`, `exempt`, `zero_rated`, `outside_scope` or `reverse_charge`.
+    pub treatment: str,
+    /// Without tax, in minor units.
+    pub net: i64,
+    /// Tax, in minor units.
+    pub tax: i64,
+    /// The rate row's share: 1,000,000 for a part that bears no tax.
+    pub taxable_ppm: i64 = 1000000,
+    /// The rate row's `paid` or `net`.
+    pub taxable_of: str = "paid",
+    /// The names inside the rate.
+    pub components: Vec<TaxComponent> = [],
 }
 
 /// An amount split into what it is charged as.
@@ -41,7 +85,14 @@ pub struct TaxRateMissing {
 /// `TaxRateMissing`. Example: with only a `standard` row for GB, `standard` in FR is 0 and `books`
 /// in GB fails.
 pub fn tax_rate(rules: [TaxRule], country: str, r#region: Option<str>, tax_class: str) -> i64 fails { BadMoneyInput, TaxRateMissing } {
-    let found: i64 = 0
+    let rule = tax_rule(rules, country, r#region, tax_class)?
+    rule.rate_ppm
+}
+
+/// The row `tax_rate` takes its rate from. Where there is none it is a row at rate 0 whose whole
+/// amount is `taxed` at nothing, as a country without tax rows has it.
+pub fn tax_rule(rules: [TaxRule], country: str, r#region: Option<str>, tax_class: str) -> TaxRule fails { BadMoneyInput, TaxRateMissing } {
+    let found = untaxed_rule(country, tax_class)
     let taxed_country: bool = false
     let has_class: bool = false
     for rule in rules {
@@ -51,9 +102,9 @@ pub fn tax_rate(rules: [TaxRule], country: str, r#region: Option<str>, tax_class
         has_class = true
         if rule.rate_ppm < 0 || rule.rate_ppm > 10_000_000 { fail BadMoneyInput { what: "tax rate out of range" } }
         match rule.r#region {
-            .None => { found = rule.rate_ppm },
+            .None => { found = rule.clone() },
             .Some(r) => {
-                if r#region is .Some(wanted) && r == wanted { return rule.rate_ppm }
+                if r#region is .Some(wanted) && r == wanted { return rule.clone() }
             },
         }
     }
@@ -79,4 +130,83 @@ pub fn tax(amount: i64, rate_ppm: i64, inclusive: bool) -> Taxed fails { std.Ove
         let added = half_up(amount, rate_ppm, 1_000_000)?
         Taxed { net: amount, tax: added, gross: amount.checked_add(added)? }
     }
+}
+
+/// The row for a sale no rate row speaks of.
+pub fn untaxed_rule(country: str, tax_class: str) -> TaxRule {
+    TaxRule { country: country.clone(), r#region: .None, tax_class: tax_class.clone(), rate_ppm: 0, untaxed_as: "taxed" }
+}
+
+/// The tax of `amount` under `rule`, rounded half up once. With `t` the taxed share, `r` the rate
+/// and `M` 1,000,000 (contract section 34.3):
+///
+/// | | `amount` holds the tax (G) | tax is added (N) |
+/// |---|---|---|
+/// | `paid` | G*t*r / (M*(M+r)) | N*t*r / (M*(M+r) - t*r) |
+/// | `net` | G*t*r / (M*M + t*r) | N*t*r / (M*M) |
+///
+/// With `t` = `M` all four are what `tax` gives. Example: 10000 holding 20% on 40% of what is paid
+/// is tax 667.
+pub fn rule_tax(amount: i64, rule: TaxRule, inclusive: bool) -> Taxed fails { std.Overflow, BadMoneyInput } {
+    let r: i64 = rule.rate_ppm
+    let t: i64 = rule.taxable_ppm
+    if r < 0 || r > 10_000_000 { fail BadMoneyInput { what: "tax rate out of range" } }
+    if t < 1 || t > 1_000_000 { fail BadMoneyInput { what: "taxed share out of range" } }
+    let m: i64 = 1_000_000
+    // At most 10^13, so only the product with the amount needs more than 64 bits, and `half_up`
+    // holds that.
+    let top: i64 = t * r
+    let paid: bool = rule.taxable_of != "net"
+    let under: i64 = if inclusive {
+        if paid { m * (m + r) } else { m * m + top }
+    } else {
+        if paid { m * (m + r) - top } else { m * m }
+    }
+    let held = half_up(amount, top, under)?
+    if inclusive {
+        Taxed { net: amount - held, tax: held, gross: amount }
+    } else {
+        Taxed { net: amount, tax: held, gross: amount.checked_add(held)? }
+    }
+}
+
+/// An amount without the tax inside it under `rule`: what a tax-exempt buyer pays where prices
+/// hold the tax.
+pub fn rule_net(amount: i64, rule: TaxRule) -> i64 fails { std.Overflow, BadMoneyInput } {
+    let held = rule_tax(amount, rule, true)?
+    held.net
+}
+
+/// The parts of one amount under one rate row. They add up to the amount's net, tax and gross.
+///
+/// `inclusive`: `amount` holds the tax. With `exempt` the buyer bears none: where the price holds
+/// tax, exactly that tax is taken out of it, and the one part is `exempt`.
+///
+/// Example: 10000 holding 20% on 40% of what is paid is 3333 + 667 `taxed` and 6000 `exempt`.
+pub fn tax_parts(amount: i64, rule: TaxRule, inclusive: bool, exempt: bool) -> Vec<TaxPart> fails { std.Overflow, BadMoneyInput } {
+    let taxed = rule_tax(amount, rule, inclusive)?
+    if exempt {
+        let net: i64 = if inclusive { taxed.net } else { amount }
+        return [bare_part(rule, "exempt", net)]
+    }
+    if rule.rate_ppm == 0 { return [bare_part(rule, rule.untaxed_as, taxed.net)] }
+    let m: i64 = 1_000_000
+    let net: i64 = if rule.taxable_of == "net" {
+        half_up(taxed.net, rule.taxable_ppm, m)?
+    } else {
+        // A share of what is paid; never less than its own tax.
+        let gross = half_up(taxed.gross, rule.taxable_ppm, m)?
+        std.num.min(std.num.max(gross - taxed.tax, 0), taxed.net)
+    }
+    let out: Vec<TaxPart> = [TaxPart {
+        tax_class: rule.tax_class.clone(), name: rule.name.clone(), rate_ppm: rule.rate_ppm, treatment: "taxed",
+        net, tax: taxed.tax, taxable_ppm: rule.taxable_ppm, taxable_of: rule.taxable_of.clone(),
+        components: rule.components.clone(),
+    }]
+    if taxed.net > net { out.push(bare_part(rule, rule.untaxed_as, taxed.net - net)) }
+    out
+}
+
+priv fn bare_part(rule: TaxRule, treatment: str, net: i64) -> TaxPart {
+    TaxPart { tax_class: rule.tax_class.clone(), name: rule.name.clone(), rate_ppm: 0, treatment: treatment.clone(), net, tax: 0 }
 }

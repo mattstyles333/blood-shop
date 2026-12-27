@@ -69,11 +69,12 @@ fn claim_payment(store: str, id: str) -> Option<PaymentClaim> needs { sql.Db } f
 }
 
 /// A payment as a reader finds it, with no claim (`until` is empty). Stamps `read_at`; `false`
-/// when it was asked less than `LOOK_GAP_S` ago and `force` is not set, or its money is held: then
+/// when it was asked less than 3 s ago (1 s while only the shopper's browser can finish it: a
+/// card just sent must not read as "pay again") and `force` is not set, or its money is held: then
 /// its captures write what is taken, and `order.look_hold` reads it.
 fn look_payment(store: str, id: str, force: bool) -> Option<(PaymentClaim, bool)> needs { sql.Db } fails { sql.Error } {
     let due = sql"update payment set read_at = now() where store_id = $store and id = $id
-        and ($force or read_at is null or read_at <= now() - interval '3 seconds')
+        and ($force or read_at is null or read_at <= now() - make_interval(secs => case when action->>'kind' in ('submit', 'widget', 'redirect') then 1 else 3 end))
         and not (status in ('held', 'paid') and unrecorded_at is null and not extra_open
             and exists (select 1 from payment_hold h where h.store_id = payment.store_id and h.payment_id = payment.id and h.ends_at is not null))".exec()? == 1
     let row = sql"select '' as until, order_id, provider, case when status = 'held' then 'paid' else status end as status, status in ('held', 'paid') and exists (select 1 from payment_hold h where h.store_id = payment.store_id and h.payment_id = payment.id and h.ends_at is not null) as holding,
@@ -299,13 +300,14 @@ fn on_another_row(store: str, id: str, provider: str, ref: str) -> bool needs { 
 
 /// Writes what was heard and gives the claim `until` back, if it is still the row's. The status
 /// only moves forward, and never to an end or to `paid`. `error` is a refused attempt's code and
-/// `loose` is `true`, `false` or empty (not looked) for `extra_open`.
+/// `loose` is `true`, `false` or empty (not looked) for `extra_open`. An action that only polls
+/// says the provider is working on a payment, so an earlier attempt's refusal is dropped.
 fn keep_payment(store: str, id: str, until: str, ref: str, method: str, action: str, status: str, error: str, loose: str, seconds: i64) needs { sql.Db } fails { sql.Error } {
     let _ = sql"update payment set leased_until = case when leased_until = nullif($until, '')::timestamptz then null else leased_until end,
         next_at = now() + make_interval(secs => $seconds),
         provider_ref = case when status = 'paid' then provider_ref else coalesce(nullif($ref, ''), provider_ref) end, method = coalesce(nullif($method, ''), method),
         action = case when $status in ('created', 'requires_action', 'authorised') then coalesce(nullif($action, '')::jsonb, action) else action end,
-        error_code = case when $status in ('created', 'requires_action', 'authorised') then coalesce(nullif($error, ''), error_code) else error_code end,
+        error_code = case when nullif($action, '')::jsonb->>'kind' = 'poll' then null when $status in ('created', 'requires_action', 'authorised') then coalesce(nullif($error, ''), error_code) else error_code end,
         extra_open = coalesce(nullif($loose, '')::boolean, extra_open),
         status = case when status = 'held' then status else $status end
         where store_id = $store and id = $id".exec()?

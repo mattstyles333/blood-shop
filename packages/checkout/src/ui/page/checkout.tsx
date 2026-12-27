@@ -2,12 +2,13 @@
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { useCart, useCheckout, useOrder, usePayment, useStore } from "../../react/index.ts";
 import { hasField } from "../../core/adapters.ts";
-import type { Notice as CartNotice, ShippingOption } from "../../core/types.ts";
+import type { Notice as CartNotice } from "../../core/types.ts";
 import { useParts } from "../context.ts";
 import { OrderPage } from "../order/order.tsx";
 import { ShopNotes } from "../notes.tsx";
 import { useShell } from "../shop.tsx";
 import { useWords, type Said } from "../words.ts";
+import { cheapest, useWay, Way } from "./collect.tsx";
 import { Address, Contact } from "./details.tsx";
 import { useDraft } from "./draft.ts";
 import { Delivery, Payment } from "./payment.tsx";
@@ -33,17 +34,6 @@ const OWN: Record<string, string> = {
 /** How long a press waits for what is typed to be saved before it is dropped. */
 const PRESS_WAIT = 15_000;
 const sentence = (notice: CartNotice, say: Said) => notice.message || say(OWN[notice.code] ?? "broke.msg");
-
-/**
- * The way of delivery the page takes by itself: the cheapest that comes to the shopper, one they
- * collect only where there is no other kind, the first in the list on a tie. None without a price.
- */
-function cheapest(options: ShippingOption[]) {
-  const sent = options.filter((each) => each.kind !== "collect");
-  let best: ShippingOption | undefined;
-  for (const each of sent.length ? sent : options) if (each.amount && (!best?.amount || each.amount.amount < best.amount.amount)) best = each;
-  return best;
-}
 
 /** The shape of the page while the basket is read. */
 export function Skeleton() {
@@ -91,7 +81,8 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
   const shown = useOrder(see ? { id: see } : undefined);
   /** The amount on the button at the last press. */
   const [pressed, setPressed] = useState("");
-  const draft = useDraft();
+  const way = useWay();
+  const draft = useDraft(way.collecting);
   const shell = useShell();
   const markets = useStore()?.markets;
   const form = useRef<HTMLFormElement>(null);
@@ -189,14 +180,14 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
   // With nothing chosen and one way to send it, the server's choice stands; with several, the cheapest.
   useEffect(() => {
     if (cart.saving || shippingOptions.some((each) => each.selected)) return;
-    const first = cheapest(shippingOptions);
+    const first = cheapest(shippingOptions, way.ships);
     if (!first) return;
     // Asked once for each state of the basket: a refused choice is not sent again and again.
     const ask = `${first.code}@${cart.cart?.version}`;
     if (auto.current === ask) return;
     auto.current = ask;
     chooseShipping(first.code);
-  }, [shippingOptions, cart.saving, cart.cart?.version, chooseShipping]);
+  }, [shippingOptions, way.ships, cart.saving, cart.cart?.version, chooseShipping]);
   useEffect(() => {
     if (note !== "missing" && note !== "again") return;
     alert.current?.focus();
@@ -291,6 +282,7 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
           </div>
           <form ref={form} tabIndex={-1} onSubmit={submit} noValidate>
             <ShopNotes place="checkout" />
+            {status.step !== "quote" && <Way way={way} onCollect={draft.hold} />}
             <Contact draft={draft} fault={fault} />
             {status.step !== "quote" && (
               <>
@@ -304,7 +296,7 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
                     ))}
                   </Notice>
                 )}
-                <Delivery />
+                {!way.collecting && <Delivery />}
               </>
             )}
             <Company draft={draft} />

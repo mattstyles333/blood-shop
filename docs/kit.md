@@ -129,6 +129,12 @@ The table needs a `store_id` column, and its constraints names.
   `LOCK_TIMEOUT_MS` 3000, `IDLE_TX_TIMEOUT_MS` 30000) and answer 503. `migrate` has no limit.
 - A constraint in a refusal is this request's own: each worker has its own connections.
 - A JSON field the request type does not have is refused (422 `unknown_field`, with its path).
+- **What is read can be saved.** A reply field that only the server writes (an ID, a date, a count,
+  warnings) is marked `@kit.Shape(read_only: true)`; a `PUT` ignores it, changed or not, where its
+  body type has no field of that name. It looks at the replies of the `PUT` and of the `GET` on the
+  same path. Mark it on the type; write nothing in the handler. A changed value is ignored and the reply shows
+  what holds, except where it names the record (a `handle`, `code` or `key` that differs from the
+  path): that is refused, since a `PUT` renames nothing.
 - **A refusal teaches**, made in one place from the shapes and routes (`src/kit/teach.blood`,
   `query.blood`, `path.blood`); write nothing per operation. An unknown field names the closest one
   and what the object takes; a wrong kind or word says what is expected; a missing field gives its
@@ -1101,8 +1107,8 @@ files.move_answer(refused: files.MoveRefused) -> http.Answered   // pure
   them and returns nothing. What a company's carts, quotes and orders hold is neither emptied nor
   exported: it stays with the company. An `unread` order also raises the event
   `order.private_data_unread`. Call it before anything else in `me.delete` that a refusal should stop.
-- `purge_due` is for the job runner: one batch per transaction, until `checked` is 0. Today
-  `bloodshop purge` calls it.
+- `purge_due` is for the job runner: one batch per transaction, until `checked` is 0. The runner's
+  `purge_old_data` calls it hourly, and `bloodshop purge` on demand.
 
 A repeated copy of bytes: each quote request stores its files again. Sharing them would need the
 bytes in their own table, counted by the rows that point at them, and a purge that empties them

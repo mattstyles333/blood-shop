@@ -78,6 +78,18 @@ pub fn newest_version(store: str, id: str, doc: str) -> Option<Newest> needs { s
         where store_id = $store and configurator_id = $id order by version desc limit 1".query_opt<Newest>()?
 }
 
+/// Whether the shop has the tax class `code`. Held until the transaction ends, so it cannot be
+/// deleted while a document that names it is saved.
+pub fn has_tax_class(store: str, code: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let found = sql"select code from tax_class where store_id = $store and code = $code for share".query_opt<ClassCode>()?
+    found.is_some()
+}
+
+@derive(sql.Row)
+priv struct ClassCode {
+    code: str,
+}
+
 pub fn insert_configurator(store: str, code: str, name: str) -> str needs { sql.Db } fails { sql.Error } {
     sql"insert into configurator (store_id, code, name) values ($store, $code, $name) returning id".scalar<str>()?
 }
@@ -163,6 +175,9 @@ pub struct CandidateRow {
 pub fn candidates(store: str, storefront: str, hidden: str, at: price.Context, product_id: str) -> Vec<CandidateRow> needs { sql.Db } fails { sql.Error } {
     let visible = catalog.visible_condition(store, storefront, hidden)
     let listed = price.listed(at)
+    let country = stock.market_country(store, at.market_id)?
+    let free = stock.free_of(store, sql"v.id", country)
+    let policy = stock.policy_for(store, country)
     sql"with listed as materialized (
             select product_id, amount from $listed f),
         own as (select kind, (select amount from listed where product_id = $product_id) as amount
@@ -171,10 +186,10 @@ pub fn candidates(store: str, storefront: str, hidden: str, at: price.Context, p
         from product p
         cross join own o
         join configurator c on c.store_id = p.store_id and c.id = p.configurator_id and c.archived_at is null and c.live_version is not null
-        join lateral (select x.id from variant x where x.store_id = $store and x.product_id = p.id and x.status = 'active'
-            and (x.stock_policy in ('untracked', 'backorder') or (p.kind <> 'goods' and x.stock_policy <> 'tracked')
-                or coalesce((select sum(s.on_hand - s.reserved) from stock s where s.store_id = $store and s.variant_id = x.id), 0) > 0)
-            order by x.position, x.id limit 1) v on true
+        join lateral (select v.id from variant v where v.store_id = $store and v.product_id = p.id and v.status = 'active'
+            and ($policy in ('untracked', 'backorder') or (p.kind <> 'goods' and $policy <> 'tracked')
+                or $free > 0)
+            order by v.position, v.id limit 1) v on true
         left join listed f on f.product_id = p.id
         where $visible and p.id <> $product_id
         order by exists (select 1 from collection_product a join collection_product b

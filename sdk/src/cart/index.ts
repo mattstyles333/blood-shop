@@ -119,7 +119,7 @@ function make_(options: CartOptions) {
   const app: ReturnType<typeof start> = start({
     tag: "shop-cart",
     adapters: places.adapters,
-    observed: ["base", "signin"],
+    observed: ["base", "signin", "keep-tags"],
     prefix,
     start: { api, key: options.key, market: options.market, locale: options.locale },
     async file() {
@@ -161,10 +161,10 @@ function make_(options: CartOptions) {
   let said = " ";
   new MutationObserver(() => {
     const tag = document.querySelector("shop-cart");
-    const now = `${tag?.getAttribute("base") ?? ""} ${tag?.getAttribute("signin") ?? ""}`;
+    const now = `${tag?.getAttribute("base") ?? ""} ${tag?.getAttribute("signin") ?? ""} ${tag?.hasAttribute("keep-tags") ?? ""}`;
     if (now !== said) app.attrs();
     said = now;
-  }).observe(document.documentElement, { subtree: true, childList: true, attributeFilter: ["base", "signin"] });
+  }).observe(document.documentElement, { subtree: true, childList: true, attributeFilter: ["base", "signin", "keep-tags"] });
 
   // The calls that answer: the app says the number back.
   let asked = 0;

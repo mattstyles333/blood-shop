@@ -607,6 +607,17 @@ export function start(config) {
         to.focus();
       }
     });
+    // A file dropped on a file field: a browser does not do this itself inside a shadow root.
+    const dropOn = (event) => event.dataTransfer?.types.includes("Files") && event.target.matches?.("input[type=file]:enabled");
+    at.addEventListener("dragover", (event) => {
+      if (dropOn(event)) event.preventDefault();
+    });
+    at.addEventListener("drop", (event) => {
+      if (!dropOn(event)) return;
+      event.preventDefault();
+      event.target.files = event.dataTransfer.files;
+      event.target.dispatchEvent(new Event("change", { bubbles: true }));
+    });
     // A dialog closed by Escape, a form or `show`. `close` does not bubble.
     at.addEventListener(
       "close",

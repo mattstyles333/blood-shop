@@ -11,6 +11,8 @@ pub struct StockAlertInput {
     pub variant: str,
     @kit.Shape(example: "sam@example.com")
     pub email: str,
+    /// The market's code, which says where stock is counted; left out, the storefront's default.
+    pub market: Option<str> = .None,
 }
 
 /// The same whether the address had asked before or not.
@@ -60,12 +62,13 @@ pub layer StockAlertApi.Live: StockAlertApi needs { sql.Db, sql.pg.Pg, kit.Ctx, 
                     and c.store_id = x.store_id and c.id = ${who.id()} and c.email = ${email}::citext
                     and x.email_hash = digest(lower(c.email::text), 'sha256')".exec()?
             }
+            let country = stock.market_country(store, kit.need_market(input.market.clone(), .None)?.id)?
+            let free = stock.free_of(store, sql"v.id", country)
+            let policy = stock.policy_for(store, country)
             // Only for what cannot be bought now: else anyone could have the shop mail any address.
-            let _ = sql"insert into stock_alert (store_id, storefront_id, variant_id, email, locale)
-                select $store, ${front.id}, v.id, ${email}::citext, $locale from variant v
-                where v.store_id = $store and v.id = $v and v.stock_policy = 'tracked'
-                    and coalesce((select sum(k.on_hand - k.reserved) from stock k join location l on l.store_id = k.store_id and l.id = k.location_id
-                        where k.store_id = v.store_id and k.variant_id = v.id and l.status = 'active'), 0) <= 0
+            let _ = sql"insert into stock_alert (store_id, storefront_id, variant_id, email, locale, country)
+                select $store, ${front.id}, v.id, ${email}::citext, $locale, nullif($country, '') from variant v
+                where v.store_id = $store and v.id = $v and $policy = 'tracked' and $free <= 0
                 on conflict (store_id, variant_id, email) where status = 'waiting' do nothing".exec()?
             kit.Ctx.made(v.clone())
             StockAlert { status: "waiting" }

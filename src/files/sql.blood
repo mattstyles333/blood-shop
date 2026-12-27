@@ -139,10 +139,17 @@ priv fn find_order(store: str, named: str) -> Option<str> needs { sql.Db } fails
     sql"select id from orders where store_id = $store and number = $number".scalar_opt<str>()?
 }
 
+/// Without the "later" of a settled question whose other way was answered: that is no answer.
 priv fn order_answers(store: str, order: str) -> Vec<PrivateAnswer> needs { sql.Db } fails { sql.Error } {
     sql"select a.owner_id as line_id, a.field, coalesce(a.value, 'null'::jsonb)::text as value, a.value is null as purged
         from private_answer a join order_line l on l.store_id = a.store_id and l.id = a.order_line_id
-        where a.store_id = $store and l.order_id = $order order by a.owner_id, a.field".query_as<PrivateAnswer>()?
+        where a.store_id = $store and l.order_id = $order
+            and not (coalesce(a.value = '{\"defer\":true}'::jsonb, false)
+                and exists (select 1 from private_answer b where b.store_id = a.store_id and b.order_line_id = a.order_line_id
+                    and b.value is not null and b.value <> '{\"defer\":true}'::jsonb)
+                and not exists (select 1 from order_need n where n.store_id = a.store_id and n.line_id = a.order_line_id
+                    and n.field = a.field and n.status = 'open'))
+        order by a.owner_id, a.field".query_as<PrivateAnswer>()?
 }
 
 @derive(sql.Row)
@@ -167,6 +174,15 @@ priv fn upsert_answer(store: str, owner_type: str, line: str, field: str, value:
         values ($store, $owner_type, $line, $field, ${value}::jsonb, now() + interval '1 day')
         on conflict (store_id, owner_type, owner_id, field)
         do update set value = excluded.value, created_at = now(), purge_at = excluded.purge_at".exec()?
+}
+
+priv fn answer_equals(store: str, owner_type: str, line: str, field: str, value: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select exists (select 1 from private_answer where store_id = $store and owner_type = $owner_type and owner_id = $line
+        and field = $field and value = ${value}::jsonb)".scalar<bool>()?
+}
+
+priv fn delete_answer(store: str, owner_type: str, line: str, field: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from private_answer where store_id = $store and owner_type = $owner_type and owner_id = $line and field = $field".exec()?
 }
 
 priv fn delete_answers(store: str, owner_type: str, line: str) needs { sql.Db } fails { sql.Error } {

@@ -35,11 +35,14 @@ priv struct Market {
     currency: str,
     locale: str,
     tax_inclusive: bool,
+    /// Where stock is counted from: the link's country, else the market's first.
+    country: str,
 }
 
 /// The market that serves `country`, or the storefront's default.
 priv fn market_of(d: Desk, country: str) -> Option<Market> needs { sql.Db } fails { sql.Error } {
-    sql"select m.code, m.currency, m.locale, m.tax_inclusive from storefront f
+    sql"select m.code, m.currency, m.locale, m.tax_inclusive,
+            coalesce(nullif(${country}::text, ''), m.countries[1], '') as country from storefront f
         join storefront_market sm on sm.store_id = f.store_id and sm.storefront_id = f.id
         join market m on m.store_id = sm.store_id and m.id = sm.market_id and m.status = 'active'
         where f.store_id = ${d.v.store_id} and f.id = ${d.v.storefront_id}
@@ -58,12 +61,13 @@ priv struct Named {
 }
 
 /// The variant a link names, when this storefront sells it.
-priv fn named(d: Desk, key: str) -> Option<Named> needs { sql.Db } fails { sql.Error } {
+priv fn named(d: Desk, key: str, country: str) -> Option<Named> needs { sql.Db } fails { sql.Error } {
     // A link is opened without a session: the guest's view.
     let visible = catalog.visible_condition(d.v.store_id.clone(), d.v.storefront_id.clone(), catalog.hidden_from(d.v.store_id.clone(), .None, .None)?.products)
+    let free = stock.free_of(d.v.store_id.clone(), sql"v.id", country)
+    let policy = stock.policy_for(d.v.store_id.clone(), country)
     sql"select v.id, p.handle, p.title, p.kind, p.requires_configuration as needs_page,
-            case when v.stock_policy = 'tracked' then greatest(coalesce((select sum(s.on_hand - s.reserved) from stock s
-                where s.store_id = v.store_id and s.variant_id = v.id), 0), 0)::bigint end as free
+            case when $policy = 'tracked' then greatest($free, 0)::bigint end as free
         from variant v join product p on p.store_id = v.store_id and p.id = v.product_id
         where v.store_id = ${d.v.store_id} and (v.id = $key or v.sku = ${key}::citext) and v.status = 'active' and $visible
         order by v.id = $key desc limit 1".query_opt<Named>()?
@@ -140,7 +144,7 @@ priv fn plan(d: Desk, lang: cart.words.Lang, market: Market, locale: str, wanted
     let out = Plan { lines: [], buys: [], hidden: false }
     for w in wanted {
         let gone = cart.view.BuyLine { title: w.key.clone(), problem: cart.words.word(lang, .BuylinkGone) }
-        let .Some(n) = named(d, w.key)? else {
+        let .Some(n) = named(d, w.key, market.country)? else {
             out.lines.push(gone)
             continue
         }

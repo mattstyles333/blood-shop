@@ -424,7 +424,7 @@ pub layer Api.Live: Api needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sy
         let store = kit.need_scope("write")?
         let faults = input_faults(code, input)
         if faults.len() > 0u64 { fail kit.invalid(faults) }
-        let doc = compact(input.doc)?
+        let doc = compact(kit.Json { text: input.doc.text.clone() })?
         if doc.len() > engine.configure.MAX_DOC_BYTES { fail too_large(doc.len().to_i64()) }
         let parsed: engine.configure.Doc = try { engine.configure.parse(doc)? } catch {
             engine.configure.DocFault { faults } => fail kit.invalid(in_doc(faults)),
@@ -435,6 +435,14 @@ pub layer Api.Live: Api needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sy
             price.lock(store)?
             let size = stored_size(doc)?
             if size > engine.configure.MAX_DOC_BYTES.to_i64() { fail too_large(size) }
+            let unknown: Vec<engine.ProblemField> = []
+            for (path, class) in engine.configure.tax_classes(parsed) {
+                if class == "standard" || class == "delivery" { continue }
+                if !has_tax_class(store, class)? {
+                    unknown.push(kit.field_error(path, "unknown", "The shop has no tax class $class. Add it with PUT /v1/admin/tax_classes/{code}."))
+                }
+            }
+            if unknown.len() > 0u64 { fail kit.invalid(in_doc(unknown)) }
             let unread: Vec<ConfiguratorWarning> = []
             let refused = check_lists(store, code, doc, mut unread)?
             if refused.len() > 0u64 { fail kit.invalid(refused) }

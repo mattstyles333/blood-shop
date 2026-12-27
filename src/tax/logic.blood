@@ -1,0 +1,103 @@
+/// What a class, a registration and a preset may say. Values in, values out.
+namespace tax
+
+pub fn class_faults(code: str, input: TaxClassInput) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if code.len() == 0u64 || code.len() > 64u64 || code.contains("/") { faults.push(kit.field_error("code", "invalid", "Use 1 to 64 bytes, without /.")) }
+    if input.name.trim().len() == 0u64 || input.name.len() > 100u64 { faults.push(kit.field_error("name", "invalid", "Use 1 to 100 bytes.")) }
+    if input.description.len() > 500u64 { faults.push(kit.field_error("description", "invalid", "Use at most 500 bytes.")) }
+    if input.position < 0 || input.position > 1000000 { faults.push(kit.field_error("position", "invalid", "Use 0 to 1000000.")) }
+    faults
+}
+
+pub fn is_country(code: str) -> bool {
+    code.len() == 2u64 && code.byte(0u64) >= 'A' && code.byte(0u64) <= 'Z' && code.byte(1u64) >= 'A' && code.byte(1u64) <= 'Z'
+}
+
+/// The number's form only: whether it is registered is the tax office's to say.
+pub fn number_form(number: str) -> bool {
+    if number.len() < 4u64 || number.len() > 30u64 || number.trim().len() != number.len() { return false }
+    let digit: bool = false
+    for i in 0u64..number.len() {
+        let c = number.byte(i)
+        if c >= '0' && c <= '9' {
+            digit = true
+        } else if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == ' ' || c == '.' || c == '-' || c == '/') {
+            return false
+        }
+    }
+    digit
+}
+
+pub fn registration_faults(country: str, input: TaxRegistrationInput) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if !is_country(country) { faults.push(kit.field_error("country", "invalid", "Use an ISO-3166 alpha-2 code.")) }
+    if !number_form(input.number) {
+        faults.push(kit.field_error("number", "invalid", "Use 4 to 30 letters, digits, spaces, dots, dashes or slashes, with a digit."))
+    }
+    if input.scheme != "domestic" && input.scheme != "oss" && input.scheme != "ioss" {
+        faults.push(kit.field_error("scheme", "invalid", "Use domestic, oss or ioss."))
+    }
+    faults
+}
+
+pub fn preset_of(country: str) -> Option<TaxPreset> {
+    for preset in tax_presets() {
+        if preset.country == country { return .Some(preset.clone()) }
+    }
+    .None
+}
+
+/// Every refused class of an `apply`.
+pub fn apply_faults(preset: TaxPreset, classes: Vec<TaxPresetClass>) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if classes.len() > 50u64 { faults.push(kit.field_error("classes", "invalid", "Name at most 50 classes.")) }
+    let seen: Vec<str> = []
+    for i in 0u64..classes.len() {
+        let code: str = classes[i].tax_class.clone()
+        if code.len() == 0u64 || code.len() > 64u64 || code.contains("/") || seen.contains(code.clone()) {
+            faults.push(kit.field_error("classes[$i].tax_class", "invalid", "Name each class once, 1 to 64 bytes without /."))
+        }
+        seen.push(code)
+        if classes[i].rate_ppm is .Some(rate) && rate != preset.standard_rate_ppm && !preset.reduced_rates_ppm.contains(rate) {
+            let known: str = "${preset.standard_rate_ppm}"
+            for r in preset.reduced_rates_ppm { known.push(", $r") }
+            faults.push(kit.field_error("classes[$i].rate_ppm", "invalid", "The known rates of ${preset.country} are $known; for another use PUT /v1/admin/tax_rates."))
+        }
+    }
+    faults
+}
+
+/// The rate rows an `apply` of these classes would write: each class's country row and, at the
+/// standard rate, the provinces' rows.
+pub fn preset_rows(preset: TaxPreset, classes: Vec<TaxPresetClass>) -> Vec<rules.RuleTaxRate> {
+    let wanted: Vec<TaxPresetClass> = classes.clone()
+    if wanted.is_empty() { wanted.push(TaxPresetClass { tax_class: "standard" }) }
+    let out: Vec<rules.RuleTaxRate> = []
+    for class in wanted {
+        let rate: i64 = class.rate_ppm ?? preset.standard_rate_ppm
+        out.push(rules.RuleTaxRate {
+            country: preset.country.clone(), r#region: .None, tax_class: class.tax_class.clone(), rate_ppm: rate, name: preset.name.clone(),
+        })
+        if rate != preset.standard_rate_ppm { continue }
+        for area in preset.regions {
+            out.push(rules.RuleTaxRate {
+                country: preset.country.clone(), r#region: .Some(area.r#region.clone()), tax_class: class.tax_class.clone(),
+                rate_ppm: area.rate_ppm, name: area.name.clone(), components: area.components.clone(),
+            })
+        }
+    }
+    out
+}
+
+/// Why a class cannot be deleted; empty when nothing uses it.
+pub fn used_by(class: TaxClass) -> str {
+    if class.code == "standard" || class.code == "delivery" { return "Every shop has the class ${class.code}; it cannot be deleted." }
+    let by: Vec<str> = []
+    if class.products > 0 { by.push("${class.products} products (change their tax_class with PUT /v1/admin/products/{handle})") }
+    if class.rates > 0 { by.push("${class.rates} tax rates (DELETE /v1/admin/tax_rates)") }
+    if class.custom_lines > 0 { by.push("${class.custom_lines} custom lines in baskets") }
+    if class.configurators > 0 { by.push("${class.configurators} configurators (publish them without it with PUT /v1/admin/configurators/{code})") }
+    if by.is_empty() { return "" }
+    "The class ${class.code} is used by ${std.text.join(by, " and ")}."
+}

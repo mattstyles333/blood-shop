@@ -1,0 +1,82 @@
+/// The tax parts an order keeps on its lines and delivery, and the rows of `taxes` they make.
+namespace order
+
+/// Parts as a row keeps them; none where the text is not a list of them.
+pub fn parts_in(text: str) -> Vec<engine.TaxPart> {
+    try { std.json.decode<Vec<engine.TaxPart>>(text)? } catch { _ => [] }
+}
+
+@derive(sql.Row)
+priv struct KeptLine {
+    parts: str,
+    total: i64,
+    tax: i64,
+    rate: i64,
+}
+
+@derive(sql.Row)
+priv struct KeptOrder {
+    parts: str,
+    shipping: i64,
+    shipping_tax: i64,
+    inclusive: bool,
+    exempt: bool,
+    taxes: str,
+}
+
+/// The rate of delivery sold before the order kept its parts: the named one that fits its tax.
+priv fn fitting_rate(named: Vec<cart.types.Tax>, gross: i64, tax: i64) -> i64 {
+    if tax == 0 { return 0 }
+    let best: i64 = 0
+    let off: i64 = gross
+    for t in named {
+        let held: i64 = gross * t.rate_ppm / (1000000 + t.rate_ppm)
+        let by: i64 = if held > tax { held - tax } else { tax - held }
+        if by < off {
+            best = t.rate_ppm
+            off = by
+        }
+    }
+    best
+}
+
+/// The parts of the order's delivery as it stands; none where it is free.
+pub fn delivery_parts_of(store: str, order: str) -> Vec<engine.TaxPart> needs { sql.Db } fails { sql.Error } {
+    let head = sql"select shipping_tax_parts::text as parts, shipping_total as shipping, shipping_tax,
+            tax_inclusive as inclusive, tax_exempt as exempt, taxes::text as taxes
+        from orders where store_id = $store and id = $order".query_one<KeptOrder>()?
+    let gross: i64 = if head.inclusive { head.shipping } else { head.shipping + head.shipping_tax }
+    if gross == 0 { return [] }
+    let rate: i64 = fitting_rate(named_in(head.taxes), gross, head.shipping_tax)
+    engine.kept_parts(parts_in(head.parts), gross, head.shipping_tax, rate, head.exempt)
+}
+
+priv fn named_in(taxes: str) -> Vec<cart.types.Tax> {
+    try { std.json.decode<Vec<cart.types.Tax>>(taxes)? } catch { _ => [] }
+}
+
+/// The parts of all the order's lines and its delivery, as they were sold.
+pub fn whole_parts(store: str, order: str) -> Vec<engine.TaxPart> needs { sql.Db } fails { sql.Error } {
+    let exempt = sql"select tax_exempt from orders where store_id = $store and id = $order".scalar<bool>()?
+    let all: Vec<engine.TaxPart> = []
+    for l in sql"select tax_parts::text as parts, total, tax_amount as tax, tax_rate_ppm::bigint as rate
+            from order_line where store_id = $store and order_id = $order order by position, id".query_as<KeptLine>()? {
+        for p in engine.kept_parts(parts_in(l.parts), l.total, l.tax, l.rate, exempt) { all.push(p.clone()) }
+    }
+    for p in delivery_parts_of(store, order)? { all.push(p.clone()) }
+    engine.tax_sums(all)
+}
+
+/// The order's `taxes` again, from the parts of all its lines and its delivery.
+pub fn write_taxes(store: str, order: str, currency: str, locale: str) needs { sql.Db } fails { sql.Error } {
+    let named = named_in(sql"select taxes::text from orders where store_id = $store and id = $order".scalar<str>()?)
+    let sums = whole_parts(store, order)?
+    for i in 0u64..sums.len() {
+        if sums[i].name != "" { continue }
+        for t in named {
+            if t.rate_ppm == sums[i].rate_ppm { sums[i].name = t.name.clone() }
+        }
+    }
+    let rows = std.json.encode(cart.tax_rows(sums, currency, locale))
+    let _ = sql"update orders set taxes = ${rows}::jsonb where store_id = $store and id = $order".exec()?
+}

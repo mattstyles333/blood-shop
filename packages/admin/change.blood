@@ -131,9 +131,39 @@ pub fn approve_body(r: ReturnCase, m: web.Message) -> (str, bool) {
     let body: Vec<str> = []
     member(mut body, "note", field(m, "note"))
     member(mut body, "message", field(m, "message"))
-    if !out.is_empty() { body.push("\"replace_with\":[${std.text.join(out, ",")}]") }
+    if !out.is_empty() {
+        body.push("\"replace_with\":[${std.text.join(out, ",")}]")
+        body.push("\"price\":\"paid\"")
+    }
     if !field(m, "refund_now").is_empty() { body.push("\"refund_now\":true") }
     (object(body), !out.is_empty())
+}
+
+/// Asks the same exchange again at the other price.
+pub fn switch_price(mut a: App, mut turn: Turn, form_: str) {
+    if a.preview_of != form_ { return }
+    let halves = a.preview_send.split("\t")
+    if halves.len() != 2u64 { return }
+    let path: str = halves[0u64].clone()
+    let body: str = halves[1u64].clone()
+    let paid: str = "\"price\":\"paid\""
+    let today: str = "\"price\":\"today\""
+    let other: str = if body.contains(paid) { body.replace(paid, today) } else { body.replace(today, paid) }
+    ask_dry(mut a, mut turn, form_, path, other)
+}
+
+/// The two prices of an exchange in words: the one chosen, and the button to the other.
+priv fn price_choice(a: App, form_: str, x: std.json.Value, now: bool, currency: str) -> cart.html.Html {
+    let paid: bool = web.part(x, "price") != "today"
+    let back: i64 = web.whole(member_of(x, "back"), "amount")
+    let other: i64 = web.whole(member_of(x, if paid { "value_today" } else { "value_paid" }), "amount")
+    let chosen: str = if paid { "Priced at what the buyer paid: the same discount, and no change for what stays the same." } else { "Priced at today's price, with nothing off." }
+    let instead: str = exchange_difference(std.num.max(other - back, 0i64), std.num.max(back - other, 0i64), now, currency)
+    let heading: str = if paid { "At today's price instead: $instead" } else { "At the price paid instead: $instead" }
+    cart.html.join([
+        tag("p", chosen), tag("p", heading),
+        form(a, "price:$form_", [], if paid { "Use today's price" } else { "Use the price paid" }, false, []),
+    ])
 }
 
 /// Sends the dry run of `body` to `path` and keeps what the second press will send.
@@ -160,6 +190,7 @@ pub fn previewed(a: App, s: StaffOrder, form_: str) -> cart.html.Html {
     let v = parsed(a.preview)
     let c: str = s.order.currency.clone()
     let lines: Vec<str> = []
+    let choice: cart.html.Html = none()
     if form_ == "change" {
         let change = member_of(v, "change")
         for x in list_of(member_of(change, "lines")) { lines.push(x.as_str() ?? "") }
@@ -170,13 +201,14 @@ pub fn previewed(a: App, s: StaffOrder, form_: str) -> cart.html.Html {
         let id: str = form_["return:approve:".len()..form_.len()].clone()
         for r in list_of(member_of(v, "returns")) {
             if web.part(r, "id") != id { continue }
-            for x in list_of(member_of(r, "replace_with")) { lines.push("Goes out: ${web.whole(x, "quantity")} × ${web.part(x, "title")}") }
+            for x in list_of(member_of(r, "replace_with")) { lines.push("Goes out: ${web.whole(x, "quantity")} × ${web.part(x, "title")}. ${web.part(x, "kept")}") }
             let x = member_of(r, "exchange")
             let now: bool = a.preview_send.contains("\"refund_now\":true")
             lines.push(exchange_difference(web.whole(member_of(x, "to_pay"), "amount"), web.whole(member_of(x, "to_refund"), "amount"), now, c))
+            choice = price_choice(a, form_, x, now, c)
         }
     }
     let kids: Vec<cart.html.Html> = []
     for line in lines { kids.push(tag("p", line)) }
-    el("div", [cls("private"), a_("role", "status"), a_("tabindex", "-1"), a_("data-scroll", "")], [cart.html.join(kids), form(a, "make:$form_", [], if form_ == "change" { "Make the change" } else { "Approve the exchange" }, false, [])])
+    el("div", [cls("private"), a_("role", "status"), a_("tabindex", "-1"), a_("data-scroll", "")], [cart.html.join(kids), choice, form(a, "make:$form_", [], if form_ == "change" { "Make the change" } else { "Approve the exchange" }, false, [])])
 }

@@ -24,7 +24,12 @@ priv fn input_field(lang: cart.words.Lang, f: engine.configure.ResolvedField, id
             for o in f.options { options.push((o.id.clone(), o.label.clone())) }
             Control.Select { options: options }
         },
-        .Number => Control.Input { kind: "text", inputmode: .Some("decimal") },
+        // An iPhone's decimal keypad has no minus sign, so only a field that cannot be negative.
+        .Number => {
+            let least: str = text_of(f.min)
+            let mode: Option<str> = if least.is_empty() || least.starts_with("-") { .None } else { Option<str>.Some("decimal") }
+            Control.Input { kind: "text", inputmode: mode }
+        },
         .Text => Control.Input { kind: "text", inputmode: .None },
     }
     let said: Option<str> = if hint.is_empty() { .None } else { Option<str>.Some(hint) }
@@ -105,9 +110,18 @@ priv fn option_list(step: engine.configure.ResolvedStep, name: str, multiple: bo
     list
 }
 
+/// What a shopper's input lists. An iPhone turns its HEIC into a JPEG only when HEIC is not
+/// listed, and most browsers cannot show HEIC to staff. The server still takes it.
+priv fn without_heic(accept: Vec<str>) -> Vec<str> {
+    if !accept.any({ t => t.starts_with("image/") && t != "image/heic" }) { return accept.clone() }
+    let out: Vec<str> = []
+    for t in accept { if t != "image/heic" { out.push(t.clone()) } }
+    out
+}
+
 /// The input of a file step, under the need's `id`.
 priv fn file_field(lang: cart.words.Lang, id: str, step: engine.configure.ResolvedStep) -> cart.html.Html {
-    let types: str = if step.accept.is_empty() { "image/jpeg,image/png,image/webp,image/heic,application/pdf" } else { std.text.join(step.accept.clone(), ",") }
+    let types: str = if step.accept.is_empty() { "image/jpeg,image/png,image/webp,application/pdf" } else { std.text.join(without_heic(step.accept.clone()), ",") }
     let file: Vec<cart.html.Attr> = [cart.html.attr("id", "$id-f"), cart.html.attr("name", "answers.${step.id}"), cart.html.attr("type", "file"), cart.html.attr("accept", types), cart.html.attr("aria-describedby", "$id-f-h"), cart.html.flag("required")]
     if step.max_bytes is .Some(most) { file.push(cart.html.attr("data-max-bytes", "$most")) }
     cart.html.el("div", [cart.html.attr("class", "f")], [

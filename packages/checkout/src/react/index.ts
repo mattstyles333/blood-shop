@@ -24,6 +24,8 @@ export function CheckoutProvider(props: CheckoutProviderProps) {
       ...(props.returnUrl && { returnUrl: props.returnUrl }),
       testOutcome: () => latest.current.testOutcome?.(),
       onEvent: (event) => latest.current.onEvent?.(event),
+      keepTags: (keep, forget) => latest.current.keepTags?.(keep, forget),
+      tagsNeedConsent: props.tagsNeedConsent ?? !!props.keepTags,
     }),
   );
   useEffect(() => store.start(), [store]);
@@ -129,7 +131,7 @@ export function useExpress(product?: ExpressProduct): UseExpress {
   const [element, ref] = useState<HTMLElement | null>(null);
   const basket = snapshot.cart;
   // Drawn again for another product, another basket or another sum.
-  const wanted = product ? JSON.stringify(product) : basket?.lines.length && basket.status === "open" ? `${basket.id}:${basket.totals.total?.display}` : "";
+  const wanted = product ? JSON.stringify(product) : basket?.lines.length && basket.status === "open" ? `${basket.id}:${basket.totals.total?.display}:${basket.shipping_options.find((each) => each.selected)?.code ?? ""}` : "";
   useEffect(() => {
     if (!element) return;
     if (!wanted) {

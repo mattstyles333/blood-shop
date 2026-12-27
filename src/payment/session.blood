@@ -31,6 +31,13 @@ priv fn session_row(store: str, id: str) -> Option<SessionRow> needs { sql.Db } 
         from payment_session where store_id = $store and id = $id".query_opt<SessionRow>()?
 }
 
+/// The basket's status, held until this transaction ends: it is neither deleted (a session has no
+/// foreign key to its basket, and old baskets are deleted by the job runner) nor made an order.
+/// So a checkout sees every session made before it, and none is made after it.
+priv fn hold_cart(store: str, cart_id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select status from cart where store_id = $store and id = $cart_id for share".scalar_opt<str>()?
+}
+
 /// The basket's session, made when it has none, and claimed for 60 s. `.None`: another request
 /// holds it.
 priv fn claim_of_cart(store: str, cart_id: str, provider: str, amount: i64, currency: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
@@ -135,6 +142,87 @@ priv fn paid_already() -> http.Answered {
     kit.refuse("conflict", "A card payment of this basket was taken without an order. The shop has been told.")
 }
 
+priv fn being_confirmed() -> http.Answered {
+    kit.refuse("payment_in_progress", "A card payment of this basket is being confirmed. Do not pay again.")
+}
+
+/// Whether the provider's order can never take money.
+priv fn is_over(said: Said) -> bool {
+    match said {
+        Said.Closed | Said.Expired | Said.Declined { .. } => true,
+        _ => false,
+    }
+}
+
+/// Ends one session, claimed for this: returns only when its provider order can take no money.
+priv fn close_session(store: str, id: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, Desk, std.sys.Clock, std.sys.Stdio } fails { sql.Error, http.Answered } {
+    let claimed = sql"update payment_session set leased_until = now() + interval '60 seconds'
+        where store_id = $store and id = $id and state in ('open', 'ending') and (leased_until is null or leased_until < now())".exec()?
+    if claimed == 0 { fail kit.refuse("unavailable", "This basket's payment is being prepared; try again.") }
+    defer free_session(store, id)
+    let .Some(row) = session_row(store, id)? else { fail kit.not_found() }
+    // Never made, or its answer was lost: the page never had a token.
+    if row.ref.len() == 0u64 {
+        end_session(store, id)?
+        return
+    }
+    let .Some(found) = read_pinned(row.provider, store, id, row.ref)? else {
+        give_up(store, id)?
+        return
+    }
+    // A read is not enough: the card can be sent right after it. Money held for a dropped session
+    // is let go.
+    let closes: bool = found.said == .NeedsAction || (row.state == "ending" && found.said is Said.Authorised { later: true, .. })
+    let now: Found = if closes { close_pinned(row.provider, store, id, row.ref)? } else { found }
+    if now.said is Said.Captured { amount, .. } { record_taken(store, id, amount)? }
+    if !is_over(now.said) { fail being_confirmed() }
+    end_session(store, id)?
+}
+
+priv fn close_each(store: str, ids: Vec<str>) needs { sql.Db, sql.pg.Pg, kit.Ctx, Desk, std.sys.Clock, std.sys.Stdio } fails { sql.Error, http.Answered } {
+    for id in ids {
+        close_session(store, id)?
+    }
+}
+
+/// Before a checkout makes another way to pay for this basket: every provider order of its
+/// sessions but `keep` (empty: of all) is closed at the provider, so that two are never payable.
+/// Refused while money of one is taken, held or being worked on. Outside any transaction.
+pub fn close_sessions(store: str, cart_id: str, keep: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    try {
+        // Money taken and not given back is never paid a second time.
+        let taken: bool = sql"select exists (select 1 from payment_session where store_id = $store and cart_id = $cart_id
+            and id <> $keep and state in ('captured', 'refunding'))".scalar<bool>()?
+        if taken { fail being_confirmed() }
+        let ids: Vec<str> = sql"select id from payment_session where store_id = $store and cart_id = $cart_id and id <> $keep
+            and state in ('open', 'ending') order by created_at".query_as<SessionId>()?.map({ s => s.id.clone() })
+        if ids.len() == 0u64 { return }
+        if !Desk.enter() { fail too_busy() }
+        defer Desk.leave()
+        need_no_transaction()?
+        close_each(store, ids)?
+    } catch {
+        http.Answered { answer } => {
+            // Closing is safe to do again: the Idempotency-Key is let go.
+            kit.Ctx.forget_committed()
+            fail http.Answered { answer: move answer }
+        },
+        e => fail kit.db_error(e),
+    }
+}
+
+@derive(sql.Row)
+priv struct SessionId {
+    id: str,
+}
+
+/// In the checkout transaction, the cart locked: whether a session other than `keep` may still
+/// take money. One made since `close_sessions` looked.
+pub fn session_left(store: str, cart_id: str, keep: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select exists (select 1 from payment_session where store_id = $store and cart_id = $cart_id and id <> $keep
+        and state in ('open', 'ending', 'captured', 'refunding'))".scalar<bool>()?
+}
+
 /// What a claimed session gives the page, or `.None` when it ended and another has to be made.
 priv fn use_session(store: str, row: SessionRow, provider: str, amount: i64, currency: str) -> Option<Session> needs { sql.Db, sql.pg.Pg, kit.Ctx, Desk, std.sys.Clock, std.sys.Stdio } fails { sql.Error, http.Answered } {
     let same: bool = row.amount == amount && row.currency == currency
@@ -188,6 +276,8 @@ priv fn use_session(store: str, row: SessionRow, provider: str, amount: i64, cur
                 record_taken(store, row.id, took)?
                 fail paid_already()
             }
+            // The card may have been sent after the read: only an order known to be over is left.
+            if !is_over(after.said) { fail being_confirmed() }
             end_session(store, row.id)?
             .None
         },
@@ -211,11 +301,24 @@ pub fn open_session(store: str, cart_id: str, provider: str, amount: i64, curren
     if !Desk.enter() { fail too_busy() }
     defer Desk.leave()
     need_no_transaction()?
+    // A dropped session the runner has not closed yet is closed before another is made.
+    try {
+        let dropped: Vec<str> = sql"select id from payment_session where store_id = $store and cart_id = $cart_id and state = 'ending'"
+            .query_as<SessionId>()?.map({ s => s.id.clone() })
+        close_each(store, dropped)?
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer: move answer },
+        e => fail kit.db_error(e),
+    }
     // A session that ended is followed by one new one.
     for _ in 0u64..2u64 {
         let claimed: Option<str> = kit.tx { tx => {
             provide { sql.InTx(tx) } {
-                try { .Ok(claim_of_cart(store, cart_id, provider, amount, currency)?) } catch { e => .Err(kit.db_error(e)) }
+                try {
+                    let .Some(status) = hold_cart(store, cart_id)? else { return .Err(kit.not_found()) }
+                    if status != "open" { return .Err(kit.refuse("invalid_state", "This cart is not open.")) }
+                    .Ok(claim_of_cart(store, cart_id, provider, amount, currency)?)
+                } catch { e => .Err(kit.db_error(e)) }
             }
         } }?
         let .Some(id) = claimed else { fail kit.refuse("unavailable", "This basket's payment is being prepared; try again.") }
@@ -255,7 +358,7 @@ pub fn bind_session(store: str, id: str, cart_id: str, order: str) -> bool needs
     true
 }
 
-/// The basket became an order another way: its open session is closed by the runner.
+/// The basket became an order with nothing to pay by card: its open session is closed by the runner.
 pub fn drop_sessions(store: str, cart_id: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"update payment_session set state = 'ending', next_at = now() where store_id = $store and cart_id = $cart_id and state = 'open'".exec()?
 }

@@ -7,11 +7,14 @@ import { useParts } from "../context.ts";
 import { ShopNotes } from "../notes.tsx";
 import { days, useWords } from "../words.ts";
 import { deliveryLine } from "./summary.tsx";
+import { useCardRow } from "../parts/card.tsx";
 
 export function Delivery() {
   const say = useWords();
   const { Choice, Money } = useParts();
-  const { shippingOptions, chooseShipping } = useCheckout();
+  const { shippingOptions: all, chooseShipping } = useCheckout();
+  // Places to collect from are listed with the choice of collection.
+  const shippingOptions = all.filter((each) => each.kind !== "collect");
   if (shippingOptions.length < 2) return null;
   return (
     <Choice
@@ -37,7 +40,7 @@ function Sure() {
   const terms = store?.policies.find((each) => each.code === "terms");
   const mail = store?.contact.email;
   // The delivery line again only where it says a day.
-  const dated = !!(cart?.delivery_estimate?.arrives || cart?.shipping_options.some((each) => each.selected && each.arrives));
+  const dated = !!(cart?.delivery_estimate?.arrives || cart?.shipping_options.some((each) => each.selected && (each.arrives || each.ready)));
   const when = cart && dated ? deliveryLine(cart, say) : "";
   return (
     <div className="bsc-sure">
@@ -108,6 +111,7 @@ export function Payment({ waiting, moved, owed, lacks }: { waiting: boolean; mov
   const drawable = !!setup && (hasField(setup) || !due || !!cardMessage(setup, "", full));
   const waits = drawable && payment.method === "card" && payment.methods.find((each) => each.code === "card")?.kind !== "page" && (payment.fieldsState === "none" || payment.fieldsState === "loading");
   const early = payment.ownButton && (status.step !== "payment" || owed || waiting);
+  const card = useCardRow(payment);
   // What became of the press is read whole: on a phone the button stands over the end of the page.
   const outcome = useRef<HTMLDivElement>(null);
   const told = !payment.busy && (payment.declined || (!moved && !!payment.message));
@@ -147,7 +151,8 @@ export function Payment({ waiting, moved, owed, lacks }: { waiting: boolean; mov
       )}
       {/* The provider's own fields: the element stays, so that they are drawn once. Its room is kept
           from the start; a button of the provider's own cannot be pressed before the form is saved. */}
-      <div className={early ? "bsc-card bsc-early" : "bsc-card"} ref={payment.fieldsRef} hidden={!pays} inert={early} data-room={waits ? (setup!.card_form ?? "widget") : undefined} />
+      <div className={early ? "bsc-card bsc-early" : "bsc-card"} {...card.row} hidden={!pays} inert={early} data-room={waits ? (setup!.card_form ?? "widget") : undefined} />
+      {pays && card.wrong}
       {payment.ownButton && pays && (lacks || status.step !== "payment") && <p className="bsc-hint">{say("ck.details.first")}</p>}
       {payment.fieldsState === "failed" && <Notice tone="bad" role="alert" title={say("broke.msg")} />}
       {pays && <TestPayment />}
@@ -159,7 +164,7 @@ export function Payment({ waiting, moved, owed, lacks }: { waiting: boolean; mov
             const to = back ? main! : each;
             return (
               <button key={each.code} type="button" className="bsc-link" onClick={() => payment.choose(to.code)}>
-                {!back ? say("ck.pay.with", { x: to.label }) : to.code === "card" ? say("ck.pay.card") : say("ck.pay.with", { x: to.label })}
+                {!back && to.kind === "page" ? say("ck.pay.page") : !back ? say("ck.pay.with", { x: to.label }) : to.code === "card" ? say("ck.pay.card") : say("ck.pay.with", { x: to.label })}
               </button>
             );
           })}

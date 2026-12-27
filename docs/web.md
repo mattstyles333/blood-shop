@@ -189,6 +189,15 @@ Any of them may be told `failed` (`do`). A closed sheet is `ended` with `closed`
 
 `host.js` is at most 5,600 bytes brotli, minified.
 
+## Where a visitor came from
+
+`cart.js` sends the `utm_` tags of the page's address with a cart made on that page view. It keeps
+them in the browser, for 30 days, only once the page says the visitor agreed:
+`<shop-cart keep-tags>`, put there with the page or by the site's consent banner later. It has no
+way to be told that a site is still asking, so the tags of this page view are sent without that
+yes; the checkout package can wait for it (`packages/checkout/README.md`). A
+`?discount=` code is kept either way: the visitor followed a link to get it.
+
 ## Who is signed in
 
 A storefront's own sign-in page tells the ready parts through `window.shop.cart` of `/cart.js`, never

@@ -55,7 +55,8 @@ pub service Api {
     @http.get(path: "/admin/settings")
     fn settings_get() -> Settings fails { http.Answered }
 
-    /// Replaces the store's settings. Idempotent.
+    /// Replaces the store's settings. Idempotent. Search synonyms are `search.same_words`;
+    /// `checkout` switches the checkout off (`enabled`).
     @http.put(path: "/admin/settings")
     fn settings_put(input: SettingsInput) -> Settings fails { http.Answered }
 }
@@ -64,7 +65,7 @@ pub service Api {
 @derive(std.Json, kit.Shape)
 pub struct Market {
     /// The store's own name for the market, for example `uk`.
-    @kit.Shape(example: "uk")
+    @kit.Shape(example: "uk", read_only: true)
     pub code: str,
     /// The name a shopper sees.
     @kit.Shape(example: "United Kingdom")
@@ -230,7 +231,9 @@ pub struct Settings {
     pub policies: Vec<cart.types.Policy> = [],
     /// The look as it was set; what is left out takes its default in `store.get`.
     pub brand: BrandSettings,
-    /// Free-form checkout switches.
+    /// Switches of the checkout. `enabled`: false closes it (default true). `own`: true sends
+    /// shoppers to the storefront's own `/checkout` and order pages, not the server's (default
+    /// false). A storefront's `settings.checkout` overrides these.
     @kit.Shape(example: "{\"enabled\":true}")
     pub checkout: kit.Json,
     /// Limits on uploads by shoppers.
@@ -253,8 +256,11 @@ pub struct Settings {
     @kit.Shape(example: "classic")
     pub checkout_ui: CheckoutUi = CheckoutUi.Classic,
     /// Colours of `brand` the pages shade until they read.
-    @kit.Shape(example: "[{\"path\":\"brand.accent\",\"code\":\"contrast\",\"message\":\"accent #ffee00 on paper #ffffff has a contrast of 1.2:1 and needs 4.5:1: the pages use #7a7100.\"}]")
+    @kit.Shape(example: "[{\"path\":\"brand.accent\",\"code\":\"contrast\",\"message\":\"accent #ffee00 on paper #ffffff has a contrast of 1.2:1 and needs 4.5:1: the pages use #7a7100.\"}]", read_only: true)
     pub warnings: Vec<engine.ProblemField> = [],
+    /// True when the server has not deleted old personal data for two days; it should every hour.
+    @kit.Shape(read_only: true)
+    pub old_data_late: bool = false,
 }
 
 /// The body of `PUT /v1/admin/settings`.
@@ -274,7 +280,9 @@ pub struct SettingsInput {
     pub policies: Vec<cart.types.Policy> = [],
     /// The look of the pages.
     pub brand: Option<BrandSettings> = .None,
-    /// Free-form checkout switches.
+    /// Switches of the checkout. `enabled`: false closes it (default true). `own`: true sends
+    /// shoppers to the storefront's own `/checkout` and order pages, not the server's (default
+    /// false). A storefront's `settings.checkout` overrides these.
     @kit.Shape(example: "{\"enabled\":true}")
     pub checkout: Option<kit.Json> = .None,
     /// Limits on uploads by shoppers.
@@ -328,6 +336,11 @@ pub struct Store {
     pub name: str,
     /// Which storefront the key is of.
     pub storefront: StorefrontRef,
+    /// False while this storefront's checkout is closed: say so before the shopper tries.
+    pub checkout_open: bool = true,
+    /// Why it is closed, in the reply's language; null while open.
+    @kit.Shape(example: "Checkout is closed at the moment.")
+    pub checkout_message: Option<str> = .None,
     /// The time zone dates are shown in.
     @kit.Shape(example: "Europe/London")
     pub timezone: str,
@@ -499,7 +512,7 @@ pub enum SignUp {
 @std.Json(rename_all: "snake_case")
 pub enum OrderPage {
     Hosted,
-    /// `<storefront url>/orders/{id}`, with the order token after `#` for a guest.
+    /// `<storefront url>/orders/{id}`, with the order token after `#`.
     Own,
 }
 
@@ -522,7 +535,9 @@ pub struct StorefrontSettings {
     @kit.Shape(example: "[{\"code\":\"returns\",\"title\":\"Returns\",\"url\":\"/pages/returns\"}]")
     pub policies: Vec<cart.types.Policy> = [],
     pub brand: Option<BrandSettings> = .None,
-    /// Free-form checkout switches.
+    /// Switches of the checkout. `enabled`: false closes it (default true). `own`: true sends
+    /// shoppers to the storefront's own `/checkout` and order pages, not the server's (default
+    /// false). A storefront's `settings.checkout` overrides these.
     @kit.Shape(example: "{\"enabled\":true}")
     pub checkout: Option<kit.Json> = .None,
     /// Your own words at fixed places: how to send an item in, a warning at the pay button. At
@@ -537,7 +552,7 @@ pub struct StorefrontSettings {
 @derive(std.Json, kit.Shape)
 pub struct Storefront {
     /// The store's own name for it.
-    @kit.Shape(example: "trade")
+    @kit.Shape(example: "trade", read_only: true)
     pub code: str,
     /// The name a shopper sees.
     @kit.Shape(example: "Example Trade")
@@ -563,7 +578,7 @@ pub struct Storefront {
     pub settings: StorefrontSettings,
     /// What the pages do otherwise than asked, such as a store-wide web font on another
     /// storefront's own address.
-    @kit.Shape(example: "[{\"path\":\"settings.brand.font\",\"code\":\"font_fallback\",\"message\":\"The pages use the device font of that family.\"}]")
+    @kit.Shape(example: "[{\"path\":\"settings.brand.font\",\"code\":\"font_fallback\",\"message\":\"The pages use the device font of that family.\"}]", read_only: true)
     pub warnings: Vec<engine.ProblemField> = [],
 }
 

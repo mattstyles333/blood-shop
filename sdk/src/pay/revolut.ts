@@ -75,8 +75,9 @@ async function express(data: any, say: Say, box: HTMLElement) {
       amount: data.amount,
       currency: data.currency,
       preferredPaymentMethod: wallet === "apple_pay" ? "applePay" : "googlePay",
-      requestShipping: true,
-      shippingOptions: data.options,
+      // Nothing to send, as for a basket that is collected: the sheet asks for no address.
+      requestShipping: data.options.length > 0,
+      ...(data.options.length > 0 ? { shippingOptions: data.options } : {}),
       buttonStyle: { height: "48px", action: "buy" },
       onShippingAddressChange: (given: any) => {
         where = address(given);
@@ -110,6 +111,9 @@ let widget: { destroy(): void } | undefined;
 function card(data: any, say: Say, box: HTMLElement) {
   const ended = (status: string) => () => say("ended", { status });
   const back = location.href;
+  // Live, `embeddedCheckout` hands back `{ destroy }`, not a promise, so this `.then` throws and the
+  // page's button leads to Revolut's page instead. Leave it so: the live widget calls `createOrder`
+  // as soon as it draws, which would order the basket before any press (docs/operate.md).
   return script()
     .embeddedCheckout({
       publicToken: data.public_key,
@@ -119,6 +123,7 @@ function card(data: any, say: Say, box: HTMLElement) {
       ...(data.email ? { email: data.email } : {}),
       ...(data.billing ? { billingAddress: data.billing } : {}),
       revolutPayOptions: { mobileRedirectUrls: { success: back, failure: back, cancel: back } },
+    buttonStyle: { radius: "small" },
       createOrder: () => order(say, "authorise", {}),
       onSuccess: ended("approved"),
       onError: ended("declined"),
@@ -135,7 +140,7 @@ function card(data: any, say: Say, box: HTMLElement) {
  * page's own Pay button. It is opened for that one order.
  */
 type Field = { submit(meta: object): void; validate(): void; destroy(): void };
-let field: { made: Field; token: string; wrong: string[] } | undefined;
+let field: { made: Field; token: string; check(done: (error?: string) => void): void; sent(): void } | undefined;
 /** One `card` supersedes the last: a field that loads late is thrown away. */
 let drawing = 0;
 
@@ -144,16 +149,58 @@ async function cardField(data: any, say: Say, box: HTMLElement) {
   const revolut = await script()(data.token, data.mode);
   if (turn !== drawing) return void revolut.destroy?.();
   field?.made.destroy();
-  const wrong: string[] = [];
+  // The form's last word on the card. It answers `validate` and a `submit` of a wrong card later,
+  // by `onValidation`, and speaks on its own while the shopper types.
+  let last: any[] = [];
+  let heard: (() => void) | undefined;
+  let sent = false;
+  const ended = (more: object) => {
+    sent = false;
+    say("ended", more);
+  };
+  // What Revolut's frame may take from the page: its words in the colour and type around them.
+  const look = getComputedStyle(box);
   const made: Field = revolut.createCardField({
     target: box,
+    theme: look.colorScheme === "dark" ? "dark" : "light",
+    styles: { default: { color: look.color, fontFamily: look.fontFamily, fontSize: "17px" }, invalid: { color: look.color } },
     ...(data.locale ? { locale: data.locale } : {}),
-    onValidation: (errors: any[]) => wrong.splice(0, wrong.length, ...errors.map((each) => String(each?.message ?? each))),
-    onSuccess: () => say("ended", { status: "approved" }),
-    onError: (error: any) => say("ended", { status: "declined", error: error?.message }),
-    onCancel: () => say("ended", { closed: true }),
+    // The billing address goes with `submit`: the form need not ask, and the number keeps its room.
+    ...(data.billed ? { hidePostcodeField: true } : {}),
+    onValidation: (errors: any[]) => {
+      last = errors;
+      if (heard) heard();
+      // A wrong card at `submit` is told here and nowhere else: without this the page waits for good.
+      else if (sent && errors.length) ended({ status: "invalid" });
+    },
+    onSuccess: () => ended({ status: "approved" }),
+    onError: (error: any) => ended({ status: "declined", error: error?.message }),
+    onCancel: () => ended({ closed: true }),
   });
-  field = { made, token: data.token, wrong };
+  field = {
+    made,
+    token: data.token,
+    sent: () => (sent = true),
+    check(done) {
+      const answer = () => {
+        clearTimeout(timer);
+        heard = undefined;
+        done(last.length ? String(last[0]?.message ?? last[0]) : undefined);
+      };
+      // A form that never answers is taken at its last word; `submit` judges the card again.
+      let timer = setTimeout(answer, 4000);
+      // A word on its way from the typing may come first: the last of a moment counts.
+      heard = () => {
+        clearTimeout(timer);
+        timer = setTimeout(answer, 150);
+      };
+      try {
+        made.validate();
+      } catch {
+        answer();
+      }
+    },
+  };
   say("ready");
 }
 
@@ -169,6 +216,7 @@ async function payButton(data: any, say: Say, box: HTMLElement) {
   revolutPay.mount(target, {
     currency: data.currency,
     totalAmount: data.amount,
+    buttonStyle: { radius: "small" },
     createOrder: () => order(say, "authorise", {}),
     mobileRedirectUrls: { success: back, failure: back, cancel: back },
   });
@@ -199,15 +247,13 @@ export function inline(data: any, tell: (told: any) => void, box: HTMLElement): 
     delete asks[data.ask];
     return;
   }
-  if (data.do === "check") {
-    field?.made.validate();
-    return say("checked", { error: field?.wrong[0] });
-  }
+  if (data.do === "check") return field ? field.check((error) => say("checked", { error })) : say("checked");
   if (data.do === "submit") {
     const { token, name, email, billing } = data.confirm ?? {};
     // A field drawn for another order never pays this one.
     if (!field || field.token !== token) return fail();
     try {
+      field.sent();
       return field.made.submit({ ...(name ? { name } : {}), ...(email ? { email } : {}), ...(billing ? { billingAddress: billing } : {}) });
     } catch {
       return fail();

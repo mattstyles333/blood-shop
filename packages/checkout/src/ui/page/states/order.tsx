@@ -3,6 +3,7 @@ import { useCart, useCheckout, useOrder, usePayment, useStore } from "../../../r
 import type { PaymentCode } from "../../../core/types.ts";
 import { useParts } from "../../context.ts";
 import { useWords } from "../../words.ts";
+import { useCardRow } from "../../parts/card.tsx";
 import { TestPayment } from "../payment.tsx";
 import { Screen } from "./screen.tsx";
 import { Cancelled, Confirming, Held, Unheard } from "./waiting.tsx";
@@ -12,6 +13,7 @@ export function OrderDue({ link, continueUrl, placed }: { link: { id: string; to
   const { Choice, Notice } = useParts();
   const { order, error, refresh } = useOrder(link);
   const payment = usePayment(link);
+  const card = useCardRow(payment);
   const { notices } = useCart();
   const confirming = useCheckout().status.step === "confirming";
   const mail = useStore()?.contact.email;
@@ -47,7 +49,8 @@ export function OrderDue({ link, continueUrl, placed }: { link: { id: string; to
   // While a press is sent the provider's field stays on the page.
   if (!payment.busy) {
     if (confirming) return <Confirming />;
-    if (notices.some((each) => each.code === "check_orders")) return <Unheard number={order.number ?? null} onCheck={refresh} continueUrl={continueUrl} />;
+    // A refusal the provider has since said ends the waiting.
+    if (!last?.error_code && notices.some((each) => each.code === "check_orders")) return <Unheard number={order.number ?? null} onCheck={refresh} continueUrl={continueUrl} />;
     if (last && !last.error_code && (last.next === "wait" || last.status === "authorised")) return <Held number={order.number ?? null} onCheck={refresh} continueUrl={continueUrl} />;
   }
   // "Nothing has been taken" only where the last payment says so.
@@ -89,7 +92,8 @@ export function OrderDue({ link, continueUrl, placed }: { link: { id: string; to
       {(!due || due.amount > 0) && payment.methods.length > 1 && (
         <Choice legend={say("ck.payment")} value={payment.method} onChange={(code) => payment.choose(code as PaymentCode)} options={payment.methods.map((each) => ({ value: each.code, label: each.label }))} />
       )}
-      <div className="bsc-card" ref={payment.fieldsRef} />
+      <div className="bsc-card" {...card.row} />
+      {card.wrong}
       {(!due || due.amount > 0) && <TestPayment />}
       {payment.busy ? null : payment.declined || order.payment?.error_code ? (
         <Notice tone="bad" role="alert" title={say("declined.h")}>

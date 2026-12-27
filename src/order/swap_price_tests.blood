@@ -1,0 +1,82 @@
+namespace order
+
+priv fn had(unit: i64, charge: i64, discount: i64, now_unit: i64, now_charge: i64) -> Had {
+    Had { product: "frame", units: 1, quantity: 1, unit, charge, discount, sale_off: discount, sale_gross: unit + charge, answers: "{}", now_unit: .Some(now_unit), now_charge }
+}
+
+priv fn going(unit: i64, charge: i64) -> Going {
+    Going { product: "frame", quantity: 1, unit, charge, answers: "{}" }
+}
+
+priv fn net(move h: Had, move g: Going) -> i64 {
+    let list: i64 = g.unit * g.quantity + g.charge
+    try { list - kept_discounts([h], [g])?[0u64].off } catch { _ => -1 }
+}
+
+test "another colour without the engraving" {
+    // 216.00 + 9.00 engraving less 10% = 202.50; the pair alone is 216.00 less 10% = 194.40.
+    let bare = going(21600, 0)
+    bare.answers = "bare"
+    assert net(had(21600, 900, 2250, 21600, 900), bare) == 19440
+}
+
+test "what stays keeps the price after a rise" {
+    // Sold 100.00 less 20% = 80.00; both colours cost 120.00 today.
+    assert net(had(10000, 0, 2000, 12000, 0), going(12000, 0)) == 8000
+}
+
+test "a dearer size adds today's difference" {
+    // Paid for 100.00, the larger is 15.00 more today: 115.00 less 20% = 92.00.
+    assert net(had(10000, 0, 2000, 12000, 0), going(13500, 0)) == 9200
+}
+
+test "never above today's list price" {
+    // Sold 225.00 less 10%, today 200.00: 202.50 would be above it.
+    assert net(had(22500, 0, 2250, 20000, 0), going(20000, 0)) == 20000
+}
+
+test "another product is today's price less the same percentage" {
+    let other = going(30000, 500)
+    other.product = "other"
+    // 305.00 less 10% = 274.50.
+    assert net(had(22500, 0, 2250, 20000, 0), other) == 27450
+}
+
+test "a part of a bundle keeps its bundle price" {
+    // Sold at 40.00 as a part; on its own the variant is 50.00 in either colour.
+    assert net(had(4000, 0, 0, 5000, 0), going(5000, 0)) == 4000
+}
+
+test "a second exchange keeps what the first kept" {
+    // The replacement: listed 230.00, 35.60 off, so 194.40 was paid; 230.00 still today.
+    assert net(had(23000, 0, 3560, 23000, 0), going(23000, 0)) == 19440
+}
+
+test "units beyond those coming back have nothing off" {
+    let two = going(10000, 0)
+    two.quantity = 2
+    // One at 90.00, one at 100.00.
+    assert net(had(10000, 0, 1000, 10000, 0), two) == 19000
+}
+
+test "one of two takes half the line charge" {
+    // Two at 50.00 and one 9.00 charge, 10.90 off 109.00. One comes back with its 4.50.
+    let h = had(5000, 900, 1090, 5000, 900)
+    h.quantity = 2
+    // (50.00 + 4.50) less 10% = 49.05.
+    assert net(h, going(5000, 900)) == 4905
+}
+
+test "a rise on what comes back cannot give the replacement away" {
+    // Sold at 30.00, now 300.00; the other size is still 30.00.
+    assert net(had(3000, 0, 0, 30000, 0), going(3000, 0)) == 3000
+}
+
+test "another product takes only the sale's percentage" {
+    // The line was made by an exchange that left nothing to pay; the sale had nothing off.
+    let h = had(3000, 0, 3000, 30000, 0)
+    h.sale_off = 0
+    let other = going(1000, 0)
+    other.product = "other"
+    assert net(h, other) == 1000
+}

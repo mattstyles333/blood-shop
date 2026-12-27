@@ -1,0 +1,88 @@
+/// Every query of tax classes and registrations.
+namespace tax
+
+@derive(sql.Row)
+pub struct ClassRow {
+    pub code: str,
+    pub name: str,
+    pub description: str,
+    pub position: i64,
+    pub products: i64,
+    pub rates: i64,
+    pub custom_lines: i64,
+    pub configurators: i64,
+    pub sort_key: str,
+    pub id: str,
+}
+
+/// `tax_class c` with its counts.
+priv fn class_select(key: sql.Query) -> sql.Query {
+    sql"select c.code, c.name, c.description, c.position::bigint as position,
+        (select count(*) from product p where p.store_id = c.store_id and p.tax_class = c.code) as products,
+        (select count(*) from tax_rate r where r.store_id = c.store_id and r.tax_class = c.code) as rates,
+        (select count(*) from cart_line l where l.store_id = c.store_id and l.custom ->> 'tax_class' = c.code) as custom_lines,
+        (select count(*) from configurator g join configurator_version v on v.store_id = g.store_id
+                and v.configurator_id = g.id and v.version = g.live_version
+            where g.store_id = c.store_id and (v.doc ->> 'tax_class' = c.code or exists (
+                select 1 from jsonb_array_elements(v.doc -> 'steps') s,
+                    jsonb_array_elements(coalesce(s -> 'options', '[]'::jsonb)) o
+                where o ->> 'tax_class' = c.code))) as configurators,
+        ${key} as sort_key, c.code as id from tax_class c"
+}
+
+pub fn class_rows(store: str, mut parts: Vec<sql.Query>, key: sql.Query, order: sql.Query, limit: u64) -> Vec<ClassRow> needs { sql.Db } fails { sql.Error } {
+    parts.push(sql"c.store_id = $store")
+    let head = class_select(key)
+    let wheres = sql.and_all(parts)
+    let take = limit.to_i64()
+    sql"${head} where ${wheres} order by ${order} limit ${take}".query_as<ClassRow>()?
+}
+
+pub fn class_row(store: str, code: str) -> Option<ClassRow> needs { sql.Db } fails { sql.Error } {
+    let head = class_select(sql"''")
+    let rows = sql"${head} where c.store_id = $store and c.code = $code".query_as<ClassRow>()?
+    rows.get_cloned(0u64)
+}
+
+pub fn save_class(store: str, code: str, input: TaxClassInput) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into tax_class (store_id, code, name, description, position)
+        values ($store, $code, ${input.name}, ${input.description}, ${input.position}::int)
+        on conflict (store_id, code) do update set name = excluded.name, description = excluded.description,
+            position = excluded.position, updated_at = now()".exec()?
+}
+
+pub fn remove_class(store: str, code: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from tax_class where store_id = $store and code = $code".exec()?
+}
+
+@derive(sql.Row)
+pub struct RegistrationRow {
+    pub country: str,
+    pub number: str,
+    pub scheme: str,
+    pub sort_key: str,
+    pub id: str,
+}
+
+pub fn registration_rows(store: str, mut parts: Vec<sql.Query>, key: sql.Query, order: sql.Query, limit: u64) -> Vec<RegistrationRow> needs { sql.Db } fails { sql.Error } {
+    parts.push(sql"t.store_id = $store")
+    let wheres = sql.and_all(parts)
+    let take = limit.to_i64()
+    sql"select t.country, t.number, t.scheme, ${key} as sort_key, t.country as id from tax_registration t
+        where ${wheres} order by ${order} limit ${take}".query_as<RegistrationRow>()?
+}
+
+pub fn registration_row(store: str, country: str) -> Option<RegistrationRow> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select country, number, scheme, '' as sort_key, country as id from tax_registration
+        where store_id = $store and country = $country".query_as<RegistrationRow>()?
+    rows.get_cloned(0u64)
+}
+
+pub fn save_registration(store: str, country: str, input: TaxRegistrationInput) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into tax_registration (store_id, country, number, scheme) values ($store, $country, ${input.number}, ${input.scheme})
+        on conflict (store_id, country) do update set number = excluded.number, scheme = excluded.scheme, updated_at = now()".exec()?
+}
+
+pub fn remove_registration(store: str, country: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"delete from tax_registration where store_id = $store and country = $country".exec()? > 0
+}

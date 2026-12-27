@@ -1,0 +1,243 @@
+/// Runs the tax set-up operations, and adds them to the server.
+namespace tax
+
+priv fn answer(mut at: http.At<TaxApi.Http.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { TaxApi.Live } { TaxApi.Http.handle(mut at) }
+}
+
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<TaxApi.Http.Routes>(mut w, { () -> http.ApiContract => TaxApi.Http.contract() }, { () -> Vec<kit.OpDoc> => TaxApi.docs() }, []) { mut at =>
+        answer(mut at)
+    }
+}
+
+priv fn class_of(r: ClassRow) -> TaxClass {
+    TaxClass {
+        code: r.code.clone(), name: r.name.clone(), description: r.description.clone(), position: r.position,
+        products: r.products, rates: r.rates, custom_lines: r.custom_lines, configurators: r.configurators,
+    }
+}
+
+priv fn registration_of(r: RegistrationRow) -> TaxRegistration {
+    TaxRegistration { country: r.country.clone(), number: r.number.clone(), scheme: r.scheme.clone() }
+}
+
+priv fn need_preset(country: str) -> TaxPreset fails { http.Answered } {
+    let .Some(found) = preset_of(country) else { fail kit.refuse("not_found", "No rates are known for this country: write its rows with PUT /v1/admin/tax_rates.") }
+    found
+}
+
+/// Whether the shop has a rate row for this country, class and region.
+priv fn has_row(rows: [engine.TaxRule], row: rules.RuleTaxRate) -> bool {
+    for i in 0u64..rows.len {
+        if rows[i].country != row.country || rows[i].tax_class != row.tax_class { continue }
+        let same: bool = match rows[i].r#region {
+            .Some(own) => row.r#region is .Some(wanted) && own == wanted,
+            .None => row.r#region is .None,
+        }
+        if same { return true }
+    }
+    false
+}
+
+pub layer TaxApi.Live: TaxApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn tax_classes_list(req: http.Request, limit: Option<u64>, cursor: Option<str>) -> kit.List<TaxClass> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let given = kit.need_list("tax_classes", req, cursor)?
+        try {
+            let parts = kit.list_conditions(given)
+            if kit.given_value(given, "q") is .Some(q) {
+                parts.push(sql"(position(lower($q) in lower(c.name)) > 0 or position(lower($q) in lower(c.code)) > 0)")
+            }
+            let rows = class_rows(store, mut parts, kit.list_key(given), kit.list_order(given), size + 1u64)?
+            let page = kit.page(move rows, size, |r: ClassRow| kit.list_cursor(given, r.sort_key, r.id))
+            let data: Vec<TaxClass> = []
+            for r in page.data { data.push(class_of(r)) }
+            kit.List { data, page: kit.PageInfo { next_cursor: page.page.next_cursor.clone(), has_more: page.page.has_more } }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn tax_classes_get(code: str) -> TaxClass fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let found = try { class_row(store, code)? } catch { e => fail kit.db_error(e) }
+        let .Some(row) = found else { fail kit.refuse("not_found", "No tax class has this code.") }
+        class_of(row)
+    }
+
+    fn tax_classes_put(code: str, input: TaxClassInput) -> TaxClass fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let faults = class_faults(code, input)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        try {
+            save_class(store, code, input)?
+            kit.emit("tax_class.updated", "tax_class", code, kit.empty_object())?
+            let .Some(row) = class_row(store, code)? else { fail kit.refuse("internal", "The class was not saved.") }
+            class_of(row)
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn tax_classes_delete(code: str) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            let .Some(row) = class_row(store, code)? else { fail kit.refuse("not_found", "No tax class has this code.") }
+            let why = used_by(class_of(row))
+            if why.len() > 0u64 { fail kit.refuse("in_use", why) }
+            remove_class(store, code)?
+            kit.emit("tax_class.deleted", "tax_class", code, kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn tax_registrations_list(req: http.Request, limit: Option<u64>, cursor: Option<str>) -> kit.List<TaxRegistration> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let given = kit.need_list("tax_registrations", req, cursor)?
+        try {
+            let parts = kit.list_conditions(given)
+            let rows = registration_rows(store, mut parts, kit.list_key(given), kit.list_order(given), size + 1u64)?
+            let page = kit.page(move rows, size, |r: RegistrationRow| kit.list_cursor(given, r.sort_key, r.id))
+            let data: Vec<TaxRegistration> = []
+            for r in page.data { data.push(registration_of(r)) }
+            kit.List { data, page: kit.PageInfo { next_cursor: page.page.next_cursor.clone(), has_more: page.page.has_more } }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn tax_registrations_get(country: str) -> TaxRegistration fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let found = try { registration_row(store, country)? } catch { e => fail kit.db_error(e) }
+        let .Some(row) = found else { fail kit.refuse("not_found", "No registration in this country.") }
+        registration_of(row)
+    }
+
+    fn tax_registrations_put(country: str, input: TaxRegistrationInput) -> TaxRegistration fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let faults = registration_faults(country, input)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        try {
+            save_registration(store, country, input)?
+            kit.emit("tax_registration.updated", "tax_registration", country, kit.empty_object())?
+        } catch {
+            e => fail kit.db_error(e),
+        }
+        TaxRegistration { country: country.clone(), number: input.number.clone(), scheme: input.scheme.clone() }
+    }
+
+    fn tax_registrations_delete(country: str) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            if !remove_registration(store, country)? { fail kit.refuse("not_found", "No registration in this country.") }
+            kit.emit("tax_registration.deleted", "tax_registration", country, kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn tax_presets_list() -> kit.List<TaxPreset> fails { http.Answered } {
+        let _ = kit.need_scope("read")?
+        kit.List { data: tax_presets(), page: kit.PageInfo { next_cursor: .None, has_more: false } }
+    }
+
+    fn tax_presets_get(country: str) -> TaxPreset fails { http.Answered } {
+        let _ = kit.need_scope("read")?
+        need_preset(country)?
+    }
+
+    fn tax_presets_apply(country: str, input: TaxPresetApply) -> TaxPresetApplied fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let again: bool = kit.replay().is_some()
+        let preset = need_preset(country)?
+        let faults = apply_faults(preset, input.classes)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        let done = TaxPresetApplied { written: [], kept: [] }
+        try {
+            let there = rules.load_tax_rules(store)?
+            for row in preset_rows(preset, input.classes) {
+                // A repeat writes nothing: it lists the rows as they are now.
+                if again {
+                    if has_row(there.view_of(), row) { done.kept.push(row_there(there.view_of(), row)) }
+                    continue
+                }
+                if !input.replace && has_row(there.view_of(), row) {
+                    done.kept.push(row_there(there.view_of(), row))
+                    continue
+                }
+                // A province's row would stand over a country rate of the shop's own.
+                if !input.replace && row.r#region is .Some(_) && own_country_rate(there.view_of(), preset, input.classes, row.tax_class) { continue }
+                rules.save_tax(store, row)?
+                kit.emit("tax_rate.updated", "tax_rate", "${row.country}/${row.tax_class}", kit.empty_object())?
+                done.written.push(row.clone())
+            }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+        // Also when every row was kept: the key is then done, and a repeat writes nothing.
+        kit.Ctx.made(preset.country.clone())
+        done
+    }
+
+    fn tax_calculate(input: TaxTry) -> TaxTried fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        if !is_country(input.country) { fail kit.invalid([kit.field_error("country", "invalid", "Use an ISO-3166 alpha-2 code.")]) }
+        if input.tax_class.len() == 0u64 { fail kit.invalid([kit.field_error("tax_class", "required", "Name the class.")]) }
+        if input.amount < 0 || input.amount > 1000000000000 { fail kit.invalid([kit.field_error("amount", "invalid", "Use 0 to 1000000000000 minor units.")]) }
+        let rows = try { rules.load_tax_rules(store)? } catch { e => fail kit.db_error(e) }
+        let class: str = input.tax_class.clone()
+        if class == "delivery" { class = rules.delivery_class(rows.view_of(), input.country, input.r#region.clone()) }
+        try {
+            let rule = try { engine.tax_rule(rows.view_of(), input.country, input.r#region.clone(), class)? } catch {
+                engine.TaxRateMissing { .. } => engine.untaxed_rule(input.country, class),
+                e => fail e,
+            }
+            let parts = engine.tax_parts(input.amount, rule, input.inclusive, input.exempt)?
+            let net: i64 = 0
+            let tax: i64 = 0
+            for part in parts {
+                net += part.net
+                tax += part.tax
+            }
+            TaxTried { net, tax, gross: net + tax, parts }
+        } catch {
+            _ => fail kit.refuse("internal", "The tax of this amount could not be worked out."),
+        }
+    }
+}
+
+/// Whether the shop has a country rate for this class other than the one `apply` would write.
+priv fn own_country_rate(rows: [engine.TaxRule], preset: TaxPreset, classes: Vec<TaxPresetClass>, tax_class: str) -> bool {
+    for row in preset_rows(preset, classes) {
+        if row.r#region is .Some(_) || row.tax_class != tax_class { continue }
+        if !has_row(rows, row) { return false }
+        let own = row_there(rows, row)
+        return own.rate_ppm != row.rate_ppm
+    }
+    false
+}
+
+/// The shop's row that stands where `row` would be written.
+priv fn row_there(rows: [engine.TaxRule], row: rules.RuleTaxRate) -> rules.RuleTaxRate {
+    for i in 0u64..rows.len {
+        if rows[i].country != row.country || rows[i].tax_class != row.tax_class { continue }
+        let same: bool = match rows[i].r#region {
+            .Some(own) => row.r#region is .Some(wanted) && own == wanted,
+            .None => row.r#region is .None,
+        }
+        if !same { continue }
+        return rules.RuleTaxRate {
+            country: rows[i].country.clone(), r#region: rows[i].r#region.clone(), tax_class: rows[i].tax_class.clone(),
+            rate_ppm: rows[i].rate_ppm, name: rows[i].name.clone(), taxable_ppm: rows[i].taxable_ppm,
+            taxable_of: rows[i].taxable_of.clone(), untaxed_as: rows[i].untaxed_as.clone(), components: rows[i].components.clone(),
+        }
+    }
+    row.clone()
+}

@@ -13,6 +13,11 @@ pub struct TaxRow {
     /// Parts per million: 200000 is 20%.
     pub rate_ppm: i64,
     pub tax: i64,
+    /// What the tax is on, without tax: with `treatment`, the boxes of a VAT return.
+    pub net: i64,
+    /// `taxed`, `exempt`, `zero_rated`, `outside_scope` or `reverse_charge`.
+    @kit.Shape(example: "taxed")
+    pub treatment: str,
 }
 
 @derive(sql.Row, std.Json, kit.Shape)
@@ -133,36 +138,76 @@ pub struct BestSellerReport {
     pub rows: Vec<BestSeller>,
 }
 
-const TAX_COUNTS: str = "Each charge and credit note of the money ledger carries its order's tax in proportion to its amount, by rate and delivery country, per currency, rounded for each row. Refunds move money, not tax: the credit note written when staff decided already took it off."
+const TAX_COUNTS: str = "Each charge and credit note of the money ledger carries the tax of what it is for: of the lines and delivery charged or taken back, by their own rates, as the invoices and credit notes show them. Money given back by amount carries what its credit note shows, or without one a share of what the order still has at each rate. An entry from before this was kept carries its credit note document's tax, or its order's in proportion to its amount. By rate, treatment and delivery country, per currency, rounded for each row, with the net the tax is on. Refunds move money, not tax: the credit note written when staff decided already took it off."
 const REFUND_COUNTS: str = "Refund entries of the money ledger, on the day the money went, in the store's time zone, per currency. Money given back to store credit or a gift card is `store_credit`."
 const DISCOUNT_COUNTS: str = "Discounts on the orders whose sale is in these days, as the money ledger has them, per currency. An order cancelled or returned later still counts here; its credit note is in the sales report."
 const BEST_COUNTS: str = "Lines of the orders whose sale is in these days, as the money ledger has them, per currency, the most units first. `sales` is the lines after discounts; later returns and refunds are not taken off."
 
-priv fn tax_rows(store: str, zone: str, first: str, last: str, market: str) -> Vec<TaxRow> needs { sql.Db } fails { sql.Error } {
+/// The tax of the charges and credit notes of the days: `entry`, one row for each, and `part`, one
+/// for each row of its tax. `written` marks an entry whose credit note documents were written with it
+/// and add up to it: they say the tax of the parts given back. Else the entry's own parts say it, where
+/// they were known as it was written. Else the order's tax is shared by amount.
+priv fn tax_parts_of(store: str, zone: str, first: str, last: str, market: str) -> sql.Query {
     let entries = ledger_entries(store, zone, market)
-    sql"with entry as (${entries}), part as (
-            select case when e.kind = 'charge' then e.amount else -e.amount end as amount, e.currency, o.total, o.taxes,
-                coalesce(o.shipping_address->>'country', o.billing_address->>'country', '') as country
-            from entry e join orders o on o.store_id = $store and o.id = e.order_id
+    sql"with entry as (
+            select e.kind, e.order_id, e.written_at, e.currency, case when e.kind = 'charge' then e.amount else -e.amount end as amount,
+                o.total, o.tax_total, o.taxes, e.tax_parts,
+                coalesce(o.shipping_address->>'country', o.billing_address->>'country', '') as country,
+                (select sum(i.gross) from invoice i where i.store_id = $store and i.order_id = e.order_id
+                    and i.kind = 'credit_note' and i.issued_at = e.written_at)::numeric as noted,
+                e.kind = 'credit_note' and (select sum(i.gross) from invoice i where i.store_id = $store
+                    and i.order_id = e.order_id and i.kind = 'credit_note' and i.issued_at = e.written_at)
+                    = (select sum(m.amount) from money_entry m where m.store_id = $store and m.order_id = e.order_id
+                        and m.kind = 'credit_note' and m.created_at = e.written_at) as written
+            from (${entries}) e join orders o on o.store_id = $store and o.id = e.order_id
             where e.kind <> 'refund' and e.day between $first::date and $last::date
-        )
-        select p.country, p.currency, coalesce(t.name, 'No tax') as name, coalesce(t.rate_ppm, 0)::bigint as rate_ppm,
-            coalesce(round(sum(p.amount::numeric * (t.amount->>'amount')::numeric / nullif(p.total, 0))), 0)::bigint as tax
-        from part p left join lateral jsonb_to_recordset(p.taxes) as t(name text, rate_ppm bigint, amount jsonb) on true
-        group by 1, 2, 3, 4 order by 1, 2, 4, 3".query_as<TaxRow>()?
+        ), part as (
+            select p.country, p.currency,
+                coalesce((select x.name from jsonb_to_recordset(p.taxes) as x(name text, rate_ppm bigint, treatment text)
+                        where x.rate_ppm = t.rate_ppm and coalesce(x.treatment, 'taxed') = t.treatment limit 1),
+                    nullif(t.name, ''), case when t.rate_ppm = 0 and t.treatment = 'taxed' then 'No tax' else 'Tax' end) as name,
+                t.rate_ppm, t.treatment,
+                case when p.amount < 0 then -t.tax else t.tax end as tax, case when p.amount < 0 then -t.net else t.net end as net
+            from entry p cross join lateral jsonb_to_recordset(p.tax_parts) as t(name text, rate_ppm bigint, tax numeric, net numeric, treatment text)
+            where p.written is not true
+            union all
+            select p.country, p.currency, t.name, t.rate_ppm, t.treatment,
+                p.amount::numeric * (t.amount->>'amount')::numeric / nullif(p.total, 0),
+                -- A row from before rows said their net is what its tax is the rate of.
+                case when t.name is null then p.amount::numeric else p.amount::numeric
+                    * coalesce((t.net->>'amount')::numeric, (t.amount->>'amount')::numeric * 1000000 / nullif(t.rate_ppm, 0))
+                    / nullif(p.total, 0) end
+            from entry p left join lateral jsonb_to_recordset(p.taxes) as t(name text, rate_ppm bigint, amount jsonb, net jsonb, treatment text) on true
+            where p.tax_parts is null and p.written is not true
+            union all
+            -- Several entries written together share their credit notes by amount.
+            select p.country, p.currency, t.name, t.rate_ppm, t.treatment,
+                t.tax * p.amount::numeric / p.noted, t.net * p.amount::numeric / p.noted
+            from entry p
+                join invoice i on i.store_id = $store and i.order_id = p.order_id and i.kind = 'credit_note' and i.issued_at = p.written_at
+                left join lateral jsonb_to_recordset(i.taxes) as t(name text, rate_ppm bigint, tax numeric, net numeric, treatment text) on true
+            where p.written
+        )"
+}
+
+priv fn tax_rows(store: str, zone: str, first: str, last: str, market: str) -> Vec<TaxRow> needs { sql.Db } fails { sql.Error } {
+    let parts = tax_parts_of(store, zone, first, last, market)
+    sql"${parts}
+        select country, currency, coalesce(name, 'No tax') as name, coalesce(rate_ppm, 0)::bigint as rate_ppm,
+            coalesce(round(sum(tax)), 0)::bigint as tax, coalesce(round(sum(net)), 0)::bigint as net,
+            coalesce(treatment, 'taxed') as treatment
+        from part group by 1, 2, 3, 4, 7 order by 1, 2, 4, 7, 3".query_as<TaxRow>()?
 }
 
 priv fn tax_totals(store: str, zone: str, first: str, last: str, market: str) -> Vec<TaxTotal> needs { sql.Db } fails { sql.Error } {
-    let entries = ledger_entries(store, zone, market)
-    sql"with entry as (${entries})
+    let parts = tax_parts_of(store, zone, first, last, market)
+    sql"${parts}
         select e.currency,
             coalesce(sum(e.amount) filter (where e.kind = 'charge'), 0)::bigint as charged,
-            coalesce(sum(e.amount) filter (where e.kind = 'credit_note'), 0)::bigint as credited,
-            sum(case when e.kind = 'charge' then e.amount else -e.amount end)::bigint as net,
-            coalesce(round(sum((case when e.kind = 'charge' then e.amount else -e.amount end)::numeric * o.tax_total / nullif(o.total, 0))), 0)::bigint as tax
-        from entry e join orders o on o.store_id = $store and o.id = e.order_id
-        where e.kind <> 'refund' and e.day between $first::date and $last::date
-        group by 1 order by 1".query_as<TaxTotal>()?
+            coalesce(-sum(e.amount) filter (where e.kind = 'credit_note'), 0)::bigint as credited,
+            sum(e.amount)::bigint as net,
+            coalesce((select round(sum(p.tax)) from part p where p.currency = e.currency), 0)::bigint as tax
+        from entry e group by 1 order by 1".query_as<TaxTotal>()?
 }
 
 pub fn tax_report(from: Option<str>, to: Option<str>, market: Option<str>) -> TaxReport needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {

@@ -86,10 +86,10 @@ priv fn queue_back_in_stock() -> i64 needs { sql.Db } fails { sql.Error } {
             and x.email_hash = digest(lower(a.email::text), 'sha256'))".exec()?
     sql"with waiting as (
             select a.id, a.store_id, a.variant_id, a.created_at,
-                row_number() over (partition by a.store_id, a.variant_id order by a.created_at, a.id) as place,
                 case when v.stock_policy <> 'tracked' then 1000000 else
                     coalesce((select sum(k.on_hand - k.reserved) from stock k join location l on l.store_id = k.store_id and l.id = k.location_id
-                        where k.store_id = a.store_id and k.variant_id = a.variant_id and l.status = 'active'), 0)
+                        where k.store_id = a.store_id and k.variant_id = a.variant_id and l.status = 'active'
+                            and (a.country is null or cardinality(l.countries) = 0 or a.country = any(l.countries) or l.also_elsewhere)), 0)
                     - (select count(*) from stock_alert t where t.store_id = a.store_id and t.variant_id = a.variant_id
                         and t.status = 'sent' and t.queued_at > now() - interval '1 day') end as room
             from stock_alert a
@@ -97,8 +97,12 @@ priv fn queue_back_in_stock() -> i64 needs { sql.Db } fails { sql.Error } {
             join variant v on v.store_id = a.store_id and v.id = a.variant_id and v.status = 'active'
             join product p on p.store_id = v.store_id and p.id = v.product_id and p.status = 'active'
             where a.status = 'waiting'
+        ), queued as (
+            -- One nothing can be sent to takes no place ahead of those who can be told.
+            select w.*, row_number() over (partition by w.store_id, w.variant_id order by w.created_at, w.id) as place
+            from waiting w where w.room > 0
         ), told as (
-            update stock_alert a set status = 'sent', queued_at = now() from waiting w
+            update stock_alert a set status = 'sent', queued_at = now() from queued w
             where a.id = w.id and w.place <= w.room and a.status = 'waiting'
             returning a.id, a.store_id, a.storefront_id, a.email, a.locale
         )

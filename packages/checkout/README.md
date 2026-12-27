@@ -10,7 +10,17 @@ dependency; there is nothing else.
 - Card fields and wallet buttons go into elements of the page's own tree (`fieldsRef`, `ref`).
   Providers are reached through the messages in `docs/payment-adapters.md`.
 - The basket is kept under the same storage keys as `cart.js`, so both see one basket.
-  So are a `?discount=` link and the `utm_` tags of the page's address, kept 30 days.
+  So is a `?discount=` link, kept 30 days.
+- The `utm_` tags of the page's address are sent with a cart made on that page view, and kept 30
+  days only once the site says the visitor agreed. A site that asks for consent gives
+  `<CheckoutProvider keepTags={(keep, forget) => …}>` and calls `keep()` on the yes (at once if it
+  was given before): until then a new cart takes no tags of the address, only those an earlier yes
+  kept. `forget()` is for a visitor who declines or takes consent back: it deletes the kept tags and
+  those of the page, leaves a discount code, and a later `keep()` keeps the page's tags again. With
+  `checkout-ui.js`, a site that asks puts the attribute `ask-tags` on an element in the page's HTML,
+  adds `keep-tags` on the yes and sets `keep-tags="no"` for no. Tags go only with a new cart: a yes
+  given after the cart was made does not add them to it or its order; they are kept for the next
+  cart. A `?discount=` code is sent either way.
 - One `name` field is enough: `core` splits it into the server's first and last name.
 - `searchAddress` and `pickAddress` ask the shop's own address search. A site with a lookup of its
   own hands `searchAddress` to the provider; null turns the search off.

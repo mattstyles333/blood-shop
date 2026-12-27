@@ -1,7 +1,7 @@
 // Written by tools/generate.sh from the server's OpenAPI document. Do not edit.
 
 import type { CallOptions, Operation } from "../index.ts";
-import type { AddressBookEntry, AddressFound, AddressProvider, AddressProviderCheck, AddressProviderInput, AddressSuggestion, AdminCartCreate, AdminCartLines, AdminCartMade, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKey, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntry, AuditEntryList, BasketDetail, BasketList, BestSellerReport, Blueprint, BulkChange, BulkInput, BulkRecordList, Bundle, BundleInput, BundleList, CancelInput, CaptureInput, Carrier, CarrierInput, CarrierList, Cart, CartAdd, CartBundleAdd, CartBundlePatch, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, CheckoutWords, Checkup, ClaimAnswerInput, ClaimInput, ClaimReason, ClaimReasonInput, ClaimReasonList, ClaimSummaryList, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyNew, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerGroup, CustomerGroupInput, CustomerGroupList, CustomerList, CustomerMerge, CustomerMerged, CustomerNew, CustomerPut, CustomerRecord, DiscountReport, DiscountUseList, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, Export, ExportInput, ExpressQuote, ExpressQuoteInput, FieldDefinition, FieldDefinitionList, FieldInput, FileInfo, FileRecordList, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, HostedStore, HostedStoreInput, HostedStoreList, HostedStorePatch, Import, ImportList, ImportResultList, IncomingStockList, InstallationHealth, IntakeInput, InviteRequest, Issued, JobChange, JobCreate, JobDetail, JobList, JobStage, LabelChange, LeftReport, LineAnswers, Location, LocationInput, LocationList, LowStockReport, MailStopList, MailWording, MailWordingList, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageView, MessageViewList, MoneyEntryList, MyCart, MyCompany, MyStoreCredit, Myself, NeedAnswerInput, NeedWaiveInput, NewApiKey, NewStore, NoteInput, Order, OrderAnswerInput, OrderChange, OrderJobs, OrderList, OrderPrivateData, OrderReply, OwnRange, OwnRangeInput, OwnRangeList, OwnerInput, PageCardList, PageInput, PartChange, PartInput, PastOrder, PastOrderPut, PastOrderRecordList, PayInput, Payment, PaymentRecord, PaymentRecordList, PaymentSession, PaymentSessionInput, PersonalData, PlannedChange, PlannedChangeInput, PlannedChangeList, PrescriptionChange, PrescriptionEntry, PrescriptionRule, PrescriptionRuleSet, PrescriptionWithValues, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceSeenList, PriceStatusNow, PrivateAccessList, Problems, Product, ProductInput, ProductList, ProfileChange, Progress, ProviderAccount, ProviderAccounts, ProviderCheck, ProviderInput, PurchaseOrder, PurchaseOrderInput, PurchaseOrderList, PurchaseReceiptInput, QuantityRule, QuantityRuleInput, QuantityRuleList, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, RecordLabels, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, RefundRecord, RefundRecordList, RefundReport, ReleaseInput, ReopenInput, Reopened, ReorderAdvice, ReorderAdviceList, ReorderInput, ReorderRuleInput, ReorderRun, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReasonReport, ReturnReceiveInput, ReturnSummary, ReturnSummaryList, Review, ReviewImport, ReviewImported, ReviewInput, ReviewList, ReviewRecord, ReviewReplyInput, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, SavedList, SavedListCart, SavedListCartInput, SavedListFromOrder, SavedListFromOrderInput, SavedListInput, SavedListSummary, SavedListSummaryList, SavedPrescription, SavedPrescriptions, SearchPin, SearchPinAdd, SearchPinInput, SearchPinList, SearchReport, Sending, SendingInput, SessionsEnded, Settings, SettingsInput, ShipInput, ShipmentEdit, ShipmentRecord, ShipmentRecordList, ShownBundle, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StaffUnordered, Stages, StagesInput, StockAlert, StockAlertInput, StockAlertRecord, StockAlertRecordList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovement, StockMovementList, StockValueReport, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Supplier, SupplierInput, SupplierItem, SupplierItemInput, SupplierItemList, SupplierList, SupplierRemoved, TagChange, TagUseList, TagsChanged, TaxIdCheck, TaxReport, TestClock, TestClockAdvance, TestClockRun, TestInput, TestResult, TrackingInput, Transfer, TransferArrival, TransferInput, TransferList, Translation, TranslationEntryList, TranslationInput, UnsoldReport, WalletDomain, WalletDomainInput, WalletDomains, WebhookDelivery, WebhookDeliveryList, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret, Wording } from "./types.ts";
+import type { AddressBookEntry, AddressFound, AddressProvider, AddressProviderCheck, AddressProviderInput, AddressSuggestion, AdminCartCreate, AdminCartLines, AdminCartMade, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKey, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntry, AuditEntryList, BasketDetail, BasketList, BestSellerReport, Blueprint, BulkChange, BulkChangeList, BulkInput, BulkRecordList, Bundle, BundleInput, BundleList, CancelInput, CaptureInput, Carrier, CarrierInput, CarrierList, Cart, CartAdd, CartBundleAdd, CartBundlePatch, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, CheckoutWords, Checkup, ClaimAnswerInput, ClaimInput, ClaimReason, ClaimReasonInput, ClaimReasonList, ClaimSummaryList, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyNew, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerGroup, CustomerGroupInput, CustomerGroupList, CustomerList, CustomerMerge, CustomerMerged, CustomerNew, CustomerPut, CustomerRecord, DiscountReport, DiscountUseList, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, Export, ExportInput, ExportList, ExpressQuote, ExpressQuoteInput, FieldDefinition, FieldDefinitionList, FieldInput, FileInfo, FileRecordList, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, HostedStore, HostedStoreInput, HostedStoreList, HostedStorePatch, Import, ImportList, ImportResultList, IncomingStockList, InstallationHealth, IntakeInput, InviteRequest, Issued, JobChange, JobCreate, JobDetail, JobList, JobStage, LabelChange, LeftReport, LineAnswers, Location, LocationInput, LocationList, LowStockReport, MailStopList, MailWording, MailWordingList, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageView, MessageViewList, MoneyEntryList, MyCart, MyCompany, MyStoreCredit, Myself, NeedAnswerInput, NeedWaiveInput, NewApiKey, NewStore, NoteInput, Order, OrderAnswerInput, OrderChange, OrderJobs, OrderList, OrderPrivateData, OrderReply, OwnRange, OwnRangeInput, OwnRangeList, OwnerInput, PageCardList, PageInput, PartChange, PartInput, PastOrder, PastOrderPut, PastOrderRecordList, PayInput, Payment, PaymentRecord, PaymentRecordList, PaymentSession, PaymentSessionInput, PersonalData, PlannedChange, PlannedChangeInput, PlannedChangeList, PrescriptionChange, PrescriptionEntry, PrescriptionRule, PrescriptionRuleSet, PrescriptionWithValues, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceSeenList, PriceStatusNow, PrivateAccessList, Problems, Product, ProductInput, ProductList, ProfileChange, Progress, ProviderAccount, ProviderAccounts, ProviderCheck, ProviderInput, PurchaseOrder, PurchaseOrderInput, PurchaseOrderList, PurchaseReceiptInput, QuantityRule, QuantityRuleInput, QuantityRuleList, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, RecordLabels, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, RefundRecord, RefundRecordList, RefundReport, ReleaseInput, ReopenInput, Reopened, ReorderAdvice, ReorderAdviceList, ReorderInput, ReorderRuleInput, ReorderRun, Reordered, ReplaceAnswerInput, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReasonReport, ReturnReceiveInput, ReturnSummary, ReturnSummaryList, Review, ReviewImport, ReviewImported, ReviewInput, ReviewList, ReviewRecord, ReviewReplyInput, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, SavedList, SavedListCart, SavedListCartInput, SavedListFromOrder, SavedListFromOrderInput, SavedListInput, SavedListSummary, SavedListSummaryList, SavedPrescription, SavedPrescriptions, SearchPin, SearchPinAdd, SearchPinInput, SearchPinList, SearchReport, Sending, SendingInput, SessionsEnded, Settings, SettingsInput, ShipInput, ShipmentEdit, ShipmentRecord, ShipmentRecordList, ShownBundle, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StaffUnordered, Stages, StagesInput, StockAlert, StockAlertInput, StockAlertRecord, StockAlertRecordList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovement, StockMovementList, StockValueReport, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Supplier, SupplierInput, SupplierItem, SupplierItemInput, SupplierItemList, SupplierList, SupplierRemoved, TagChange, TagUseList, TagsChanged, TaxClass, TaxClassInput, TaxClassList, TaxIdCheck, TaxPreset, TaxPresetApplied, TaxPresetApply, TaxPresetList, TaxRegistration, TaxRegistrationInput, TaxRegistrationList, TaxReport, TaxTried, TaxTry, TestClock, TestClockAdvance, TestClockRun, TestInput, TestResult, TrackingInput, Transfer, TransferArrival, TransferInput, TransferList, Translation, TranslationEntryList, TranslationInput, UnsoldReport, WalletDomain, WalletDomainInput, WalletDomains, WebhookDelivery, WebhookDeliveryList, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret, Wording } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -160,7 +160,8 @@ export interface Shop {
      */
     get(options?: CallOptions): Promise<Settings>;
     /**
-     * Replaces the store's settings. Idempotent.
+     * Replaces the store's settings. Idempotent. Search synonyms are `search.same_words`;
+     * `checkout` switches the checkout off (`enabled`).
      *
      * `PUT /v1/admin/settings`. Needs the secret key.
      */
@@ -551,8 +552,12 @@ export interface Shop {
      * `GET /v1/bundles/{key}`. Any key of the store. Also reads the customer token.
      * @param key the bundle.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
-    shown(key: string, options?: CallOptions): Promise<ShownBundle>;
+    shown(key: string, query?: {
+      /** the market's code, which says where stock is counted; left out, the storefront's default. */
+      market?: string;
+    }, options?: CallOptions): Promise<ShownBundle>;
   };
   price: {
     /**
@@ -1454,6 +1459,11 @@ export interface Shop {
      * The body is the file: JPEG, PNG, WebP, HEIC or PDF, up to 15 MB, typed by its content.
      * One address may have two uploads under way: send more photos two at a time, and on
      * `unavailable` wait and try again.
+     * A secret key with `write` needs no `Cart-Token` or `Order-Token`: staff, and a system
+     * acting for them, add a file a customer sent by email with `order_id`, then give its ID as
+     * the answer with `orders.answer_need` or `orders.replace_answer`.
+     * A site with its own file input lists types without `image/heic` and never `image/*`: an
+     * iPhone then hands over a JPEG, which every browser can show.
      *
      * `POST /v1/files`. Any key of the store. Also reads the cart or order or customer token.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
@@ -1718,7 +1728,12 @@ export interface Shop {
      */
     intake(id: string, body: IntakeInput, options?: CallOptions): Promise<Order>;
     /**
-     * Staff type in what an order asked for, as read from a photo or heard by phone.
+     * Staff type in what an order asked for, as read from a photo or heard by phone, or add the
+     * file a customer sent by email. A secret key with `write` does it alone: first
+     * `files.upload` with `order_id` (the file is the body), then this with `need` set to the file
+     * step (`needs[].or_input.id`) and `{"line_id":"oln_01","answer":"file_01..."}`; or with
+     * `need` set to the form step and the values. To change an answer already there, use
+     * `orders.replace_answer`.
      *
      * `POST /v1/admin/orders/{id}/needs/{need}/answer`. Needs the secret key.
      * @param id the order.
@@ -1728,6 +1743,24 @@ export interface Shop {
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
     answer_need(id: string, need: string, body: NeedAnswerInput, options?: CallOptions): Promise<Order>;
+    /**
+     * Puts another answer where one is already there, given at checkout or since, or where staff
+     * waived the question: a prescription that came again by email, say. Allowed while nothing of
+     * the line has been sent, also after making began: staff decide. The new answer goes into the
+     * step `field`, however the old one came: `rx` takes the values, `rx_photo` the ID of a file
+     * sent before with `files.upload` (`order_id`). The other way's answer no longer counts; its
+     * file stays with the order until its time is up. The same answer again changes nothing.
+     * Nothing is mailed. Needs the `write` scope and no order token, so an order system outside
+     * the shop can do it.
+     *
+     * `POST /v1/admin/orders/{id}/answers/{field}/replace`. Needs the secret key.
+     * @param id the order.
+     * @param field the step the new answer goes into, such as `rx` or `rx_photo`.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    replace_answer(id: string, field: string, body: ReplaceAnswerInput, options?: CallOptions): Promise<Order>;
     /**
      * Stops asking for something.
      *
@@ -2405,8 +2438,10 @@ export interface Shop {
       external?: string;
     }, options?: CallOptions): Promise<StockLocation>;
     /**
-     * Creates or replaces a location. Idempotent. Orders reserve from `active` locations, lowest
-     * `position` first. A `disabled` one is not reserved from and nothing there is available;
+     * Creates or replaces a location. Idempotent. An order reserves from the `active` locations
+     * that serve its delivery country (`countries`), lowest `position` first, then from the
+     * others that have `also_elsewhere`; what a shop page calls in stock follows the same rule
+     * for the market's country. A `disabled` one is not reserved from and nothing there is available;
      * what it already holds for orders still ships and releases.
      *
      * `PUT /v1/admin/locations/{code}`. Needs the secret key.
@@ -2792,6 +2827,160 @@ export interface Shop {
       /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
       dry_run?: boolean;
     }, options?: CallOptions): Promise<void>;
+    /**
+     * The tax classes, in their `position`, then by code. A class is a kind of goods that is taxed
+     * alike: a product names one in `tax_class`, and a rate row
+     * (`PUT /v1/admin/tax_rates`) says what it pays in a country. Every shop has `standard` (a
+     * product that names none) and `delivery` (delivery charges; falls back to `standard`). A code
+     * first used on a product, a rate or a custom line gets its record by itself, so nothing has
+     * to be made first.
+     *
+     * `GET /v1/admin/tax_classes`. Needs the secret key.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    classes_list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** Part of the code or the name. */
+      q?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** Changed at or after this moment. */
+      updated_since?: string;
+      /** One of `position`, `code`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<TaxClassList>;
+    /**
+     * One tax class, with what uses it.
+     *
+     * `GET /v1/admin/tax_classes/{code}`. Needs the secret key.
+     * @param code its code.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    classes_get(code: string, options?: CallOptions): Promise<TaxClass>;
+    /**
+     * Creates a tax class, or renames and reorders it. Idempotent. Needed only for a name a person
+     * reads: a code in use already has a record.
+     *
+     * `PUT /v1/admin/tax_classes/{code}`. Needs the secret key.
+     * @param code 1 to 64 bytes, no `/`. It is what `tax_class` names on products and rates.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    classes_put(code: string, body: TaxClassInput, options?: CallOptions): Promise<TaxClass>;
+    /**
+     * Removes a tax class that nothing uses. While a product, a tax rate or a custom line in a
+     * basket names it, it stays and the refusal says which; `standard` and `delivery` always stay.
+     *
+     * `DELETE /v1/admin/tax_classes/{code}`. Needs the secret key.
+     * @param code its code.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `in_use` (409 In use). Take it off everything that names it, then delete it.
+     */
+    classes_delete(code: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<void>;
+    /**
+     * Where the shop is registered for tax, by country. An invoice prints the number of the
+     * delivery's country, else the seller's own number from the settings. Registrations change no
+     * amount: rates do.
+     *
+     * `GET /v1/admin/tax_registrations`. Needs the secret key.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    registrations_list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** Only these. One or several of `domestic`, `oss`, `ioss`, comma separated. */
+      scheme?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** Changed at or after this moment. */
+      updated_since?: string;
+      /** One of `country`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<TaxRegistrationList>;
+    /**
+     * The registration in one country.
+     *
+     * `GET /v1/admin/tax_registrations/{country}`. Needs the secret key.
+     * @param country ISO 3166 alpha-2.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    registrations_get(country: string, options?: CallOptions): Promise<TaxRegistration>;
+    /**
+     * Creates or replaces the registration in one country. Idempotent. Under the EU's One Stop
+     * Shop, give the home country `domestic` with its number, and each other EU country you sell
+     * to `oss` with that same number. The number is checked for its form only, not with the tax
+     * office.
+     *
+     * `PUT /v1/admin/tax_registrations/{country}`. Needs the secret key.
+     * @param country ISO 3166 alpha-2.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    registrations_put(country: string, body: TaxRegistrationInput, options?: CallOptions): Promise<TaxRegistration>;
+    /**
+     * Removes the registration in one country.
+     *
+     * `DELETE /v1/admin/tax_registrations/{country}`. Needs the secret key.
+     * @param country ISO 3166 alpha-2.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    registrations_delete(country: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<void>;
+    /**
+     * The standard and reduced rates this server knows, for the EU's 27 countries, GB, CH, NO, AU,
+     * NZ and CA with its provinces, each with the official page it was read from and the day. They
+     * change nothing until applied, and a shop's own rate rows always win. All in one page.
+     *
+     * `GET /v1/admin/tax_presets`. Needs the secret key.
+     */
+    presets_list(options?: CallOptions): Promise<TaxPresetList>;
+    /**
+     * The known rates of one country.
+     *
+     * `GET /v1/admin/tax_presets/{country}`. Needs the secret key.
+     * @param country ISO 3166 alpha-2.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    presets_get(country: string, options?: CallOptions): Promise<TaxPreset>;
+    /**
+     * Writes ordinary rate rows from the known rates of a country: the country's row and, for the
+     * standard rate, its provinces'. Without `classes` it writes class `standard` at the standard
+     * rate, which delivery then follows. A row that is there already is left as it is and listed
+     * in `kept`, unless `replace` is true; where the kept country row has another rate, no province
+     * row is added over it; the replaced row then has the whole price taxed. All or
+     * nothing, and safe to repeat; a repeat with the same `Idempotency-Key` writes nothing, with
+     * `written` empty and the rows that are there now in `kept`. For a taxed share, a zero rate or an exemption, use
+     * `PUT /v1/admin/tax_rates`.
+     *
+     * `POST /v1/admin/tax_presets/{country}/apply`. Needs the secret key.
+     * @param country ISO 3166 alpha-2.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    presets_apply(country: string, body: TaxPresetApply, options?: CallOptions): Promise<TaxPresetApplied>;
+    /**
+     * The tax of one amount as a basket would work it out, from the shop's own rate rows. A class
+     * or a country without a row pays nothing. `delivery` uses the `delivery` rows of the place,
+     * else `standard`. Reads only.
+     *
+     * `POST /v1/admin/tax/calculate`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    calculate(body: TaxTry, options?: CallOptions): Promise<TaxTried>;
   };
   discount: {
     /**
@@ -3189,7 +3378,7 @@ export interface Shop {
      * Every translatable path of one resource, with its source text and translation.
      *
      * `GET /v1/admin/translations/{resource}/{key}/{locale}`. Needs the secret key.
-     * @param resource product, collection, attribute, configurator, page, menu, discount, shipping_rate, storefront, market or note.
+     * @param resource one of `product`, `collection`, `attribute`, `configurator`, `page`, `menu`, `discount`, `shipping_rate`, `storefront`, `market`, `note` (singular).
      * @param key the handle of a product, collection, page or menu; the code of an attribute, configurator or storefront; the key of a discount; `<zone name>:<rate code>` for a shipping rate.
      * @param locale the language.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
@@ -3205,7 +3394,7 @@ export interface Shop {
      * the source text of this moment. The store's own language is refused: change the resource.
      *
      * `PUT /v1/admin/translations/{resource}/{key}/{locale}`. Needs the secret key.
-     * @param resource product, collection, attribute, configurator, page, menu, discount, shipping_rate, storefront, market or note.
+     * @param resource one of `product`, `collection`, `attribute`, `configurator`, `page`, `menu`, `discount`, `shipping_rate`, `storefront`, `market`, `note` (singular).
      * @param key as in `translations.get`.
      * @param locale the language.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
@@ -4129,6 +4318,10 @@ export interface Shop {
      * answers the same order.
      * A signed-in customer's delivery address joins their address book (`me.addresses`) unless it
      * is there already; an order for a company or by a wallet's sheet leaves the book as it is.
+     * Without `payment_session`, the card field's provider order is closed first, so that the
+     * basket is never payable twice. `payment_in_progress`: money of it is taken or being worked
+     * on. Do not pay again: ask `payment_sessions.create` until it answers `paid`, then send its
+     * `id` here.
      *
      * `POST /v1/carts/{id}/checkout`. Any key of the store. Needs the cart token. Also reads the customer token.
      * @param id the cart.
@@ -4144,6 +4337,7 @@ export interface Shop {
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      * Refuses: `order_limit` (409 Over your order limit). Pay now instead, or ask a company admin.
      * Refuses: `credit_limit` (409 Over the credit limit). Pay now instead, or pay what the company owes first.
+     * Refuses: `payment_in_progress` (409 Payment in progress). Call payments.get with the order's payment.id until it settles (or read the order until being_checked is false), then send the request again.
      * Refuses: `unavailable` (503 Unavailable). Retry shortly.
      */
     checkout(id: string, body: CheckoutInput, options?: CallOptions): Promise<OrderReply>;
@@ -4338,6 +4532,10 @@ export interface Shop {
      * the order at today's price and hold stock. What they cost beyond the return is owed now
      * (`needs`: `payment_due`); what the return is worth beyond them is owed back once the item is
      * received, or now with `refund_now`. `dry_run` answers the order as it would be.
+     * `price` says how it is priced: `paid` (the default) or `today`. A replacement without
+     * `answers` keeps the returned line's options where the product has the same configurator,
+     * and `replace_with[].kept` of the return says which. A product with another configurator is
+     * refused without `answers` when the returned item had options.
      *
      * `POST /v1/admin/returns/{id}/approve`. Needs the secret key.
      * @param id the return.
@@ -4846,6 +5044,29 @@ export interface Shop {
      */
     create(body: ExportInput, options?: CallOptions): Promise<Export>;
     /**
+     * Exports, newest first. One is kept until a day after it finishes.
+     *
+     * `GET /v1/admin/exports`. Needs the secret key.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** Only these. One or several of `waiting`, `done`, `failed`, comma separated. */
+      status?: string;
+      /** Only exports of this list, such as `orders`. */
+      resource?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<ExportList>;
+    /**
      * One export.
      *
      * `GET /v1/admin/exports/{id}`. Needs the secret key.
@@ -4872,6 +5093,29 @@ export interface Shop {
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     create(body: BulkInput, options?: CallOptions): Promise<BulkChange>;
+    /**
+     * Bulk changes, newest first, each as reading one gives it. One is kept for 30 days.
+     *
+     * `GET /v1/admin/bulk_changes`. Needs the secret key.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** Only these. One or several of `preparing`, `ready`, `running`, `done`, `cancelled`, `failed`, comma separated. */
+      status?: string;
+      /** Only changes to these records, such as `products`. */
+      resource?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<BulkChangeList>;
     /**
      * One bulk change and how far it is.
      *
@@ -6136,7 +6380,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     get: {"method":"GET","path":"/v1/admin/bundles/{key}"},
     put: {"method":"PUT","path":"/v1/admin/bundles/{key}","body":"json","idempotent":true},
     delete: {"method":"DELETE","path":"/v1/admin/bundles/{key}","query":true,"idempotent":true,"response":"none"},
-    shown: {"method":"GET","path":"/v1/bundles/{key}","tokens":["customer"]},
+    shown: {"method":"GET","path":"/v1/bundles/{key}","query":true,"tokens":["customer"]},
   },
   price: {
     lists_list: {"method":"GET","path":"/v1/admin/price_lists","query":true},
@@ -6250,6 +6494,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     track_shipment: {"method":"POST","path":"/v1/admin/orders/{id}/shipments/{shipment_id}/events","body":"json","idempotent":true},
     intake: {"method":"POST","path":"/v1/admin/orders/{id}/intake","body":"json","idempotent":true},
     answer_need: {"method":"POST","path":"/v1/admin/orders/{id}/needs/{need}/answer","body":"json","idempotent":true},
+    replace_answer: {"method":"POST","path":"/v1/admin/orders/{id}/answers/{field}/replace","body":"json","idempotent":true},
     waive_need: {"method":"POST","path":"/v1/admin/orders/{id}/needs/{need}/waive","body":"json","idempotent":true},
     open_claim: {"method":"POST","path":"/v1/admin/orders/{id}/claims","body":"json","idempotent":true},
     list: {"method":"GET","path":"/v1/admin/orders","query":true},
@@ -6349,6 +6594,18 @@ export const operations: Record<string, Record<string, Operation>> = {
     rates_list: {"method":"GET","path":"/v1/admin/tax_rates","query":true},
     rates_put: {"method":"PUT","path":"/v1/admin/tax_rates","body":"json","query":true,"idempotent":true},
     rates_delete: {"method":"DELETE","path":"/v1/admin/tax_rates","query":true,"idempotent":true,"response":"none"},
+    classes_list: {"method":"GET","path":"/v1/admin/tax_classes","query":true},
+    classes_get: {"method":"GET","path":"/v1/admin/tax_classes/{code}"},
+    classes_put: {"method":"PUT","path":"/v1/admin/tax_classes/{code}","body":"json","idempotent":true},
+    classes_delete: {"method":"DELETE","path":"/v1/admin/tax_classes/{code}","query":true,"idempotent":true,"response":"none"},
+    registrations_list: {"method":"GET","path":"/v1/admin/tax_registrations","query":true},
+    registrations_get: {"method":"GET","path":"/v1/admin/tax_registrations/{country}"},
+    registrations_put: {"method":"PUT","path":"/v1/admin/tax_registrations/{country}","body":"json","idempotent":true},
+    registrations_delete: {"method":"DELETE","path":"/v1/admin/tax_registrations/{country}","query":true,"idempotent":true,"response":"none"},
+    presets_list: {"method":"GET","path":"/v1/admin/tax_presets"},
+    presets_get: {"method":"GET","path":"/v1/admin/tax_presets/{country}"},
+    presets_apply: {"method":"POST","path":"/v1/admin/tax_presets/{country}/apply","body":"json","idempotent":true},
+    calculate: {"method":"POST","path":"/v1/admin/tax/calculate","body":"json"},
   },
   discount: {
     codes_list: {"method":"GET","path":"/v1/admin/discounts/{key}/codes","query":true},
@@ -6573,11 +6830,13 @@ export const operations: Record<string, Record<string, Operation>> = {
   },
   exports: {
     create: {"method":"POST","path":"/v1/admin/exports","body":"json","idempotent":true},
+    list: {"method":"GET","path":"/v1/admin/exports","query":true},
     get: {"method":"GET","path":"/v1/admin/exports/{id}"},
     file: {"method":"GET","path":"/v1/export_files/{token}","response":"raw"},
   },
   bulk: {
     create: {"method":"POST","path":"/v1/admin/bulk_changes","body":"json","idempotent":true},
+    list: {"method":"GET","path":"/v1/admin/bulk_changes","query":true},
     get: {"method":"GET","path":"/v1/admin/bulk_changes/{id}"},
     records: {"method":"GET","path":"/v1/admin/bulk_changes/{id}/records","query":true},
     run: {"method":"POST","path":"/v1/admin/bulk_changes/{id}/run","idempotent":true},

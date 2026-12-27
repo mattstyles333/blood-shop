@@ -1,0 +1,75 @@
+namespace engine
+
+priv fn rule(t: i64, of: str) -> TaxRule {
+    TaxRule { country: "GB", r#region: .None, tax_class: "optical", rate_ppm: 200000, taxable_ppm: t, taxable_of: of.clone() }
+}
+
+priv fn held(amount: i64, r: TaxRule, inclusive: bool) -> i64 {
+    try { rule_tax(amount, r, inclusive)?.tax } catch { _ => -1 }
+}
+
+test "the four formulas of section 34.3" {
+    // paid, inclusive: 10000*400000*200000 / (10^6 * 1200000) = 666.67 -> 667
+    assert held(10000, rule(400000, "paid"), true) == 667
+    // paid, added: 10000*8e10 / (10^6*1200000 - 8e10) = 800/1.12 = 714.29 -> 714
+    assert held(10000, rule(400000, "paid"), false) == 714
+    // net, inclusive: 10000*8e10 / (10^12 + 8e10) = 800/1.08 = 740.74 -> 741
+    assert held(10000, rule(400000, "net"), true) == 741
+    // net, added: 10000*8e10 / 10^12 = 800
+    assert held(10000, rule(400000, "net"), false) == 800
+}
+
+test "a pound hundred at 40 percent of what is paid, a penny, and a very large amount" {
+    let parts = try { tax_parts(10000, rule(400000, "paid"), true, false)? } catch { _ => [] }
+    // Taxed gross 4000: net 3333 and tax 667; the other 6000 is exempt.
+    assert parts.len() == 2u64 && parts[0u64].net == 3333 && parts[0u64].tax == 667
+    assert parts[1u64].net == 6000 && parts[1u64].tax == 0 && parts[1u64].treatment == "exempt"
+    // 1*0.4/6 = 0.07 -> no tax
+    assert held(1, rule(400000, "paid"), true) == 0
+    // 9e15 holding 20% on all of it is 1.5e15, past what a product in 64 bits holds
+    assert held(9_000_000_000_000_000, rule(1000000, "paid"), true) == 1_500_000_000_000_000
+}
+
+test "a whole share is the old sum" {
+    for n in 0..3000 {
+        let amount: i64 = n.to_i64()
+        let old = try { tax(amount, 200000, true)?.tax } catch { _ => -2 }
+        let added = try { tax(amount, 200000, false)?.tax } catch { _ => -2 }
+        assert held(amount, rule(1000000, "paid"), true) == old
+        assert held(amount, rule(1000000, "net"), true) == old
+        assert held(amount, rule(1000000, "paid"), false) == added
+        assert held(amount, rule(1000000, "net"), false) == added
+    }
+}
+
+test "an exempt buyer in a market with prices holding tax" {
+    // 10000 - 667 = 9333, one exempt part
+    let parts = try { tax_parts(10000, rule(400000, "paid"), true, true)? } catch { _ => [] }
+    assert parts.len() == 1u64 && parts[0u64].net == 9333 && parts[0u64].tax == 0 && parts[0u64].treatment == "exempt"
+}
+
+test "three shares of a line with two classes add to all of it" {
+    let line = try {
+        let l = tax_parts(10000, rule(400000, "paid"), true, false)?
+        for p in tax_parts(2001, TaxRule { country: "GB", r#region: .None, tax_class: "case", rate_ppm: 200000 }, true, false)? { l.push(p.clone()) }
+        l
+    } catch { _ => [] }
+    // optical 3333+667 and 6000, case 1667+334: 12001 with 1001 of tax
+    let left: Vec<TaxPart> = line.clone()
+    let taken_gross: i64 = 0
+    let taken_tax: i64 = 0
+    let steps: Vec<(i64, i64)> = [(4000, 334), (4000, 334), (4001, 333)]
+    for (gross, tax_of) in steps {
+        let got = try { apportion(left.clone(), gross, tax_of)? } catch { _ => [] }
+        assert got.len() == left.len()
+        for i in 0u64..got.len() {
+            taken_gross += got[i].net + got[i].tax
+            taken_tax += got[i].tax
+            assert got[i].net >= 0 && got[i].tax >= 0
+            left[i] = part_of(left[i].clone(), left[i].net - got[i].net, left[i].tax - got[i].tax)
+            assert left[i].net >= 0 && left[i].tax >= 0
+        }
+    }
+    assert taken_gross == 12001 && taken_tax == 1001
+    for p in left { assert p.net == 0 && p.tax == 0 }
+}

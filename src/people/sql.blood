@@ -170,6 +170,14 @@ pub fn drop_old_codes(store: str, email: str) needs { sql.Db } fails { sql.Error
     let _ = sql"delete from sign_in_code where store_id = $store and email = ${email}::citext and created_at < now() - interval '1 day'".exec()?
 }
 
+/// Drops at most 200 of customers' sign-ins, of every store, that ended 30 days ago; how many.
+pub fn purge_sessions() -> u64 needs { sql.Db } fails { sql.Error } {
+    let dropped = sql"delete from customer_session where (store_id, id) in (
+            select store_id, id from customer_session where expires_at <= now() - interval '30 days'
+            limit 200 for update skip locked)".exec()?
+    std.num.max(dropped, 0i64).to_u64()
+}
+
 /// The job: a sign-up form goes when its code expires, the row after a day.
 pub fn expire_sign_in_codes() -> u64 needs { sql.Db } fails { sql.Error } {
     let emptied = sql"update sign_in_code set sign_up = null where id in (

@@ -18,6 +18,8 @@ pub struct NewLine {
     pub configuration: Option<cart.types.Configuration> = .None,
     pub shown: Shown,
     pub position: i64,
+    /// The line in tax parts.
+    pub parts: Vec<engine.TaxPart> = [],
 }
 
 /// One row for each line of the view, with the sums the totals give it. A line without sums (on
@@ -75,6 +77,7 @@ fn new_lines(view: cart.types.Cart, totals: engine.CartTotals) -> Vec<NewLine> {
                 untaxed: view.tax_words.total.is_empty(),
             },
             position,
+            parts: sum.tax_parts.clone(),
         })
         position += 1
     }
@@ -117,11 +120,13 @@ pub fn write_order(store: str, new: NewOrder) -> str needs { sql.Db } fails { sq
     let at_pay: Vec<cart.types.ShopNote> = []
     for n in new.view.notes { if n.place is cart.types.NotePlace.Pay { at_pay.push(n.clone()) } }
     let kept = std.json.encode(at_pay)
+    let delivery_parts = std.json.encode(t.shipping_tax_parts)
     let order = sql"insert into orders (store_id, cart_id, cart_version, quote_id, status, customer_id, company_id, company_location_id, email,
             phone, first_name, last_name, market_code, currency, tax_inclusive, tax_exempt, duties_unpaid,
             subtotal, discount_total, shipping_total, shipping_tax, tax_total, total, total_is_partial,
             shipping_address, billing_address, shipping_rate, discounts, taxes, po_number, note, attribution,
-            marketing_consent, payment_due_at, storefront_id, locale, base_currency, base_rate, express, page_base, notes, delivery_day, dispatch_by)
+            marketing_consent, payment_due_at, storefront_id, locale, base_currency, base_rate, express, page_base, notes, delivery_day, dispatch_by,
+            shipping_tax_parts)
         select c.store_id, c.id, c.version, ${new.quote_id}, 'pending_payment', c.customer_id, c.company_id,
             company_location_of(c.store_id, c.company_id, c.customer_id, c.company_location_id), c.email,
             c.phone, c.first_name, c.last_name, m.code, c.currency, ${new.view.tax_included}, ${new.view.tax_exempt},
@@ -131,7 +136,8 @@ pub fn write_order(store: str, new: NewOrder) -> str needs { sql.Db } fails { sq
             c.storefront_id, c.locale, m.currency,
             coalesce((select r.rate from market_currency r where r.store_id = c.store_id and r.market_id = c.market_id
                 and r.currency = c.currency and c.currency <> m.currency), 1),
-            c.express or ${new.express}, c.page_base, ${kept}::jsonb, ${new.view.delivery_day}::date, ${new.view.dispatch_by}::date
+            c.express or ${new.express}, c.page_base, ${kept}::jsonb, ${new.view.delivery_day}::date, ${new.view.dispatch_by}::date,
+            ${delivery_parts}::jsonb
         from cart c join market m on m.store_id = c.store_id and m.id = c.market_id
         where c.store_id = $store and c.id = ${new.view.id}
         returning id".scalar<str>()?
@@ -146,17 +152,17 @@ fn write_lines(store: str, order: str, lines: str) needs { sql.Db } fails { sql.
     let _ = sql"insert into order_line (store_id, order_id, cart_id, cart_line_id, variant_id, sku, title, variant_title,
             handle, image_url, kind, quantity, unit_amount, line_charge_amount, discount_amount, tax_amount,
             tax_rate_ppm, total, configuration, configurator_version_id, configurator_limits, product_facts, reference,
-            position, source, item, custom, shown, gift, free_gift)
+            position, source, item, custom, shown, gift, free_gift, tax_parts)
         select c.store_id, $order, c.cart_id, c.id, c.variant_id, v.sku, x.title, x.variant_title, p.handle, x.image_url,
             coalesce(p.kind, c.custom ->> 'kind', 'goods'), x.quantity, x.unit, x.charge, x.discount, x.tax, x.rate, x.total, x.configuration,
             c.configurator_version_id, p.configurator_limits,
             case when p.id is not null then
                 jsonb_build_object('attributes', price_attributes(p.attributes, v.attributes)) end,
             c.reference, x.position, c.source, c.item,
-            c.custom, x.shown, c.gift, c.gift_of is not null
+            c.custom, x.shown, c.gift, c.gift_of is not null, coalesce(x.parts, '[]')
         from jsonb_to_recordset(${lines}::jsonb) x(id text, title text, variant_title text, image_url text, quantity int,
                 unit bigint, charge bigint, discount bigint, tax bigint, rate int, total bigint, configuration jsonb,
-                shown jsonb, position int)
+                shown jsonb, position int, parts jsonb)
         join cart_line c on c.store_id = $store and c.id = x.id
         left join variant v on v.store_id = c.store_id and v.id = c.variant_id
         left join product p on p.store_id = v.store_id and p.id = v.product_id".exec()?

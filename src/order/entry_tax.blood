@@ -1,0 +1,113 @@
+/// What the ledger's charges and credit notes bear in tax: read from the order, its lines and the
+/// entries before.
+namespace order
+
+@derive(sql.Row)
+priv struct KeptSold {
+    parts: str,
+    total: i64,
+    tax: i64,
+    rate: i64,
+    quantity: i64,
+    cancelled: i64,
+    exempt: bool,
+}
+
+priv fn kept_sold(store: str, order: str, line: str) -> Option<KeptSold> needs { sql.Db } fails { sql.Error } {
+    sql"select l.tax_parts::text as parts, l.total, l.tax_amount as tax, l.tax_rate_ppm::bigint as rate,
+            l.quantity::bigint as quantity, l.cancelled_quantity::bigint as cancelled, o.tax_exempt as exempt
+        from order_line l join orders o on o.store_id = l.store_id and o.id = l.order_id
+        where l.store_id = $store and l.order_id = $order and l.id = $line".query_opt<KeptSold>()?
+}
+
+priv fn line_units(l: KeptSold, before: i64, units: i64) -> Vec<engine.TaxPart> {
+    let sold = engine.kept_parts(parts_in(l.parts), l.total, l.tax, l.rate, l.exempt)
+    try { units_parts(sold, l.total, l.tax, l.quantity, before, units)? } catch { _ => [] }
+}
+
+/// The units just taken off a line: the last `units` of those cancelled.
+pub fn taken_parts(store: str, order: str, line: str, units: i64) -> Vec<engine.TaxPart> needs { sql.Db } fails { sql.Error } {
+    let .Some(l) = kept_sold(store, order, line)? else { return [] }
+    line_units(l.clone(), l.quantity - l.cancelled, units)
+}
+
+@derive(sql.Row)
+priv struct BackUnits {
+    line_id: str,
+    before: i64,
+    units: i64,
+}
+
+/// What a return brings back, line by line, as `return_sums` prices it.
+pub fn returned_parts(store: str, order: str, id: str) -> Vec<engine.TaxPart> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<engine.TaxPart> = []
+    for r in sql"select l.order_line_id as line_id, l.quantity::bigint as units,
+            coalesce(l.units_before, o.returned_quantity + coalesce((select sum(p.quantity) from return_line p
+                join return_request q on q.store_id = p.store_id and q.id = p.return_id
+                where p.store_id = l.store_id and p.order_line_id = l.order_line_id and q.status in ('requested', 'approved')
+                    and (q.created_at, q.id) < (r.created_at, r.id)), 0))::bigint as before
+        from return_request r
+        join return_line l on l.store_id = r.store_id and l.return_id = r.id
+        join order_line o on o.store_id = l.store_id and o.id = l.order_line_id
+        where r.store_id = $store and r.order_id = $order and r.id = $id order by l.order_line_id".query_as<BackUnits>()? {
+        if kept_sold(store, order, r.line_id)? is .Some(l) {
+            for p in line_units(l.clone(), r.before, r.units) { out.push(p.clone()) }
+        }
+    }
+    out
+}
+
+/// What a refund of a return gives back: delivery's own parts for the delivery charge in it, the
+/// units' for the rest.
+pub fn refunded_parts(store: str, order: str, id: str, amount: i64, carriage: i64) -> Vec<engine.TaxPart> needs { sql.Db } fails { sql.Error } {
+    let goods = returned_parts(store, order, id)?
+    if carriage <= 0 { return goods }
+    let delivery = delivery_parts_of(store, order)?
+    let rest: i64 = std.num.max(amount - carriage, 0)
+    try {
+        let out = credit_parts(delivery, .None, std.num.min(carriage, amount))?
+        for p in credit_parts(goods, .None, rest)? { out.push(p.clone()) }
+        out
+    } catch {
+        _ => [],
+    }
+}
+
+@derive(sql.Row)
+priv struct KeptEntry {
+    kind: str,
+    parts: str,
+}
+
+/// Charges less credit notes by row; none where an entry from before does not say its parts.
+priv fn parts_charged(store: str, order: str, currency: str) -> Option<Vec<engine.TaxPart>> needs { sql.Db } fails { sql.Error } {
+    let charged: Vec<engine.TaxPart> = []
+    let credited: Vec<engine.TaxPart> = []
+    for e in sql"select kind, coalesce(tax_parts::text, '') as parts from money_entry
+            where store_id = $store and order_id = $order and currency = $currency and kind in ('charge', 'credit_note')
+            order by created_at, id".query_as<KeptEntry>()? {
+        if e.parts == "" { return .None }
+        for p in parts_in(e.parts) {
+            if e.kind == "charge" { charged.push(p.clone()) } else { credited.push(p.clone()) }
+        }
+    }
+    .Some(parts_less(charged, credited))
+}
+
+/// What an entry about to be written bears, as the column keeps it; "" where that is not known.
+/// A charge that names nothing is the whole order's.
+pub fn entry_tax(store: str, order: str, kind: str, amount: i64, currency: str, of: Vec<engine.TaxPart>) -> str needs { sql.Db } fails { sql.Error } {
+    let own = sql"select currency from orders where store_id = $store and id = $order".scalar<str>()?
+    if currency != own { return "" }
+    let parts: Vec<engine.TaxPart> = []
+    if kind == "charge" {
+        let said: Vec<engine.TaxPart> = if of.is_empty() { whole_parts(store, order)? } else { engine.tax_sums(of) }
+        let gross: i64 = 0
+        for p in said { gross += p.net + p.tax }
+        if gross == amount { parts = said }
+    } else {
+        let left = parts_charged(store, order, currency)?
+        parts = try { credit_parts(of, left, amount)? } catch { _ => [] }
+    }
+    if parts.is_empty() { "" } else { std.json.encode(parts) }
+}

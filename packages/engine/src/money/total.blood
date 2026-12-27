@@ -17,12 +17,22 @@ priv struct Basis {
     inclusive: bool,
     /// The lines whose price is known.
     goods: Vec<Goods>,
-    /// The tax rate of each entry of `goods`.
-    rates: Vec<i64>,
+    /// The rate row of each entry of `goods`; for an exempt company the one whose tax was taken
+    /// out.
+    rules: Vec<TaxRule>,
+    /// For each entry of `goods`, its tax classes when it has more than the one of `rules`; else
+    /// empty.
+    classed: Vec<Vec<Classed>>,
     /// The delivery rates on offer.
     offered: Vec<DeliveryRate>,
-    delivery_rate: i64,
+    delivery_rule: TaxRule,
     not_deliverable: bool,
+}
+
+/// What of a line's goods is of one tax class, before discounts, and the rate row of that class.
+priv struct Classed {
+    rule: TaxRule,
+    amount: i64,
 }
 
 /// Where the chosen way to collect is, while these goods can still go that way: a rate the
@@ -37,6 +47,37 @@ pub fn chosen_place(facts: CartFacts) -> Option<Destination> fails { std.Overflo
         if rate.code == code && rate.collect is .Some(place) { return .Some(place.clone()) }
     }
     .None
+}
+
+/// Whether one way of getting goods to the shopper is set up, and whether it takes this basket.
+pub struct Way {
+    /// A rate of this kind exists in the cart's currency.
+    pub there: bool,
+    /// One of them takes the parcel's weight.
+    pub weight: bool,
+    /// One of those is also offered for goods of this value.
+    pub value: bool,
+}
+
+/// What the shop offers without an address: collection with `collect`, else delivery to one of
+/// `countries` (any country where the list is empty). `value` is the goods after discounts.
+pub fn way(facts: CartFacts, countries: [str], value: i64, collect: bool) -> Way fails { std.Overflow, BadMoneyInput } {
+    let weight: i64 = 0
+    for line in facts.lines {
+        if line.ships { weight = weight.checked_add(line.weight_g.checked_mul(line.quantity)?)? }
+    }
+    let out = Way { there: false, weight: false, value: false }
+    for zone in facts.zones {
+        let served = countries.len == 0u64 || zone.countries.any({ c => countries.any({ sent => sent == c }) })
+        for rate in zone.rates {
+            if rate.currency != facts.currency || rate.collect.is_some() != collect || (!collect && !served) { continue }
+            out.there = true
+            if !takes(rate, facts.currency, weight)? { continue }
+            out.weight = true
+            if in_value(rate, value) { out.value = true }
+        }
+    }
+    out
 }
 
 /// The amount without the tax inside it.
@@ -88,26 +129,35 @@ priv fn basis_of(facts: CartFacts) -> Basis fails { std.Overflow, BadMoneyInput,
     }
 
     let missing: Vec<str> = []
-    let rates: Vec<i64> = []
+    let rules: Vec<TaxRule> = []
+    let others: Vec<Vec<TaxRule>> = []
     for i in priced {
-        let rate: i64 = 0
-        if needs_rates && !facts.lines[i].voucher {
-            rate = try { tax_rate(facts.tax_rules.view_of(), country, r#region, facts.lines[i].tax_class)? } catch {
-                TaxRateMissing { .. } => {
-                    if !missing.contains(facts.lines[i].tax_class) { missing.push(facts.lines[i].tax_class.clone()) }
-                    0
-                },
-                _ => ?,
-            }
+        let line: CartItem = facts.lines[i].clone()
+        // A gift card is money: it is no part of a tax return.
+        if line.voucher {
+            let rule = untaxed_rule(country, line.tax_class)
+            rule.untaxed_as = "outside_scope"
+            rules.push(rule)
+            others.push([])
+            continue
         }
-        rates.push(rate)
+        let rule = untaxed_rule(country, line.tax_class)
+        if needs_rates { rule = rate_or_note(facts.tax_rules.view_of(), country, r#region, line.tax_class, mut missing)? }
+        rules.push(rule)
+        let own: Vec<TaxRule> = []
+        for c in line.split {
+            let found = untaxed_rule(country, c.tax_class)
+            if needs_rates { found = rate_or_note(facts.tax_rules.view_of(), country, r#region, c.tax_class, mut missing)? }
+            own.push(found)
+        }
+        others.push(own)
     }
-    let delivery_rate: i64 = 0
+    let delivery_rule = untaxed_rule(country, facts.delivery_tax_class)
     if needs_rates && !offered.is_empty() {
-        delivery_rate = try { tax_rate(facts.tax_rules.view_of(), country, r#region, facts.delivery_tax_class)? } catch {
+        delivery_rule = try { tax_rule(facts.tax_rules.view_of(), country, r#region, facts.delivery_tax_class)? } catch {
             TaxRateMissing { .. } => {
                 if !missing.contains(facts.delivery_tax_class) { missing.push(facts.delivery_tax_class.clone()) }
-                0
+                untaxed_rule(country, facts.delivery_tax_class)
             },
             _ => ?,
         }
@@ -115,14 +165,36 @@ priv fn basis_of(facts: CartFacts) -> Basis fails { std.Overflow, BadMoneyInput,
     if !missing.is_empty() { fail TaxRateMissing { country: country, tax_classes: missing } }
 
     let goods: Vec<Goods> = []
+    let classed: Vec<Vec<Classed>> = []
     for n in 0..priced.len() {
         let i = priced[n]
         let unit: i64 = facts.lines[i].unit_amount ?? 0
         let charge: i64 = facts.lines[i].line_charge ?? 0
+        let split: Vec<ClassPrice> = if others[n].is_empty() { [] } else { resplit(facts.lines[i].split.view_of(), unit, charge)? }
+        let own: Vec<Classed> = []
         if facts.tax_exempt && facts.tax_inclusive {
-            unit = net_of(unit, rates[n])?
-            charge = net_of(charge, rates[n])?
+            if split.is_empty() {
+                unit = rule_net(unit, rules[n].clone())?
+                charge = rule_net(charge, rules[n].clone())?
+            } else {
+                // Each class gives up its own tax.
+                unit = 0
+                charge = 0
+                for k in 0..split.len() {
+                    split[k].unit = rule_net(split[k].unit, others[n][k].clone())?
+                    split[k].charge = rule_net(split[k].charge, others[n][k].clone())?
+                    unit = unit.checked_add(split[k].unit)?
+                    charge = charge.checked_add(split[k].charge)?
+                }
+            }
         }
+        for k in 0..split.len() {
+            own.push(Classed {
+                rule: others[n][k].clone(),
+                amount: line_goods(split[k].unit, split[k].charge, facts.lines[i].quantity)?,
+            })
+        }
+        classed.push(own)
         goods.push(Goods {
             line: i,
             unit: unit,
@@ -134,28 +206,88 @@ priv fn basis_of(facts: CartFacts) -> Basis fails { std.Overflow, BadMoneyInput,
             gift_of: facts.lines[i].gift_of.clone(),
         })
     }
-    if facts.tax_exempt {
-        if facts.tax_inclusive {
-            for n in 0..offered.len() {
-                if offered[n].amount is .Some(price) { offered[n].amount = .Some(net_of(price, delivery_rate)?) }
-                for k in 0..offered[n].for_items.len() {
-                    offered[n].for_items[k].amount = net_of(offered[n].for_items[k].amount, delivery_rate)?
-                }
+    if facts.tax_exempt && facts.tax_inclusive {
+        for n in 0..offered.len() {
+            if offered[n].amount is .Some(price) { offered[n].amount = .Some(rule_net(price, delivery_rule.clone())?) }
+            for k in 0..offered[n].for_items.len() {
+                offered[n].for_items[k].amount = rule_net(offered[n].for_items[k].amount, delivery_rule.clone())?
             }
         }
-        for n in 0..rates.len() {
-            rates[n] = 0
-        }
-        delivery_rate = 0
     }
     Basis {
         inclusive: facts.tax_inclusive && !facts.tax_exempt,
         goods: goods,
-        rates: rates,
+        rules: rules,
+        classed: classed,
         offered: offered,
-        delivery_rate: delivery_rate,
+        delivery_rule: delivery_rule,
         not_deliverable: not_deliverable,
     }
+}
+
+/// The rate row of a class. A class without one is noted in `missing` and reads as untaxed.
+priv fn rate_or_note(rows: [TaxRule], country: str, r#region: Option<str>, tax_class: str, mut missing: Vec<str>) -> TaxRule fails { BadMoneyInput } {
+    try { tax_rule(rows, country, r#region, tax_class)? } catch {
+        TaxRateMissing { .. } => {
+            if !missing.contains(tax_class) { missing.push(tax_class.clone()) }
+            untaxed_rule(country, tax_class)
+        },
+        _ => ?,
+    }
+}
+
+/// `split` as it makes up `unit` and `charge`. A price set over the one it was made for is shared
+/// in the same proportion.
+priv fn resplit(split: [ClassPrice], unit: i64, charge: i64) -> Vec<ClassPrice> fails { std.Overflow, BadMoneyInput } {
+    let units: Vec<i64> = []
+    let charges: Vec<i64> = []
+    for c in split {
+        units.push(std.num.max(c.unit, 0))
+        charges.push(std.num.max(c.charge, 0))
+    }
+    let new_units = by_value(unit, units.view_of())?
+    // A charge the split knew nothing of goes as the unit price does.
+    let new_charges = by_value(charge, if total_of(charges.view_of())? == 0 { units.view_of() } else { charges.view_of() })?
+    let out: Vec<ClassPrice> = []
+    let k: u64 = 0u64
+    for c in split {
+        out.push(ClassPrice { tax_class: c.tax_class.clone(), unit: new_units[k], charge: new_charges[k] })
+        k += 1u64
+    }
+    out
+}
+
+/// The parts of a line worth `after` once discounts are off: what came off is shared over the tax
+/// classes by value.
+priv fn classed_parts(classed: [Classed], after: i64, inclusive: bool, exempt: bool) -> Vec<TaxPart> fails { std.Overflow, BadMoneyInput } {
+    let weights: Vec<i64> = []
+    for c in classed { weights.push(c.amount) }
+    let off = by_value(total_of(weights.view_of())?.checked_sub(after)?, weights.view_of())?
+    let out: Vec<TaxPart> = []
+    let k: u64 = 0u64
+    for c in classed {
+        let own: i64 = weights[k].checked_sub(off[k])?
+        k += 1u64
+        if own == 0 && after != 0 { continue }
+        for p in tax_parts(own, c.rule.clone(), inclusive, exempt)? { out.push(p.clone()) }
+    }
+    out
+}
+
+/// The parts of an amount of this cart. An exempt company's amounts are already without tax.
+priv fn sold_parts(amount: i64, rule: TaxRule, inclusive: bool, exempt: bool) -> Vec<TaxPart> fails { std.Overflow, BadMoneyInput } {
+    tax_parts(amount, rule, inclusive, exempt)?
+}
+
+/// What the parts come to.
+priv fn parts_taxed(parts: [TaxPart]) -> Taxed fails { std.Overflow } {
+    let net: i64 = 0
+    let tax_sum: i64 = 0
+    for p in parts {
+        net = net.checked_add(p.net)?
+        tax_sum = tax_sum.checked_add(p.tax)?
+    }
+    Taxed { net: net, tax: tax_sum, gross: net.checked_add(tax_sum)? }
 }
 
 /// Whether goods worth `value` after discounts may go by `rate`.
@@ -220,13 +352,20 @@ priv fn price_with(facts: CartFacts, basis: Basis, chosen: [u64]) -> CartTotals 
         let at = basis.goods[n].line
         let shown: i64 = basis.goods[n].amount
         let after: i64 = left[n]
-        let split_tax = tax(after, basis.rates[n], basis.inclusive)?
+        let rate: i64 = if facts.tax_exempt { 0 } else { basis.rules[n].rate_ppm }
+        let parts = if basis.classed[n].is_empty() {
+            sold_parts(after, basis.rules[n].clone(), basis.inclusive, facts.tax_exempt)?
+        } else {
+            classed_parts(basis.classed[n].view_of(), after, basis.inclusive, facts.tax_exempt)?
+        }
+        let split_tax = parts_taxed(parts.view_of())?
         lines[at].unit_amount = .Some(basis.goods[n].unit)
         lines[at].line_charge = .Some(basis.goods[n].charge)
         lines[at].goods = .Some(shown)
         lines[at].discount = .Some(shown - after)
         lines[at].tax = .Some(split_tax.tax)
-        lines[at].tax_rate_ppm = .Some(basis.rates[n])
+        lines[at].tax_rate_ppm = .Some(rate)
+        lines[at].tax_parts = parts
         lines[at].total = .Some(split_tax.gross)
         subtotal = subtotal.checked_add(shown)?
         discount = discount.checked_add(shown - after)?
@@ -276,7 +415,10 @@ priv fn price_with(facts: CartFacts, basis: Basis, chosen: [u64]) -> CartTotals 
         options.push(DeliveryOption { code: rate.code.clone(), amount: amount, selected: is_selected })
     }
     delivery -= delivery_saved
-    let delivery_tax = tax(delivery, basis.delivery_rate, basis.inclusive)?
+    let delivery_parts: Vec<TaxPart> = if delivery == 0 { [] } else {
+        sold_parts(delivery, basis.delivery_rule.clone(), basis.inclusive, facts.tax_exempt)?
+    }
+    let delivery_tax = parts_taxed(delivery_parts.view_of())?
     tax_sum = tax_sum.checked_add(delivery_tax.tax)?
     total = total.checked_add(delivery_tax.gross)?
 
@@ -305,7 +447,8 @@ priv fn price_with(facts: CartFacts, basis: Basis, chosen: [u64]) -> CartTotals 
         discount: discount,
         shipping: delivery,
         shipping_tax: delivery_tax.tax,
-        shipping_tax_rate_ppm: basis.delivery_rate,
+        shipping_tax_rate_ppm: if facts.tax_exempt { 0 } else { basis.delivery_rule.rate_ppm },
+        shipping_tax_parts: delivery_parts,
         tax: tax_sum,
         total: total,
         total_is_partial: unknown || basis.goods.len() < facts.lines.len(),

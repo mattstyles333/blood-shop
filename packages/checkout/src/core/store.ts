@@ -52,6 +52,16 @@ export interface Options {
   testOutcome?: () => string | undefined;
   /** For the shop's own measuring. */
   onEvent?: (event: ShopEvent) => void;
+  /**
+   * Called once with `keep` and `forget`: call `keep` when the visitor has agreed, and the address's
+   * `utm_` tags are kept; call `forget` when they take that back, and the kept tags are deleted.
+   */
+  keepTags?: (keep: () => void, forget: () => void) => void;
+  /**
+   * The site asks for consent, so the address's `utm_` tags go with no new cart before `keep`.
+   * Unset: true when `keepTags` is given.
+   */
+  tagsNeedConsent?: boolean;
 }
 
 export interface Snapshot {
@@ -282,7 +292,8 @@ export function createStore(options: Options) {
     const due = (cart: Cart) => (cart.total_is_partial ? null : ((cart.totals.due ?? cart.totals.total)?.display ?? null));
     const what: BasketChange["what"] = [];
     if (!saving.has("email") && was.email && (was.email ?? "").toLowerCase() !== (is.email ?? "").toLowerCase()) what.push("email");
-    if (!saving.has("shipping_address") && stable(was.shipping_address) !== stable(is.shipping_address)) what.push("address");
+    // A choice of collection drops the address, and that is the page's own doing.
+    if (!saving.has("shipping_address") && !saving.has("shipping_option") && stable(was.shipping_address) !== stable(is.shipping_address)) what.push("address");
     if (goods(was) !== goods(is)) what.push("goods");
     const moved = !saving.has("shipping_option") && chosen(was) && chosen(was) !== chosen(is);
     // Only a page that shows the day has one chosen; this one shows none.
@@ -1401,7 +1412,8 @@ export function createStore(options: Options) {
     addEventListener("online", online);
     addEventListener("pageshow", shown);
     document.addEventListener("visibilitychange", seen);
-    campaign = arrived(location.href, kept);
+    campaign = arrived(location.href, kept, options.tagsNeedConsent ?? !!options.keepTags);
+    options.keepTags?.(campaign.keep, campaign.forget);
     try {
       state.moved = JSON.parse(kept.get("moved") ?? "{}");
     } catch {

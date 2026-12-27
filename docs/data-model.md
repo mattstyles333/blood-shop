@@ -58,6 +58,12 @@ level per variant and location plus an append-only list of movements. Locations 
 `position`, and a `disabled` one not at all (`0018`). `on_hand` may go below zero
 after shipping a backorder.
 
+A location may name the countries it serves (`0119`: `countries`, empty for every country, and
+`also_elsewhere`). Reserving takes the active locations that serve the parcel's country, by
+position and code, then the others that have `also_elsewhere`. "In stock" counts the same
+locations for the market's first country, or for the basket's delivery address. A collected order
+has no address and may take from any active location.
+
 `price_list`, `price_list_company`, `price`, `config_price`, `location`, `stock`, `stock_movement`
 
 ### Cart, discounts and delivery (`0006`)

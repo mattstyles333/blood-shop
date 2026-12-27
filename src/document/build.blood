@@ -28,9 +28,12 @@ pub struct Line {
     pub gross: i64,
     /// Already taken off `gross`, as the order's line says it.
     pub discount: i64 = 0,
+    /// The line in tax parts, adding up to `net` and `tax`. Empty on a document from before:
+    /// one part at `rate_ppm`.
+    pub parts: Vec<engine.TaxPart> = [],
 }
 
-/// The sums of one tax rate.
+/// The sums of one tax row: one treatment, rate and share.
 @derive(Eq, std.Json)
 pub struct TaxSum {
     pub name: str,
@@ -38,6 +41,10 @@ pub struct TaxSum {
     pub net: i64,
     pub tax: i64,
     pub gross: i64,
+    /// `taxed`, `exempt`, `zero_rated`, `outside_scope` or `reverse_charge`.
+    pub treatment: str = "taxed",
+    /// The names inside the rate.
+    pub components: Vec<engine.TaxComponent> = [],
 }
 
 /// An order line as sold.
@@ -53,6 +60,14 @@ pub struct Sold {
     pub tax: i64,
     pub rate_ppm: i64,
     pub discount: i64 = 0,
+    pub parts: Vec<engine.TaxPart> = [],
+}
+
+/// Money credited for goods taken back, by the order line it is for; delivery taken back with a
+/// return has no line.
+pub struct Returned {
+    pub line_id: Option<str> = .None,
+    pub gross: i64,
 }
 
 /// Units that left together.
@@ -66,6 +81,8 @@ pub struct Facts {
     pub delivery: i64 = 0,
     pub delivery_tax: i64 = 0,
     pub delivery_rate: i64 = 0,
+    pub delivery_parts: Vec<engine.TaxPart> = [],
+    pub tax_exempt: bool = false,
     /// The rates' names, as the order has them.
     pub tax_names: Vec<(i64, str)> = [],
     /// Charges less credit notes in the order's currency.
@@ -74,6 +91,8 @@ pub struct Facts {
     pub delivery_more: i64 = 0,
     /// True: one invoice for each shipment. False: one for the order.
     pub by_shipment: bool = false,
+    /// What returns are being credited for now, newest return first.
+    pub returned: Vec<Returned> = [],
     pub shipments: Vec<Sent> = [],
 }
 
@@ -103,27 +122,151 @@ pub fn sums(lines: Vec<Line>) -> Sums {
     s
 }
 
-/// The lines summed by rate, highest rate first.
-pub fn by_rate(lines: Vec<Line>, names: Vec<(i64, str)>) -> Vec<TaxSum> {
-    let rates: Vec<i64> = []
+/// The parts of a line, those of one from before being one part at its rate.
+priv fn parts_of(l: Line) -> Vec<engine.TaxPart> {
+    engine.kept_parts(l.parts.clone(), l.gross, l.tax, l.rate_ppm, false)
+}
+
+/// The row a part is summed on.
+priv fn row_of(p: engine.TaxPart) -> str {
+    "${p.treatment}/${p.rate_ppm}/${p.taxable_ppm}/${p.taxable_of}"
+}
+
+/// The row of a piece: a line of one part, as everything below works on.
+priv fn key(l: Line) -> str {
+    let parts = parts_of(l.clone())
+    row_of(parts[0u64].clone())
+}
+
+/// The lines as pieces, one for each part. The first carries the units and the discount.
+priv fn pieces(lines: Vec<Line>) -> Vec<Line> {
+    let out: Vec<Line> = []
     for l in lines {
-        if !rates.contains(l.rate_ppm) { rates.push(l.rate_ppm) }
+        let parts = parts_of(l.clone())
+        for i in 0u64..parts.len() {
+            let first: bool = i == 0u64
+            out.push(piece(l.clone(), parts[i].clone(), if first { l.quantity } else { 0 }, if first { l.discount } else { 0 }))
+        }
     }
-    rates.sort_by { a, b => b.cmp(a) }
+    out
+}
+
+priv fn piece(l: Line, p: engine.TaxPart, quantity: i64, discount: i64) -> Line {
+    Line {
+        kind: l.kind.clone(), line_id: l.line_id.clone(), title: l.title.clone(), sku: l.sku.clone(), quantity,
+        net: p.net, tax: p.tax, rate_ppm: p.rate_ppm, gross: p.net + p.tax, discount, parts: [p.clone()],
+    }
+}
+
+/// The pieces of one document as its lines again: one for each order line and one for delivery, each
+/// with its parts, and an adjustment for each row. `rate_ppm` is that of the taxed part.
+priv fn joined(all: Vec<Line>) -> Vec<Line> {
+    let out: Vec<Line> = []
+    for l in all {
+        let empty: bool = l.gross == 0 && l.tax == 0
+        let found = false
+        for i in 0u64..out.len() {
+            if (l.kind == "adjustment" && l.line_id is .None) || out[i].kind != l.kind || (out[i].line_id ?? "") != (l.line_id ?? "") { continue }
+            found = true
+            out[i].quantity = out[i].quantity + l.quantity
+            out[i].discount = out[i].discount + l.discount
+            if empty { break }
+            out[i].net = out[i].net + l.net
+            out[i].tax = out[i].tax + l.tax
+            out[i].gross = out[i].gross + l.gross
+            if out[i].rate_ppm == 0 { out[i].rate_ppm = l.rate_ppm }
+            for p in l.parts { out[i].parts.push(p.clone()) }
+            break
+        }
+        if !found { out.push(l.clone()) }
+    }
+    out
+}
+
+/// `gross` of which `tax` is tax, taken out of the parts `left` of a line, as its pieces.
+priv fn taken_of(l: Line, left: Vec<engine.TaxPart>, gross: i64, tax: i64) -> Vec<Line> {
+    let shares: Vec<engine.TaxPart> = try { engine.apportion(left.clone(), gross, tax)? } catch { _ => left.clone() }
+    let out: Vec<Line> = []
+    for p in shares {
+        if p.net == 0 && p.tax == 0 && !out.is_empty() { continue }
+        let first: bool = out.is_empty()
+        out.push(piece(l.clone(), p.clone(), if first { l.quantity } else { 0 }, if first { l.discount } else { 0 }))
+    }
+    out
+}
+
+/// What the parts of a sold line still have after the documents of `kind` took theirs.
+priv fn parts_left(sold: Vec<engine.TaxPart>, docs: Vec<Doc>, kind: str, line: str) -> Vec<engine.TaxPart> {
+    let left: Vec<engine.TaxPart> = sold.clone()
+    for d in docs {
+        if d.kind != kind { continue }
+        for l in d.lines {
+            if (l.line_id ?? "") != line { continue }
+            for p in parts_of(l.clone()) {
+                for i in 0u64..left.len() {
+                    if !engine.same_piece(left[i].clone(), p.clone()) { continue }
+                    left[i] = engine.part_of(left[i].clone(), std.num.max(left[i].net - p.net, 0), std.num.max(left[i].tax - p.tax, 0))
+                    break
+                }
+            }
+        }
+    }
+    left
+}
+
+/// Delivery as the invoices have it, less what credit notes took of it.
+priv fn delivery_on(docs: Vec<Doc>) -> Vec<engine.TaxPart> {
+    let parts: Vec<engine.TaxPart> = []
+    for d in docs {
+        for l in d.lines {
+            if l.kind != "delivery" { continue }
+            for p in parts_of(l.clone()) {
+                parts.push(if d.kind == "invoice" { p.clone() } else { engine.part_of(p.clone(), 0 - p.net, 0 - p.tax) })
+            }
+        }
+    }
+    engine.tax_sums(parts)
+}
+
+/// The parts of delivery as the order has it now.
+priv fn delivery_now(f: Facts) -> Vec<engine.TaxPart> {
+    if f.delivery == 0 { return [] }
+    engine.kept_parts(f.delivery_parts.clone(), f.delivery, f.delivery_tax, f.delivery_rate, f.tax_exempt)
+}
+
+/// `a` less `b` by row.
+priv fn less(a: Vec<engine.TaxPart>, b: Vec<engine.TaxPart>) -> Vec<engine.TaxPart> {
+    let all: Vec<engine.TaxPart> = a.clone()
+    for p in b { all.push(engine.part_of(p.clone(), 0 - p.net, 0 - p.tax)) }
+    engine.tax_sums(all)
+}
+
+/// The lines summed by tax row, highest rate first.
+pub fn by_rate(lines: Vec<Line>, names: Vec<(i64, str)>) -> Vec<TaxSum> {
+    let parts: Vec<engine.TaxPart> = []
+    for l in lines {
+        for p in parts_of(l.clone()) { parts.push(p.clone()) }
+    }
+    let rows = engine.tax_sums(parts)
+    rows.sort_by { a, b =>
+        match b.rate_ppm.cmp(a.rate_ppm) {
+            .Equal => b.treatment.cmp(a.treatment),
+            other => other,
+        }
+    }
     let out: Vec<TaxSum> = []
-    for rate in rates {
-        let name: str = "Tax"
-        for (r, n) in names {
-            if r == rate { name = n.clone() }
+    for p in rows {
+        let name: str = p.name.clone()
+        if name == "" {
+            name = "Tax"
+            for (r, n) in names {
+                if r == p.rate_ppm { name = n.clone() }
+            }
         }
-        let sum = TaxSum { name, rate_ppm: rate, net: 0, tax: 0, gross: 0 }
-        for l in lines {
-            if l.rate_ppm != rate { continue }
-            sum.net += l.net
-            sum.tax += l.tax
-            sum.gross += l.gross
-        }
-        out.push(sum)
+        out.push(TaxSum {
+            name, rate_ppm: p.rate_ppm, net: p.net, tax: p.tax, gross: p.net + p.tax,
+            treatment: p.treatment.clone(), components: p.components.clone(),
+        })
     }
     out
 }
@@ -204,17 +347,24 @@ priv fn gross_of(docs: Vec<Doc>, kind: str) -> i64 {
     gross
 }
 
-priv fn goods_line(s: Sold, units: i64, gross: i64, tax: i64, discount: i64) -> Line {
-    Line {
+/// Units of a sold line at `gross` and `tax`, out of what the documents of `kind` left of its
+/// parts.
+priv fn goods_lines(f: Facts, s: Sold, units: i64, gross: i64, tax: i64, discount: i64, docs: Vec<Doc>, kind: str) -> Vec<Line> {
+    let sold = engine.kept_parts(s.parts.clone(), s.total, s.tax, s.rate_ppm, f.tax_exempt)
+    let left = parts_left(sold, docs, kind, s.id.clone())
+    let l = Line {
         kind: "goods", line_id: .Some(s.id.clone()), title: s.title.clone(), sku: s.sku.clone(), quantity: units,
         net: gross - tax, tax, rate_ppm: s.rate_ppm, gross, discount,
     }
+    taken_of(l, left, gross, tax)
 }
 
-priv fn delivery_line(f: Facts) -> Option<Line> {
-    let gross: i64 = f.delivery
-    if gross == 0 { return .None }
-    .Some(Line { kind: "delivery", net: gross - f.delivery_tax, tax: f.delivery_tax, rate_ppm: f.delivery_rate, gross })
+/// Delivery costing `gross`, `tax` of it tax.
+priv fn delivery_lines(f: Facts, gross: i64, tax: i64) -> Vec<Line> {
+    if gross == 0 { return [] }
+    let sold = engine.kept_parts(f.delivery_parts.clone(), f.delivery, f.delivery_tax, f.delivery_rate, f.tax_exempt)
+    let l = Line { kind: "delivery", net: gross - tax, tax, rate_ppm: f.delivery_rate, gross }
+    taken_of(l, sold, gross, tax)
 }
 
 /// The second invoice of an order staff changed: the lines no invoice has, and delivery that
@@ -224,7 +374,7 @@ priv fn supplement(f: Facts, mut all: Vec<Doc>) -> Vec<Doc> {
     for s in f.lines {
         let (units, _, _) = on_line(all.clone(), "invoice", s.id.clone())
         if units > 0 { continue }
-        lines.push(goods_line(s, s.quantity, s.total, s.tax, s.discount))
+        for l in goods_lines(f, s, s.quantity, s.total, s.tax, s.discount, all.clone(), "invoice") { lines.push(l.clone()) }
     }
     // Delivery added since the first invoice and on no later one.
     let later: i64 = 0
@@ -240,8 +390,22 @@ priv fn supplement(f: Facts, mut all: Vec<Doc>) -> Vec<Doc> {
     }
     let gap: i64 = f.delivery_more - later
     if gap > 0 && f.delivery > 0 {
-        let tax: i64 = tax_in(gap, f.delivery_tax, f.delivery)
-        lines.push(Line { kind: "delivery", net: gap - tax, tax, rate_ppm: f.delivery_rate, gross: gap })
+        // What delivery has now beyond what is documented, where that is this gap: so invoices
+        // add up to the order's parts to the penny.
+        let more = less(delivery_now(f), delivery_on(all.clone()))
+        let gross: i64 = 0
+        let tax: i64 = 0
+        for p in more {
+            gross += p.net + p.tax
+            tax += p.tax
+        }
+        if gross == gap && !more.any({ p => p.net < 0 || p.tax < 0 }) {
+            for p in more {
+                lines.push(Line { kind: "delivery", net: p.net, tax: p.tax, rate_ppm: p.rate_ppm, gross: p.net + p.tax, parts: [p.clone()] })
+            }
+        } else {
+            for l in delivery_lines(f, gap, tax_in(gap, f.delivery_tax, f.delivery)) { lines.push(l.clone()) }
+        }
     }
     let out: Vec<Doc> = []
     if lines.len() > 0u64 {
@@ -258,8 +422,10 @@ priv fn invoices(f: Facts, mut all: Vec<Doc>) -> Vec<Doc> {
     if !f.by_shipment {
         if !first { return supplement(f, mut all) }
         let lines: Vec<Line> = []
-        for s in f.lines { lines.push(goods_line(s, s.quantity, s.total, s.tax, s.discount)) }
-        if delivery_line(f) is .Some(d) { lines.push(d) }
+        for s in f.lines {
+            for l in goods_lines(f, s, s.quantity, s.total, s.tax, s.discount, all.clone(), "invoice") { lines.push(l.clone()) }
+        }
+        for l in delivery_lines(f, f.delivery, f.delivery_tax) { lines.push(l.clone()) }
         if lines.len() > 0u64 {
             out.push(Doc { kind: "invoice", lines: lines.clone() })
             all.push(Doc { kind: "invoice", lines })
@@ -279,11 +445,13 @@ priv fn invoices(f: Facts, mut all: Vec<Doc>) -> Vec<Doc> {
             // Parcels price a line's units from its last one down, and units taken off from its
             // first one up, so the two never overlap and the pennies come out in any order.
             let from: i64 = s.quantity - before - units
-            lines.push(goods_line(s, units, units_share(s.total, from, units, s.quantity),
-                units_share(s.tax, from, units, s.quantity), units_share(s.discount, from, units, s.quantity)))
+            for l in goods_lines(f, s, units, units_share(s.total, from, units, s.quantity),
+                    units_share(s.tax, from, units, s.quantity), units_share(s.discount, from, units, s.quantity), all.clone(), "invoice") {
+                lines.push(l.clone())
+            }
         }
         if first {
-            if delivery_line(f) is .Some(d) { lines.push(d) }
+            for l in delivery_lines(f, f.delivery, f.delivery_tax) { lines.push(l.clone()) }
         }
         if lines.len() == 0u64 { continue }
         first = false
@@ -306,13 +474,13 @@ priv fn to_come(f: Facts, all: Vec<Doc>) -> i64 {
 }
 
 /// What is invoiced and not yet credited, by rate: gross and tax.
-priv fn left_by_rate(all: Vec<Doc>, rate: i64) -> (i64, i64) {
+priv fn left_by_rate(all: Vec<Doc>, rate: str) -> (i64, i64) {
     let gross: i64 = 0
     let tax: i64 = 0
     for d in all {
         let sign: i64 = if d.kind == "invoice" { 1 } else { -1 }
         for l in d.lines {
-            if l.rate_ppm != rate { continue }
+            if key(l.clone()) != rate { continue }
             gross += sign * l.gross
             tax += sign * l.tax
         }
@@ -328,21 +496,24 @@ priv fn taken_units(f: Facts, all: Vec<Doc>) -> Vec<Line> {
         let (credited, _, _) = on_line(all.clone(), "credit_note", s.id.clone())
         let taken: i64 = s.cancelled - (s.quantity - invoiced) - credited
         if taken <= 0 { continue }
-        units.push(goods_line(s, taken, units_share(s.total, credited, taken, s.quantity),
-            units_share(s.tax, credited, taken, s.quantity), units_share(s.discount, credited, taken, s.quantity)))
+        for l in goods_lines(f, s, taken, units_share(s.total, credited, taken, s.quantity),
+                units_share(s.tax, credited, taken, s.quantity), units_share(s.discount, credited, taken, s.quantity),
+                all.clone(), "credit_note") {
+            units.push(l.clone())
+        }
     }
     units
 }
 
 /// The tax of `share` given back of a rate: what stays keeps the tax that the rate's proportion on
 /// the invoices says, so rounding does not pile up, and the last of a rate takes all of its tax.
-priv fn tax_of_share(all: Vec<Doc>, before: Vec<Line>, rate: i64, share: i64) -> i64 {
+priv fn tax_of_share(all: Vec<Doc>, before: Vec<Line>, rate: str, share: i64) -> i64 {
     let invoiced_gross: i64 = 0
     let invoiced_tax: i64 = 0
     for d in all {
         if d.kind != "invoice" { continue }
         for l in d.lines {
-            if l.rate_ppm != rate { continue }
+            if key(l.clone()) != rate { continue }
             invoiced_gross += l.gross
             invoiced_tax += l.tax
         }
@@ -353,33 +524,144 @@ priv fn tax_of_share(all: Vec<Doc>, before: Vec<Line>, rate: i64, share: i64) ->
 }
 
 /// What is left of a rate once the lines `before` are credited too.
-priv fn still(all: Vec<Doc>, before: Vec<Line>, rate: i64) -> (i64, i64) {
+priv fn still(all: Vec<Doc>, before: Vec<Line>, rate: str) -> (i64, i64) {
     let (gross, tax) = left_by_rate(all, rate)
     for l in before {
-        if l.rate_ppm != rate { continue }
+        if key(l.clone()) != rate { continue }
         gross -= l.gross
         tax -= l.tax
     }
     (std.num.max(gross, 0), std.num.max(tax, 0))
 }
 
+priv fn resized_parts(l: Line, net: i64, tax: i64) -> Vec<engine.TaxPart> {
+    let parts = parts_of(l.clone())
+    [engine.part_of(parts[0u64].clone(), net, tax)]
+}
+
 priv fn resized(all: Vec<Doc>, before: Vec<Line>, l: Line, gross: i64) -> Line {
-    let (gross_left, tax_left) = still(all.clone(), before.clone(), l.rate_ppm)
+    let (gross_left, tax_left) = still(all.clone(), before.clone(), key(l.clone()))
     let tax: i64 = if gross == gross_left {
         tax_left
     } else if gross == l.gross {
         std.num.min(l.tax, tax_left)
     } else {
-        tax_of_share(all, before, l.rate_ppm, gross)
+        tax_of_share(all, before, key(l.clone()), gross)
     }
     Line {
         kind: l.kind.clone(), line_id: l.line_id.clone(), title: l.title.clone(), sku: l.sku.clone(),
         quantity: l.quantity, net: gross - tax, tax, rate_ppm: l.rate_ppm, gross,
         discount: if gross == l.gross { l.discount } else { 0 },
+        parts: resized_parts(l.clone(), gross - tax, tax),
     }
 }
 
-/// The lines of a credit note of `due`: the units taken off that an invoice has, then the rest over
+/// What returns are being credited for now, at most `due`: each
+/// line out of its own tax parts, not out of every row of the order. `units` are the lines of
+/// taken units already on this credit note.
+priv fn returned_lines(f: Facts, all: Vec<Doc>, units: Vec<Line>, due: i64) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let room: i64 = due
+    let seen: Vec<str> = []
+    for r in f.returned {
+        let id: str = r.line_id ?? ""
+        if seen.contains(id) { continue }
+        seen.push(id.clone())
+        let pending: i64 = 0
+        for other in f.returned {
+            if (other.line_id ?? "") == id { pending += other.gross }
+        }
+        let kind: str = if id == "" { "delivery" } else { "adjustment" }
+        if pending <= 0 || room <= 0 { continue }
+        let title: str = ""
+        let left: Vec<engine.TaxPart> = []
+        if id == "" {
+            let sold = engine.kept_parts(f.delivery_parts.clone(), f.delivery, f.delivery_tax, f.delivery_rate, f.tax_exempt)
+            left = sold.clone()
+            for d in all {
+                if d.kind != "credit_note" { continue }
+                for l in d.lines {
+                    if l.kind != "delivery" { continue }
+                    left = parts_left(left, [Doc { kind: "credit_note", lines: [l.clone()] }], "credit_note", l.line_id ?? "")
+                }
+            }
+        } else {
+            for s in f.lines {
+                if s.id != id { continue }
+                title = s.title.clone()
+                let sold = engine.kept_parts(s.parts.clone(), s.total, s.tax, s.rate_ppm, f.tax_exempt)
+                let before: Vec<Doc> = all.clone()
+                before.push(Doc { kind: "credit_note", lines: units.clone() })
+                left = parts_left(sold, before, "credit_note", s.id.clone())
+            }
+        }
+        let gross_left: i64 = 0
+        let tax_left: i64 = 0
+        for p in left {
+            gross_left += p.net + p.tax
+            tax_left += p.tax
+        }
+        let gross: i64 = std.num.min(std.num.min(pending, room), gross_left)
+        if gross <= 0 { continue }
+        let tax: i64 = if gross == gross_left { tax_left } else { tax_in(gross, tax_left, gross_left) }
+        let shares: Vec<engine.TaxPart> = try { engine.apportion(left.clone(), gross, tax)? } catch { _ => left.clone() }
+        for p in shares {
+            // No row gives back more than it still has invoiced.
+            let mut_before: Vec<Line> = units.clone()
+            for l in out { mut_before.push(l.clone()) }
+            let (row_gross, row_tax) = still(all.clone(), mut_before, row_of(p.clone()))
+            let part_gross: i64 = std.num.min(p.net + p.tax, row_gross)
+            if part_gross <= 0 { continue }
+            let part_tax: i64 = std.num.min(p.tax, std.num.min(row_tax, part_gross))
+            room -= part_gross
+            out.push(Line {
+                kind: kind.clone(), line_id: r.line_id.clone(), title: title.clone(),
+                net: part_gross - part_tax, tax: part_tax, rate_ppm: p.rate_ppm, gross: part_gross,
+                parts: [engine.part_of(p.clone(), part_gross - part_tax, part_tax)],
+            })
+        }
+    }
+    out
+}
+
+/// Delivery that costs less than the documents say, at most `due` of it, out of its own parts.
+priv fn cheaper_delivery(f: Facts, all: Vec<Doc>, before: Vec<Line>, due: i64) -> Vec<Line> {
+    let excess: Vec<engine.TaxPart> = []
+    let gross: i64 = 0
+    let tax: i64 = 0
+    for p in less(delivery_on(all.clone()), delivery_now(f)) {
+        if p.net < 0 || p.tax < 0 { continue }
+        excess.push(p.clone())
+        gross += p.net + p.tax
+        tax += p.tax
+    }
+    let take: i64 = std.num.min(gross, due)
+    if take <= 0 { return [] }
+    let shares: Vec<engine.TaxPart> = if take == gross {
+        excess
+    } else {
+        try { engine.apportion(excess.clone(), take, tax_in(take, tax, gross))? } catch { _ => [] }
+    }
+    let out: Vec<Line> = []
+    let taken: Vec<Line> = before.clone()
+    for p in shares {
+        // No row gives back more than it still has invoiced.
+        let (row_gross, row_tax) = still(all.clone(), taken.clone(), row_of(p.clone()))
+        let part_gross: i64 = std.num.min(p.net + p.tax, row_gross)
+        if part_gross <= 0 { continue }
+        let part_tax: i64 = std.num.min(p.tax, std.num.min(row_tax, part_gross))
+        let line = Line {
+            kind: "delivery", net: part_gross - part_tax, tax: part_tax, rate_ppm: p.rate_ppm, gross: part_gross,
+            parts: [engine.part_of(p.clone(), part_gross - part_tax, part_tax)],
+        }
+        taken.push(line.clone())
+        out.push(line)
+    }
+    out
+}
+
+/// The lines of a credit note of `due`: the units taken off that an invoice has, then delivery that
+/// costs less, then what returns bring back, then the rest over
 /// the rates, in the proportion of what each still has invoiced. No rate gives back more than it
 /// has: what a unit cannot take of its own rate goes over the others.
 priv fn credit_lines(f: Facts, all: Vec<Doc>, due: i64) -> Vec<Line> {
@@ -388,11 +670,13 @@ priv fn credit_lines(f: Facts, all: Vec<Doc>, due: i64) -> Vec<Line> {
     let placed: Vec<Line> = []
     let value: i64 = 0
     for l in taken {
-        let (gross_left, _) = still(all.clone(), placed.clone(), l.rate_ppm)
+        let (gross_left, _) = still(all.clone(), placed.clone(), key(l.clone()))
         let gross: i64 = std.num.min(l.gross, gross_left)
         value += gross
         weights.push(gross)
-        placed.push(Line { kind: l.kind.clone(), net: 0, tax: 0, rate_ppm: l.rate_ppm, gross })
+        // Only its row and `gross` are read; the part must add up, or the row is not kept.
+        let part = parts_of(l.clone())
+        placed.push(Line { kind: l.kind.clone(), net: gross, tax: 0, rate_ppm: l.rate_ppm, gross, parts: [engine.part_of(part[0u64].clone(), gross, 0)] })
     }
     // Less was given off than the units cost: each carries its share.
     let shares: Vec<i64> = if value > due { split(due, weights.clone()) } else { weights.clone() }
@@ -402,27 +686,46 @@ priv fn credit_lines(f: Facts, all: Vec<Doc>, due: i64) -> Vec<Line> {
         units.push(line)
     }
     let rest: i64 = due - std.num.min(value, due)
+    for l in cheaper_delivery(f, all.clone(), units.clone(), rest) {
+        rest -= l.gross
+        units.push(l.clone())
+    }
+    for l in returned_lines(f, all.clone(), units.clone(), rest) {
+        rest -= l.gross
+        units.push(l.clone())
+    }
     if rest == 0 { return units }
-    let rates: Vec<i64> = []
+    // One part of each row the invoices have, highest rate first.
+    let rows: Vec<engine.TaxPart> = []
     for d in all {
         if d.kind != "invoice" { continue }
         for l in d.lines {
-            if !rates.contains(l.rate_ppm) { rates.push(l.rate_ppm) }
+            for p in parts_of(l.clone()) {
+                if !rows.any({ q => engine.same_row(q.clone(), p.clone()) }) { rows.push(p.clone()) }
+            }
         }
     }
-    rates.sort_by { a, b => b.cmp(a) }
+    rows.sort_by { a, b =>
+        match b.rate_ppm.cmp(a.rate_ppm) {
+            .Equal => b.treatment.cmp(a.treatment),
+            other => other,
+        }
+    }
     let left: Vec<i64> = []
     let whole: i64 = 0
-    for rate in rates {
-        let (gross, _) = still(all.clone(), units.clone(), rate)
+    for row in rows {
+        let (gross, _) = still(all.clone(), units.clone(), row_of(row.clone()))
         whole += gross
         left.push(gross)
     }
-    let parts = split(std.num.min(rest, whole), left)
-    for i in 0u64..rates.len() {
-        if parts[i] == 0 { continue }
-        let tax = tax_of_share(all.clone(), units.clone(), rates[i], parts[i])
-        units.push(Line { kind: "adjustment", net: parts[i] - tax, tax, rate_ppm: rates[i], gross: parts[i] })
+    let shares = split(std.num.min(rest, whole), left)
+    for i in 0u64..rows.len() {
+        if shares[i] == 0 { continue }
+        let tax = tax_of_share(all.clone(), units.clone(), row_of(rows[i].clone()), shares[i])
+        units.push(Line {
+            kind: "adjustment", net: shares[i] - tax, tax, rate_ppm: rows[i].rate_ppm, gross: shares[i],
+            parts: [engine.part_of(rows[i].clone(), shares[i] - tax, tax)],
+        })
     }
     units
 }
@@ -430,19 +733,29 @@ priv fn credit_lines(f: Facts, all: Vec<Doc>, due: i64) -> Vec<Line> {
 /// The documents the order still lacks, invoices first. Calling again with them issued gives none.
 /// `invoice` false: no invoice is made, only the credit notes of those there are.
 pub fn missing(f: Facts, issued: Vec<Doc>, invoice: bool = true) -> Vec<Doc> {
-    let all: Vec<Doc> = issued.clone()
+    let all: Vec<Doc> = []
+    for d in issued { all.push(Doc { kind: d.kind.clone(), shipment: d.shipment.clone(), lines: pieces(d.lines.clone()) }) }
     let out: Vec<Doc> = if invoice { invoices(f, mut all.clone()) } else { [] }
     for d in out { all.push(Doc { kind: d.kind.clone(), shipment: d.shipment.clone(), lines: d.lines.clone() }) }
     let invoiced = gross_of(all.clone(), "invoice")
-    if invoiced == 0 { return out }
+    if invoiced == 0 { return finished(out) }
     let net: i64 = invoiced - gross_of(all.clone(), "credit_note")
     // Money given back that the units still to ship can carry is not credited against what has
     // shipped: should they be taken off instead, the credit could not be taken back.
     let goods: i64 = sums(taken_units(f, all.clone())).gross
+    // Units returned had shipped: their credit note does not wait for what is still to ship.
+    let back: i64 = 0
+    for r in f.returned { back += r.gross }
     let owed: i64 = std.num.min(net - (f.ledger - to_come(f, all.clone())), net)
-    let due: i64 = std.num.min(owed, std.num.max(goods, net - f.ledger))
-    if due <= 0 { return out }
+    let due: i64 = std.num.min(owed, std.num.max(goods + back, net - f.ledger))
+    if due <= 0 { return finished(out) }
     let lines = credit_lines(f, all, due)
     if lines.len() > 0u64 { out.push(Doc { kind: "credit_note", lines }) }
+    finished(out)
+}
+
+priv fn finished(docs: Vec<Doc>) -> Vec<Doc> {
+    let out: Vec<Doc> = []
+    for d in docs { out.push(Doc { kind: d.kind.clone(), shipment: d.shipment.clone(), lines: joined(d.lines.clone()) }) }
     out
 }

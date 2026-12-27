@@ -160,6 +160,22 @@ pub struct BodyCheck {
     pub see: str,
     /// `PUT /v1/admin/products/{handle}`.
     pub at: str,
+    /// What is read at this path: a `PUT` ignores the `read_only` fields of these.
+    pub replies: Vec<ReadShape> = [],
+}
+
+/// The schema of one thing read.
+pub struct ReadShape {
+    pub target: str,
+    pub defs: Vec<kit.SchemaDef>,
+}
+
+/// The reply schema of a route, when it answers a named object.
+pub fn reply_of(route: Route) -> Option<ReadShape> {
+    match route.doc.response {
+        .Some(node) => if node.target.len() > 0u64 { .Some(ReadShape { target: node.target.clone(), defs: node.defs.clone() }) } else { .None },
+        .None => .None,
+    }
 }
 
 /// Where `/openapi.json` describes a route.
@@ -172,7 +188,10 @@ pub fn body_check(route: Route) -> Option<BodyCheck> {
     for p in route.ep.params {
         if !(p.location is http.ParamIn.Body) { continue }
         for d in route.doc.params {
-            if d.name == p.name { return .Some(BodyCheck { target: d.node.target.clone(), defs: d.node.defs.clone(), root: d.node.json.clone(), see: described(route), at: "${method_word("${route.ep.method}")} ${route.ep.path}" }) }
+            if d.name != p.name { continue }
+            let replies: Vec<ReadShape> = []
+            if route.ep.method is http.Method.Put && reply_of(route) is .Some(own) { replies.push(move own) }
+            return .Some(BodyCheck { target: d.node.target.clone(), defs: d.node.defs.clone(), root: d.node.json.clone(), see: described(route), at: "${method_word("${route.ep.method}")} ${route.ep.path}", replies })
         }
     }
     .None
@@ -205,11 +224,14 @@ pub fn check_body(body: [u8], check: BodyCheck, shopper: Option<str>) -> Option<
     } catch {
         _ => .None,
     }
-    let .Some(value) = parsed else {
+    let .Some(sent) = parsed else {
         return .Some(kit.problem_response(kit.problem("bad_request", "The body is not valid JSON.")))
     }
-    if refused_json_nul(body, value) is .Some(refused) { return .Some(move refused) }
-    if refused_json_number(body, value) is .Some(refused) { return .Some(move refused) }
+    if refused_json_nul(body, sent) is .Some(refused) { return .Some(move refused) }
+    if refused_json_number(body, sent) is .Some(refused) { return .Some(move refused) }
+    // What was read can be saved. The handler's decoder passes over a field its type does not have.
+    let value: std.json.Value = sent.clone()
+    for reply in check.replies { value = without_read_only(value, check.target, check.defs, reply.target, reply.defs) }
     let found: Vec<engine.ProblemField> = []
     walk_value(value, check.target, check.defs, "", mut found)
     if found.len() == 0u64 { return .None }
@@ -218,6 +240,85 @@ pub fn check_body(body: [u8], check: BodyCheck, shopper: Option<str>) -> Option<
         tell_shopper(locale, mut lesson)
     }
     .Some(lesson_response(move lesson, "The body has a field this operation does not take."))
+}
+
+/// The refusal of a dropped field that names the record itself and says another one than the path
+/// does: ignoring it would pass for a rename. A field is matched to the path parameter of its name;
+/// `id` only to the last one, since further up it is a parent's. `term` is compared as a search
+/// cleans it, which only its handler can do.
+pub fn moved_address(body: [u8], check: BodyCheck, sent_path: str) -> Option<http.Response> {
+    let parsed: Option<std.json.Value> = try { .Some(std.json.decode_value_bytes(body, std.json.MAX_DEPTH)?) } catch { _ => .None }
+    let .Some(std.json.Value.Object { keys, values }) = parsed else { return .None }
+    let pattern: Vec<str> = check.at.split("/")
+    let path: Vec<str> = sent_path.split("/")
+    if pattern.len() != path.len() { return .None }
+    let params = path_params(check.at)
+    let found: Vec<engine.ProblemField> = []
+    for i in 0u64..keys.len() {
+        let name: str = keys[i].clone()
+        if name == "term" || !dropped(name, check) { continue }
+        if name == "id" && params.len() > 0u64 && params[params.len() - 1u64] != name { continue }
+        let std.json.Value.Str { value } = values[i] else { continue }
+        for at in 0u64..pattern.len() {
+            if pattern[at] != "{$name}" { continue }
+            let here: str = try { std.bytes.to_str(std.enc.percent_decode_bytes(path[at])?.view_of()) ?? "" } catch { std.Malformed => path[at].clone() }
+            if std.text.ascii_lower_str(here) != std.text.ascii_lower_str(value) {
+                found.push(kit.field_error(name, "invalid", "`$name` is this record's address and a PUT does not change it: leave the field out, or send it as the path has it."))
+            }
+        }
+    }
+    if found.len() == 0u64 { return .None }
+    let refused = kit.problem("invalid_input", "Some fields were refused.")
+    for f in found { refused.fields.push(f.clone()) }
+    .Some(kit.problem_response(refused))
+}
+
+/// Whether `name` at the top of a body is one `without_read_only` takes out.
+priv fn dropped(name: str, check: BodyCheck) -> bool {
+    if check.defs.any({ d => d.name == check.target && d.props.any({ p => p.key == name }) }) { return false }
+    check.replies.any({ r => r.defs.any({ d => d.name == r.target && d.props.any({ p => p.key == name && p.read_only }) }) })
+}
+
+/// The body less the fields that the reply type marks `read_only` and the body type does not have.
+priv fn without_read_only(value: std.json.Value, target: str, defs: Vec<kit.SchemaDef>, read: str, read_defs: Vec<kit.SchemaDef>) -> std.json.Value {
+    if target.len() == 0u64 || read.len() == 0u64 { return value.clone() }
+    match value {
+        std.json.Value.List { items } => {
+            let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
+            for i in 0u64..items.len() { out.push(without_read_only(items[i], target, defs, read, read_defs)) }
+            std.json.Value.List { items: move out }
+        },
+        std.json.Value.Object { keys, values } => {
+            let names: buf<str> = std.buf.new<str>()
+            let kept: buf<std.json.Value> = std.buf.new<std.json.Value>()
+            let takes: Vec<kit.Prop> = []
+            let shown: Vec<kit.Prop> = []
+            for def in defs {
+                if def.name == target && takes.len() == 0u64 { for p in def.props { takes.push(p.clone()) } }
+            }
+            for def in read_defs {
+                if def.name == read && shown.len() == 0u64 { for p in def.props { shown.push(p.clone()) } }
+            }
+            for i in 0u64..keys.len() {
+                let taken = takes.find({ p => p.key == keys[i] })
+                let out = shown.find({ p => p.key == keys[i] })
+                match taken {
+                    .Some(t) => {
+                        names.push(keys[i].clone())
+                        let next: str = match out { .Some(o) => o.target.clone(), .None => "" }
+                        kept.push(without_read_only(values[i], t.target, defs, next, read_defs))
+                    },
+                    .None => {
+                        if out is .Some(o) && o.read_only { continue }
+                        names.push(keys[i].clone())
+                        kept.push(values[i].clone())
+                    },
+                }
+            }
+            std.json.Value.Object { keys: move names, values: move kept }
+        },
+        _ => value.clone(),
+    }
 }
 
 fn tell_shopper(locale: str, mut lesson: Lesson) {

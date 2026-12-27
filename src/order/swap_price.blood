@@ -1,0 +1,106 @@
+/// What an exchange charges for what goes out at the price paid (contract 23i). Pure.
+///
+/// Of the same product, a shopper pays what they paid for what comes back, plus the difference at
+/// today's price between what goes out and what comes back: what stays the same cancels out. Another
+/// product is at today's price. Either takes the percentage the returned line had off, and never
+/// comes above today's list price. Units beyond those coming back have nothing off.
+///
+/// With the same options chosen, a unit is never below the cheaper of what was paid and today's
+/// price, so a rise on what comes back cannot give the replacement away. Another product takes only
+/// the sale's percentage (`sale_off` of `sale_gross`): not what an earlier exchange took off because
+/// prices had changed.
+namespace order
+
+/// A line coming back, as it was sold and as the same goods are priced today.
+pub struct Had {
+    pub product: str,
+    /// Units coming back.
+    pub units: i64,
+    /// Units the line was sold with.
+    pub quantity: i64,
+    pub unit: i64,
+    /// Once for the line.
+    pub charge: i64,
+    pub discount: i64,
+    /// What the sale itself took off `sale_gross`: the line's own discount and gross, or what the
+    /// exchange that made the line carried over.
+    pub sale_off: i64,
+    pub sale_gross: i64,
+    /// The options chosen, as JSON.
+    pub answers: str,
+    /// Today's unit price of exactly what was sold; none when it cannot be priced today.
+    pub now_unit: Option<i64>,
+    pub now_charge: i64,
+}
+
+/// A line going out, at today's list price.
+pub struct Going {
+    pub product: str,
+    pub quantity: i64,
+    pub unit: i64,
+    pub charge: i64,
+    pub answers: str,
+}
+
+/// What comes off a line going out.
+pub struct Kept {
+    pub off: i64,
+    /// The part of the list price that is the sale's percentage, for a later exchange.
+    pub sale: i64,
+}
+
+/// What to take off each line going out, in the order given.
+pub fn kept_discounts(had: [Had], going: [Going]) -> Vec<Kept> fails { std.Overflow } {
+    let off: Vec<i64> = []
+    let sale: Vec<i64> = []
+    let open: Vec<i64> = []
+    let charged: Vec<bool> = []
+    for g in going {
+        off.push(0)
+        sale.push(0)
+        open.push(g.quantity)
+        charged.push(false)
+    }
+    let free: Vec<i64> = []
+    for h in had { free.push(h.units) }
+    // Every line takes its own product first; what is left goes to the other products.
+    for same in [true, false] {
+        for n in 0u64..going.len() {
+            for i in 0u64..had.len() {
+                if (going[n].product == had[i].product) != same { continue }
+                let units: i64 = std.num.min(open[n], free[i])
+                if units <= 0 { continue }
+                // The new line's own charge is counted once, with the first units covered.
+                let first: bool = !charged[n]
+                let charge: i64 = if first { going[n].charge } else { 0 }
+                let list: i64 = going[n].unit.checked_mul(units)?.checked_add(charge)?
+                let paid: i64 = list
+                if same && had[i].now_unit is .Some(now) {
+                    let floor: i64 = if had[i].answers == going[n].answers { std.num.min(had[i].unit, going[n].unit) } else { 0 }
+                    let unit: i64 = std.num.max(had[i].unit.checked_add(going[n].unit)?.checked_sub(now)?, floor)
+                    paid = unit.checked_mul(units)?
+                    if first {
+                        let share: i64 = had[i].charge.checked_mul(units)? / had[i].quantity
+                        paid = paid.checked_add(std.num.max(share.checked_add(charge)?.checked_sub(had[i].now_charge)?, 0))?
+                    }
+                }
+                let gross: i64 = had[i].unit.checked_mul(had[i].quantity)?.checked_add(had[i].charge)?
+                let less: i64 = if same { had[i].discount } else { had[i].sale_off }
+                let of: i64 = if same { gross } else { had[i].sale_gross }
+                if of > 0 {
+                    paid = paid.checked_mul(of - less)?.checked_add(of / 2)? / of
+                }
+                if had[i].sale_gross > 0 {
+                    sale[n] += list.checked_mul(had[i].sale_off)?.checked_add(had[i].sale_gross / 2)? / had[i].sale_gross
+                }
+                off[n] += list - std.num.min(paid, list)
+                open[n] -= units
+                free[i] -= units
+                charged[n] = true
+            }
+        }
+    }
+    let out: Vec<Kept> = []
+    for n in 0u64..off.len() { out.push(Kept { off: off[n], sale: sale[n] }) }
+    out
+}

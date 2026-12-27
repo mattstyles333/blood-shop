@@ -6,19 +6,44 @@ namespace events
 /// that a slow provider never holds up numbering, expiry or purges. Webhooks have senders of
 /// their own (`webhooks.blood`).
 pub fn run_jobs(mut s: Schedule, server: http.ServerHandle, ready: || -> bool from { ready }) needs { sql.Db, std.sys.Clock, std.sys.Stdio } {
+    // First, so that a runner that starts is seen at once.
+    every(mut s, Lane.Database, "tick", 60u64, server, { => ready() }, { => try tick() })
     every(mut s, Lane.Database, "number_events", 1u64, server, { => ready() }, { => try number_events_job() })
     every(mut s, Lane.Database, "announce_expired_quotes", 60u64, server, { => ready() }, { => try announce_expired_quotes() })
     every(mut s, Lane.Database, "purge_idempotency", 600u64, server, { => ready() }, { => try purge_idempotency() })
     every(mut s, Lane.Database, "expire_deliveries", 600u64, server, { => ready() }, { => try expire_deliveries() })
     every(mut s, Lane.Database, "purge_deliveries", 600u64, server, { => ready() }, { => try purge_deliveries() })
     every(mut s, Lane.Database, "expire_sign_in_codes", 60u64, server, { => ready() }, { => try people.expire_sign_in_codes() })
+    every(mut s, Lane.Database, "purge_old_data", 3600u64, server, { => ready() }, { => try purge_old_data() })
     every(mut s, Lane.Database, "purge_imports", 3600u64, server, { => ready() }, { => try imports.purge_results() })
     every(mut s, Lane.Database, "purge_bulk", 600u64, server, { => ready() }, { => try bulk.purge_bulk() })
     every(mut s, Lane.Database, "size_pictures", 1u64, server, { => ready() }, { => try asset.size_pictures() })
     every(mut s, Lane.Database, "settle_prices", 1u64, server, { => ready() }, { => try price.settle_pending() })
 }
 
+/// Writes down that the runner went round, for `/readyz/work`. Returns 0: once is enough.
+priv fn tick() -> u64 needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into runner_tick (one) values (true) on conflict (one) do update set ran_at = now()".exec()?
+    0u64
+}
+
 /// Numbers up to 10,000 of what has committed; called again while there was any.
 priv fn number_events_job() -> u64 needs { sql.Db } fails { sql.Error } {
     std.num.max(number_events()?, 0i64).to_u64()
+}
+
+/// Old personal data of every store: files, private answers and saved prescriptions whose time is
+/// up, baskets 30 days untouched, and sign-ins 30 days expired. One batch of each, each in its own
+/// transaction; the time is written down only when all of them went through.
+priv fn purge_old_data() -> u64 needs { sql.Db } fails { sql.Error } {
+    let baskets: u64 = sql.tx_write { mut t =>
+        provide { sql.InTx(t.id()) } { cart.purge_baskets(100u64)? }
+    }?
+    let sign_ins: u64 = people.purge_sessions()? + staff.purge_sessions()?
+    let files: files.Purged = sql.tx_write { mut t =>
+        provide { sql.InTx(t.id()) } { files.purge_due(100u64)? }
+    }?
+    let done: u64 = files.checked + baskets + sign_ins
+    let _ = sql"update purge_run set ran_at = now() where ran_at < now() - interval '1 minute'".exec()?
+    done
 }

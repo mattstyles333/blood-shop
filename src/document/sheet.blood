@@ -166,15 +166,41 @@ pub fn sheet(p: Printed) -> Sheet {
             let said: str = "${word(locale, "discount_included")} ${amount_text(l.discount, currency, locale)}"
             detail = if detail == "" { said } else { "$detail · $said" }
         }
+        // A line at more than one rate names them under its title; no single rate is true of it.
+        let parts = engine.tax_sums(l.parts.clone())
+        let mixed: bool = parts.len() > 1u64
+        if mixed {
+            let named: Vec<str> = []
+            for t in parts {
+                let what: str = if t.treatment == "taxed" { rate_text(t.rate_ppm, language) } else { word(locale, "row_${t.treatment}") }
+                named.push("$what: ${amount_text(t.net, currency, locale)}")
+            }
+            let said: str = std.text.join(named, " · ")
+            detail = if detail == "" { said } else { "$detail · $said" }
+        }
+        let rate: str = if mixed { "" } else { rate_text(l.rate_ppm, language) }
         let units: bool = l.quantity > 0
         let unit: str = if units { amount_text((l.net * 2 + l.quantity) / (l.quantity * 2), currency, locale) } else { "" }
         let count: str = if units { "${l.quantity}" } else { "" }
-        rows.push(Row { title, detail, cells: [count, unit, rate_text(l.rate_ppm, language), amount_text(l.net, currency, locale), amount_text(l.tax, currency, locale), amount_text(l.gross, currency, locale)] })
+        rows.push(Row { title, detail, cells: [count, unit, rate, amount_text(l.net, currency, locale), amount_text(l.tax, currency, locale), amount_text(l.gross, currency, locale)] })
     }
 
     let taxes: Vec<Vec<str>> = [[word(locale, "tax_summary"), word(locale, "net"), word(locale, "tax"), word(locale, "total")]]
     for t in p.taxes {
-        taxes.push(["${t.name} ${rate_text(t.rate_ppm, language)}", amount_text(t.net, currency, locale), amount_text(t.tax, currency, locale), amount_text(t.gross, currency, locale)])
+        let named: str = if t.treatment == "taxed" {
+            "${t.name} ${rate_text(t.rate_ppm, language)}"
+        } else {
+            word(locale, "row_${t.treatment}")
+        }
+        taxes.push([named, amount_text(t.net, currency, locale), amount_text(t.tax, currency, locale), amount_text(t.gross, currency, locale)])
+        // The names inside the rate, each with its share of the row's tax.
+        let weights: Vec<i64> = []
+        for c in t.components { weights.push(c.rate_ppm) }
+        if weights.is_empty() { continue }
+        let shares: Vec<i64> = try { engine.spread(t.tax, weights)? } catch { _ => [] }
+        for i in 0u64..shares.len() {
+            taxes.push(["${t.components[i].name} ${rate_text(t.components[i].rate_ppm, language)}", "", amount_text(shares[i], currency, locale), ""])
+        }
     }
     let sum = sums(p.lines)
     let totals: Vec<(str, str)> = [

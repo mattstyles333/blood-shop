@@ -9,6 +9,8 @@ pub struct Prop {
     pub key: str,
     /// Component name of the object under this key (or under each element of it), else empty.
     pub target: str,
+    /// Marked `read_only`.
+    pub read_only: bool = false,
 }
 
 /// One named schema, listed under `components.schemas`.
@@ -52,6 +54,9 @@ pub struct ShapeAttrs {
     /// Set beside `@std.Json(omit_empty: true)`, which this deriver cannot see: the response then
     /// lists the field as optional and never null.
     pub omit_empty: bool = false,
+    /// Only the server writes it (an ID, a date, a count): a `PUT` that sends it back ignores it,
+    /// whatever it holds, where its body type has no such field.
+    pub read_only: bool = false,
 }
 
 /// A schema with no name of its own.
@@ -231,7 +236,7 @@ pub fn schema_object(name: str, doc: str, move fields: Vec<SchemaField>) -> Sche
             if required.len() > 0u64 { required.push(",") }
             required.push(std.json.encode(f.name))
         }
-        props.push(Prop { key: f.name.clone(), target: f.node.target.clone() })
+        props.push(Prop { key: f.name.clone(), target: f.node.target.clone(), read_only: f.extra.contains(READ_ONLY) })
         for d in f.node.defs { defs.push(d.clone()) }
     }
     let about: str = if doc.len() > 0u64 { ",\"description\":${std.json.encode(doc)}" } else { "" }
@@ -320,10 +325,17 @@ pub fn tuple_schema(move items: Vec<SchemaNode>) -> SchemaNode {
 /// Exactly this value, given as JSON text: `literal_schema("true")`.
 pub fn literal_schema(json: str) -> SchemaNode { plain_schema("{\"const\":$json}") }
 
+/// The keyword of a `read_only` field.
+priv const READ_ONLY: str = ",\"readOnly\":true"
+
 priv fn keywords(attrs: Vec<std.meta.AttrArg>) -> str fails { std.meta.Refused } {
     let out: str = ""
     for a in attrs {
         if a.key == "example" || a.key == "omit_empty" { continue }
+        if a.key == "read_only" {
+            out.push(READ_ONLY)
+            continue
+        }
         match a.value {
             std.meta.AttrValue.Str { value } => {
                 if a.key != "format" {

@@ -1,0 +1,283 @@
+/// The page "Tax": what is charged where, a real amount worked out by the server, the classes and
+/// the registrations. No sum is worked out here.
+namespace admin
+
+struct RateRow {
+    country: str,
+    r#region: str,
+    class: str,
+    name: str,
+    rate: i64,
+    taxable: i64,
+    of_: str,
+    rest: str,
+    components: str,
+}
+
+struct ClassRow {
+    code: str,
+    name: str,
+    description: str,
+    position: i64,
+    products: i64,
+    rates: i64,
+    lines: i64,
+}
+
+struct RegRow {
+    country: str,
+    number: str,
+    scheme: str,
+}
+
+/// What the page has read; `None` for what is on its way.
+struct TaxData {
+    rates: Option<Vec<RateRow>> = .None,
+    classes: Option<Vec<ClassRow>> = .None,
+    regs: Option<Vec<RegRow>> = .None,
+    presets: Vec<std.json.Value> = [],
+    markets: Vec<std.json.Value> = [],
+    write: bool = false,
+    problem: Option<cart.html.Html> = .None,
+}
+
+fn rate_row(v: std.json.Value) -> RateRow {
+    let parts: Vec<str> = []
+    for c in list_of(member_of(v, "components")) { parts.push(c.encode()) }
+    RateRow {
+        country: web.part(v, "country"), r#region: web.part(v, "region"), class: web.part(v, "tax_class"), name: web.part(v, "name"),
+        rate: web.whole(v, "rate_ppm"), taxable: web.whole(v, "taxable_ppm"), of_: web.part(v, "taxable_of"), rest: web.part(v, "untaxed_as"),
+        components: if parts.is_empty() { "" } else { array(parts) },
+    }
+}
+
+fn rows_of(mut a: App, mut turn: Turn, mut d: TaxData, path: str) -> Option<Vec<std.json.Value>> {
+    match read_rows(mut a, mut turn, path, [], 1000u64) {
+        .Wait => .None,
+        .Refused(p) => {
+            d.problem = .Some(p.clone())
+            .None
+        },
+        .Ok(got) => .Some(got.rows.clone()),
+    }
+}
+
+/// May the person at the keyboard change what is here? False until the server has said so.
+fn tax_may_write(mut a: App, mut turn: Turn) -> bool {
+    let .Ok(b) = read(mut a, mut turn, "/v1/admin/me") else { return false }
+    for scope in list_of(member_of(parsed(b), "scopes")) {
+        if scope.as_str() is .Some(s) && s == "write" { return true }
+    }
+    false
+}
+
+fn tax_data(mut a: App, mut turn: Turn) -> TaxData {
+    let d = TaxData {}
+    d.write = tax_may_write(mut a, mut turn)
+    if rows_of(mut a, mut turn, mut d, "/v1/admin/tax_rates") is .Some(rows) {
+        let found: Vec<RateRow> = []
+        for x in rows { found.push(rate_row(x)) }
+        d.rates = .Some(found)
+    }
+    if rows_of(mut a, mut turn, mut d, "/v1/admin/tax_classes") is .Some(rows) {
+        let found: Vec<ClassRow> = []
+        for x in rows {
+            found.push(ClassRow { code: web.part(x, "code"), name: web.part(x, "name"), description: web.part(x, "description"), position: web.whole(x, "position"), products: web.whole(x, "products"), rates: web.whole(x, "rates"), lines: web.whole(x, "custom_lines") })
+        }
+        d.classes = .Some(found)
+    }
+    if rows_of(mut a, mut turn, mut d, "/v1/admin/tax_registrations") is .Some(rows) {
+        let found: Vec<RegRow> = []
+        for x in rows { found.push(RegRow { country: web.part(x, "country"), number: web.part(x, "number"), scheme: web.part(x, "scheme") }) }
+        d.regs = .Some(found)
+    }
+    if rows_of(mut a, mut turn, mut d, "/v1/admin/markets") is .Some(rows) { d.markets = rows.clone() }
+    if read(mut a, mut turn, "/v1/admin/tax_presets") is .Ok(b) { d.presets = list_of(member_of(parsed(b), "data")) }
+    d
+}
+
+fn class_label(d: TaxData, code: str) -> str {
+    if d.classes is .Some(all) {
+        for i in 0u64..all.len() {
+            if all[i].code == code { return class_name(all[i].name, code) }
+        }
+    }
+    words(code)
+}
+
+fn region_name(land: str, r#region: str) -> str {
+    let all = cart.address.regions(land)
+    for i in 0u64..all.len() {
+        if all[i].value == r#region { return all[i].label.clone() }
+    }
+    r#region.clone()
+}
+
+fn place(land: str, r#region: str) -> str {
+    if r#region.is_empty() { country(land) } else { "${country(land)}, ${region_name(land, r#region)}" }
+}
+
+/// Country codes once each, in the order of their names.
+fn by_name(codes: Vec<str>) -> Vec<(str, str)> {
+    let seen: Vec<str> = []
+    let names: Vec<str> = []
+    for c in codes {
+        if c.is_empty() || seen.contains(c.clone()) { continue }
+        seen.push(c.clone())
+        names.push(country(c))
+    }
+    let out: Vec<(str, str)> = []
+    for i in ordered(names) { out.push((seen[i].clone(), names[i].clone())) }
+    out
+}
+
+fn market_countries(d: TaxData) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0u64..d.markets.len() {
+        for c in list_of(member_of(d.markets[i], "countries")) { out.push(c.as_str() ?? "") }
+    }
+    out
+}
+
+/// The market that serves a country, else the default one.
+fn market_of(d: TaxData, land: str) -> std.json.Value {
+    let fallback: std.json.Value = std.json.Value.Null
+    for i in 0u64..d.markets.len() {
+        for c in list_of(member_of(d.markets[i], "countries")) {
+            if (c.as_str() ?? "") == land { return d.markets[i].clone() }
+        }
+        if web.yes(d.markets[i], "is_default") { fallback = d.markets[i].clone() }
+    }
+    fallback
+}
+
+/// Said once, at the top: whether prices hold the tax.
+fn price_words(d: TaxData) -> str {
+    let inside: Vec<str> = []
+    let top: Vec<str> = []
+    for i in 0u64..d.markets.len() {
+        let name = web.part(d.markets[i], "name")
+        if web.yes(d.markets[i], "tax_inclusive") { inside.push(name) } else { top.push(name) }
+    }
+    let out: Vec<str> = []
+    if !inside.is_empty() { out.push("Prices in ${std.text.join(inside, ", ")} have the tax inside.") }
+    if !top.is_empty() { out.push("In ${std.text.join(top, ", ")} the tax is added on top of the price.") }
+    std.text.join(out, " ")
+}
+
+fn counted(n: i64, what: str) -> str { if n == 1i64 { "1 $what" } else { "$n ${what}s" } }
+
+/// A heading that can take the focus after a change.
+fn spot(id: str, text: str) -> cart.html.Html { el("h2", [a_("id", id), a_("tabindex", "-1"), a_("data-scroll", "")], [t(text)]) }
+
+fn named_button(label: str, what: str, dialog_: str, style: str) -> cart.html.Html {
+    el("button", [a_("type", "button"), cls(style), a_("data-do", "open"), a_("data-dialog", dialog_), a_("aria-label", "$label $what")], [t(label)])
+}
+
+fn wait_line() -> cart.html.Html { el("p", [cls("hint"), a_("aria-busy", "true")], [t("Loading…")]) }
+
+fn rates_part(d: TaxData, rates: Vec<RateRow>) -> cart.html.Html {
+    if rates.is_empty() {
+        let kids: Vec<cart.html.Html> = [tag("p", "No tax is charged yet. Start with the country you sell to: you get its known rates with their official source, and can then say which part of a price is taxed.")]
+        if d.write { kids.push(el("div", [cls("actions")], [action("Add a country", "tax-country", "primary"), action("Add a rate by hand", "tax-rate:", "")])) }
+        return cart.html.join(kids)
+    }
+    let keys: Vec<str> = []
+    for i in 0u64..rates.len() { keys.push("${country(rates[i].country)} ${rates[i].r#region} ${class_label(d, rates[i].class)}") }
+    let lines: Vec<Vec<cart.html.Html>> = []
+    for i in ordered(keys) {
+        let what: str = "the ${class_label(d, rates[i].class)} rate in ${place(rates[i].country, rates[i].region)}"
+        let cells: Vec<cart.html.Html> = [
+            t(place(rates[i].country, rates[i].r#region)),
+            t(class_label(d, rates[i].class)),
+            t(rates[i].name),
+            t("${percent_of(rates[i].rate)}%"),
+            t(share_sentence(rates[i].rate, rates[i].taxable, rates[i].of_, rates[i].rest)),
+        ]
+        if d.write {
+            let id: str = "${rates[i].country}/${rates[i].class}/${rates[i].r#region}"
+            cells.push(el("span", [cls("row")], [named_button("Change", what, "tax-rate:$id", ""), named_button("Delete", what, "tax-rdel:$id", "quiet")]))
+        }
+        lines.push(cells)
+    }
+    let columns: Vec<Column> = [Column { head: "Country" }, Column { head: "Class" }, Column { head: "Tax" }, Column { head: "Rate", num: true }, Column { head: "What is taxed" }]
+    if d.write { columns.push(Column { head: "Action" }) }
+    let kids: Vec<cart.html.Html> = []
+    if d.write { kids.push(el("div", [cls("actions")], [action("Add a country", "tax-country", "primary"), action("Add a rate by hand", "tax-rate:", "")])) }
+    kids.push(table("Tax rates", columns, lines, ""))
+    cart.html.join(kids)
+}
+
+fn classes_part(d: TaxData, classes: Vec<ClassRow>) -> cart.html.Html {
+    let lines: Vec<Vec<cart.html.Html>> = []
+    for i in 0u64..classes.len() {
+        let code: str = classes[i].code.clone()
+        let name: str = class_name(classes[i].name, code)
+        let built_in: bool = code == "standard" || code == "delivery"
+        let used: Vec<str> = []
+        if classes[i].products > 0i64 { used.push(counted(classes[i].products, "product")) }
+        if classes[i].rates > 0i64 { used.push("${counted(classes[i].rates, "rate")} above") }
+        if classes[i].lines > 0i64 { used.push(counted(classes[i].lines, "basket line")) }
+        let by: str = std.text.join(used, ", ")
+        let cells: Vec<cart.html.Html> = [t(name), t(if built_in { if by.is_empty() { "Every shop has it" } else { "Every shop has it; $by" } } else if by.is_empty() { "Not used" } else { by })]
+        if d.write {
+            let buttons: Vec<cart.html.Html> = [named_button("Rename", name, "tax-class:$code", "")]
+            if !built_in && used.is_empty() { buttons.push(named_button("Delete", name, "tax-cdel:$code", "quiet")) }
+            cells.push(el("span", [cls("row")], buttons))
+        }
+        lines.push(cells)
+    }
+    let columns: Vec<Column> = [Column { head: "Class" }, Column { head: "Used by" }]
+    if d.write { columns.push(Column { head: "Action" }) }
+    let kids: Vec<cart.html.Html> = [
+        el("p", [cls("hint")], [t("Goods that are taxed alike. A product names its class; delivery charges have their own, and use Standard where it has no rate.")]),
+        table("Tax classes", columns, lines, "No classes yet."),
+    ]
+    if d.write { kids.push(el("div", [cls("actions")], [action("Add a class", "tax-class:", "")])) }
+    cart.html.join(kids)
+}
+
+fn regs_part(d: TaxData, regs: Vec<RegRow>) -> cart.html.Html {
+    let lines: Vec<Vec<cart.html.Html>> = []
+    for i in 0u64..regs.len() {
+        let code: str = regs[i].country.clone()
+        let cells: Vec<cart.html.Html> = [t(country(code)), t(regs[i].number), t(scheme_words(regs[i].scheme))]
+        if d.write {
+            let what: str = "the registration in ${country(code)}"
+            cells.push(el("span", [cls("row")], [named_button("Change", what, "tax-reg:$code", ""), named_button("Remove", what, "tax-gdel:$code", "quiet")]))
+        }
+        lines.push(cells)
+    }
+    let columns: Vec<Column> = [Column { head: "Country" }, Column { head: "Number" }, Column { head: "Scheme" }]
+    if d.write { columns.push(Column { head: "Action" }) }
+    let kids: Vec<cart.html.Html> = [
+        el("p", [cls("hint")], [t("Where you are registered for tax. Invoices print the number; no amount changes.")]),
+        table("Registrations", columns, lines, "No registration yet."),
+    ]
+    if d.write { kids.push(el("div", [cls("actions")], [action("Add a registration", "tax-reg:", "")])) }
+    cart.html.join(kids)
+}
+
+pub fn tax_screen(mut a: App, mut turn: Turn) -> Screen {
+    let d = tax_data(mut a, mut turn)
+    let kids: Vec<cart.html.Html> = [heading("Tax")]
+    kids.push(el("p", [cls("hint")], [t("What is charged where. Which goods take which rate or exemption is for you and your tax office to say.")]))
+    if d.problem is .Some(p) { kids.push(p.clone()) }
+    if !a.notice.is_empty() { kids.push(el("p", [cls("state good")], [t(a.notice)])) }
+    let prices = price_words(d)
+    if !prices.is_empty() { kids.push(tag("p", prices)) }
+    if d.rates.is_some() && !d.write && a.reply("/v1/admin/me").is_some() { kids.push(el("p", [cls("hint")], [t("You can look and try amounts. Changing tax needs the write permission.")])) }
+    kids.push(spot("tax-rates", "Rates"))
+    let empty: bool = if d.rates is .Some(rows) { rows.is_empty() } else { false }
+    if d.rates is .Some(rows) { kids.push(rates_part(d, rows)) } else if d.problem.is_none() { kids.push(wait_line()) }
+    if !empty {
+        kids.push(spot("tax-try", "What an amount comes to"))
+        if d.rates is .Some(rows) { kids.push(try_part(mut a, mut turn, d, rows)) }
+    }
+    let beside: Vec<cart.html.Html> = []
+    beside.push(el("section", [a_("data-key", "classes"), a_("aria-labelledby", "tax-classes")], [spot("tax-classes", "Classes"), if d.classes is .Some(rows) { classes_part(d, rows) } else { wait_line() }]))
+    beside.push(el("section", [a_("data-key", "regs"), a_("aria-labelledby", "tax-regs")], [spot("tax-regs", "Registrations"), if d.regs is .Some(rows) { regs_part(d, rows) } else { wait_line() }]))
+    kids.push(el("div", [a_("id", "tax-beside"), cls("two")], beside))
+    if d.write && !a.dialog.is_empty() { kids.push(tax_dialog(a, d)) }
+    Screen { title: "Tax", body: kids }
+}

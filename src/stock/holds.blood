@@ -28,27 +28,39 @@ priv struct LockedRow {
     location_id: str,
     on_hand: i64,
     reserved: i64,
-    active: bool,
+    sends: bool,
+}
+
+@derive(sql.Row)
+priv struct LiveRow {
+    order_line_id: str,
+    variant_id: str,
+    quantity: i64,
 }
 
 /// The stock rows of one variant, locked in location ID order and returned in the order to
-/// reserve from: by the location's position, then code.
-priv fn lock_variant(store: str, variant: str) -> Vec<LockedRow> needs { sql.Db } fails { sql.Error } {
+/// reserve from for `country`: the locations that serve it first, then by position and code.
+priv fn lock_variant(store: str, variant: str, country: str) -> Vec<LockedRow> needs { sql.Db } fails { sql.Error } {
+    let first = serves_first(country)
+    let sends = may_send(country)
     sql"with held as materialized (
             select store_id, location_id, on_hand, reserved from stock
             where store_id = $store and variant_id = $variant
             order by location_id for no key update
         )
-        select s.location_id, s.on_hand::bigint as on_hand, s.reserved::bigint as reserved, l.status = 'active' as active
+        select s.location_id, s.on_hand::bigint as on_hand, s.reserved::bigint as reserved, $sends as sends
         from held s join location l on l.store_id = s.store_id and l.id = s.location_id
-        order by l.position, l.code".query_as<LockedRow>()?
+        order by $first desc, l.position, l.code".query_as<LockedRow>()?
 }
 
-/// A variant with `backorder` can be reserved before it ever had stock.
-priv fn ensure_default_row(store: str, variant: str) needs { sql.Db } fails { sql.Error } {
+/// A variant with `backorder` can be reserved before it ever had stock: at the default location,
+/// or where that may not send to `country`, at the first one that may.
+priv fn ensure_backorder_row(store: str, variant: str, country: str) needs { sql.Db } fails { sql.Error } {
+    let first = serves_first(country)
+    let sends = may_send(country)
     let _ = sql"insert into stock (store_id, variant_id, location_id)
-        select store_id, $variant, id from location where store_id = $store and is_default
-        order by code limit 1
+        select l.store_id, $variant, l.id from location l where l.store_id = $store and $sends
+        order by $first desc, l.is_default desc, l.position, l.code limit 1
         on conflict (store_id, variant_id, location_id) do nothing".exec()?
 }
 
@@ -92,7 +104,8 @@ priv struct PolicyRow {
     stock_policy: str,
 }
 
-/// Holds stock for the lines of an order. All or nothing: a non-empty answer lists the lines that
+/// Holds stock for the lines of an order, at the locations that may send to its delivery
+/// country, those that serve it first (see `serves_first`). All or nothing: a non-empty answer lists the lines that
 /// cannot be had and nothing was written. `untracked` variants are skipped, `backorder` ones
 /// always succeed while the store has a default location. Units a line holds or has shipped are
 /// not taken again, so a repeat takes nothing twice.
@@ -109,6 +122,11 @@ pub fn reserve(store: str, order_id: str, lines: Vec<StockLine>) -> Vec<StockSho
 
     let takes: Vec<LineAt> = []
     let shorts: Vec<StockShort> = []
+    // A collected order has no parcel to send, whatever address it was copied with: any location
+    // may fill it.
+    let country = sql"select coalesce((select case when shipping_rate ->> 'kind' = 'collect' then ''
+            else shipping_address ->> 'country' end from orders
+        where store_id = $store and id = $order_id), '')".scalar<str>()?
     // Every variant is locked before any line's history is read.
     let locked: Vec<Vec<LockedRow>> = []
     let chosen: Vec<str> = []
@@ -116,8 +134,8 @@ pub fn reserve(store: str, order_id: str, lines: Vec<StockLine>) -> Vec<StockSho
         let policy: str = ""
         for p in policies { if p.id == variant { policy = p.stock_policy.clone() } }
         if policy == "untracked" { continue }
-        if policy == "backorder" { ensure_default_row(store, variant)? }
-        locked.push(lock_variant(store, variant)?)
+        if policy == "backorder" { ensure_backorder_row(store, variant, country)? }
+        locked.push(lock_variant(store, variant, country)?)
         chosen.push(variant.clone())
     }
     let sums = line_sums(store, line_ids)?
@@ -127,7 +145,7 @@ pub fn reserve(store: str, order_id: str, lines: Vec<StockLine>) -> Vec<StockSho
         for p in policies { if p.id == variant { backorder = p.stock_policy == "backorder" } }
         let places: Vec<StockPlace> = []
         for row in locked[i] {
-            if !row.active { continue }
+            if !row.sends { continue }
             places.push(StockPlace { location_id: row.location_id.clone(), available: row.on_hand - row.reserved })
         }
         for line in lines {
@@ -160,6 +178,35 @@ pub fn reserve(store: str, order_id: str, lines: Vec<StockLine>) -> Vec<StockSho
     shorts
 }
 
+/// For an order whose delivery address changed: where it holds stock at a location that may not
+/// send to the new country, gives the holds back and takes them again for that country. All or
+/// nothing: on a short answer the caller fails the change. Call with the new address written.
+pub fn rehold(store: str, order_id: str) -> Vec<StockShort> needs { sql.Db } fails { sql.Error } {
+    let country = sql"select coalesce((select case when shipping_rate ->> 'kind' = 'collect' then ''
+            else shipping_address ->> 'country' end from orders
+        where store_id = $store and id = $order_id), '')".scalar<str>()?
+    let first = serves_first(country)
+    let stranded = sql"select exists (select 1 from order_line o
+        join stock_movement m on m.store_id = o.store_id and m.order_line_id = o.id
+        join location l on l.store_id = m.store_id and l.id = m.location_id
+        where o.store_id = $store and o.order_id = $order_id and not ($first or l.also_elsewhere)
+        group by m.order_line_id, m.location_id
+        having sum(case m.kind when 'reserve' then m.quantity when 'release' then -m.quantity when 'ship' then -m.quantity
+            when 'unship' then m.quantity else 0 end) > 0)".scalar<bool>()?
+    if !stranded {
+        let none: Vec<StockShort> = []
+        return none
+    }
+    release(store, order_id)?
+    let live: Vec<StockLine> = []
+    for row in sql"select id as order_line_id, variant_id, (quantity - cancelled_quantity)::bigint as quantity from order_line
+        where store_id = $store and order_id = $order_id and variant_id is not null and quantity > cancelled_quantity
+        order by position, id".query_as<LiveRow>()? {
+        live.push(StockLine { order_line_id: row.order_line_id.clone(), variant_id: row.variant_id.clone(), quantity: row.quantity })
+    }
+    reserve(store, order_id, live)?
+}
+
 /// Gives back everything an order still holds. Safe to repeat: the second call finds nothing held.
 pub fn release(store: str, order_id: str) needs { sql.Db } fails { sql.Error } {
     // Through the order's lines: `stock_movement` has no index by order.
@@ -169,7 +216,7 @@ pub fn release(store: str, order_id: str) needs { sql.Db } fails { sql.Error } {
     let variant_ids: Vec<str> = []
     for row in touched { variant_ids.push(row.id.clone()) }
     for variant in lock_order(variant_ids) {
-        let _ = lock_variant(store, variant)?
+        let _ = lock_variant(store, variant, "")?
     }
     let lines = sql"select id, '' as stock_policy from order_line where store_id = $store and order_id = $order_id".query_as<PolicyRow>()?
     let line_ids: Vec<str> = []
@@ -189,7 +236,7 @@ priv fn lock_lines(store: str, takes: [StockTake]) -> Vec<LineAt> needs { sql.Db
     let variant_ids: Vec<str> = []
     for row in touched { variant_ids.push(row.id.clone()) }
     for variant in lock_order(variant_ids) {
-        let _ = lock_variant(store, variant)?
+        let _ = lock_variant(store, variant, "")?
     }
     line_sums(store, line_ids)?
 }

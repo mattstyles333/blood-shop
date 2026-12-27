@@ -46,6 +46,17 @@ export interface CheckoutProviderProps {
   testOutcome?: () => string | undefined;
   /** For the shop's own measuring, behind its own consent. */
   onEvent?: (event: ShopEvent) => void;
+  /**
+   * Called once with `keep` and `forget`. A site that gives it asks for consent: call `keep` when the
+   * visitor has agreed (at once if they already had), and the `utm_` tags of the address go with a
+   * new cart and are kept for 30 days. Before that a new cart takes only tags an earlier yes kept.
+   * Without `keepTags` they go with a cart made on this page view and are not kept. Call `forget` when they take consent back: the kept tags and those of this page
+   * are deleted and go with no new cart; a discount code stays. A later `keep` keeps this address's
+   * tags again.
+   */
+  keepTags?: (keep: () => void, forget: () => void) => void;
+  /** Read once. Unset: true when `keepTags` is given. */
+  tagsNeedConsent?: boolean;
   children: import("react").ReactNode;
 }
 

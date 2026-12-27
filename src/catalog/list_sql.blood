@@ -33,29 +33,30 @@ pub struct Ask {
 }
 
 /// Some active variant of the product can be had now.
-priv fn in_stock_condition(store: str, product: sql.Query) -> sql.Query {
-    sql"exists (select 1 from variant x where x.store_id = $store and x.product_id = $product and x.status = 'active'
-        and (x.stock_policy <> 'tracked' or (select sum(s.on_hand - s.reserved) from stock s
-            where s.store_id = $store and s.variant_id = x.id) > 0))"
+priv fn in_stock_condition(store: str, product: sql.Query, country: str) -> sql.Query {
+    let free = stock.free_of(store, sql"v.id", country)
+    let policy = stock.policy_for(store, country)
+    sql"exists (select 1 from variant v where v.store_id = $store and v.product_id = $product and v.status = 'active'
+        and ($policy <> 'tracked' or $free > 0))"
 }
 
 /// `pin`, the row of the first of `terms` that has one, and `pinned`, its products that can be
 /// sold. They are only candidates: the list keeps them by the same conditions as any other result.
-priv fn pin_tables(store: str, terms: Vec<str>, prices: price.Context) -> sql.Query {
+priv fn pin_tables(store: str, terms: Vec<str>, prices: price.Context, country: str) -> sql.Query {
     let held = std.json.encode(terms)
-    let in_stock = in_stock_condition(store, sql"v.id")
+    let in_stock = in_stock_condition(store, sql"pinned_as.id", country)
     // A caller who sees no prices can buy nothing either way, so none is asked for.
     let priced: sql.Query = sql"true"
     if prices.sees {
         let listed = price.listed(prices)
         priced = sql"exists (select 1 from $listed f
-            where f.product_id = v.id and f.amount is not null)"
+            where f.product_id = pinned_as.id and f.amount is not null)"
     }
     sql"pin as materialized (
             select s.pinned, s.hidden from jsonb_array_elements_text(${held}::jsonb) with ordinality k (term, at)
             join search_pin s on s.store_id = $store and s.term = k.term order by k.at limit 1),
         pinned as materialized (
-            select v.id, v.at from pin cross join lateral jsonb_array_elements_text(pin.pinned) with ordinality v (id, at)
+            select pinned_as.id, pinned_as.at from pin cross join lateral jsonb_array_elements_text(pin.pinned) with ordinality pinned_as (id, at)
             where $in_stock and $priced),"
 }
 
@@ -242,11 +243,14 @@ pub fn list_products(store: str, storefront: str, hidden: Hidden, prices: price.
         let facets: sql.Query = if ask.facets { sql"${remembered}::json" } else { sql"null" }
         return plain_page(store, storefront, hidden.products.clone(), ask.after_key, ask.after_id, ask.take, facets)?
     }
+    // What is in stock is said for the market's country.
+    let country: str = ""
+    if ask.in_stock || ask.terms.len() > 0u64 { country = stock.market_country(store, prices.market_id)? }
     let searched: sql.Query = sql""
     let from_hits: sql.Query = sql""
     if ask.q is .Some(q) {
         let pins: Option<sql.Query> = .None
-        if ask.terms.len() > 0u64 { pins = .Some(pin_tables(store, ask.terms, prices)) }
+        if ask.terms.len() > 0u64 { pins = .Some(pin_tables(store, ask.terms, prices, country)) }
         searched = search_tables(store, q, ask.locales.clone(), ask.wider, pins)
         from_hits = sql"join hits h on h.id = p.id"
     }
@@ -289,7 +293,7 @@ pub fn list_products(store: str, storefront: str, hidden: Hidden, prices: price.
     if ask.price_min is .Some(low) { conditions.push(sql"f.amount >= ${low}") }
     if ask.price_max is .Some(high) { conditions.push(sql"f.amount <= ${high}") }
     if ask.in_stock {
-        conditions.push(in_stock_condition(store, sql"p.id"))
+        conditions.push(in_stock_condition(store, sql"p.id", country))
     }
     // A product keeps the codes of the filters it fails: a facet counts those that fail none, or
     // only its own.

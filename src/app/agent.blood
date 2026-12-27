@@ -26,6 +26,7 @@ priv fn parts_of(origin: str, key: str) -> agent.Parts {
         react: built.carried(built.checkout_ui_file()),
         origin: origin.clone(),
         key: if key.starts_with("pk_") { key.clone() } else { "" },
+        secret: key.starts_with("sk_") || key.starts_with("st_"),
     }
 }
 
@@ -105,19 +106,25 @@ priv fn json_text(text: str) -> http.Response { json_response(200u16, text.clone
 
 /// One of the agent operations, the caller's key already at hand in `kit.Operations`. `keyed` is
 /// whether a key came with the request.
-priv fn agent_reply(operation: str, keyed: bool, storefront: Option<str>, origin: str, key: str) -> http.Response needs { kit.Operations, payment.Desk, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+priv fn agent_reply(operation: str, keyed: bool, storefront: Option<str>, origin: str, key: str) -> http.Response needs { sql.Db, kit.Operations, payment.Desk, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     try {
         let served = served_of(kit.Operations.list())
         match operation {
             "store.llms" | "store.guide" => {
-                let facts: Option<agent.Facts> = if keyed { .Some(gather()?) } else { .None }
+                // An installation key has no shop: it reads what a caller without a key reads.
+                let facts: Option<agent.Facts> = if keyed && !key.starts_with("ik_") { .Some(gather()?) } else { .None }
                 markdown(agent.guide(facts, served, parts_of(origin, key)))
             },
             "store.blueprint" => {
                 let facts = gather()?
                 json_text(std.json.encode(agent.blueprint(facts, served, parts_of(origin, key))))
             },
-            _ => checkup_reply((storefront ?? "main").clone(), served, false),
+            _ => {
+                // A refused key is answered by the checkup's first read.
+                let who: Option<kit.Caller> = try { identify_unnoted(key, "", "req_checkup")? } catch { _ => .None }
+                let store: str = match who { .Some(caller) => (caller.store_id ?? "").clone(), .None => "" }
+                checkup_reply((storefront ?? "main").clone(), served, false, store, false)
+            },
         }
     } catch {
         http.Answered { answer } => move answer,
@@ -125,7 +132,7 @@ priv fn agent_reply(operation: str, keyed: bool, storefront: Option<str>, origin
 }
 
 /// Asked first with an admin read, so that its refusal is the checkup's.
-priv fn checkup_reply(front: str, served: Vec<agent.Served>, local: bool) -> http.Response needs { kit.Operations, payment.Desk, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+priv fn checkup_reply(front: str, served: Vec<agent.Served>, local: bool, store: str, server_sends: bool) -> http.Response needs { sql.Db, kit.Operations, payment.Desk, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let first = run_op("storefronts.get", [arg("code", front)], [], "")
     if first.status >= 300u16 {
         return http.Response { status: first.status, content_type: "application/problem+json", headers: "", body: http.Body.Text(first.body.clone()) }
@@ -136,7 +143,22 @@ priv fn checkup_reply(front: str, served: Vec<agent.Served>, local: bool) -> htt
     facts.front_body = first.body.clone()
     if read<agent.FactMarkets>("markets.list", [], [arg("limit", "100")], "") is .Some(list) { facts.markets = list.data.clone() }
     if read<agent.FactZones>("shipping.zones_list", [], [arg("limit", "100")], "") is .Some(list) { facts.zones = list.data.clone() }
-    if read<agent.FactTaxRates>("tax.rates_list", [], [arg("limit", "100")], "") is .Some(list) { facts.taxed = list.data.clone() }
+    if read<agent.FactPlaces>("locations.list", [], [arg("limit", "100")], "") is .Some(list) { facts.places = list.data.clone() }
+    let after: str = ""
+    for _ in 0u64..20u64 {
+        let query: Vec<kit.Arg> = [arg("limit", "100")]
+        if !after.is_empty() { query.push(arg("cursor", after)) }
+        let .Some(list) = read<agent.FactTaxRates>("tax.rates_list", [], query, "") else { break }
+        for rate in list.data { facts.taxed.push(rate.clone()) }
+        let .Some(next) = list.page.next_cursor else { break }
+        after = next.clone()
+    }
+    if read<agent.FactTaxClasses>("tax.classes_list", [], [arg("limit", "100")], "") is .Some(list) { facts.classes = list.data.clone() }
+    if read<agent.FactRegistrations>("tax.registrations_list", [], [arg("limit", "100")], "") is .Some(list) {
+        let countries: Vec<str> = []
+        for one in list.data { countries.push(one.country.clone()) }
+        facts.registered = .Some(countries)
+    }
     if read<agent.FactAdminProducts>("products.admin_list", [], [arg("limit", "100")], "") is .Some(list) { facts.products = list.data.clone() }
     if read<agent.FactAdminProducts>("price.problems_list", [], [arg("limit", "100")], "") is .Some(list) { facts.price_problems = list.data.len() }
     if read<agent.FactAdminProducts>("planned.changes_list", [], [arg("status", "refused"), arg("limit", "100")], "") is .Some(list) { facts.planned_refused = list.data.len() }
@@ -175,6 +197,7 @@ priv fn checkup_reply(front: str, served: Vec<agent.Served>, local: bool) -> htt
     }
     let report = agent.checkup(facts, served)
     for found in apple_pay_findings(payment.Desk.settings(), facts.front.urls.clone(), local) { report.findings.push(found.clone()) }
+    for found in late_findings(store, facts.sends_mail || server_sends) { report.findings.push(found.clone()) }
     json_text(std.json.encode(report))
 }
 
@@ -186,6 +209,7 @@ pub fn doctor(config: Config, money: payment.Settings, handle: str, storefront: 
     let routes = routes_of(pool)?
     provide { sql.pg.Pooled(pool), payment.Counter(money.clone(), payment.new_waiting(), 1u64), mail.LogMailer(false) } {
         try {
+            let store_id: Option<str> = sql"select id from store where handle = $handle".scalar_opt<str>()?
             let key_id: Option<str> = sql"select k.id from api_key k join store s on s.id = k.store_id
                 where s.handle = $handle and k.kind = 'secret' and k.revoked_at is null and 'read' = any(k.scopes)
                 order by k.created_at limit 1".scalar_opt<str>()?
@@ -194,7 +218,7 @@ pub fn doctor(config: Config, money: payment.Settings, handle: str, storefront: 
                 .Some(id) => {
                     provide { Operations.Live(routes.clone(), plans_of(routes), Acting.KeyId { id }, "", config.token_secret.clone(), kit.new_counts(), kit.new_sending()) } {
                         let served = served_of(kit.Operations.list())
-                        let res = checkup_reply(storefront.clone(), served, true)
+                        let res = checkup_reply(storefront.clone(), served, true, (store_id ?? "").clone(), !(config.mail.mode == mail.Mode.Log))
                         let status: u16 = res.status
                         let body = reply_body(move res)
                         if status >= 300u16 { fail Stop { code: 1u8, message: body } }

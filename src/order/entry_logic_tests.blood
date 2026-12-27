@@ -1,0 +1,26 @@
+namespace order
+
+priv fn part(treatment: str, rate_ppm: i64, net: i64, tax: i64) -> engine.TaxPart {
+    engine.TaxPart { tax_class: treatment.clone(), name: "VAT", rate_ppm, treatment: treatment.clone(), net, tax, taxable_ppm: 1000000, taxable_of: "", components: [] }
+}
+
+priv fn tax_in_parts(parts: Vec<engine.TaxPart>) -> i64 {
+    let sum: i64 = 0
+    for p in parts { sum += p.tax }
+    sum
+}
+
+test "a unit taken off takes back its own tax, not a share of the order's" {
+    // A 100.00 frame at 20% goes; the zero-rated lens and a 10.00 cloth at 20% stay.
+    let frame = part("taxed", 200000, 8333, 1667)
+    let charged: Vec<engine.TaxPart> = [part("zero_rated", 0, 10000, 0), part("taxed", 200000, 9166, 1834)]
+    let given: Vec<engine.TaxPart> = [frame]
+    let back = try { credit_parts(given, .Some(charged), 10000)? } catch { _ => [] }
+    assert tax_in_parts(back) == 1667
+}
+
+test "cheaper delivery takes back the tax of delivery's own rates" {
+    let was: Vec<engine.TaxPart> = [part("taxed", 200000, 500, 100), part("zero_rated", 0, 695, 0)]
+    let back = try { credit_parts(was, .None, 1295)? } catch { _ => [] }
+    assert tax_in_parts(back) == 100
+}

@@ -38,6 +38,27 @@ pub fn find_export(store: str, id: str) -> Option<ExportRow> needs { sql.Db } fa
     export_select(sql"e.store_id = $store and e.id = $id").query_opt<ExportRow>()?
 }
 
+/// One row of a list: the record's ID and where the page after it starts.
+@derive(sql.Row)
+pub struct PageRow {
+    pub id: str,
+    pub sort_key: str,
+}
+
+pub fn export_page(store: str, mut parts: Vec<sql.Query>, key: sql.Query, order: sql.Query, limit: u64) -> Vec<PageRow> needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    parts.push(sql"e.store_id = $store")
+    let wanted = sql.and_all(parts)
+    sql"select e.id, ${key} as sort_key from export e where ${wanted} order by ${order} limit $take".query_as<PageRow>()?
+}
+
+pub fn change_page(store: str, mut parts: Vec<sql.Query>, key: sql.Query, order: sql.Query, limit: u64) -> Vec<PageRow> needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    parts.push(sql"c.store_id = $store")
+    let wanted = sql.and_all(parts)
+    sql"select c.id, ${key} as sort_key from bulk_change c where ${wanted} order by ${order} limit $take".query_as<PageRow>()?
+}
+
 /// The export a download link opens: its secret is the whole proof, and it ends with the export.
 pub fn export_by_token(token: str) -> Option<ExportRow> needs { sql.Db } fails { sql.Error } {
     export_select(sql"e.token = $token and e.status = 'done' and e.expires_at > now()").query_opt<ExportRow>()?

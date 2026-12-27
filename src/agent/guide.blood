@@ -361,7 +361,7 @@ priv fn configure(mut out: str, facts: Facts, served: Vec<Served>) {
     let code: str = market_of(facts).code.clone()
     let market: str = if code.len() > 0u64 { "\"market\":\"$code\"," } else { "" }
     line(mut out, "2. After every change: `POST /v1/products/<handle>/configure` `{$market\"variant\":\"<sku>\",\"quantity\":1,\"answers\":{\"<step id>\":value}}` (saves nothing): choice `\"option_id\"`, multi_choice `[\"id\"]`, form `{\"field_id\":value}`, text `\"words\"`, file `\"<file id>\"`, later `{\"defer\":true}` where `may_defer` (`\"prescription\":{\"defer\":true}`, not an option that says later).")
-    if has(served, "files.create") { line(mut out, "   Upload a file first: `POST /v1/files?cart_id=<id>&purpose=…&filename=…` with `Cart-Token`, raw bytes as body (so make the basket first). **Once a file is among the answers, send `Cart-Token` on `products.configure` too.**")  }
+    if has(served, "files.create") { line(mut out, "   Upload a file first: `POST /v1/files?cart_id=<id>&purpose=…&filename=…` with `Cart-Token`, raw bytes as body (so make the basket first). **Once a file is among the answers, send `Cart-Token` on `products.configure` too.** Your file input lists `image/jpeg,image/png,image/webp,application/pdf`: never `image/*` or `image/heic`, or an iPhone sends HEIC, which staff's browsers cannot show (the server still takes it).")  }
     line(mut out, "   Send every answer, preselected too (`default: true` only says what to tick).")
     line(mut out, "3. Show `problems[]` (`message`, `field`) by their step, `line_total.display` and `price_lines`; never sum them. Allow \"add to basket\" when `complete`, `valid` and `status` `priced`; also when `on_request` or `needs_confirmation`, saying on the button that no money is taken (only method `none`) and the order waits for the shop. Send the reply's `answers` to the cart.")
     line(mut out, "4. Draw what is out from that reply `r`, for step `s`:")
@@ -369,6 +369,7 @@ priv fn configure(mut out: str, facts: Facts, served: Vec<Served>) {
     line(mut out, "5. `confirm_pd` names prescription forms sent without a PD (pupillary distance): buyable; say the PD is asked for after ordering.")
     line(mut out, "6. Show a step with one possible answer as a fact; ask the right eye first.")
     if has(served, "orders.answer") { line(mut out, "What an order waits for: `POST /v1/orders/<id>/answers` `{\"line_id\":\"<line id>\",\"answers\":{…}}`. A need with `missing: [\"pd\"]` takes the PD alone, `{\"<field>\":{\"pd\":63}}`; the rest is kept. Before payment show a typed prescription back for checking.") }
+    if has(served, "orders.answer_need") && has(served, "files.create") { line(mut out, "A prescription or other answer sent by email, added with a secret `write` key alone: `POST /v1/files?order_id=<id>&purpose=rx_photo&filename=rx.jpg` (raw bytes), then `POST /v1/admin/orders/<id>/needs/rx_photo/answer` `{\"line_id\":\"<line id>\",\"answer\":\"<file id>\"}`; typed, `needs/rx/answer` with the values. To change one already there: `POST /v1/admin/orders/<id>/answers/<step>/replace` with `line_id`, `answer` and `note`.") }
     match facts.configured {
         .Some(done) => {
             let total: str = match done.result.line_total {
@@ -422,7 +423,7 @@ priv fn checkout(mut out: str, facts: Facts, served: Vec<Served>, hosted: bool) 
     line(mut out, "1. `PATCH /v1/carts/<id>` `{\"email\":\"a@example.com\",\"shipping_address\":{\"first_name\":\"A\",\"last_name\":\"B\",\"line1\":\"1 Example Street\",\"city\":\"Town\",\"postcode\":\"<valid there>\",\"country\":\"$country\"}}`.")
     if has(served, "countries.list") { line(mut out, "   `GET /v1/countries`: countries and the fields of each address form.") }
     line(mut out, "   Blocker `not_deliverable` with `markets`: another market delivers there. Send `{\"market\":\"<markets[0]>\"}` (ask first when `GET /v1/carts/<id>?market=<code>` loses a line or a code).")
-    line(mut out, "2. Show `shipping_options[]` and send `{\"shipping_option\":\"<code>\"}` (one option is chosen for you). `status: \"on_request\"` has no amount: say so, never \"free\".")
+    line(mut out, "2. Show `shipping_options[]` and send `{\"shipping_option\":\"<code>\"}`. `status: \"on_request\"` has no amount: say so, never \"free\".")
     line(mut out, "   `kind: \"collect\"` has `place` and `ready`, listed before any address: once chosen send `email` and only `first_name`, `last_name` of the address.")
     line(mut out, "   An option with `days[]` offers a day: send `{\"delivery_day\":\"<one>\"}` (`\"\"` none). `no_days` says why there is none. Blocker `delivery_day_gone`: ask again.")
     if !has(served, "carts.checkout") {
@@ -446,7 +447,7 @@ priv fn order_page(mut out: str, parts: Parts, served: Vec<Served>) {
     if parts.hosted && has(served, "carts.checkout_link") {
         line(mut out, "Yours serves your account pages' links, and mails too when `settings.order_page` is `own`.")
     }
-    line(mut out, "A guest's link ends in `#token=<order token>`: send it as `Order-Token`.")
+    line(mut out, "The link in a mail ends in `#token=<order token>`, signed in or not: send it as `Order-Token`.")
     line(mut out, "1. `GET /v1/orders/<id>`: `status`, `lines[]`, `totals` with `tax_words`, `payment`, `needs[]`, `shipments[]` (tracking), `expected_dispatch` (say \"sent by … at the latest\"), `refunded` (sum sent back, not in `totals`) with `refunds[]`, `returns[].refunded` (credit for a return), shown even where prices are gated, `documents[]` (each `url` with `Order-Token` gives a PDF, with `Accept: text/html` a page to print), `notes[]`.")
     line(mut out, "2. **What to do**: `payment.next` (`pay_again`…) and each `needs[]` with `status: \"open\"`: show its `message` with the control that fills it (`payment_needed` is the pay button; a file: `POST /v1/files?order_id=<id>` with `Order-Token`; other answers as under lens form of your own). `with_us`, `answered` are done. A need with `or_input` also takes a file (`answers.<or_input.id>`), which `<shop-configurator>` does not draw.")
     if has(served, "orders.line_answers") { line(mut out, "3. **What was entered**, before and after paying: `GET /v1/orders/<id>/lines/<line id>/answers` `rows[]`: each `label` with `value`, or `right` and `left`, as sent. Never store or log them.") }
@@ -536,9 +537,57 @@ priv fn ending(mut out: str, served: Vec<Served>) {
     line(mut out, "- Every link and footer entry leads somewhere; every amount is a `display` from a reply.")
 }
 
+/// For whoever runs the server, or has nothing yet: how a shop begins.
+priv fn beginning(mut out: str, served: Vec<Served>) {
+    if !has(served, "stores.create") { return }
+    line(mut out, "## No shop yet?\n")
+    line(mut out, "1. On the server: `app keys create --installation` prints an installation key (`ik_…`). It makes and runs stores and reads these guides, nothing else.")
+    line(mut out, "2. With it: `POST SHOP/v1/admin/stores` `{\"handle\":\"demo\",\"owner_email\":\"sam@example.com\",\"timezone\":\"Europe/London\",\"locale\":\"en-GB\"}` (`stores.create`). The reply's `secret_key.key` (`sk_…`) is shown once. A store without one: `POST /v1/admin/stores/{handle}/keys` `{\"kind\":\"secret\",\"name\":\"setup\"}`.")
+    line(mut out, "3. `GET SHOP/llms.txt` with the `sk_` key: the order to set the shop up in. Then the guide for the pages, below, with a `pk_` key.\n")
+}
+
+priv fn setup_line(mut out: str, served: Vec<Served>, id: str, text: str) {
+    if has(served, id) { line(mut out, "$text `$id`") }
+}
+
+/// What a secret key does before there is a shop front to build.
+priv fn set_up(mut out: str, served: Vec<Served>) {
+    line(mut out, "# Set the shop up, in this order\n")
+    line(mut out, "Each line ends with its `operationId` in `SHOP/openapi.json`, where method, path, body and an example are. Money is whole minor units. Unknown fields are refused.\n")
+    setup_line(mut out, served, "markets.put", "1. Markets: countries, currency, whether prices include tax.")
+    set_up_tax(mut out, served)
+    setup_line(mut out, served, "shipping.zones_put", "3. Delivery: zones by country, each with its rates.")
+    setup_line(mut out, served, "locations.put", "4. Places goods are sent from.")
+    setup_line(mut out, served, "stock.change", "   Stock, once the SKU of step 5 exists.")
+    setup_line(mut out, served, "products.put", "5. Goods: options and variants, each with a `sku`; `status: \"active\"`.")
+    setup_line(mut out, served, "price.lists_put", "   Prices: a product has none of its own. A price list per market gives each `sku` its amount.")
+    setup_line(mut out, served, "configurators.put", "6. Lens document (what is asked, what it costs; `preset: \"optical_rx\"` for a prescription): write it, then name its code as the product's `configurator`.")
+    setup_line(mut out, served, "collections.put", "7. Collections.")
+    setup_line(mut out, served, "discounts.put", "8. Discounts and their codes.")
+    setup_line(mut out, served, "pages.put", "9. Pages: terms, returns, privacy, linked from `settings.policies`.")
+    setup_line(mut out, served, "store.checkup", "10. Checkup: what still stops a sale; settle it.")
+    line(mut out, "Once it sells, watch `GET SHOP/readyz/work` (no key): 503 names what is late: `mail`, `webhooks`, `payments` or `jobs`.")
+    setup_line(mut out, served, "keys.create", "Then a publishable key for the pages (`{\"kind\":\"publishable\",\"name\":\"web\"}`).")
+    line(mut out, "")
+}
+
+/// The tax step of `set_up`, with a whole example.
+priv fn set_up_tax(mut out: str, served: Vec<Served>) {
+    setup_line(mut out, served, "tax.rates_put", "2. Tax: a rate for each country and tax class sold to.")
+    if !has(served, "tax.calculate") { return }
+    line(mut out, "   - A product names a tax class (`tax_class`, else `standard`); a rate row says what a class pays in a country; delivery uses class `delivery`, else `standard`. Classes get their record by themselves.")
+    line(mut out, "   - Known standard and reduced rates with their official source: `GET SHOP/v1/admin/tax_presets`. Registrations only put your number on invoices. Try any sum with `POST SHOP/v1/admin/tax/calculate`; `GET SHOP/v1/admin/checkup` says what is missing.")
+    line(mut out, "   - Selling to other EU countries under OSS: apply each country's preset and `PUT /v1/admin/tax_registrations/{country}` `{\"number\":\"…\",\"scheme\":\"oss\"}` (your own country: `domestic`).")
+    line(mut out, "\nUK shop, 40 % of the price of optical goods taxed at 20 %, the rest exempt:\n")
+    line(mut out, "```\nPOST /v1/admin/tax_presets/GB/apply   {}\nPUT  /v1/admin/tax_rates              {\"country\":\"GB\",\"tax_class\":\"optical\",\"rate_ppm\":200000,\"name\":\"VAT\",\"taxable_ppm\":400000,\"taxable_of\":\"paid\",\"untaxed_as\":\"exempt\"}\nPUT  /v1/admin/tax_registrations/GB   {\"number\":\"GB123456789\"}\nPUT  /v1/admin/products/{handle}     (your product, with \"tax_class\":\"optical\"; it replaces the product, so send all of it)\n```")
+    line(mut out, "")
+}
+
 priv fn write_guide(mut out: str, keyed: bool, known: Facts, served: Vec<Served>, parts: Parts) {
+    if parts.secret { set_up(mut out, served) }
     let title: str = if keyed { known.store.name.clone() } else { "Blood Shop" }
     if !keyed { line(mut out, "**This is the general guide, without your shop.** The one fetched with a key names this shop's own products, fields and the journeys of its people: `curl SHOP/llms.txt -H 'Authorization: Bearer pk_…'`\n") }
+    if !keyed { beginning(mut out, served) }
     line(mut out, "# $title: how to build the shop front\n")
     intro(mut out, parts, served)
     basics(mut out, served)

@@ -124,12 +124,31 @@ pub service FulfilAdminApi {
     @http.post(path: "/orders/{id}/intake")
     fn orders_intake(id: str, input: IntakeInput) -> cart.types.Order fails { http.Answered }
 
-    /// Staff type in what an order asked for, as read from a photo or heard by phone.
+    /// Staff type in what an order asked for, as read from a photo or heard by phone, or add the
+    /// file a customer sent by email. A secret key with `write` does it alone: first
+    /// `files.upload` with `order_id` (the file is the body), then this with `need` set to the file
+    /// step (`needs[].or_input.id`) and `{"line_id":"oln_01","answer":"file_01..."}`; or with
+    /// `need` set to the form step and the values. To change an answer already there, use
+    /// `orders.replace_answer`.
     /// - `id`: the order.
     /// - `need`: the step asked, `needs[].field`.
     /// Refuses: not_found, invalid_input, conflict.
     @http.post(path: "/orders/{id}/needs/{need}/answer")
     fn orders_answer_need(id: str, need: str, input: NeedAnswerInput) -> cart.types.Order fails { http.Answered }
+
+    /// Puts another answer where one is already there, given at checkout or since, or where staff
+    /// waived the question: a prescription that came again by email, say. Allowed while nothing of
+    /// the line has been sent, also after making began: staff decide. The new answer goes into the
+    /// step `field`, however the old one came: `rx` takes the values, `rx_photo` the ID of a file
+    /// sent before with `files.upload` (`order_id`). The other way's answer no longer counts; its
+    /// file stays with the order until its time is up. The same answer again changes nothing.
+    /// Nothing is mailed. Needs the `write` scope and no order token, so an order system outside
+    /// the shop can do it.
+    /// - `id`: the order.
+    /// - `field`: the step the new answer goes into, such as `rx` or `rx_photo`.
+    /// Refuses: not_found, invalid_input, conflict.
+    @http.post(path: "/orders/{id}/answers/{field}/replace")
+    fn orders_replace_answer(id: str, field: str, input: ReplaceAnswerInput) -> cart.types.Order fails { http.Answered }
 
     /// Stops asking for something.
     /// - `id`: the order.
@@ -156,6 +175,10 @@ pub service ReturnsApi {
     /// the order at today's price and hold stock. What they cost beyond the return is owed now
     /// (`needs`: `payment_due`); what the return is worth beyond them is owed back once the item is
     /// received, or now with `refund_now`. `dry_run` answers the order as it would be.
+    /// `price` says how it is priced: `paid` (the default) or `today`. A replacement without
+    /// `answers` keeps the returned line's options where the product has the same configurator,
+    /// and `replace_with[].kept` of the return says which. A product with another configurator is
+    /// refused without `answers` when the returned item had options.
     /// - `id`: the return.
     /// Refuses: not_found, invalid_input, invalid_state, conflict.
     @http.post(path: "/returns/{id}/approve")
@@ -202,6 +225,30 @@ pub struct SwapWish {
     pub quantity: i64,
 }
 
+/// One line that goes out in an exchange.
+@derive(std.Json, kit.Shape)
+pub struct ReplacementInput {
+    /// The SKU to send; or give `variant_id`.
+    @kit.Shape(example: "TEE-M")
+    pub sku: Option<str> = .None,
+    /// A variant ID.
+    pub variant_id: Option<str> = .None,
+    /// 1 to 9999. Units beyond those coming back get the same options.
+    @kit.Shape(example: "1")
+    pub quantity: i64 = 1,
+    /// A configured product's answers, by step. Left out, the options of the line it replaces are
+    /// kept; `{}` sends none. Options the new product does not offer are refused.
+    pub answers: Option<kit.Json> = .None,
+    /// The note on the line.
+    pub reference: Option<str> = .None,
+    /// Not taken on an exchange: send `answers`.
+    pub prescription_id: Option<str> = .None,
+    /// Only without `answers`: the returned line whose options to keep, needed when several could
+    /// be meant and they differ.
+    @kit.Shape(example: "oln_0123456789abcdef")
+    pub like_line: Option<str> = .None,
+}
+
 /// Agreeing to a return.
 @derive(std.Json, kit.Shape)
 pub struct ReturnApproveInput {
@@ -211,8 +258,15 @@ pub struct ReturnApproveInput {
     /// For the buyer: on their order page and in the mail. Plain text, at most 600 characters.
     @kit.Shape(example: "Use the label in the parcel.")
     pub message: Option<str> = .None,
-    /// An exchange: what goes out instead. Each names `sku` or `variant_id`, not both.
-    pub replace_with: Option<Vec<cart.CartLineInput>> = .None,
+    /// An exchange: what goes out instead. Each names `sku` or `variant_id`, not both. Without
+    /// `answers` it keeps the options of the returned line whose product has the same configurator,
+    /// prescription and files among them; `answers: {}` asks for none.
+    pub replace_with: Option<Vec<ReplacementInput>> = .None,
+    /// How an exchange is priced; `paid` when not named. `paid`: of the same product the shopper
+    /// pays what they paid, plus the difference at today's price between what goes out and what
+    /// comes back; another product is at today's price. Both take the returned line's percentage
+    /// discount off and never exceed today's list price. `today`: today's price, nothing off.
+    pub price: Option<cart.types.SwapPrice> = .None,
     /// Credit all the return is worth now, without waiting for the item.
     pub refund_now: bool = false,
     /// Answer with what would happen and change nothing.
@@ -347,6 +401,19 @@ pub struct NeedAnswerInput {
     /// As `products.configure` takes this step.
     @kit.Shape(example: "\"Ada\"")
     pub answer: kit.Json,
+}
+
+/// The new answer of a question that has one.
+@derive(std.Json, kit.Shape)
+pub struct ReplaceAnswerInput {
+    @kit.Shape(example: "oln_01")
+    pub line_id: str,
+    /// As `products.configure` takes this step: values, or the ID of a file of this order.
+    @kit.Shape(example: "\"file_01j9z3k4m5n6p7q8r9s0t1v2w3\"")
+    pub answer: kit.Json,
+    /// Why, for staff only: 1 to 300 characters.
+    @kit.Shape(example: "Customer sent a newer prescription by email.")
+    pub note: str,
 }
 
 /// Which question is waived.

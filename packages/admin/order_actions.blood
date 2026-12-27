@@ -199,18 +199,14 @@ pub fn order_dialog(a: App, s: StaffOrder) -> cart.html.Html {
     let kind: str = parts[0u64].clone()
     if parts.len() == 1u64 { return if offers(s).contains(kind.clone()) { action_dialog(a, s, kind) } else { none() } }
     match kind {
-        "answer" | "waive" => {
+        "waive" => {
             let line: str = if parts.len() > 2u64 { parts[2u64].clone() } else { "" }
             let .Some(i) = need_of(s, parts[1u64].clone(), line) else { return none() }
-            if kind == "waive" {
-                return dialog("Go on without this", [form(a, a.dialog, [], "Waive the question", false, [tag("p", s.order.needs[i].message.clone())])])
-            }
-            if s.order.needs[i].input is .Some(step) {
-                let help: Vec<cart.html.Html> = if step.help.is_empty() { [] } else { [el("p", [cls("hint")], [t(step.help)])] }
-                let body: cart.html.Html = if step.kind == "file" { tag("p", "This question asks for a file. Staff cannot upload one here: ask the shopper to send it, or waive the question.") } else { form(a, a.dialog, answer_fields(step), "Save answer", false, help) }
-                return dialog("Answer: ${step.label}", [body])
-            }
-            none()
+            dialog("Go on without this", [form(a, a.dialog, [], "Waive the question", false, [tag("p", s.order.needs[i].message.clone())])])
+        },
+        "give" | "redo" => {
+            let .Some(i) = answerable_of(s, a.dialog) else { return none() }
+            answer_dialog(a, s, i)
         },
         "intake" => {
             for i in 0u64..s.order.intakes.len() {
@@ -360,10 +356,16 @@ pub fn sends(mut a: App, s: StaffOrder, name: str, m: web.Message) -> Option<(st
             .Some(("/note", "{\"note\":${std.json.encode(note)}}", "Note added."))
         },
         "waive" => .Some(("/needs/${seg(parts[1u64])}/waive", "{\"line_id\":${std.json.encode(parts[2u64])}}", "Question waived.")),
-        "answer" => {
-            let .Some(i) = need_of(s, parts[1u64].clone(), parts[2u64].clone()) else { return .None }
-            let .Some(step) = s.order.needs[i].input.clone() else { return .None }
-            .Some(("/needs/${seg(parts[1u64])}/answer", "{\"line_id\":${std.json.encode(parts[2u64])},\"answer\":${answer_value(step, m)}}", "Answer saved."))
+        "give" | "redo" => {
+            let .Some(i) = answerable_of(s, name) else { return .None }
+            let value: str = answer_value(s.answerable[i].input, m)
+            let note: str = field(m, "note")
+            if parts[0u64] == "redo" && note.is_empty() {
+                complain(mut a, name, "note", "Say why.")
+                return .None
+            }
+            let (under, body_) = answer_request(parts[0u64].clone(), parts[1u64].clone(), parts[2u64].clone(), value, note)
+            .Some((under, body_, "Answer saved."))
         },
         "intake" => {
             body.push("\"line_id\":${std.json.encode(parts[1u64])}")
@@ -374,6 +376,84 @@ pub fn sends(mut a: App, s: StaffOrder, name: str, m: web.Message) -> Option<(st
     }
 }
 
+fn answerable_of(s: StaffOrder, name: str) -> Option<u64> {
+    let parts = name.split(":")
+    if parts.len() != 3u64 || (parts[0u64] != "give" && parts[0u64] != "redo") { return .None }
+    for i in 0u64..s.answerable.len() {
+        if s.answerable[i].field == parts[1u64] && s.answerable[i].line_id == parts[2u64] && s.answerable[i].replaces == (parts[0u64] == "redo") { return .Some(i) }
+    }
+    .None
+}
+
+/// The path under the order and the body that give (`give`) or replace (`redo`) an answer.
+fn answer_request(kind: str, step: str, line: str, value: str, note: str) -> (str, str) {
+    if kind == "redo" {
+        return ("/answers/${seg(step)}/replace", "{\"line_id\":${std.json.encode(line)},\"answer\":$value,\"note\":${std.json.encode(note)}}")
+    }
+    ("/needs/${seg(step)}/answer", "{\"line_id\":${std.json.encode(line)},\"answer\":$value}")
+}
+
+/// One question: typed, or a file chosen or dropped on the field.
+priv fn answer_dialog(a: App, s: StaffOrder, i: u64) -> cart.html.Html {
+    let step: Ask = s.answerable[i].input.clone()
+    let file: bool = step.kind == "file"
+    let fields: Vec<Field> = if file {
+        [Field { name: "file", label: "File: choose one, or drop it here", kind: "file", accept: s.answerable[i].accept.clone(), hint: "A photo (JPEG, PNG, WebP or HEIC) or a PDF, as the question takes." }]
+    } else { answer_fields(step) }
+    if s.answerable[i].replaces {
+        fields.push(Field { name: "note", label: "Why it is replaced", required: true, hint: "For staff only, up to 300 characters." })
+    }
+    let help: Vec<cart.html.Html> = [tag("p", line_name(s, s.answerable[i].line_id))]
+    if !step.help.is_empty() { help.push(el("p", [cls("hint")], [t(step.help)])) }
+    let title: str = if s.answerable[i].replaces { "Replace: ${step.label}" } else { "Answer: ${step.label}" }
+    dialog(title, [form(a, a.dialog, fields, if file { "Add the file" } else { "Save answer" }, false, help)])
+}
+
+/// Sends the chosen file first: the answer is its ID. A second press with the same choice sends
+/// the same key, so the server keeps one file.
+priv fn send_file(mut a: App, mut turn: Turn, s: StaffOrder, name: str, m: web.Message) -> bool {
+    let .Some(i) = answerable_of(s, name) else { return false }
+    if s.answerable[i].input.kind != "file" { return false }
+    if s.answerable[i].replaces && field(m, "note").is_empty() {
+        complain(mut a, name, "note", "Say why.")
+        return true
+    }
+    if a.busy(name) { return true }
+    if a.pick.is_empty() { a.pick = "adm-up-${turn.seed}" }
+    a.writes.push(Sent { id: name.clone(), what: "upload", key: a.pick.clone(), busy: true })
+    a.refused_at = ""
+    a.refused = ""
+    let step: str = seg(s.answerable[i].field)
+    turn.work.push(.Upload {
+        id: "up $name", url: "/v1/files?order_id=${seg(s.order.id)}&purpose=$step&filename=$step",
+        headers: [("Authorization", "Bearer ${a.key}"), ("Content-Type", "application/octet-stream"), ("Idempotency-Key", a.pick.clone())],
+        field: "file",
+    })
+    true
+}
+
+/// The file is in (or refused): its ID now answers the question of the dialog it was sent from.
+pub fn uploaded(mut a: App, mut turn: Turn, name: str, status: i64, body: str) {
+    answered(mut a, name, true)
+    if status < 200i64 || status >= 300i64 {
+        a.refused_at = name.clone()
+        a.refused_status = status
+        a.refused = if status == 0i64 { "{\"detail\":\"Choose a file first. If you did, it did not reach the server: press again.\"}" } else { body.clone() }
+        turn.work.push(.Say("The file was not added."))
+        return
+    }
+    let parts = name.split(":")
+    if parts.len() != 3u64 || a.dialog != name { return }
+    let .Some(s) = acted_order(a) else { return }
+    let note: str = ""
+    for i in 0u64..a.typed.len() {
+        if a.typed[i].name == "note" { note = a.typed[i].value.trim().clone() }
+    }
+    let value: str = std.json.encode(web.part(parsed(body), "id"))
+    let (under, sent) = answer_request(parts[0u64].clone(), parts[1u64].clone(), parts[2u64].clone(), value, note)
+    write(mut a, mut turn, name, "POST", "${order_path(s.order.id)}$under", sent, "File added.")
+}
+
 /// A submit on the page of an order or a return; false when the form is not one of it.
 pub fn order_submit(mut a: App, mut turn: Turn, name: str, m: web.Message) -> bool {
     let .Some(s) = acted_order(a) else { return false }
@@ -381,6 +461,10 @@ pub fn order_submit(mut a: App, mut turn: Turn, name: str, m: web.Message) -> bo
     if parts[0u64] == "make" {
         let form_: str = name["make:".len()..name.len()].clone()
         make_previewed(mut a, mut turn, form_, if form_ == "change" { "Order changed." } else { "Exchange approved." })
+        return true
+    }
+    if parts[0u64] == "price" {
+        switch_price(mut a, mut turn, name["price:".len()..name.len()].clone())
         return true
     }
     if name == "change" {
@@ -418,6 +502,7 @@ pub fn order_submit(mut a: App, mut turn: Turn, name: str, m: web.Message) -> bo
         write(mut a, mut turn, name, "POST", "/v1/admin/returns/${seg(parts[2u64])}/$verb", object(body), "Return updated.")
         return true
     }
+    if send_file(mut a, mut turn, s, name, m) { return true }
     if sends(mut a, s, name, m) is .Some(out) {
         let (under, body, said) = out
         write(mut a, mut turn, name, "POST", "${order_path(s.order.id)}$under", body, said)

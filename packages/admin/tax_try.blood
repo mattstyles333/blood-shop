@@ -1,0 +1,179 @@
+/// A real amount, worked out by `POST /v1/admin/tax/calculate`. What is asked for is kept in
+/// `App.search`, which this page has no other use for: a change elsewhere does not lose it, and
+/// leaving the page does.
+namespace admin
+
+struct Try {
+    country: str = "",
+    r#region: str = "",
+    class: str = "",
+    amount: str = "",
+    exempt: bool = false,
+    set: bool = false,
+}
+
+fn try_of(a: App) -> Try {
+    let p = a.search.split("\n")
+    if p.len() != 5u64 { return Try {} }
+    Try { country: p[0u64].clone(), r#region: p[1u64].clone(), class: p[2u64].clone(), amount: p[3u64].clone(), exempt: p[4u64] == "true", set: true }
+}
+
+fn keep_try(mut a: App, x: Try) { a.search = "${x.country}\n${x.r#region}\n${x.class}\n${x.amount}\n${x.exempt}" }
+
+/// After a row is saved: the example shows that row, with the amount the person had.
+pub fn try_row(mut a: App, land: str, r#region: str, class: str) {
+    let x = try_of(a)
+    if !x.set { x.amount = "100" }
+    x.country = land.clone()
+    x.r#region = r#region.clone()
+    x.class = class.clone()
+    keep_try(mut a, x)
+}
+
+/// A change or a key press in the try-out form.
+pub fn tax_keep(mut a: App, m: web.Message) {
+    let form_ = web.of(m.body, "data", "form")
+    // A choice made in a dialog answers what was said to be missing.
+    if form_.starts_with("tax-") && a.refused_at == form_ { a.refused_at = "" }
+    if form_ != "tax-try" { return }
+    let fields = fields_of(m)
+    let x = Try { set: true }
+    for i in 0u64..fields.len() {
+        let v: str = std.text.replace(fields[i].value, "\n", " ")
+        match fields[i].name {
+            "country" => x.country = v,
+            "region" => x.r#region = v,
+            "tax_class" => x.class = v,
+            "amount" => x.amount = v,
+            "exempt" => x.exempt = true,
+            _ => {},
+        }
+    }
+    keep_try(mut a, x)
+}
+
+fn tax_pick(options: Vec<(str, str)>, wanted: str) -> str {
+    for i in 0u64..options.len() {
+        let (v, _) = options[i].clone()
+        if v == wanted { return v.clone() }
+    }
+    if options.is_empty() { return "" }
+    let (v, _) = options[0u64].clone()
+    v.clone()
+}
+
+/// Asks once for each body, and keeps the answer until the page reads again.
+fn calculated(mut a: App, mut turn: Turn, body: str) -> Option<Reply> {
+    let key: str = "calc:$body"
+    if a.reply(key) is .Some(r) { return .Some(r) }
+    if !a.waiting(key) {
+        a.asked.push(key.clone())
+        turn.work.push(.Fetch(web.Request { id: "get $key", method: "POST", url: "/v1/admin/tax/calculate", headers: [("Authorization", "Bearer ${a.key}"), ("Content-Type", "application/json")], body: body.clone() }))
+    }
+    .None
+}
+
+fn try_part(mut a: App, mut turn: Turn, d: TaxData, rates: Vec<RateRow>) -> cart.html.Html {
+    let codes: Vec<str> = []
+    for i in 0u64..rates.len() { codes.push(rates[i].country.clone()) }
+    for c in market_countries(d) { codes.push(c.clone()) }
+    let lands = by_name(codes)
+    let classes: Vec<(str, str)> = []
+    if d.classes is .Some(all) {
+        for i in 0u64..all.len() { classes.push((all[i].code.clone(), class_name(all[i].name, all[i].code))) }
+    }
+    if lands.is_empty() || classes.is_empty() { return wait_line() }
+    let asked = try_of(a)
+    // Until something is asked for: the first rate of the default market, else the first there is.
+    if !asked.set {
+        // Where the default market has a rate that taxes a part only, that is the one to show.
+        let first: u64 = 0u64
+        let best: i64 = 0i64
+        for i in 0u64..rates.len() {
+            let score: i64 = (if web.yes(market_of(d, rates[i].country), "is_default") { 4i64 } else { 0i64 }) + (if rates[i].taxable < 1000000i64 { 2i64 } else { 0i64 }) + (if rates[i].class == "standard" { 1i64 } else { 0i64 })
+            if score > best {
+                first = i
+                best = score
+            }
+        }
+        asked.country = rates[first].country.clone()
+        asked.r#region = rates[first].r#region.clone()
+        asked.class = rates[first].class.clone()
+    }
+    let land = tax_pick(lands, asked.country)
+    let class = tax_pick(classes, asked.class)
+    let market = market_of(d, land)
+    let currency: str = web.part(market, "currency")
+    if currency.is_empty() { currency = "GBP" }
+    let inclusive: bool = market.is_null() || web.yes(market, "tax_inclusive")
+    if !asked.set {
+        asked.amount = major(100i64 * (if places(currency) == 0u64 { 1i64 } else if places(currency) == 3u64 { 1000i64 } else { 100i64 }), currency)
+    }
+    let regions: Vec<(str, str)> = [("", "The whole country")]
+    for i in 0u64..rates.len() {
+        if rates[i].country == land && !rates[i].r#region.is_empty() && !has_code(regions, rates[i].r#region) { regions.push((rates[i].r#region.clone(), region_name(land, rates[i].r#region))) }
+    }
+    let r#region: str = tax_pick(regions, asked.r#region)
+
+    let minor_: Option<i64> = minor(asked.amount, currency)
+    let wrong: str = ""
+    let shown_: cart.html.Html = none()
+    if asked.amount.trim().is_empty() {
+        wrong = "Write an amount to try, such as ${major(1250i64, currency)}."
+    } else if minor_ is .Some(n) {
+        let body: Vec<str> = ["\"country\":${q(land)}"]
+        member(mut body, "region", r#region)
+        body.push("\"tax_class\":${q(class)}")
+        body.push("\"amount\":$n")
+        body.push("\"inclusive\":$inclusive")
+        body.push("\"exempt\":${asked.exempt}")
+        match calculated(mut a, mut turn, object(body)) {
+            .None => shown_ = el("p", [cls("hint")], [t("Working it out…")]),
+            .Some(r) => {
+                if r.status == 200i64 {
+                    shown_ = outcome(parsed(r.body), currency, inclusive)
+                } else {
+                    let p = problem_of(r.status, r.body)
+                    wrong = at_field(p, "amount")
+                    if wrong.is_empty() { shown_ = refusal(p, []) }
+                }
+            },
+        }
+    } else {
+        wrong = "Write an amount in $currency, such as ${major(1250i64, currency)}."
+    }
+
+    let fields: Vec<cart.html.Html> = [control("tax-try-country", Field { name: "country", label: "Country", kind: "select", value: land, options: lands }, "")]
+    if regions.len() > 1u64 { fields.push(control("tax-try-region", Field { name: "region", label: "Region", kind: "select", value: r#region, options: regions }, "")) }
+    fields.push(control("tax-try-class", Field { name: "tax_class", label: "Class", kind: "select", value: class, options: classes }, ""))
+    let attrs: Vec<cart.html.Attr> = [a_("id", "tax-try-amount"), a_("name", "amount"), a_("type", "text"), a_("inputmode", "decimal"), a_("value", asked.amount), a_("data-live", ""), a_("aria-describedby", "tax-try-amounte")]
+    if !wrong.is_empty() { attrs.push(a_("aria-invalid", "true")) }
+    fields.push(el("div", [cls("field")], [
+        el("label", [a_("for", "tax-try-amount")], [t("${if inclusive { "Price paid" } else { "Price before tax" }} ($currency)")]),
+        el("input", attrs, []),
+        el("small", [cls("error"), a_("id", "tax-try-amounte"), a_("role", "alert")], [t(wrong)]),
+    ]))
+    fields.push(control("tax-try-exempt", Field { name: "exempt", label: "The buyer is tax-exempt", kind: "checkbox", value: if asked.exempt { "true" } else { "" } }, ""))
+    fields.push(el("button", [a_("type", "submit")], [t("Work it out")]))
+    cart.html.join([
+        el("form", [cls("filters"), a_("novalidate", ""), a_("data-form", "tax-try")], fields),
+        el("div", [a_("role", "status")], [shown_]),
+    ])
+}
+
+/// What the server answered, as it answered it.
+fn outcome(v: std.json.Value, currency: str, inclusive: bool) -> cart.html.Html {
+    let tax: i64 = web.whole(v, "tax")
+    let name: str = ""
+    let lines: Vec<Vec<cart.html.Html>> = []
+    for p in list_of(member_of(v, "parts")) {
+        if name.is_empty() && web.part(p, "treatment") == "taxed" { name = web.part(p, "name") }
+        lines.push([t(part_words(web.part(p, "treatment"), web.whole(p, "rate_ppm"))), t(money(web.whole(p, "net"), currency)), t(money(web.whole(p, "tax"), currency))])
+    }
+    if name.is_empty() { name = "tax" }
+    let said: str = if inclusive { "${money(web.whole(v, "gross"), currency)} paid: ${money(tax, currency)} $name." } else { "${money(web.whole(v, "net"), currency)} before tax: ${money(tax, currency)} $name, ${money(web.whole(v, "gross"), currency)} to pay." }
+    cart.html.join([
+        el("p", [], [tag("strong", said)]),
+        table("Parts of the amount", [Column { head: "Part" }, Column { head: "Without tax", num: true }, Column { head: "Tax", num: true }], lines, ""),
+    ])
+}

@@ -10,7 +10,7 @@ priv struct ConfirmHead {
     rate_on_request: bool,
     shipping_total: i64,
     shipping_tax: i64,
-    taxes: str,
+    shipping_parts: str,
     locale: str,
     terms_days: Option<i64>,
 }
@@ -24,6 +24,8 @@ priv struct ConfirmRow {
     discount: i64,
     rate: i64,
     tax_class: str,
+    parts: str,
+    total: i64,
 }
 
 /// Sets the missing prices, recomputes tax and totals, writes the charge and moves the order on.
@@ -36,13 +38,13 @@ pub fn confirm_order(store: str, order: str, input: ConfirmInput) needs { sql.Db
             coalesce(case when shipping_rate->>'kind' = 'collect' then shipping_rate->'place'->'address'->>'region'
                 else shipping_address->>'region' end, '') as region, tax_inclusive as inclusive, tax_exempt as exempt,
             (total_is_partial and shipping_rate is not null and shipping_total = 0) as rate_on_request,
-            shipping_total, shipping_tax, taxes::text as taxes, locale,
+            shipping_total, shipping_tax, shipping_tax_parts::text as shipping_parts, locale,
             (select coalesce((select b.terms_days from company_location b where b.store_id = orders.store_id
                     and b.id = orders.company_location_id), c.terms_days)::bigint
                 from company c where c.store_id = orders.store_id and c.id = orders.company_id and c.status = 'approved') as terms_days
         from orders where store_id = $store and id = $order".query_one<ConfirmHead>()?
     let rows = sql"select l.id, l.quantity::bigint as quantity, l.unit_amount as unit, l.line_charge_amount as charge,
-            l.discount_amount as discount, l.tax_rate_ppm::bigint as rate, coalesce(p.tax_class, 'standard') as tax_class
+            l.discount_amount as discount, l.tax_rate_ppm::bigint as rate, coalesce(p.tax_class, 'standard') as tax_class, l.tax_parts::text as parts, l.total
         from order_line l left join variant v on v.store_id = l.store_id and v.id = l.variant_id
             left join product p on p.store_id = v.store_id and p.id = v.product_id
         where l.store_id = $store and l.order_id = $order order by l.position, l.id".query_as<ConfirmRow>()?
@@ -60,7 +62,6 @@ pub fn confirm_order(store: str, order: str, input: ConfirmInput) needs { sql.Db
     let discount: i64 = 0
     let tax_sum: i64 = 0
     let total: i64 = 0
-    let by_rate: Vec<(i64, i64)> = []
     let checked: Vec<Priced> = []
     for r in rows {
         let unit: Option<i64> = r.unit
@@ -77,67 +78,72 @@ pub fn confirm_order(store: str, order: str, input: ConfirmInput) needs { sql.Db
         checked.push(Priced { was_unit: r.unit, was_charge: r.charge, unit: price, charge })
         let goods: i64 = price * r.quantity + charge
         let kept: i64 = std.num.min(r.discount, goods)
-        let taxed = engine.tax(goods - kept, rate, head.inclusive)?
+        // A line sold with parts keeps their rate rows.
+        let sold = parts_in(r.parts)
+        let parts: Vec<engine.TaxPart> = if r.unit is .Some(_) && !sold.is_empty() {
+            engine.reprice_parts(sold, goods - kept, head.inclusive, false, head.country)?
+        } else {
+            let rule = engine.untaxed_rule(head.country, r.tax_class)
+            if r.unit is .None && !head.exempt {
+                rule = engine.tax_rule(tax_rules.view_of(), head.country, area, r.tax_class)?
+            } else {
+                rule.rate_ppm = rate
+            }
+            engine.tax_parts(goods - kept, rule, head.inclusive, head.exempt)?
+        }
+        let line_tax: i64 = 0
+        let line_net: i64 = 0
+        for p in parts {
+            line_tax += p.tax
+            line_net += p.net
+        }
+        let line_total: i64 = line_net + line_tax
+        let kept_parts = std.json.encode(parts)
         let _ = sql"update order_line set unit_amount = $price, line_charge_amount = $charge, discount_amount = $kept,
-                tax_amount = ${taxed.tax}, tax_rate_ppm = ${rate}::int, total = ${taxed.gross}
+                tax_amount = $line_tax, tax_rate_ppm = ${rate}::int, total = $line_total, tax_parts = ${kept_parts}::jsonb
             where store_id = $store and order_id = $order and id = ${r.id}".exec()?
         subtotal += goods
         discount += kept
-        tax_sum += taxed.tax
-        total += taxed.gross
-        by_rate.push((rate, taxed.tax))
+        tax_sum += line_tax
+        total += line_total
     }
     // Delivery keeps what it was placed with unless staff say a new price.
     let delivery: i64 = head.shipping_total
     let delivery_tax: i64 = head.shipping_tax
-    let delivery_rate: i64 = 0
     if (input.shipping_amount ?? 0) < 0 { fail kit.refuse("invalid_input", "`shipping_amount` is from 0.") }
-    // The delivery's tax is a tax line too, whether or not its price changes.
-    if input.shipping_amount is .Some(_) || delivery_tax > 0 {
-        if !head.exempt {
-            delivery_rate = try {
-                engine.tax_rate(tax_rules.view_of(), head.country, area, "delivery")?
-            } catch {
-                engine.TaxRateMissing { .. } => engine.tax_rate(tax_rules.view_of(), head.country, area, "standard")?,
-                e => fail e,
-            }
-        }
-    }
+    let delivery_parts = parts_in(head.shipping_parts)
     if input.shipping_amount is .Some(said) {
-        let taxed = engine.tax(said, delivery_rate, head.inclusive)?
+        let parts: Vec<engine.TaxPart> = if !delivery_parts.is_empty() {
+            engine.reprice_parts(delivery_parts.clone(), said, head.inclusive, false, head.country)?
+        } else {
+            let rule = engine.untaxed_rule(head.country, "delivery")
+            if !head.exempt {
+                rule = try {
+                    engine.tax_rule(tax_rules.view_of(), head.country, area, "delivery")?
+                } catch {
+                    engine.TaxRateMissing { .. } => engine.tax_rule(tax_rules.view_of(), head.country, area, "standard")?,
+                    e => fail e,
+                }
+            }
+            engine.tax_parts(said, rule, head.inclusive, head.exempt)?
+        }
         delivery = said
-        delivery_tax = taxed.tax
+        delivery_tax = 0
+        for p in parts { delivery_tax += p.tax }
+        delivery_parts = parts
     }
-    if delivery_tax > 0 { by_rate.push((delivery_rate, delivery_tax)) }
+    let kept_delivery = std.json.encode(delivery_parts)
     tax_sum += delivery_tax
     total += if head.inclusive { delivery } else { delivery + delivery_tax }
-    let taxes = std.json.encode(tax_rows(head.taxes, by_rate, o.currency, head.locale)?)
     let _ = sql"update orders set subtotal = $subtotal, discount_total = $discount, shipping_total = $delivery,
-            shipping_tax = $delivery_tax, tax_total = $tax_sum, total = $total, total_is_partial = false, taxes = ${taxes}::jsonb
+            shipping_tax = $delivery_tax, tax_total = $tax_sum, total = $total, total_is_partial = false, shipping_tax_parts = ${kept_delivery}::jsonb
         where store_id = $store and id = $order".exec()?
+    write_taxes(store, order, o.currency, head.locale)?
     let agree: bool = buyer_must_agree(checked, head.rate_on_request, head.shipping_total, delivery)
     start_confirmed(store, order, o, total, head.terms_days, agree)?
     tell_buyer(store, order, mail.Kind.OrderConfirmed, order)?
     kit.emit("order.confirmed", "order", order, kit.empty_object())?
     after_ledger(store, order)?
-}
-
-/// The order's tax lines again: the names it had, the new sums by rate.
-fn tax_rows(before: str, by_rate: Vec<(i64, i64)>, currency: str, locale: str) -> Vec<cart.types.Tax> fails { http.Answered } {
-    let named: Vec<cart.types.Tax> = try { std.json.decode(before)? } catch { _ => [] }
-    let out: Vec<cart.types.Tax> = []
-    let seen: Vec<i64> = []
-    for (rate, _) in by_rate {
-        if seen.contains(rate) { continue }
-        seen.push(rate)
-        let sum: i64 = 0
-        for (other, amount) in by_rate { if other == rate { sum += amount } }
-        if sum == 0 { continue }
-        let name: str = "Tax"
-        for t in named { if t.rate_ppm == rate { name = t.name.clone() } }
-        out.push(cart.types.Tax { name, rate_ppm: rate, amount: .Some(kit.money(sum, currency, locale)) })
-    }
-    out
 }
 
 /// Charged, then paid at once at 0, on account for a company on terms, else waiting 14 days to be

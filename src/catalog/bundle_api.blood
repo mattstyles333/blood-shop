@@ -34,9 +34,10 @@ pub service Bundles {
 
     /// A bundle as a shopper's page needs it, without the choices kept from this buyer. Add it to a cart with `carts.add_bundle`.
     /// - `key`: the bundle.
-    /// Refuses: not_found.
+    /// - `market`: the market's code, which says where stock is counted; left out, the storefront's default.
+    /// Refuses: not_found, invalid_input.
     @http.get(path: "/bundles/{key}")
-    fn bundles_shown(key: str) -> ShownBundle fails { http.Answered }
+    fn bundles_shown(key: str, market: Option<str>) -> ShownBundle fails { http.Answered }
 }
 
 /// One part of a bundle.
@@ -76,7 +77,7 @@ pub struct BundleInput {
 /// A bundle.
 @derive(std.Json, kit.Shape)
 pub struct Bundle {
-    @kit.Shape(example: "frame-and-case")
+    @kit.Shape(example: "frame-and-case", read_only: true)
     pub key: str,
     @kit.Shape(example: "Frame with case")
     pub title: str,
@@ -84,7 +85,7 @@ pub struct Bundle {
     pub prices: Vec<BundlePrice>,
     pub percent_off_bp: Option<i64>,
     /// `active` or `archived`.
-    @kit.Shape(example: "active")
+    @kit.Shape(example: "active", read_only: true)
     pub status: str,
 }
 
@@ -163,9 +164,11 @@ priv struct SkuRow {
 }
 
 /// Those of `skus` the store has, each with whether one bundle's worth can be had now.
-priv fn known_skus(store: str, skus: str, quantity: i64) -> Vec<SkuRow> needs { sql.Db } fails { sql.Error } {
-    sql"select v.sku::text as sku, (v.status = 'active' and p.status = 'active' and (v.stock_policy <> 'tracked'
-                or coalesce((select sum(s.on_hand - s.reserved) from stock s where s.store_id = v.store_id and s.variant_id = v.id), 0) >= $quantity)) as had
+priv fn known_skus(store: str, skus: str, quantity: i64, country: str) -> Vec<SkuRow> needs { sql.Db } fails { sql.Error } {
+    let free = stock.free_of(store, sql"v.id", country)
+    let policy = stock.policy_for(store, country)
+    sql"select v.sku::text as sku, (v.status = 'active' and p.status = 'active' and ($policy <> 'tracked'
+                or $free >= $quantity)) as had
         from variant v join product p on p.store_id = v.store_id and p.id = v.product_id
         where v.store_id = $store and v.sku in (select jsonb_array_elements_text(${skus}::jsonb)::citext)".query_as<SkuRow>()?
 }
@@ -217,7 +220,7 @@ pub layer Bundles.Live: Bundles needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
         try {
             for i in 0u64..input.parts.len() {
                 let skus: Vec<str> = input.parts[i].skus.clone()
-                if known_skus(store, std.json.encode(skus), 1)?.len() < skus.len() {
+                if known_skus(store, std.json.encode(skus), 1, "")?.len() < skus.len() {
                     fail kit.invalid([kit.field_error("parts[$i].skus", "unknown", "No variant has one of these SKUs.")])
                 }
             }
@@ -250,7 +253,7 @@ pub layer Bundles.Live: Bundles needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
         kit.Ctx.made(key)
     }
 
-    fn bundles_shown(key: str) -> ShownBundle fails { http.Answered } {
+    fn bundles_shown(key: str, market: Option<str>) -> ShownBundle fails { http.Answered } {
         let store = kit.need_store()?
         let found = one_bundle(store, key)?
         if found.status != "active" { fail kit.not_found() }
@@ -264,8 +267,9 @@ pub layer Bundles.Live: Bundles needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
                 }
             }
             let available = true
+            let country = stock.market_country(store, kit.need_market(market, .None)?.id)?
             for part in found.parts {
-                if !known_skus(store, std.json.encode(part.skus), part.quantity)?.any({ row => row.had }) { available = false }
+                if !known_skus(store, std.json.encode(part.skus), part.quantity, country)?.any({ row => row.had }) { available = false }
             }
             ShownBundle { bundle: move found, available }
         } catch {

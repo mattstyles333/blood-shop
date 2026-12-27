@@ -1,5 +1,6 @@
 /// An exchange: a return with `replace_with`, made as a change of the same order. The sums are
-/// worked out once, at approval: what comes back against the new lines at today's price. What the
+/// worked out once, at approval: what comes back against the new lines, at the price paid or at
+/// today's (`SwapPrice`). What the
 /// new lines cost beyond it is owed at once; what comes back beyond them is credited when the item
 /// is received, or at once when staff say so.
 namespace order
@@ -10,6 +11,8 @@ priv struct Wished {
     variant: str,
     title: str,
     quantity: i64,
+    /// The options the new line kept, as the buyer sees them.
+    kept: str = "",
 }
 
 /// What an approved exchange came to, in minor units. `credited`: taken off the charge for the
@@ -22,6 +25,127 @@ priv struct Agreed {
     credited: i64,
     lines: Vec<str>,
     change: Option<str> = .None,
+    /// The pricing chosen and what the replacement comes to under each; none on an older one.
+    price: Option<cart.types.SwapPrice> = .None,
+    value_paid: Option<i64> = .None,
+    value_today: Option<i64> = .None,
+    /// The sale's own percentage behind each new line, for exchanging it again.
+    sale: Option<Vec<SaleShare>> = .None,
+}
+
+/// `off` of `gross`, by the new line's cart line.
+@derive(std.Json)
+priv struct SaleShare {
+    line: str,
+    off: i64,
+    gross: i64,
+}
+
+@derive(sql.Row)
+priv struct SaleRow {
+    off: i64,
+    gross: i64,
+}
+
+/// What an exchange carried over to the line it made; none for a line as it was sold.
+priv fn carried(store: str, order: str, line: str) -> Vec<SaleRow> needs { sql.Db } fails { sql.Error } {
+    sql"select (e.s ->> 'off')::bigint as off, (e.s ->> 'gross')::bigint as gross from return_request r
+        cross join lateral jsonb_array_elements(case when jsonb_typeof(r.exchange -> 'sale') = 'array'
+            then r.exchange -> 'sale' else '[]'::jsonb end) as e(s)
+        where r.store_id = $store and r.order_id = $order and e.s ->> 'line' = $line".query_as<SaleRow>()?
+}
+
+/// The options chosen on a cart line.
+priv fn answers_of(store: str, line: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce((select answers::text from cart_line where store_id = $store and id = $line), '{}')".scalar<str>()?
+}
+
+@derive(sql.Row)
+priv struct SoldRow {
+    line: str,
+    cart_line_id: str,
+    product: str,
+    units: i64,
+    quantity: i64,
+    unit: i64,
+    charge: i64,
+    discount: i64,
+}
+
+/// The lines a return brings back, as sold.
+priv fn sold_back(store: str, id: str) -> Vec<SoldRow> needs { sql.Db } fails { sql.Error } {
+    sql"select l.id as line, coalesce(l.cart_line_id, '') as cart_line_id, coalesce(v.product_id, '') as product,
+            r.quantity::bigint as units, l.quantity::bigint as quantity, coalesce(l.unit_amount, 0) as unit,
+            l.line_charge_amount as charge, l.discount_amount as discount
+        from return_line r join order_line l on l.store_id = r.store_id and l.id = r.order_line_id
+        left join variant v on v.store_id = l.store_id and v.id = l.variant_id
+        where r.store_id = $store and r.return_id = $id order by l.position, l.id".query_as<SoldRow>()?
+}
+
+/// The quantity each returned line is priced at today, by its cart line: what comes back of it, or
+/// less where a line of the same product goes out in a smaller number, so both get one price break.
+priv fn compared(store: str, sold: Vec<SoldRow>, added: Vec<str>) -> Map<str, i64> needs { sql.Db } fails { sql.Error } {
+    let out: Map<str, i64> = Map.new()
+    for s in sold {
+        let units: i64 = (out.get_str(s.cart_line_id) ?? 0) + s.units
+        out.insert(s.cart_line_id.clone(), units)
+    }
+    for id in added {
+        let product = sql"select v.product_id from cart_line c join variant v on v.store_id = c.store_id and v.id = c.variant_id
+            where c.store_id = $store and c.id = $id".scalar<str>()?
+        let quantity = sql"select quantity::bigint from cart_line where store_id = $store and id = $id".scalar<i64>()?
+        for s in sold {
+            if s.product == product {
+                let units: i64 = std.num.min(out.get_str(s.cart_line_id) ?? quantity, quantity)
+                out.insert(s.cart_line_id.clone(), units)
+            }
+        }
+    }
+    out
+}
+
+/// What comes off each new line at the price paid, by its cart line.
+/// `like`: the cart line of the line a new one took its options from.
+priv fn paid_off(store: str, order: str, sold: Vec<SoldRow>, view: cart.types.Cart, totals: engine.CartTotals, added: Vec<str>, like: Map<str, str>) -> (Map<str, i64>, Vec<SaleShare>) needs { sql.Db } fails { sql.Error, std.Overflow } {
+    let priced = new_lines(view, totals)
+    let had: Vec<Had> = []
+    for s in sold {
+        let now_unit: Option<i64> = .None
+        let now_charge: i64 = 0
+        for n in priced {
+            if n.id == s.cart_line_id {
+                now_unit = n.unit
+                now_charge = n.charge
+            }
+        }
+        let sale_off: i64 = s.discount
+        let sale_gross: i64 = s.unit * s.quantity + s.charge
+        for c in carried(store, order, s.cart_line_id)? {
+            sale_off = c.off
+            sale_gross = c.gross
+        }
+        had.push(Had {
+            product: s.product.clone(), units: s.units, quantity: s.quantity, unit: s.unit, charge: s.charge,
+            discount: s.discount, sale_off, sale_gross, answers: answers_of(store, s.cart_line_id)?, now_unit, now_charge,
+        })
+    }
+    let going: Vec<Going> = []
+    let ids: Vec<str> = []
+    for n in priced {
+        if !added.contains(n.id) { continue }
+        let product = sql"select v.product_id from cart_line c join variant v on v.store_id = c.store_id and v.id = c.variant_id
+            where c.store_id = $store and c.id = ${n.id}".scalar<str>()?
+        going.push(Going { product, quantity: n.quantity, unit: n.unit ?? 0, charge: n.charge, answers: answers_of(store, like.get_str(n.id) ?? n.id)? })
+        ids.push(n.id.clone())
+    }
+    let kept = kept_discounts(had, going)?
+    let out: Map<str, i64> = Map.new()
+    let shares: Vec<SaleShare> = []
+    for i in 0u64..ids.len() {
+        out.insert(ids[i].clone(), kept[i].off)
+        shares.push(SaleShare { line: ids[i].clone(), off: kept[i].sale, gross: going[i].unit * going[i].quantity + going[i].charge })
+    }
+    (out, shares)
 }
 
 priv fn agreed_of(store: str, id: str) -> Option<Agreed> needs { sql.Db } fails { sql.Error } {
@@ -72,7 +196,7 @@ pub fn wish_swaps(store: str, id: str, wanted: Vec<SwapWish>) needs { sql.Db } f
 
 /// `returns.approve` with `replace_with`: the replacement goes on the order and holds stock, the
 /// sums are worked out and kept. The return is still `requested`; the caller approves it after.
-pub fn approve_exchange(store: str, order: str, id: str, wanted: Vec<cart.CartLineInput>, refund_now: bool, note: str) needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered, engine.BadMoneyInput, std.Overflow, files.MoveRefused } {
+pub fn approve_exchange(store: str, order: str, id: str, wanted: Vec<ReplacementInput>, price: cart.types.SwapPrice, refund_now: bool, note: str) needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered, engine.BadMoneyInput, std.Overflow, files.MoveRefused } {
     let o = lock_rows(store, order)?
     if wanted.len() == 0u64 { fail swap_fault("required", "Name what goes out instead.") }
     let asked = sql"select status from return_request where store_id = $store and id = $id".scalar<str>()?
@@ -95,54 +219,75 @@ pub fn approve_exchange(store: str, order: str, id: str, wanted: Vec<cart.CartLi
     let found = order_cart(store, o, head.storefront_id.clone())?
     let places: Vec<str> = []
     for i in 0u64..wanted.len() { places.push("replace_with[$i]") }
-    let added = cart_lines_for(store, o, order, found.clone(), wanted, places)?
+    let collected: bool = sql"select coalesce((select shipping_rate ->> 'kind' = 'collect' from orders
+        where store_id = $store and id = $order), false)".scalar<bool>()?
+    let country: str = if collected { "" } else { country_of(head.address.clone())? }
+    let (more, kept_from) = keep_options(store, order, o.cart_id, id, wanted)?
+    let added = cart_lines_for(store, o, order, found.clone(), more, places, country)?
+    let like: Map<str, str> = Map.new()
+    for k in kept_from { like.insert(added[k.at].clone(), k.cart_line_id.clone()) }
     let at = found.clone()
     at.status = "open"
     at.shipping_address = head.address.clone()
     at.shipping_rate_code = head.rate_code.clone()
-    let (view, totals) = priced_change(store, o, at, lines.clone(), [], added.clone())?
-    let new = added_lines(view, totals, added.clone(), head.inclusive)?
+    let sold = sold_back(store, id)?
+    let loose = compared(store, sold, added.clone())?
+    lend_answers(store, sold, true)?
+    let (view, totals) = priced_change(store, o, at, lines.clone(), [], added.clone(), loose)?
+    let words: Map<str, str> = Map.new()
+    for k in kept_from { words.insert(added[k.at].clone(), check_kept(store, view, added[k.at], k)?) }
+    let at_today = added_lines(view, totals, added.clone(), head.inclusive, Map.new())?
+    let (less, shares) = paid_off(store, order, sold, view, totals, added.clone(), like)?
+    lend_answers(store, sold, false)?
+    let at_paid = added_lines(view, totals, added.clone(), head.inclusive, less)?
+    let value_today: i64 = 0
+    for n in at_today { value_today += n.total }
+    let value_paid: i64 = 0
+    for n in at_paid { value_paid += n.total }
+    let new = if price == .Paid { at_paid } else { at_today }
 
     let value: i64 = 0
     let subtotal: i64 = 0
+    let discount: i64 = 0
     let tax: i64 = 0
     let items: Vec<Wished> = []
+    let sold: Vec<engine.TaxPart> = []
     let summary_lines: Vec<str> = []
     for n in new {
+        for p in n.parts { sold.push(p.clone()) }
         value += n.total
         subtotal += (n.unit ?? 0) * n.quantity + n.charge
+        discount += n.discount
         tax += n.tax
         let variant: str = n.variant_title ?? ""
         let name: str = if variant.is_empty() || variant == n.title { n.title.clone() } else { "${n.title}, $variant" }
-        items.push(Wished { variant: "", title: name.clone(), quantity: n.quantity })
+        items.push(Wished { variant: "", title: name.clone(), quantity: n.quantity, kept: words.get_str(n.id) ?? "" })
         summary_lines.push("Added: ${n.quantity} x $name")
     }
     let terms = check_company(store, order, o, head.on_terms, before, before - back + value)?
     let had: Vec<str> = []
     for l in lines { had.push(l.id.clone()) }
     place_lines(store, order, o, new.clone(), added.clone())?
+    for k in kept_from { keep_needs(store, order, added[k.at], k)? }
     let written: Vec<str> = []
     for l in change_lines(store, order)? {
         if !had.contains(l.id) { written.push(l.id.clone()) }
     }
 
-    let by_rate: Vec<(i64, i64)> = []
-    for l in change_lines(store, order)? { by_rate.push((l.rate, l.tax)) }
-    if head.shipping_tax > 0 { by_rate.push((delivery_rate_of(store, order, head.address, .None, head.shipping, head.shipping_tax, head.inclusive)?, head.shipping_tax)) }
-    let taxes = std.json.encode(tax_rows(head.taxes, by_rate, o.currency, head.locale)?)
-    let _ = sql"update orders set subtotal = subtotal + $subtotal, tax_total = tax_total + $tax, total = total + $value,
-            taxes = ${taxes}::jsonb, version = version + 1,
+    let _ = sql"update orders set subtotal = subtotal + $subtotal, discount_total = discount_total + $discount, tax_total = tax_total + $tax, total = total + $value,
+            version = version + 1,
             status = case when status = 'completed' then 'confirmed' else status end
         where store_id = $store and id = $order".exec()?
+    write_taxes(store, order, o.currency, head.locale)?
 
-    ledger(store, order, "charge", value, o.currency)?
+    ledger(store, order, "charge", value, o.currency, sold)?
     let credited: i64 = exchange_credit(back, value, refund_now, charge_left(store, order, o.currency)?)
-    ledger(store, order, "credit_note", credited, o.currency)?
+    ledger(store, order, "credit_note", credited, o.currency, returned_parts(store, order, id)?)?
     send_back_on_terms(store, order, credited - value, o.currency)?
-    let kept = std.json.encode(Agreed { back, value, credited, lines: written })
+    let kept = std.json.encode(Agreed { back, value, credited, lines: written, price: .Some(price), value_paid: .Some(value_paid), value_today: .Some(value_today), sale: .Some(shares) })
     let shown = std.json.encode(items)
     let _ = sql"update return_request set exchange = ${kept}::jsonb, replace_with = ${shown}::jsonb,
-            noted_on_account = noted_on_account + $credited where store_id = $store and id = $id".exec()?
+            noted_on_account = noted_on_account + $credited, updated_at = now() where store_id = $store and id = $id".exec()?
 
     let summary = ChangeSummary {
         before, after: before - back + value, delivery_before: 0, delivery_after: 0,
@@ -164,9 +309,9 @@ pub fn exchange_received(store: str, order: str, id: str) needs { sql.Db } fails
     let o = sql"select currency from orders where store_id = $store and id = $order".scalar<str>()?
     let rest: i64 = std.num.min(a.back - a.credited, std.num.max(charge_left(store, order, o)?, 0))
     if rest <= 0 { return }
-    ledger(store, order, "credit_note", rest, o)?
+    ledger(store, order, "credit_note", rest, o, returned_parts(store, order, id)?)?
     send_back_on_terms(store, order, rest, o)?
-    let _ = sql"update return_request set noted_on_account = noted_on_account + $rest where store_id = $store and id = $id".exec()?
+    let _ = sql"update return_request set noted_on_account = noted_on_account + $rest, updated_at = now() where store_id = $store and id = $id".exec()?
     after_ledger(store, order)?
 }
 
@@ -181,6 +326,7 @@ pub fn exchange_dropped(store: str, order: str, id: str) needs { sql.Db } fails 
     if sent || a.credited > a.value {
         fail kit.refuse("invalid_state", "The replacement or the money has already gone: receive the item before you close this.")
     }
+    let given: Vec<engine.TaxPart> = []
     for l in change_lines(store, order)? {
         if !a.lines.contains(l.id) { continue }
         let units: i64 = l.quantity - l.cancelled
@@ -189,10 +335,11 @@ pub fn exchange_dropped(store: str, order: str, id: str) needs { sql.Db } fails 
         let _ = sql"update order_line set cancelled_quantity = cancelled_quantity + $units::int
             where store_id = $store and order_id = $order and id = $line".exec()?
         stock.release_line(store, line, units)?
+        for p in taken_parts(store, order, line, units)? { given.push(p.clone()) }
         let _ = sql"delete from order_need where store_id = $store and order_id = $order and line_id = $line and status = 'open'".exec()?
     }
     let rest: i64 = std.num.min(a.value - a.credited, std.num.max(charge_left(store, order, currency)?, 0))
-    ledger(store, order, "credit_note", rest, currency)?
+    ledger(store, order, "credit_note", rest, currency, given)?
     send_back_on_terms(store, order, rest, currency)?
     let _ = sql"update return_request set noted_on_account = noted_on_account - ${a.credited} where store_id = $store and id = $id".exec()?
     let _ = sql"update orders set version = version + 1 where store_id = $store and id = $order".exec()?
@@ -207,11 +354,16 @@ pub struct ExchangeSums {
     pub value: i64,
     pub owed: i64,
     pub on_terms: bool,
+    pub price: Option<str>,
+    pub value_paid: Option<i64>,
+    pub value_today: Option<i64>,
 }
 
 pub fn exchange_sums(store: str, order: str) -> Vec<ExchangeSums> needs { sql.Db } fails { sql.Error } {
     sql"select r.id, (r.exchange ->> 'back')::bigint as back, (r.exchange ->> 'value')::bigint as value,
-            order_owed(o.store_id, o.id, o.currency) as owed, o.terms_due_at is not null and o.status <> 'cancelled' as on_terms
+            order_owed(o.store_id, o.id, o.currency) as owed, o.terms_due_at is not null and o.status <> 'cancelled' as on_terms,
+            r.exchange ->> 'price' as price, (r.exchange ->> 'value_paid')::bigint as value_paid,
+            (r.exchange ->> 'value_today')::bigint as value_today
         from return_request r join orders o on o.store_id = r.store_id and o.id = r.order_id
         where r.store_id = $store and r.order_id = $order and r.exchange is not null".query_as<ExchangeSums>()?
 }

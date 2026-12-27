@@ -80,14 +80,12 @@ priv fn items(store: str, rows: Vec<ItemRow>) -> Vec<Item> needs { sql.Db } fail
     out
 }
 
-/// The order's page on its storefront. A guest has no account to sign in to, so their link holds
-/// the order token, after `#` so that no server or log sees it (as `/cart.js` links it). `secret`
-/// is the server's token secret; empty for a preview, which gets no token.
+/// The order's page on its storefront. The link always holds the order token, guest or signed in,
+/// hosted page or the storefront's own: a shopper who opens a mail on another device has no session
+/// there. It stands after `#` so that no server or log sees it. `secret` is the server's token
+/// secret; empty for a preview, which gets no token.
 fn page_of(store: str, order: str, secret: str) -> str needs { sql.Db } fails { sql.Error } {
-    // The hosted page opens with the token alone, so there a signed-in shopper's link holds it too.
-    let token: str = sql"select case when $secret <> '' and (o.customer_id is null or not exists (select 1 from storefront f
-                where f.store_id = o.store_id and f.id = o.storefront_id and f.settings->>'order_page' = 'own'))
-            then '#token=ot_' || encode(hmac(o.id, $secret, 'sha256'), 'hex') else '' end
+    let token: str = sql"select case when $secret <> '' then '#token=ot_' || encode(hmac(o.id, $secret, 'sha256'), 'hex') else '' end
         from orders o where o.store_id = $store and o.id = $order".scalar_opt<str>()? ?? ""
     let base: str = sql"select page_base from orders where store_id = $store and id = $order".scalar_opt<str>()? ?? ""
     "$base/orders/$order$token"
@@ -121,6 +119,8 @@ priv struct Placed {
 priv struct ReadyAbout {
     locale: str,
     arrives: Option<cart.types.Arrives> = .None,
+    /// The days it can be collected from.
+    collect: Option<cart.types.Arrives> = .None,
     unsent: bool,
     unknown: bool,
     min: Option<i64> = .None,
@@ -142,6 +142,16 @@ priv fn ready_said(held: str) -> Option<str> {
     let after = cart.line_wait(about.parcel, about.private, about.asked)
     let said = cart.estimate(about.locale.clone(), .Some(days), after, about.arrives.clone())?
     .Some(said.text.clone())
+}
+
+/// The days the checkout gave for collecting. None while the shop waits for something of the buyer's.
+priv fn collect_said(held: str) -> Option<str> {
+    let found: Option<ReadyAbout> = try { .Some(std.json.decode<ReadyAbout>(held)?) } catch { _ => .None }
+    let .Some(about) = found else { return .None }
+    let .Some(days) = about.collect else { return .None }
+    if !about.unsent || about.unknown || about.parcel || about.private || about.asked { return .None }
+    let lang = cart.words.Lang.of(about.locale)
+    .Some(cart.words.filled(lang, .CollectReady, [("d", cart.words.days(lang, days.from.clone(), days.to.clone(), .None))]))
 }
 
 @derive(sql.Row)
@@ -187,7 +197,7 @@ priv fn sold_facts(store: str, order: str, address: str, secret: str, live: bool
             to_char(o.delivery_day, 'YYYY-MM-DD') as day, coalesce(o.shipping_rate->>'kind' = 'collect', false) as collected,
             exists (select 1 from invoice i where i.store_id = o.store_id and i.order_id = o.id and i.kind = 'invoice') as invoiced,
             jsonb_build_object(
-                'locale', o.locale, 'arrives', o.shipping_rate -> 'arrives',
+                'locale', o.locale, 'arrives', o.shipping_rate -> 'arrives', 'collect', o.shipping_rate -> 'ready',
                 'unsent', o.fulfilment_status in ('unfulfilled', 'in_progress'),
                 'min', (select max((shown -> 'lead_days' ->> 'min')::int) from order_line where store_id = o.store_id and order_id = o.id),
                 'max', (select max((shown -> 'lead_days' ->> 'max')::int) from order_line where store_id = o.store_id and order_id = o.id),
@@ -278,7 +288,7 @@ priv fn sold_facts(store: str, order: str, address: str, secret: str, live: bool
     if o.collected {
         for line in place_of(store, order)?.split("\n") { collect.push(line.clone()) }
     }
-    let ready: Option<str> = if o.day is .Some(_) || o.collected { .None } else { ready_said(o.ready.clone()) }
+    let ready: Option<str> = if o.day is .Some(_) { .None } else if o.collected { collect_said(o.ready.clone()) } else { ready_said(o.ready.clone()) }
     Loaded.Ready(Facts.OrderPlaced { order: OrderFacts {
         number: o.number.clone(), page: page_of(store, order, secret)?, currency: o.currency.clone(), items: move lines, sums,
         credit_used: .Some(o.credit_used), paid: .Some(o.paid), held: .Some(held), due: .Some(o.due - held_pays - held), ship_to: move ship_to, collect: move collect,

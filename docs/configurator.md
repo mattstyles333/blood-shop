@@ -55,6 +55,9 @@ A second prism without a first is refused. A product limit on `right_prism` does
 
 ## A PD asked for after ordering
 
+The preset's `pd` field has a `help` that says what a PD is, in millimetres, and where to find it,
+in English, French and German. A translation of `steps.<step>.fields.pd.help` replaces it.
+
 ```json
 {"id":"rx","kind":"form","label":"Prescription","preset":"optical_rx",
  "pd":"optional","pd_blank":"confirm"}
@@ -62,6 +65,10 @@ A second prism without a first is refused. A product limit on `right_prism` does
 
 A blank PD leaves the line priced and buyable, and `Configuration.confirm_pd` names the form
 (`["rx"]`) so the order can ask for it. A product that requires the PD still requires it.
+
+The same holds when the form is typed after ordering, from a photo too: the values are kept and the
+need stays open, `missing: ["pd"]`, until the PD is given. A form whose need is already answered or
+waived is not replaced by one without a PD (422, "Give the PD.").
 
 ## Other products for one prescription
 
@@ -83,3 +90,21 @@ what was typed is neither stored, logged nor cached.
 - **Candidates** are the storefront's other active products with a configurator and a variant in
   stock, on backorder or made as ordered; first those sharing a collection, then the same kind, then
   the nearest listed price.
+
+## Options in an exchange
+
+`returns.approve` with `replace_with` (and a shopper's request for another variant, when it is
+agreed) keeps what was chosen for the line coming back. A replacement sent without `answers`, whose
+product uses the same configurator as that line, gets all of its answers: public, private, files and
+those given after ordering. What the shop has already received is not asked for again; what was
+still owed stays owed. `answers: {}` sends none. An answer the new product does not take is refused
+at `replace_with[i].answers.<step>`. A product
+with another configurator is refused at `replace_with[i].answers` when it is sent without `answers`
+and the returned line had options: nothing is carried between configurators. When several returned lines fit and their answers differ, the
+call is refused at `replace_with[i].like_line`: name the line meant there. A quantity above what
+comes back gives the extra units the same options. The return says what was kept in
+`replace_with[].kept`, private values left out.
+
+`price` says how the exchange is priced. `paid` (the default): of the same product the buyer pays
+what they paid plus the difference at today's price, so the same frame and options in another colour
+at the same price changes nothing. `today`: today's price, with nothing off.

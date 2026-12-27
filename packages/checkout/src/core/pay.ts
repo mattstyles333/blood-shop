@@ -30,6 +30,7 @@ export function paying(store: StoreParts) {
     busy: false,
     message: null as string | null,
     declined: false,
+    cardWrong: false,
     confirming: false,
     taken: false,
     outcome: null as string | null,
@@ -149,6 +150,7 @@ export function paying(store: StoreParts) {
     now.fields = "none";
     now.own = false;
     now.taken = false;
+    now.cardWrong = false;
   }
 
   /** What belongs on screen: how to tell it from what is there, and the message that draws it. */
@@ -168,8 +170,10 @@ export function paying(store: StoreParts) {
       const message = cardMessage(setup, store.locale, cart);
       return message && { key: stable(message), message: async () => message };
     }
+    const at = cart.billing_address ?? cart.shipping_address;
+    const billed = !!at?.postcode;
     const waiting = armedNow();
-    if (waiting) return { key: `order:${waiting.token}`, message: async () => fieldMessage(setup, store.locale, waiting.token) };
+    if (waiting) return { key: `order:${waiting.token}`, message: async () => fieldMessage(setup, store.locale, waiting.token, billed) };
     // An order page draws once its order has answered `submit`.
     if (target) return null;
     const basket = cart as Cart;
@@ -178,11 +182,11 @@ export function paying(store: StoreParts) {
     if (basket.status !== "open" || basket.open_order) return null;
     if (!statusOf(basket, { loading: false, confirming: false, done: false, unsaved: false, quotes: false }).ready) return null;
     return {
-      key: stable({ cart: basket.id, due, use_credit: basket.use_credit, locale: store.locale }),
+      key: stable({ cart: basket.id, due, use_credit: basket.use_credit, locale: store.locale, billed }),
       message: async () => {
         const made = await shop.payment.sessions_create(basket.id, { payment_method: "card", use_credit: basket.use_credit });
         session = { id: made.id, token: made.token };
-        return made.token ? fieldMessage(setup, store.locale, made.token) : null;
+        return made.token ? fieldMessage(setup, store.locale, made.token, billed) : null;
       },
     };
   }
@@ -259,6 +263,7 @@ export function paying(store: StoreParts) {
       hear = done;
       run!({ do: "check", box: "card" }, done, box!);
     });
+    if (told.error && inField()) now.cardWrong = true;
     return !(told.error || told.is === "failed");
   }
 
@@ -270,7 +275,7 @@ export function paying(store: StoreParts) {
     if (!order || !due || (due.amount > 0 && !chosen)) return end("ask_again");
     if (!fromProvider && chosen?.code === "card" && now.fields === "loading") return end("ask_again");
     const at = Date.now();
-    changed({ busy: true, message: null, declined: false });
+    changed({ busy: true, message: null, declined: false, cardWrong: false });
     if (!fromProvider) asked = 0;
     try {
       if (!(await checked(fromProvider))) return end(null);
@@ -330,7 +335,7 @@ export function paying(store: StoreParts) {
     const total = cart.totals.total.amount;
     const due = cart.totals.due?.amount ?? total;
     off = false;
-    changed({ busy: true, message: null, declined: false });
+    changed({ busy: true, message: null, declined: false, cardWrong: false });
     if (!fromProvider) asked = 0;
     try {
       if (!(await checked(fromProvider))) return end(null);
@@ -372,18 +377,62 @@ export function paying(store: StoreParts) {
         await store.read();
         return end(state.changed ? null : "ask_again");
       }
+      if (code === "payment_in_progress" && state.cart) return settling(state.cart, failed(problem).message);
       end(code ?? "network_error", failed(problem).message);
     }
+  }
+
+  /**
+   * Money of this basket may be on its way, as from a card sent in another tab. Nothing is paid
+   * again: the card payment is asked after until it is taken, and then its order is made.
+   */
+  async function settling(cart: Cart, detail: string | null): Promise<unknown> {
+    changed({ confirming: true, busy: false, message: null });
+    const mine = life;
+    // By the clock too: slow answers, or one that never comes, do not stretch the wait.
+    const until = Date.now() + PRESS_LIFE;
+    for (const wait of POLLS) {
+      await sleep(wait * 1000);
+      if (mine !== life) return;
+      const left = until - Date.now();
+      if (left <= 0) break;
+      let made;
+      try {
+        made = await Promise.race([shop.payment.sessions_create(cart.id, { payment_method: "card", use_credit: cart.use_credit }), sleep(left).then(() => null)]);
+        if (mine !== life) return;
+        if (!made) break;
+      } catch (problem) {
+        const { code } = problem as ShopProblem;
+        if (lost(problem) || code === "payment_in_progress" || code === "unavailable") continue;
+        // Ordered meanwhile, or taken for another sum: the basket is read and it is said.
+        await store.read();
+        if (mine !== life) return;
+        changed({ confirming: false });
+        return end(code, failed(problem).message);
+      }
+      await store.read();
+      if (mine !== life) return;
+      changed({ confirming: false });
+      // It can still be paid, so nothing was taken: the shopper may press again.
+      if (made.token || !state.cart) return end("ask_again");
+      session = { id: made.id, token: null };
+      changed({ method: "card", busy: true });
+      return checkout(state.cart, "card", Date.now());
+    }
+    changed({ confirming: false });
+    end("payment_in_progress", detail);
   }
 
   /** Submits the card for an order that exists, after a try that did not pay it. */
   async function again(waiting: NonNullable<typeof armed>) {
     if (now.fields !== "ready") return end("ask_again");
-    changed({ busy: true, message: null, declined: false });
+    changed({ busy: true, message: null, declined: false, cardWrong: false });
     try {
       if (!(await checked(false))) return end(null);
       const order = await shop.orders.get(waiting.order, orderCall(waiting.order));
       if (order.status !== "pending_payment") return done(order);
+      // The provider is working on a payment of it: the card is not sent a second time.
+      if (working(order)) return confirm(order.id);
       await submit(order, waiting);
     } catch (problem) {
       end((problem as ShopProblem).code ?? "network_error", failed(problem).message);
@@ -403,7 +452,7 @@ export function paying(store: StoreParts) {
     return key;
   }
 
-  async function checkout(cart: Cart, code: PaymentCode, at: number) {
+  async function checkout(cart: Cart, code: PaymentCode, at: number): Promise<unknown> {
     const total = cart.totals.total!.amount;
     const outcome = outcomeNow();
     const chosen = methods().find((each) => each.code === code);
@@ -437,6 +486,7 @@ export function paying(store: StoreParts) {
           if (session && !early()) undraw();
           await store.read();
           await giveBack();
+          if (refused === "payment_in_progress" && state.cart) return settling(state.cart, detail);
           return end(refused === "price_changed" ? "total_changed" : refused === "version" ? "ask_again" : refused, detail);
         }
         state.offline = true;
@@ -516,26 +566,51 @@ export function paying(store: StoreParts) {
     if (!message || (action.provider === "revolut" && !asked)) return end("check_orders");
     begin(order.id);
     asked = 0;
-    const told = await new Promise<any>((heard) => {
-      hear = (each) => (each.is === "ended" || each.is === "failed") && heard(each);
-      run!(message, (each) => hear?.(each), box!);
-    });
+    const told = await outcomeOf(order.id, message);
+    if (told.is === "gone") return;
     const ending = told.is === "failed" ? "waiting" : endingOf(action.provider ?? "", told);
     if (ending === "approved" || ending === "waiting") return confirm(order.id);
     over(order.id);
     const is = await shop.orders.get(order.id, orderCall(order.id)).catch(() => null);
     if (is && is.status !== "pending_payment") return done(is);
     await store.read();
+    // Refused or closed while the order still waits on a payment: it may succeed, so nothing is called refused.
+    if (working(is) || (ending === "declined" && is?.payment?.next === "wait")) return confirm(order.id);
     if (ending === "declined") return declined(order.id, is?.payment?.message ?? told.error?.message ?? null);
     end(null, told.error?.message ?? null);
   }
 
+  /**
+   * Sends `message` and waits for how the provider ends. A bank's check may take minutes, so
+   * nothing is paid again: the order is read meanwhile, and after ten silent minutes it is shown.
+   */
+  async function outcomeOf(id: string, message: object): Promise<any> {
+    let open = true;
+    const mine = life;
+    const told = new Promise<any>((heard) => {
+      hear = (each) => (each.is === "ended" || each.is === "failed") && heard(each);
+      run!(message, (each) => hear?.(each), box!);
+    });
+    const watched = (async () => {
+      for (let reads = 0; reads < 60; reads++) {
+        await sleep(10000);
+        if (mine !== life) return { is: "gone" };
+        if (!open) break;
+        const order = await shop.orders.get(id, orderCall(id)).catch(() => null);
+        if (order && order.status !== "pending_payment") return { is: "ended", status: "approved" };
+      }
+      return { is: "ended", status: "waiting" };
+    })();
+    const first = await Promise.race([told, watched]);
+    open = false;
+    // Signed out or another basket meanwhile: that order is not this page's any more.
+    return mine === life ? first : { is: "gone" };
+  }
+
   async function submit(order: Order, waiting: NonNullable<typeof armed>) {
     begin(order.id);
-    const told = await new Promise<any>((heard) => {
-      hear = (each) => (each.is === "ended" || each.is === "failed") && heard(each);
-      run!(submitMessage(waiting.provider, waiting.token, outcomeNow() ?? "paid", order), (each) => hear?.(each), box!);
-    });
+    const told = await outcomeOf(order.id, submitMessage(waiting.provider, waiting.token, outcomeNow() ?? "paid", order));
+    if (told.is === "gone") return;
     // The field could not send it: nothing was taken, and it is drawn again.
     if (told.is === "failed") {
       over(order.id);
@@ -548,6 +623,12 @@ export function paying(store: StoreParts) {
     const is = await shop.orders.get(order.id, orderCall(order.id)).catch(() => null);
     if (is && is.status !== "pending_payment") return done(is);
     await store.read();
+    if (working(is) || (ending === "declined" && is?.payment?.next === "wait")) return confirm(order.id);
+    // The order and its field stay: the next press sends the card for this same order.
+    if (ending === "invalid" && waiting.provider !== "stripe") {
+      now.cardWrong = true;
+      return end(null);
+    }
     if (ending !== "declined") return end(null, told.error?.message ?? told.error ?? null);
     // An order page keeps its field for another try; a basket is given back.
     if (!target) return declined(order.id, is?.payment?.message ?? told.error ?? null);
@@ -577,6 +658,10 @@ export function paying(store: StoreParts) {
     changed({ busy: false, confirming: false, declined: true, message: message ?? null });
   }
 
+  const revolut = (order: Order | null) => order?.payment?.action?.provider === "revolut";
+  /** Revolut is working on a payment of it: nothing may be sent or offered again. */
+  const working = (order: Order | null) => revolut(order) && order?.payment?.next === "wait";
+
   /** Reads until the order says what became of its payment; after a minute it is shown as it is. */
   async function confirm(id: string) {
     begin(id);
@@ -585,6 +670,7 @@ export function paying(store: StoreParts) {
     const mine = {};
     asks.set(id, mine);
     const stopped = () => asks.get(id) !== mine;
+    let waited = false;
     for (const wait of [0, ...POLLS]) {
       await sleep(wait * 1000);
       if (stopped()) return;
@@ -594,6 +680,9 @@ export function paying(store: StoreParts) {
       if (order.status === "cancelled") return declined(id, order.cancel_message);
       if (order.status !== "pending_payment") return done(order);
       if (order.payment?.status === "failed") return declined(id, order.payment.message);
+      // The provider's last word was no: paying again is offered at once, not after a minute.
+      waited ||= working(order);
+      if (waited && (order.payment?.status === "cancelled" || order.payment?.next === "pay_again")) return declined(id, order.payment.error_code ? order.payment.message : null);
       if (order.payment?.error_code && location.search.includes(order.payment.id)) return wants === id ? changed({ confirming: false, declined: true, message: order.payment.message ?? null }) : declined(id, order.payment.message); // Refused on the bank's page this one came back from.
     }
     const order = await shop.orders.get(id, orderCall(id)).catch(() => null);
@@ -769,7 +858,9 @@ export function paying(store: StoreParts) {
       const shipping = addressOf(told.shipping);
       const billing = told.billing?.lines?.some(Boolean) || told.billing?.address?.line1 ? addressOf(told.billing, told.shipping?.name) : null;
       const email = told.billing?.email ?? "";
-      if (!shipping || !email || !last?.totals.total) return send(null);
+      // A sheet for a basket that is collected asks for no address.
+      const collected = !item && !!state.cart?.shipping_options.some((each) => each.selected && each.kind === "collect");
+      if ((!shipping && !collected) || !email || !last?.totals.total) return send(null);
       tell({ busy: true, message: null });
       try {
         let cart = state.cart!;
@@ -814,7 +905,7 @@ export function paying(store: StoreParts) {
             express: {
               email,
               ...((told.shipping?.phone || told.billing?.phone) && { phone: told.shipping?.phone || told.billing.phone }),
-              shipping_address: shipping,
+              ...(shipping && !collected && { shipping_address: shipping }),
               ...(billing && { billing_address: billing }),
               ...((told.rate || last.shipping_option) && { shipping_option: told.rate || last.shipping_option! }),
             },
@@ -836,8 +927,15 @@ export function paying(store: StoreParts) {
         send(null);
         opened = 0;
         if (!item) {
+          // The press closes the card field's session: the field is drawn again.
+          if (session) undraw();
           await store.read();
           emit();
+        }
+        // Money of this basket may be on its way: waited for as after the Pay button.
+        if (!item && (problem as ShopProblem).code === "payment_in_progress" && state.cart) {
+          tell({ busy: false, message: null });
+          return settling(state.cart, failed(problem).message);
         }
         // What changed is said by the page.
         tell({ busy: false, message: !item && state.changed ? null : failed(problem).message });
@@ -955,11 +1053,12 @@ export function paying(store: StoreParts) {
         busy: now.busy,
         message: now.message,
         declined: now.declined,
+        cardWrong: now.cardWrong,
         testOutcome: method()?.provider === "test" ? (outcomeNow() ?? "paid") : null,
       };
     },
     choose(code: PaymentCode) {
-      changed({ method: code, message: null, declined: false });
+      changed({ method: code, message: null, declined: false, cardWrong: false });
     },
     chooseTestOutcome(outcome: string) {
       changed({ outcome });

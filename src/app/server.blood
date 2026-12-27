@@ -19,12 +19,12 @@ priv fn answer(move res: http.Response, id: str, cors: bool) -> http.Outcome {
 }
 
 priv fn finished(move res: http.Response, id: str, cors: bool) -> http.Response {
-    // An MCP error is JSON-RPC's, not a problem document.
-    let rpc: bool = match res.body {
-        http.Body.Text(text) => text.starts_with("{\"jsonrpc\""),
+    // An MCP error is JSON-RPC's, and late work is `/readyz/work`'s own: not problem documents.
+    let own: bool = match res.body {
+        http.Body.Text(text) => text.starts_with("{\"jsonrpc\"") || text.starts_with("{\"status\":\"late\""),
         _ => false,
     }
-    let shaped: http.Response = if rpc { res } else { kit.finish_problem(move res, id) }
+    let shaped: http.Response = if own { res } else { kit.finish_problem(move res, id) }
     let out = shaped.with_header("X-Request-Id", id)
     if !cors { return move out }
     out.with_header("Access-Control-Allow-Origin", "*").with_header("Access-Control-Expose-Headers", "X-Request-Id, Retry-After, ETag, Idempotency-Replayed")
@@ -172,6 +172,17 @@ priv fn reading_of(routes: Vec<kit.Route>, route: kit.Route) -> Option<Reading> 
     .None
 }
 
+/// The route's body check; a `PUT` also knows what the `GET` of its path answers.
+priv fn check_of(routes: Vec<kit.Route>, route: kit.Route) -> Option<kit.BodyCheck> {
+    let .Some(check) = kit.body_check(route) else { return .None }
+    if route.ep.method is http.Method.Put {
+        for other in routes {
+            if single_read(other) && other.ep.path == route.ep.path && kit.reply_of(other) is .Some(read) { check.replies.push(move read) }
+        }
+    }
+    .Some(move check)
+}
+
 priv fn plans_of(routes: Vec<kit.Route>) -> Vec<Plan> {
     let plans: Vec<Plan> = []
     for route in routes {
@@ -186,7 +197,7 @@ priv fn plans_of(routes: Vec<kit.Route>) -> Vec<Plan> {
             keyed: kit.takes_key(route.ep.path) && !kit.reads_only(route.doc.doc),
             read_only: route.ep.method is http.Method.Post && kit.reads_only(route.doc.doc),
             limit: route.ep.max_body ?? kit.MAX_BODY,
-            check: kit.body_check(route),
+            check: check_of(routes, route),
             form: kit.takes_form(route),
             query: kit.query_names(route),
             see: kit.described(route),
@@ -605,6 +616,9 @@ priv fn serve_scoped(plan: Plan, mut req: http.Request, move who: kit.Caller, ap
             if kit.check_body(checked, check, shopper) is .Some(refused) {
                 return Done { res: move refused, store }
             }
+            if kit.moved_address(checked, check, sent_path) is .Some(refused) {
+                return Done { res: move refused, store }
+            }
         }
         // A call from inside counts against whoever made the request it serves.
         let client: str = match outer_client {
@@ -820,12 +834,13 @@ priv fn head_of(status: u16, content_type: str, lines: str) -> http.ResponseHead
 }
 
 /// Runs on a worker thread: the one place a request meets the database.
-priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<Plan>, move box: Toolbox, secret: str, behind_proxy: bool, move counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, move bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>>, move sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>, money: payment.Settings, move waiting: std.sync.Shared<std.sync.Mutex<u64>>, may_wait: u64): http.WorkerHandler needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
+priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<Plan>, move box: Toolbox, secret: str, behind_proxy: bool, move counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, move bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>>, move sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>, money: payment.Settings, move waiting: std.sync.Shared<std.sync.Mutex<u64>>, may_wait: u64, move late: std.sync.Shared<std.sync.Mutex<LateKept>>): http.WorkerHandler needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
     defer close_slots(move slots)
     defer kit.close_counts(move counts)
     defer close_bodies(move bodies)
     defer kit.close_sending(move sending)
     defer payment.close_waiting(move waiting)
+    defer close_late(move late)
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let started = std.sys.Clock.now()
@@ -841,7 +856,7 @@ priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<
         // The route after the last operation is `/readyz`.
         let at = meta.route_id.to_u64()
         let page = is_checkout(at, plans.len())
-        let operation: str = if at < plans.len() { plans[at].operation.clone() } else if at == plans.len() + MCP_ROUTE { "mcp" } else if page { "checkout" } else if is_mail_page(at, plans.len()) { "mail_page" } else if at == plans.len() + FEED_ROUTE { "feed" } else { "readyz" }
+        let operation: str = if at < plans.len() { plans[at].operation.clone() } else if at == plans.len() + MCP_ROUTE { "mcp" } else if page { "checkout" } else if is_mail_page(at, plans.len()) { "mail_page" } else if at == plans.len() + FEED_ROUTE { "feed" } else if at == plans.len() + WORK_ROUTE { "readyz_work" } else { "readyz" }
         let cors = !page && (at >= plans.len() || !kit.admin_path(plans[at].path))
         if at < plans.len() && req.body_bytes().len > plans[at].limit {
             let res = kit.problem_response(kit.problem("payload_too_large", "The body is over ${plans[at].limit} bytes."))
@@ -869,6 +884,8 @@ priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<
                     for_mail_page(req, secret)
                 } else if at == plans.len() + FEED_ROUTE {
                     for_feed(req)
+                } else if at == plans.len() + WORK_ROUTE {
+                    Done { res: work_ready(late, !(mail.Mailer.installation().mode == mail.Mode.Log)), store: "" }
                 } else if at >= plans.len() {
                     Done { res: ready(), store: "" }
                 } else if is_agent_operation(plans[at].operation) {
@@ -951,6 +968,9 @@ priv const MAIL_ROUTE: u64 = 31u64
 /// A buy link's page: GET, then POST.
 priv const BUY_ROUTE: u64 = 28u64
 
+/// `/readyz/work`, counted the same way.
+priv const WORK_ROUTE: u64 = 35u64
+
 priv fn is_mail_page(at: u64, operations: u64) -> bool {
     at >= operations + MAIL_ROUTE && at < operations + MAIL_ROUTE + 2u64
 }
@@ -975,6 +995,7 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
         }
         b.add_with_plan(http.Method.Get, "/readyz", i, http.BodyPlan.Worker { max_bytes: .Some(0u64) })?
         b.add_with_plan(http.Method.Get, "/healthz", i + 1u32, http.BodyPlan.Discard)?
+        b.add_with_plan(http.Method.Get, "/readyz/work", i + WORK_ROUTE.to_u32(), http.BodyPlan.Worker { max_bytes: .Some(0u64) })?
         b.add_with_plan(http.Method.Get, "/openapi.json", i + 2u32, http.BodyPlan.Discard)?
         b.add_with_plan(http.Method.Post, "/mcp", routes.len().to_u32() + MCP_ROUTE.to_u32(), http.BodyPlan.Worker { max_bytes: .Some(transport_cap(MCP_BODY)) })?
         let first: u32 = routes.len().to_u32() + CHECKOUT_ROUTE.to_u32()
@@ -1309,7 +1330,7 @@ pub fn serve(config: Config, money: payment.Settings) needs { http.HostLookup, s
     let work_routes = routes.clone()
     let import_money = money.clone()
     let apple_pay_file: str = money.apple_pay_file.clone()
-    provide { mail.Sender(config.echo_codes, config.mail, std.num.max(config.workers / 2u64, 1u64), std.sync.Shared.new_mutex(0u64)), http.SseHub.None, Work(move slots, move work_routes, move plans, move box, config.token_secret, config.behind_proxy, kit.new_counts(), move bodies, move sending, money, payment.new_waiting(), payment.waiting_limit(config.workers)) } {
+    provide { mail.Sender(config.echo_codes, config.mail, std.num.max(config.workers / 2u64, 1u64), std.sync.Shared.new_mutex(0u64)), http.SseHub.None, Work(move slots, move work_routes, move plans, move box, config.token_secret, config.behind_proxy, kit.new_counts(), move bodies, move sending, money, payment.new_waiting(), payment.waiting_limit(config.workers), new_late()) } {
         let mailer_url: str = runner_money.public_url.clone()
         scope {
             let announced = fork { announce(config.port, count, handle) }

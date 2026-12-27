@@ -1,7 +1,7 @@
 // A stand-in for Revolut's Merchant API and for Stripe's API, written from their documentation,
 // for trying this server without an account. Orders are kept in memory and every name, key and number is invented.
 //   node server.mjs [port]
-// Control: POST /_/pay/<order id> {"outcome":"paid"|"declined","reason":…,"method":"card"|…},
+// Control: POST /_/pay/<order id> {"outcome":"paid"|"declined"|"processing","reason":…,"method":"card"|…},
 //          POST /_/dispute/<order id> {"state":…,"id":<to change one>},
 //          POST /_/fault {"create":"lost"} or {"capture":"lost"|"refused"}, or {"list":"fails"} (the next one only), GET /_/state.
 // Money to be captured later is held by "paid"; {"hold_s":60} ends the hold sooner than 7 days.
@@ -179,7 +179,13 @@ function control(path, body) {
     disputes.set(id, { id, state: body.state ?? "needs_response", amount: order.amount, currency: order.currency, payment });
     return [200, disputes.get(id)];
   }
+  // Revolut is still working on it: no second payment, and no cancel, until the next word.
+  if (body.outcome === "processing") {
+    order.state = "processing";
+    return [200, order];
+  }
   const paid = body.outcome === "paid";
+  if (!paid && order.state === "processing") order.state = "pending";
   const manual = order.capture_mode === "manual";
   order.payments.push({
     id: randomUUID(),
@@ -195,11 +201,14 @@ function control(path, body) {
 
 function create(body) {
   if (!Number.isInteger(body.amount) || !body.currency) return [400, problem("validation")];
+  // Revolut answers 500 to these sent as `null` instead of left out.
+  if (["metadata", "capture_mode", "redirect_url"].some((field) => body[field] === null)) return [500, problem("internal_server_error")];
   const id = randomUUID();
   orders.set(id, {
     ...body,
     id,
     token: `tok_${id}`,
+    made: Date.now(),
     type: "payment",
     state: "pending",
     capture_mode: body.capture_mode ?? "automatic",
@@ -213,8 +222,18 @@ function create(body) {
   return [201, orders.get(id)];
 }
 
+// Past `expire_pending_after` an order stays `pending` and can be cancelled, but can no longer be paid.
+function lapse(order) {
+  const seconds = Number(/^PT(\d+)S$/.exec(order.expire_pending_after ?? "")?.[1]);
+  if (order.state !== "pending" || !seconds || Date.now() < order.made + seconds * 1000) return;
+  delete order.token;
+  delete order.checkout_url;
+}
+
 function change(order, what, body, key) {
   if (what === "cancel") {
+    // Cancelling a cancelled order answers it as it is.
+    if (order.state === "cancelled") return [200, order];
     if (order.state !== "pending" && order.state !== "authorised") return [409, problem("conflict")];
     order.state = "cancelled";
     return [200, order];
@@ -273,6 +292,7 @@ function answer(method, url, headers, body) {
   }
   const order = orders.get(path[2]);
   if (!order) return [404, problem("not_found")];
+  lapse(order);
   if (method === "GET" && path.length === 3) return [200, order];
   return change(order, path[3], body, headers["idempotency-key"]);
 }

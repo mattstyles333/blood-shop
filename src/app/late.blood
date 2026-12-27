@@ -1,0 +1,171 @@
+/// Late work: what the server owes and should have done by now. `GET /readyz/work` names the kinds
+/// over all stores; the checkup counts a store's own. The times are the runner's: an ordinary
+/// retry is not late.
+namespace app
+
+/// How long `/readyz/work` keeps an answer.
+priv const KEPT_NS: u64 = 30000000000u64
+
+/// One kind of late work: `mail`, `webhooks`, `payments` or `jobs`.
+@derive(sql.Row)
+priv struct Late {
+    code: str,
+    n: i64,
+    /// RFC 3339, UTC.
+    since: str,
+}
+
+/// The last answer of `/readyz/work`, shared by the request workers. No status: none yet.
+struct LateKept {
+    until_ns: u64 = 0u64,
+    status: u16 = 0u16,
+    body: str = "",
+}
+
+fn new_late() -> std.sync.Shared<std.sync.Mutex<LateKept>> { std.sync.Shared.new_mutex(LateKept {}) }
+
+fn close_late(move kept: std.sync.Shared<std.sync.Mutex<LateKept>>) {
+    std.sync.Shared.release_mutex(move kept)
+}
+
+priv fn of_store(store: Option<str>) -> sql.Query {
+    match store {
+        .Some(id) => sql"x.store_id = $id",
+        .None => sql"true",
+    }
+}
+
+/// The late work of one store, or of all of them with the runner's own (`jobs`) when `store` is
+/// none. `sends`: the installation's mail leaves it (`MAIL_MODE` smtp or webhook); a store with a
+/// receiver of its own sends whatever that says.
+priv fn late_work(store: Option<str>, sends: bool) -> Vec<Late> needs { sql.Db } fails { sql.Error } {
+    let all: bool = store is .None
+    sql"with turned_away (many) as (
+            -- One address turned away is that address; three are the sender.
+            select count(distinct t.to_email) >= 3 from (
+                select to_email from message where status = 'queued' and last_error in ('rcpt_to', 'webhook_400', 'webhook_422')
+                union all
+                select to_email from message where status = 'failed' and next_at > now() - interval '24 hours'
+                    and last_error in ('rcpt_to', 'webhook_400', 'webhook_422')
+                    and not (last_error = 'rcpt_to' and next_at < created_at + interval '3 days')) t),
+        late (code, since) as (
+            select 'mail', x.created_at from message x
+                where x.status = 'queued' and x.created_at < now() - interval '15 minutes' and ${of_store(store)}
+                    -- A row being sent right now says `interrupted`, whatever it said before.
+                    and not ($all and (coalesce(x.leased_until > now(), false)
+                        or (coalesce(x.last_error, '') in ('rcpt_to', 'webhook_400', 'webhook_422')
+                            and not (select many from turned_away))))
+                    and ($sends or exists (select 1 from store_sending s where s.store_id = x.store_id and s.webhook_url <> ''))
+            union all
+            select 'mail', x.next_at from message x
+                where x.status = 'failed' and x.next_at > now() - interval '24 hours' and ${of_store(store)}
+                    -- An address refused for good (given up young, `next_at` being when) is the
+                    -- shopper's, not late work of the server: staff see it in the checkup.
+                    and not ($all and (coalesce(x.last_error, '') = 'bad_recipient'
+                        or (coalesce(x.last_error, '') = 'rcpt_to' and x.next_at < x.created_at + interval '3 days')
+                        or (coalesce(x.last_error, '') in ('rcpt_to', 'webhook_400', 'webhook_422')
+                            and not (select many from turned_away))))
+                    and ($sends or exists (select 1 from store_sending s where s.store_id = x.store_id and s.webhook_url <> ''))
+            union all
+            select 'webhooks', x.next_at from webhook_endpoint w
+                join webhook_delivery x on x.store_id = w.store_id and x.endpoint_id = w.id
+                where coalesce(current_setting('bloodshop.webhooks', true), '') = 'on' and w.status = 'active' and not w.deleting
+                    and not exists (select 1 from store_sending s where s.store_id = w.store_id and s.webhooks = false)
+                    and x.status = 'pending' and x.next_at < now() - interval '30 minutes' and ${of_store(store)}
+            union all
+            select 'webhooks', x.updated_at from webhook_endpoint w
+                join webhook_delivery x on x.store_id = w.store_id and x.endpoint_id = w.id
+                where coalesce(current_setting('bloodshop.webhooks', true), '') = 'on' and w.status = 'active' and not w.deleting
+                    and not exists (select 1 from store_sending s where s.store_id = w.store_id and s.webhooks = false)
+                    and x.status = 'failed' and x.updated_at > now() - interval '24 hours' and ${of_store(store)}
+            union all
+            select 'payments', x.captured_at from payment_session x
+                where x.state in ('captured', 'refunding') and x.captured_at < now() - interval '15 minutes' and ${of_store(store)}
+            union all
+            select 'payments', x.unrecorded_at from payment x
+                where x.unrecorded_at is not null and x.unrecorded_at < now() - interval '15 minutes' and ${of_store(store)}
+            union all
+            select 'payments', coalesce(x.unrecorded_at, x.created_at) from refund x
+                join payment p on p.store_id = x.store_id and p.id = x.payment_id
+                where x.status = 'pending' and p.provider <> 'manual' and not x.by_hand and ${of_store(store)}
+                    and (x.unrecorded_at < now() - interval '15 minutes'
+                        or (x.provider_ref is null and x.created_at < now() - interval '15 minutes'))
+            union all
+            select 'payments', x.created_at from payment_capture x
+                where x.status = 'pending' and x.created_at < now() - interval '15 minutes' and ${of_store(store)}
+            union all
+            select 'jobs', coalesce((select ran_at from runner_tick), now()) where $all
+                and not exists (select 1 from runner_tick where ran_at > now() - interval '5 minutes')
+            union all
+            -- The payments runner moves `next_at` of a live payment on each time it takes it.
+            select 'jobs', x.next_at from payment x
+                where $all and x.status in ('created', 'requires_action', 'authorised')
+                    and x.provider in ('test', 'stripe', 'revolut') and x.next_at < now() - interval '15 minutes'
+            union all
+            select 'jobs', x.claimed_until from import x
+                where $all and x.finished_at is null and x.claimed_until > '-infinity' and x.claimed_until < now() - interval '15 minutes'
+            union all
+            select 'jobs', x.claimed_until from export x
+                where $all and x.status = 'waiting' and x.claimed_until > '-infinity' and x.claimed_until < now() - interval '15 minutes'
+            union all
+            select 'jobs', x.claimed_until from bulk_change x
+                where $all and x.status in ('preparing', 'running') and x.claimed_until > '-infinity'
+                    and x.claimed_until < now() - interval '15 minutes'
+            union all
+            select 'jobs', x.claimed_until from planned_change x
+                where $all and x.status = 'planned' and x.claimed_until > '-infinity' and x.claimed_until < now() - interval '15 minutes')
+        select code, count(*)::bigint as n, to_char(min(since) at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as since
+            from late group by code order by code".query_as<Late>()?
+}
+
+priv fn work_reply(status: u16, body: str) -> http.Response {
+    if status == 0u16 { return unavailable() }
+    json_response(status, body.clone())
+}
+
+/// `GET /readyz/work`: codes only, no counts, names or IDs, as it needs no key. The database is
+/// read at most once in 30 s (a few times over while there is no answer yet).
+priv fn work_ready(kept: std.sync.Shared<std.sync.Mutex<LateKept>>, sends: bool) -> http.Response needs { sql.Db, std.sys.Clock } {
+    let now: u64 = std.sys.Clock.now()
+    let (fresh, status, body) = std.sync.Shared.with_mutex(kept, |mut held: LateKept| -> (bool, u16, str) {
+        let fresh: bool = now < held.until_ns && held.status != 0u16
+        // Others go on with the old answer while this one reads.
+        if !fresh && held.status != 0u16 { held.until_ns = now + KEPT_NS }
+        (fresh, held.status, held.body.clone())
+    })
+    if fresh { return work_reply(status, body) }
+    try {
+        let codes: Vec<str> = []
+        for late in late_work(.None, sends)? { codes.push(late.code.clone()) }
+        let status: u16 = if codes.len() == 0u64 { 200u16 } else { 503u16 }
+        let body: str = if codes.len() == 0u64 { "{\"status\":\"ok\"}" } else { "{\"status\":\"late\",\"late\":${std.json.encode(codes)}}" }
+        std.sync.Shared.with_mutex(kept, |mut held: LateKept| {
+            held.until_ns = now + KEPT_NS
+            held.status = status
+            held.body = body.clone()
+        })
+        work_reply(status, body)
+    } catch {
+        _ => {
+            // No old answer is given for a database that does not answer.
+            std.sync.Shared.with_mutex(kept, |mut held: LateKept| { held.status = 0u16 })
+            unavailable()
+        },
+    }
+}
+
+/// The checkup's findings for one store's late work. Nothing when it cannot be read.
+priv fn late_findings(store: str, sends: bool) -> Vec<agent.CheckupFinding> needs { sql.Db } {
+    let found: Vec<agent.CheckupFinding> = []
+    let late: Vec<Late> = try { late_work(.Some(store.clone()), sends)? } catch { _ => [] }
+    for one in late {
+        let (code, what, how): (str, str, str) = match one.code {
+            "mail" => ("late_mail", "Customer mails waiting over 15 minutes or given up in the last day", "GET /v1/admin/messages?status=queued and ?status=failed&days=1 say why; POST /v1/admin/sending/test tries the sender"),
+            "webhooks" => ("late_webhooks", "Webhook deliveries overdue by 30 minutes or given up in the last day", "GET /v1/admin/webhooks, then GET /v1/admin/webhooks/{id}/deliveries says why; POST /v1/admin/webhooks/{id}/deliveries/{event_id}/redeliver sends one again"),
+            "payments" => ("late_payments", "Money taken with no order or not written to it, or a refund or capture without the provider's answer, for over 15 minutes", "GET /v1/admin/payment_sessions lists money with no order (POST /v1/admin/payment_sessions/{id}/refund gives it back); GET /v1/admin/orders/{id} shows an order's payments and refunds; look at the provider's account"),
+            _ => continue,
+        }
+        found.push(agent.CheckupFinding { code: code.clone(), blocks_sale: false, shopper_sees: "$what: ${one.n}, the oldest since ${one.since}.", how: how.clone() })
+    }
+    found
+}

@@ -14,6 +14,34 @@ pub struct Sum {
     overflow: bool,
     lead: Option<engine.LeadRange>,
     problems: Vec<engine.Next>,
+    /// The document's tax class, and that of the option being priced; empty for none.
+    doc_class: str = "",
+    own_class: str = "",
+    /// The amounts above that are of a class other than the product's.
+    classes: Vec<ClassSum> = [],
+}
+
+/// The priced parts of one tax class.
+pub struct ClassSum {
+    tax_class: str,
+    unit: i64,
+    side: i64,
+    line: i64,
+}
+
+/// Counts an amount toward the tax class it is priced under. An amount too large to hold is
+/// already refused by [[add_amount]].
+priv fn add_class(mut s: Sum, charge: engine.Charge, amount: i64) {
+    let class: str = if s.own_class.is_empty() { s.doc_class.clone() } else { s.own_class.clone() }
+    if class.is_empty() || amount == 0 { return }
+    let at: u64 = 0u64
+    while at < s.classes.len() && s.classes[at].tax_class != class { at += 1u64 }
+    if at == s.classes.len() { s.classes.push(ClassSum { tax_class: class, unit: 0, side: 0, line: 0 }) }
+    match charge {
+        .Line => s.classes[at].line = s.classes[at].line.saturating_add(amount),
+        .Unit => s.classes[at].unit = s.classes[at].unit.saturating_add(amount),
+        .Side => s.classes[at].side = s.classes[at].side.saturating_add(amount),
+    }
 }
 
 pub fn trouble(mut s: Sum, code: str, message: str, field: str) {
@@ -120,7 +148,10 @@ priv fn part(
             .Some(n)
         },
     }
-    if amount is .Some(n) { add_amount(mut s, charge, n) }
+    if amount is .Some(n) {
+        add_amount(mut s, charge, n)
+        add_class(mut s, charge, n)
+    }
     s.lines.push(engine.PriceLine {
         id: key.clone(),
         label: label.clone(),
@@ -180,7 +211,9 @@ pub fn price_step(
                     wait_for_staff(mut s, "answers.${step.id}")
                 }
                 add_lead(mut s, option.lead_days)
+                s.own_class = option.tax_class.clone()
                 price_option(mut s, step.id, option, included, checked, facts, prices)
+                s.own_class = ""
             }
         },
         .Written(_) => {

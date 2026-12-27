@@ -71,6 +71,15 @@ priv fn ask_for_pd(store: str, order: str, line: str, steps: Vec<str>) needs { s
             and field in (select jsonb_array_elements_text(${fields}::jsonb))".exec()?
 }
 
+/// A form that a file replaced is gone, so its open need no longer asks for the PD alone: it asks
+/// for the whole answer, which the file leaves with staff.
+priv fn ask_whole(store: str, order: str, line: str, steps: Vec<str>) needs { sql.Db } fails { sql.Error } {
+    let fields = std.json.encode(steps)
+    let _ = sql"update order_need set kind = 'deferred', updated_at = now()
+        where store_id = $store and order_id = $order and line_id = $line and status = 'open' and kind = 'confirm_pd'
+            and field in (select jsonb_array_elements_text(${fields}::jsonb))".exec()?
+}
+
 priv fn settle_needs(store: str, order: str, line: str, steps: Vec<str>, status: str) needs { sql.Db } fails { sql.Error } {
     let fields = std.json.encode(steps)
     let _ = sql"update order_need set status = $status, answered_at = now(), updated_at = now()
@@ -239,10 +248,264 @@ pub fn answer_line(order: str, line: str, sent: str, who: Answerer) needs { sql.
         .None => .None,
     }
     save_line(store, line, object_text(keep), shown)?
-
     let settled = closes(names, pd_left, pairs)
     ask_for_pd(store, order, line, pd_left)?
     settle_needs(store, order, line, settled, "answered")?
+}
+
+/// The other ways of answering what `step` answers: the file a form is read from, or the forms
+/// read from a file.
+priv fn other_ways(step: str, pairs: Vec<(str, str)>) -> Vec<str> {
+    let out: Vec<str> = []
+    for pair in pairs {
+        let (form, file) = pair.clone()
+        if form == step { out.push(file.clone()) }
+        if file == step { out.push(form.clone()) }
+    }
+    out
+}
+
+priv fn waived_there(store: str, order: str, line: str, steps: Vec<str>) -> bool needs { sql.Db } fails { sql.Error } {
+    let fields = std.json.encode(steps)
+    sql"select exists (select 1 from order_need where store_id = $store and order_id = $order and line_id = $line and status = 'waived'
+        and field in (select jsonb_array_elements_text(${fields}::jsonb)))".scalar<bool>()?
+}
+
+/// Whether the line's public answer of this step is already this value.
+priv fn same_public(store: str, line: str, step: str, value: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce((coalesce(c.answers, '{}'::jsonb) || coalesce(l.answers, '{}'::jsonb)) -> ${step}::text = ${value}::jsonb, false)
+        from order_line l left join cart_line c on c.store_id = l.store_id and c.id = l.cart_line_id
+        where l.store_id = $store and l.id = $line".scalar<bool>()?
+}
+
+priv fn drop_public(store: str, line: str, step: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update order_line set answers = answers - ${step}::text where store_id = $store and id = $line".exec()?
+}
+
+/// Staff put another answer where one is already there (or was waived). `field` is the step the
+/// new answer goes into; the other way's answer no longer counts. False when the same answer is
+/// already there. The caller has locked the order and checked that the line may change.
+pub fn replace_answer(order: str, line: str, field: str, sent: str) -> bool needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    let store = kit.need_store()?
+    if no_answer(sent) { fail refused("answer", "required", "Give the answer itself.") }
+    if replace_custom(order, line, field, sent)? is .Some(changed) { return changed }
+    let found = answered_line(store, order, line)?
+    let .Some(row) = found else { fail refused("line_id", "unknown", "This order has no such line that takes answers.") }
+    let sold = configurator.sold_setup(store, row.product_id, row.version_id.clone(), row.limits.clone(), row.facts.clone())?
+    let .Some(setup) = sold else { fail kit.refuse("conflict", "What this line was sold with cannot be read. Ask the shop.") }
+    let ctx = price.Context {
+        store_id: store.clone(), market_id: market_id(store, row.market_code)?, currency: row.currency.clone(),
+        base_currency: row.currency.clone(), tax_inclusive: row.tax_inclusive, sees: true, company: row.company_id.clone(), customer: row.customer_id.clone(),
+        locale: row.locale.clone(), now: kit.Ctx.caller().now.clone(),
+    }
+    let own = price.rows(ctx, [price.Wanted { variant_id: row.variant_id.clone(), quantity: row.quantity }])?
+    let base = price.key_price(own[0u64])
+    let files_there: Map<str, str> = Map.new()
+    for f in files.attached(files.Parent.Order(order.clone()))? { files_there.insert(f.id.clone(), f.content_type.clone()) }
+    let quantity = row.quantity.to_u32()
+    let ready = configurator.ready(ctx, setup, base, quantity, files_there)?
+    let .Some(r) = ready else { fail kit.refuse("conflict", "What this line was sold with cannot be read. Ask the shop.") }
+    if !r.doc.steps.any({ s => s.id == field }) { fail refused("answers.$field", "not_asked", "This line has no such question.") }
+    let pairs = photo_pairs(r.doc)
+    let others = other_ways(field, pairs)
+
+    let before = object_members(row.public)?
+    for held in files.read_answers(files.Line.Order(line.clone()))? { before.insert(held.field.clone(), held.value.clone()) }
+    let ways: Vec<str> = [field.clone()]
+    for name in others { ways.push(name.clone()) }
+    let there = ways.any({ name => match before.get_view_str(name) {
+        .Some(v) => !no_answer(v.to_owned().text),
+        .None => false,
+    } })
+    if !there && !waived_there(store, order, line, ways)? {
+        fail refused("answers.$field", "nothing_to_replace", "Nothing is there to replace: use needs/{need}/answer.")
+    }
+    // A form hidden from a shopper who chose the file is asked only while the file step is answered
+    // or left for later: where the form is typed instead, the file step says "later".
+    let later: Vec<str> = []
+    if is_typed(field, pairs) {
+        for name in others {
+            if before.get_view_str(name) is .Some(_) && r.doc.steps.any({ s => s.id == name && s.may_defer }) { later.push(name.clone()) }
+        }
+    }
+    let after = object_members(object_text(before))?
+    for name in others {
+        if later.contains(name) { after.insert(name.clone(), kit.json("{\"defer\":true}")) }
+        else if !is_typed(field, pairs) { let _ = after.remove(name.clone()) }
+    }
+    after.insert(field.clone(), kit.json(sent.clone()))
+
+    let done = configurator.evaluate(ctx, setup, base, quantity, files_there, parsed(object_text(after))?)?
+    let .Some(with) = done else { fail kit.refuse("conflict", "What this line was sold with cannot be read. Ask the shop.") }
+    let c = with.configuration.clone()
+    if !c.valid {
+        let wrong: Vec<engine.ProblemField> = []
+        for p in c.problems {
+            if p.code == "needs_confirmation" { continue }
+            let tail: str = (p.field ?? "").clone()
+            let at: str = if tail.len() == 0u64 { "answers" } else if tail.starts_with("answers.") { tail.clone() } else { "answers.$tail" }
+            wrong.push(kit.field_error(at, p.code.clone(), p.message.clone()))
+        }
+        if wrong.len() == 0u64 { wrong.push(kit.field_error("answers", "invalid", "Check these answers.")) }
+        fail kit.invalid(wrong)
+    }
+    let gaps = still_missing([field.clone()], c.problems.clone())
+    if gaps.len() > 0u64 { fail kit.invalid(gaps) }
+    // A form typed without its PD: an open question goes on asking for it, a closed one cannot.
+    let open = open_steps(store, order, line)?
+    let pd_left: Vec<str> = []
+    if c.confirm_pd.contains(field.clone()) && is_typed(field, pairs) {
+        if !open.contains(field.clone()) { fail refused("answers.$field.pd", "required", "Give the PD.") }
+        pd_left.push(field.clone())
+    }
+    let earlier = configurator.evaluate(ctx, setup, base, quantity, files_there, parsed(object_text(before))?)?
+    let was: Option<str> = match earlier {
+        .Some(e) => price_of(e.configuration),
+        .None => .None,
+    }
+    if price_effect(was, price_of(c)) == PriceEffect.Changes {
+        fail refused("answers.$field", "price_would_change", "This answer would change the price. Cancel the line and order it again, or settle the difference first.")
+    }
+
+    let public = object_members(with.public.text)?
+    let secret = object_members(with.private.text)?
+    let holder = files.Line.Order(line.clone())
+    let same = match secret.get_view_str(field) {
+        .Some(v) => files.answer_is(holder, field, v.to_owned().text)?,
+        .None => match public.get_view_str(field) {
+            .Some(v) => same_public(store, line, field, v.to_owned().text)?,
+            .None => false,
+        },
+    }
+    let other_counts = others.any({ name => match before.get_view_str(name) {
+        .Some(v) => !no_answer(v.to_owned().text),
+        .None => false,
+    } })
+    if same && !other_counts { return false }
+
+    for name in others {
+        if later.contains(name) {
+            files.put_answers(files.Line.Order(line.clone()), [files.Answer { field: name.clone(), value: kit.json("{\"defer\":true}") }])?
+        } else if !is_typed(field, pairs) {
+            files.drop_answer(files.Line.Order(line.clone()), name)?
+            drop_public(store, line, name)?
+        }
+    }
+    let keep: Map<str, kit.Json> = Map.new()
+    if public.get_view_str(field) is .Some(v) { keep.insert(field.clone(), v.to_owned()) }
+    if secret.get_view_str(field) is .Some(v) {
+        files.put_answers(files.Line.Order(line.clone()), [files.Answer { field: field.clone(), value: v.to_owned() }])?
+    }
+    let shown: Option<str> = match row.configuration {
+        .Some(text) => {
+            let held: cart.types.Configuration = try { std.json.decode<cart.types.Configuration>(text)? } catch { _ => fail sql.Error.Decode }
+            held.complete = c.complete
+            held.valid = c.valid
+            held.visible_steps = c.visible_steps.clone()
+            held.hidden_fields = c.hidden_fields.clone()
+            held.confirm_pd = c.confirm_pd.clone()
+            held.problems = c.problems.clone()
+            held.summary = c.summary.clone()
+            .Some(std.json.encode(held))
+        },
+        .None => .None,
+    }
+    save_line(store, line, object_text(keep), shown)?
+    ask_for_pd(store, order, line, pd_left)?
+    // `others` of a file are the forms read from it, dropped above.
+    if !is_typed(field, pairs) { ask_whole(store, order, line, others)? }
+    settle_needs(store, order, line, closes([field.clone()], pd_left, pairs), "answered")?
+    true
+}
+
+/// Whether `step` is typed: not the file another step is read from.
+priv fn is_typed(step: str, pairs: Vec<(str, str)>) -> bool {
+    !pairs.any({ pair => { let (_, file) = pair.clone()
+        file == step } })
+}
+
+@derive(sql.Row)
+priv struct LineId {
+    id: str,
+    sent: bool,
+}
+
+@derive(sql.Row)
+priv struct StepState {
+    id: str,
+    status: str,
+}
+
+priv fn asked_of(states: Vec<StepState>, fields: Vec<str>) -> bool {
+    for s in states { if s.status == "open" && fields.contains(s.id) { return true } }
+    false
+}
+
+priv fn known_of(states: Vec<StepState>, held: Vec<StepState>, fields: Vec<str>) -> bool {
+    for s in states { if s.status == "waived" && fields.contains(s.id) { return true } }
+    for h in held { if fields.contains(h.id) { return true } }
+    false
+}
+
+/// What staff can type or add on the lines of an order nothing of which was sent. No value is in it.
+pub fn answerable(store: str, order: str) -> Vec<StaffAnswerable> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    let out: Vec<StaffAnswerable> = []
+    let lines = sql"select l.id, l.shipped_quantity > 0 as sent from order_line l join orders o on o.store_id = l.store_id and o.id = l.order_id
+        where l.store_id = $store and l.order_id = $order and o.status <> 'cancelled' 
+            and l.cancelled_quantity < l.quantity
+            and (exists (select 1 from order_need n where n.store_id = l.store_id and n.line_id = l.id)
+                or exists (select 1 from private_answer a where a.store_id = l.store_id and a.order_line_id = l.id))
+        order by l.position, l.id".query_as<LineId>()?
+    let customs = custom_steps(store, order)?
+    for line in lines {
+        let states = sql"select field as id, status from order_need where store_id = $store and order_id = $order and line_id = ${line.id}"
+            .query_as<StepState>()?
+        let held = sql"select field as id, 'held' as status from private_answer where store_id = $store and order_line_id = ${line.id}
+                and value is not null and value <> '{\"defer\":true}'::jsonb".query_as<StepState>()?
+        let mine = customs.any({ c => c.line_id == line.id })
+        if mine {
+            for c in customs {
+                if c.line_id != line.id { continue }
+                let open = asked_of(states, [c.step.id.clone()])
+                let there = states.any({ s => s.status == "waived" }) || held.len() > 0u64
+                if open || there { out.push(StaffAnswerable { line_id: line.id.clone(), input: c.step.clone(), replaces: !open || known_of([], held, [c.step.id.clone()]) }) }
+            }
+            continue
+        }
+        let found = answered_line(store, order, line.id)?
+        let .Some(row) = found else { continue }
+        let sold = configurator.sold_setup(store, row.product_id, row.version_id.clone(), row.limits.clone(), row.facts.clone())?
+        let .Some(setup) = sold else { continue }
+        let ctx = price.Context {
+            store_id: store.clone(), market_id: "", currency: row.currency.clone(), base_currency: row.currency.clone(),
+            tax_inclusive: row.tax_inclusive, sees: true, company: .None, locale: row.locale.clone(), now: kit.Ctx.caller().now.clone(),
+        }
+        let none: Map<str, str> = Map.new()
+        let ready = configurator.ready(ctx, setup, .None, 1u32, none)?
+        let .Some(r) = ready else { continue }
+        let tree: Option<engine.configure.ResolvedDoc> = try {
+            .Some(engine.configure.resolve(r.doc, r.limits, r.facts, r.prices, row.market_code)?)
+        } catch {
+            _ => .None,
+        }
+        let .Some(tree) = tree else { continue }
+        let pairs = photo_pairs(r.doc)
+        for step in tree.steps {
+            let ways: Vec<str> = [step.id.clone()]
+            for other in other_ways(step.id, pairs) { ways.push(other.clone()) }
+            let open = asked_of(states, ways)
+            if !open && !known_of(states, held, ways) { continue }
+            out.push(StaffAnswerable { line_id: line.id.clone(), input: kit.sent_step(step.clone(), kit.Ctx.locale()), replaces: !open || known_of([], held, [step.id.clone()]) })
+        }
+    }
+    // Nothing is replaced on a line of which something was sent.
+    let sent_lines: Vec<str> = []
+    for line in lines { if line.sent { sent_lines.push(line.id.clone()) } }
+    let kept: Vec<StaffAnswerable> = []
+    for one in out {
+        if !(one.replaces && sent_lines.contains(one.line_id)) { kept.push(one.clone()) }
+    }
+    kept
 }
 
 /// Staff waive the open need of one step: nothing is asked and nothing holds shipping.

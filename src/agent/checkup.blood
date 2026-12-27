@@ -36,10 +36,42 @@ pub struct FactZone {
 @derive(std.Json)
 pub struct FactTaxRates {
     pub data: Vec<FactTaxRate> = [],
+    pub page: FactNext = FactNext {},
+}
+
+@derive(std.Json)
+pub struct FactNext {
+    pub next_cursor: Option<str> = .None,
 }
 
 @derive(std.Json)
 pub struct FactTaxRate {
+    pub country: str = "",
+    pub tax_class: str = "",
+    pub rate_ppm: i64 = 0,
+}
+
+@derive(std.Json)
+pub struct FactTaxClasses {
+    pub data: Vec<FactTaxClass> = [],
+}
+
+@derive(std.Json)
+pub struct FactTaxClass {
+    pub code: str = "",
+    pub products: i64 = 0,
+    pub rates: i64 = 0,
+    pub custom_lines: i64 = 0,
+    pub configurators: i64 = 0,
+}
+
+@derive(std.Json)
+pub struct FactRegistrations {
+    pub data: Vec<FactRegistration> = [],
+}
+
+@derive(std.Json)
+pub struct FactRegistration {
     pub country: str = "",
 }
 
@@ -64,6 +96,7 @@ pub struct FactPicture {
 pub struct FactSettings {
     pub contact: FactContact = FactContact {},
     pub policies: Vec<FactPolicy> = [],
+    pub old_data_late: bool = false,
 }
 
 @derive(std.Json)
@@ -93,6 +126,18 @@ pub struct FactEndpoints {
     pub data: Vec<std.json.Value> = [],
 }
 
+@derive(std.Json)
+pub struct FactPlaces {
+    pub data: Vec<FactPlace> = [],
+}
+
+@derive(std.Json)
+pub struct FactPlace {
+    pub countries: Vec<str> = [],
+    pub also_elsewhere: bool = true,
+    pub status: str = "active",
+}
+
 /// What was read for one storefront.
 pub struct FactCheck {
     pub storefront: str = "main",
@@ -100,6 +145,10 @@ pub struct FactCheck {
     pub markets: Vec<FactAdminMarket> = [],
     pub zones: Vec<FactZone> = [],
     pub taxed: Vec<FactTaxRate> = [],
+    pub places: Vec<FactPlace> = [],
+    pub classes: Vec<FactTaxClass> = [],
+    /// Countries the shop is registered in for tax; none when they could not be read.
+    pub registered: Option<Vec<str>> = .None,
     pub products: Vec<FactAdminProduct> = [],
     pub price_problems: u64 = 0u64,
     pub planned_refused: u64 = 0u64,
@@ -212,6 +261,58 @@ priv fn delivered(zones: Vec<FactZone>, country: str) -> bool {
     false
 }
 
+/// Whether some active stock location may send to `country`. A shop that has none read says so
+/// elsewhere.
+priv fn stocked(places: Vec<FactPlace>, country: str) -> bool {
+    if places.len() == 0u64 { return true }
+    for place in places {
+        if place.status != "active" { continue }
+        if place.also_elsewhere || place.countries.len() == 0u64 || place.countries.contains(country.clone()) { return true }
+    }
+    false
+}
+
+priv fn has_rate(rates: Vec<FactTaxRate>, country: str, tax_class: str) -> bool {
+    for rate in rates {
+        if rate.country == country && rate.tax_class == tax_class { return true }
+    }
+    false
+}
+
+priv fn charged(rates: Vec<FactTaxRate>, country: str) -> bool {
+    for rate in rates {
+        if rate.country == country && rate.rate_ppm > 0 { return true }
+    }
+    false
+}
+
+/// Classes without a rate where the shop charges tax, rates nobody uses, and countries it charges
+/// tax in without saying it is registered there. `countries` are those it sells to.
+priv fn tax_findings(mut found: Vec<CheckupFinding>, facts: FactCheck, countries: Vec<str>) {
+    for class in facts.classes {
+        if class.products > 0 || class.custom_lines > 0 || class.configurators > 0 {
+            let without: Vec<str> = []
+            for country in countries {
+                if taxed(facts.taxed, country) && !has_rate(facts.taxed, country, class.code) { without.push(country.clone()) }
+            }
+            if without.len() > 0u64 {
+                finding(mut found, "class_without_rate", true, "Goods of tax class ${class.code} cannot be bought in ${comma(without, 8u64)}.", "PUT /v1/admin/tax_rates with tax_class ${class.code} for each of these countries; a rate of 0 if the goods bear no tax there")
+            }
+        } else if class.rates > 0 && class.code != "standard" && class.code != "delivery" {
+            finding(mut found, "unused_tax_rate", false, "Nothing; but no goods are of tax class ${class.code}, which has rates.", "PUT /v1/admin/products/{handle} with tax_class ${class.code} (it replaces the product: send all of it), or DELETE /v1/admin/tax_rates if they are not needed")
+        }
+    }
+    if facts.registered is .Some(registered) {
+        let unregistered: Vec<str> = []
+        for country in countries {
+            if charged(facts.taxed, country) && !registered.contains(country.clone()) { unregistered.push(country.clone()) }
+        }
+        if unregistered.len() > 0u64 {
+            finding(mut found, "no_tax_registration", false, "Nothing; but invoices for ${comma(unregistered, 8u64)} name no registration of that country.", "PUT /v1/admin/tax_registrations/{country} with your number there, if you are registered")
+        }
+    }
+}
+
 priv fn taxed(rates: Vec<FactTaxRate>, country: str) -> bool {
     for rate in rates {
         if rate.country == country { return true }
@@ -271,11 +372,15 @@ pub fn checkup(facts: FactCheck, served: Vec<Served>) -> Checkup {
     }
     let missing: Vec<str> = []
     let untaxed: Vec<str> = []
+    let unserved: Vec<str> = []
+    let sold_to: Vec<str> = []
     for market in facts.markets {
         if market.status != "active" || !facts.front.markets.contains(market.code.clone()) { continue }
         for country in market.countries {
+            sold_to.push(country.clone())
             if !delivered(facts.zones, country) { missing.push(country.clone()) }
             if !taxed(facts.taxed, country) { untaxed.push(country.clone()) }
+            if !stocked(facts.places, country) { unserved.push(country.clone()) }
         }
     }
     if missing.len() > 0u64 {
@@ -284,6 +389,10 @@ pub fn checkup(facts: FactCheck, served: Vec<Served>) -> Checkup {
     if untaxed.len() > 0u64 {
         finding(mut found, "no_tax_rate", false, "No tax is charged in ${comma(untaxed, 8u64)}; right only if the shop charges none there.", "PUT /v1/admin/tax_rates")
     }
+    if unserved.len() > 0u64 {
+        finding(mut found, "no_stock_place", true, "Nothing with counted stock can be bought for ${comma(unserved, 8u64)}: no stock location sends there.", "PUT /v1/admin/locations/{code} naming these in countries, or with also_elsewhere true")
+    }
+    tax_findings(mut found, facts, sold_to)
     if facts.planned_refused > 0u64 {
         finding(mut found, "planned_refused", false, "Planned changes refused at their time: ${facts.planned_refused}.", "GET /v1/admin/planned_changes?status=refused says why; plan each again, then DELETE it")
     }
@@ -293,6 +402,15 @@ pub fn checkup(facts: FactCheck, served: Vec<Served>) -> Checkup {
     }
     if facts.payment_methods is .Some(methods) && methods.len() == 0u64 {
         finding(mut found, "no_payment", true, "Nothing can be paid: no way of paying is offered.", "PUT /v1/admin/payment_providers/{provider}, then POST /v1/admin/payment_providers/{provider}/check; the server needs PAYMENTS_MODE sandbox or live")
+    }
+    if facts.payment_methods is .Some(methods) && methods.len() > 0u64 {
+        let real = false
+        for method in methods {
+            if (method.provider.clone() ?? "") != "test" { real = true }
+        }
+        if !real {
+            finding(mut found, "only_test_payment", false, "Shoppers can place orders and no money is taken: the only way of paying is a test.", "PUT /v1/admin/payment_providers/{stripe or revolut} with live keys, or set them on the server, and start it with PAYMENTS_MODE=live")
+        }
     }
     if !facts.sends_mail {
         finding(mut found, "no_mail", false, "No mail arrives: no receipt, order news or sign-in code.", "PUT /v1/admin/sending with webhook_url, webhook_secret and from, or set MAIL_MODE on the server")
@@ -326,6 +444,9 @@ pub fn checkup(facts: FactCheck, served: Vec<Served>) -> Checkup {
     }
     if facts.settings.policies.len() == 0u64 {
         finding(mut found, "no_policies", false, "No terms, returns or privacy links.", "PUT /v1/admin/settings with policies")
+    }
+    if facts.settings.old_data_late {
+        finding(mut found, "old_data_kept", false, "Nothing; but old baskets, prescriptions and sign-ins are kept longer than promised: nothing has deleted them for two days.", "Keep `bloodshop serve` running and read its log for job purge_old_data; `bloodshop purge` deletes files and prescriptions once")
     }
     for (locale, count) in facts.untranslated {
         finding(mut found, "untranslated", false, "$count or more texts show in the first language to readers of $locale.", "GET /v1/admin/translations?locale=$locale, then PUT /v1/admin/translations/{resource}/{key}/$locale")

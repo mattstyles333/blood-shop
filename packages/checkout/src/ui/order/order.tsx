@@ -10,6 +10,7 @@ import { chosen, Picture } from "../parts/lines.tsx";
 import { Skeleton } from "../page/checkout.tsx";
 import { ShopNotes } from "../notes.tsx";
 import { days, useWords } from "../words.ts";
+import { addressLine } from "../page/collect.tsx";
 import { Action, Said, type NextStep } from "./action.tsx";
 
 export interface OrderPageProps {
@@ -130,11 +131,21 @@ function Going({ order }: { order: Order }) {
   const abroad = useAbroad(order.shipping_address?.country);
   const to = order.shipping_address;
   const place = order.shipping_option?.place;
+  const ready = order.shipping_option?.ready;
   if (!to && !place) return null;
   return (
     <section>
-      <h2>{place ? order.shipping_option!.name : say("ck.going")}</h2>
-      <p>{place ? place.name : [`${to!.first_name} ${to!.last_name}`, to!.company, to!.line1, to!.line2, [to!.city, to!.postcode].filter(Boolean).join(" "), abroad].filter(Boolean).join(", ")}</p>
+      <h2>{say(place ? "ck.collect" : "ck.going")}</h2>
+      {place && (
+        <>
+          <p>{place.name}</p>
+          <p>{addressLine(place.address)}</p>
+          {place.hours && <p>{place.hours}</p>}
+          {ready && <p>{say("collect.ready", { d: days(say, ready.from, ready.to) })}</p>}
+          <Said text={place.instructions ?? ""} />
+        </>
+      )}
+      {!place && <p>{[`${to!.first_name} ${to!.last_name}`, to!.company, to!.line1, to!.line2, [to!.city, to!.postcode].filter(Boolean).join(" "), abroad].filter(Boolean).join(", ")}</p>}
     </section>
   );
 }
@@ -201,7 +212,7 @@ function Sums({ order, use }: { order: Order; use: UseOrder }) {
     [say("subtotal"), totals.subtotal],
     ...order.discounts.filter((each) => each.applied && each.amount && each.amount.amount !== 0).map((each) => [each.code ?? each.title, each.amount] as const),
     // A delivery price still to be given is stored as 0: it is not free, so nothing is said of it.
-    [say("delivery"), order.total_is_partial && totals.shipping?.amount === 0 ? null : totals.shipping],
+    [say(order.shipping_option?.place ? "ck.collect" : "delivery"), order.total_is_partial && totals.shipping?.amount === 0 ? null : totals.shipping],
   ] as const;
   return (
     <section>

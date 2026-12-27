@@ -103,6 +103,25 @@ function take({ key, cart, cartToken }: Config) {
   kept.set("token", cartToken);
 }
 
+/**
+ * A page says the visitor agreed by putting `keep-tags` on any of its elements, then or later, and
+ * that they took it back with `keep-tags="no"`.
+ */
+function keepTags(keep: () => void, forget: () => void) {
+  let last: boolean | null = null;
+  const look = () => {
+    const said = [...document.querySelectorAll("[keep-tags]")];
+    if (!said.length) return;
+    const yes = said.every((each) => each.getAttribute("keep-tags") !== "no");
+    if (yes === last) return;
+    last = yes;
+    (yes ? keep : forget)();
+  };
+  look();
+  const watch = new MutationObserver(look);
+  watch.observe(document.documentElement, { subtree: true, childList: true, attributeFilter: ["keep-tags"] });
+}
+
 /** The first element's shop and language are the page's. */
 function start(config: Config) {
   started = true;
@@ -114,7 +133,7 @@ function start(config: Config) {
   host.hidden = true;
   document.body.append(host);
   createRoot(host).render(
-    <BloodShop url={config.url} publishableKey={config.key} {...(config.locale && { locale: config.locale })}>
+    <BloodShop url={config.url} publishableKey={config.key} {...(config.locale && { locale: config.locale })} keepTags={keepTags} tagsNeedConsent={!!document.querySelector("[ask-tags]")}>
       <Elements />
     </BloodShop>,
   );

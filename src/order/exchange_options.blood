@@ -1,0 +1,218 @@
+/// A replacement without `answers` keeps the options of the line it replaces (contract 23i): the
+/// line coming back whose product used the same configurator. Its public and private answers and its
+/// files go on the new line, which is then checked and priced as any new one.
+///
+/// NEVER put the answers read here in a reply, a log, an event or an error.
+namespace order
+
+/// A line coming back, and the configurator its options belong to; empty for none.
+@derive(sql.Row)
+priv struct DonorRow {
+    line: str,
+    cart_line_id: str,
+    title: str,
+    configurator: str,
+    public: str,
+    purged: bool,
+}
+
+/// Where the options of one replacement came from.
+priv struct KeptFrom {
+    /// The replacement's place in `replace_with`.
+    at: u64,
+    line: str,
+    cart_line_id: str,
+    /// The steps answered on it.
+    fields: Vec<str>,
+}
+
+priv fn donors(store: str, id: str) -> Vec<DonorRow> needs { sql.Db } fails { sql.Error } {
+    sql"select l.id as line, coalesce(l.cart_line_id, '') as cart_line_id,
+            case when coalesce(l.variant_title, '') = '' then l.title else l.title || ', ' || l.variant_title end as title,
+            coalesce(cv.configurator_id, p.configurator_id, '') as configurator,
+            (coalesce(c.answers, '{}'::jsonb) || coalesce(l.answers, '{}'::jsonb))::text as public,
+            exists (select 1 from private_answer a where a.store_id = l.store_id and a.order_line_id = l.id and a.value is null) as purged
+        from return_line r join order_line l on l.store_id = r.store_id and l.id = r.order_line_id
+        left join cart_line c on c.store_id = l.store_id and c.id = l.cart_line_id
+        left join variant v on v.store_id = l.store_id and v.id = l.variant_id
+        left join product p on p.store_id = v.store_id and p.id = v.product_id
+        left join configurator_version cv on cv.store_id = l.store_id and cv.id = l.configurator_version_id
+        where r.store_id = $store and r.return_id = $id order by l.position, l.id".query_as<DonorRow>()?
+}
+
+/// The configurator of the product a replacement names; empty for none or an unknown one.
+priv fn configurator_of(store: str, variant_id: str, sku: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce((select p.configurator_id from variant v join product p on p.store_id = v.store_id and p.id = v.product_id
+        where v.store_id = $store and (v.id = $variant_id or v.sku = ${sku}::citext) limit 1), '')".scalar<str>()?
+}
+
+/// Every answer of a line as sold and since, step ID to answer.
+priv fn options_of(donor: DonorRow) -> Map<str, kit.Json> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
+    let out: Map<str, kit.Json> = try { std.json.decode<Map<str, kit.Json>>(donor.public)? } catch { _ => fail sql.Error.Decode }
+    for held in files.read_answers(files.Line.Order(donor.line.clone()))? { out.insert(held.field.clone(), held.value.clone()) }
+    out
+}
+
+/// The same answers give the same text: `jsonb` wrote each of them.
+priv fn as_one(answers: Map<str, kit.Json>) -> str {
+    let names: Vec<str> = []
+    answers.for_each { key, value => names.push("${std.json.encode(key)}:${value.text}") }
+    names.sort()
+    if names.len() == 0u64 { return "" }
+    "{${std.text.join(names, ",")}}"
+}
+
+priv fn like_fault(at: u64, code: str, message: str) -> http.Answered {
+    kit.invalid([kit.field_error("replace_with[$at].like_line", code, message)])
+}
+
+/// The lines to add for `wanted`, each without `answers` given those of the line it replaces.
+priv fn keep_options(store: str, order: str, cart_id: str, id: str, wanted: Vec<ReplacementInput>) -> (Vec<cart.CartLineInput>, Vec<KeptFrom>) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
+    let back = donors(store, id)?
+    let out: Vec<cart.CartLineInput> = []
+    let kept: Vec<KeptFrom> = []
+    let copied: Vec<(str, str)> = []
+    let copies: bool = false
+    for i in 0u64..wanted.len() {
+        let w = wanted[i].clone()
+        let line = cart.CartLineInput {
+            sku: w.sku.clone(), variant_id: w.variant_id.clone(), quantity: w.quantity, answers: w.answers.clone(),
+            reference: w.reference.clone(), prescription_id: w.prescription_id.clone(),
+        }
+        if w.answers is .Some(_) || w.prescription_id is .Some(_) {
+            if w.like_line is .Some(_) { fail like_fault(i, "invalid", "`like_line` goes without `answers`.") }
+            out.push(line)
+            continue
+        }
+        let configurator: str = configurator_of(store, w.variant_id ?? "", w.sku ?? "")?
+        let fits: Vec<DonorRow> = []
+        match w.like_line {
+            .Some(named) => {
+                if !back.any({ d => d.line == named }) { fail like_fault(i, "unknown", "Name a line that comes back with this return.") }
+                for d in back {
+                    if d.line == named && d.configurator == configurator && !configurator.is_empty() { fits.push(d.clone()) }
+                }
+                if fits.len() == 0u64 { fail like_fault(i, "not_offered", "This product does not take that line's options: send `answers`.") }
+            },
+            .None => for d in back {
+                if d.configurator == configurator && !configurator.is_empty() { fits.push(d.clone()) }
+            },
+        }
+        if fits.len() == 0u64 {
+            // Another configurator's answers are not carried over, the same word may mean another
+            // thing there; nor may they be dropped unsaid.
+            if !configurator.is_empty() {
+                for d in back {
+                    if d.configurator != configurator && (d.purged || options_of(d)?.len() > 0u64) {
+                        fail kit.invalid([kit.field_error("replace_with[$i].answers", "required", "This product asks other options than the returned item had. Send `answers` to choose them, or `{}` to send it without.")])
+                    }
+                }
+            }
+            out.push(line)
+            continue
+        }
+        for d in fits {
+            if d.purged { fail kit.invalid([kit.field_error("replace_with[$i].answers", "expired", "What was entered for ${d.title} is no longer kept: send `answers`.")]) }
+        }
+        let options = options_of(fits[0u64])?
+        let first: str = as_one(options)
+        for n in 1u64..fits.len() {
+            if as_one(options_of(fits[n])?) != first {
+                let names: Vec<str> = []
+                for d in fits { names.push("${d.line} (${d.title})") }
+                fail like_fault(i, "required", "The lines coming back have different options. Name the one meant: ${std.text.join(names, ", ")}.")
+            }
+        }
+        if first.is_empty() {
+            out.push(line)
+            continue
+        }
+        // A file belongs to the order: the new line is given a copy, as a reorder is.
+        if first.contains("\"file_") && !copies {
+            copied = files.copy_from_order(order, cart_id)?
+            copies = true
+        }
+        line.answers = .Some(kit.json(files.swap_ids(first, copied)))
+        let fields: Vec<str> = []
+        options.for_each { key, value => fields.push(key.clone()) }
+        kept.push(KeptFrom { at: i, line: fits[0u64].line.clone(), cart_line_id: fits[0u64].cart_line_id.clone(), fields })
+        out.push(line)
+    }
+    (out, kept)
+}
+
+/// Nothing the returned line had may be lost: a step that the new product does not ask is refused.
+/// Returns what was kept, in the words the buyer sees.
+priv fn check_kept(store: str, view: cart.types.Cart, new_line: str, from: KeptFrom) -> str needs { sql.Db } fails { sql.Error, http.Answered } {
+    let held = sql"select key from cart_line c cross join lateral jsonb_object_keys(coalesce(c.answers, '{}'::jsonb)) key
+            where c.store_id = $store and c.id = $new_line
+        union select field from private_answer where store_id = $store and cart_line_id = $new_line".query_as<StepKey>()?
+    let text = sql"select coalesce((select configuration::text from order_line where store_id = $store and id = ${from.line}), '')".scalar<str>()?
+    let before: Vec<engine.SummaryRow> = []
+    let hidden: Vec<str> = []
+    if !text.is_empty() {
+        let old: cart.types.Configuration = try { std.json.decode<cart.types.Configuration>(text)? } catch { _ => fail sql.Error.Decode }
+        before = old.summary.clone()
+        hidden = old.hidden_fields.clone()
+    }
+    let now: Vec<engine.SummaryRow> = []
+    let now_hidden: Vec<str> = []
+    for line in view.lines {
+        if line.id != new_line { continue }
+        if line.configuration is .Some(c) {
+            now = c.summary.clone()
+            now_hidden = c.hidden_fields.clone()
+        }
+    }
+    let faults: Vec<engine.ProblemField> = []
+    let lost: Vec<str> = []
+    for field in from.fields {
+        if !held.any({ k => k.key == field }) { lost.push(field.clone()) }
+    }
+    for row in before {
+        if !now.any({ r => r.step == row.step }) && !lost.contains(row.step) { lost.push(row.step.clone()) }
+    }
+    for path in now_hidden {
+        if hidden.contains(path) { continue }
+        for field in from.fields {
+            if path.starts_with("$field.") && !lost.contains(path) { lost.push(path.clone()) }
+        }
+    }
+    for field in lost {
+        faults.push(kit.field_error("replace_with[${from.at}].answers.$field", "not_offered", "This product does not offer what the returned item had here: send `answers` to choose again."))
+    }
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    let said: Vec<str> = []
+    // What is still to come is said by `needs`, not here.
+    for row in now {
+        if row.deferred { continue }
+        let value: str = if row.private { "as entered" } else { row.value ?? "" }
+        said.push("${row.label}: $value")
+    }
+    if said.len() == 0u64 { return "Options kept." }
+    "Options kept: ${std.text.join(said, "; ")}."
+}
+
+@derive(sql.Row)
+priv struct StepKey {
+    key: str,
+}
+
+/// What the shop has already received or let go is not asked for again.
+priv fn keep_needs(store: str, order: str, new_line: str, from: KeptFrom) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update order_need n set status = s.status, answered_at = s.answered_at, updated_at = now()
+        from order_need s, order_line l
+        where n.store_id = $store and l.store_id = $store and l.order_id = $order and l.cart_line_id = $new_line
+            and n.line_id = l.id and n.status = 'open' and s.store_id = $store and s.line_id = ${from.line}
+            and s.field = n.field and s.status <> 'open'".exec()?
+}
+
+/// Today's price of what was sold is asked with everything entered on it, which left the cart line
+/// at checkout: lent back while the sums are worked out, and taken away again.
+priv fn lend_answers(store: str, sold: Vec<SoldRow>, give: bool) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
+    for s in sold {
+        if s.cart_line_id.is_empty() { continue }
+        let held: Vec<files.Answer> = if give { files.read_answers(files.Line.Order(s.line.clone()))? } else { [] }
+        files.write_cart_answers(store, s.cart_line_id, held, true)?
+    }
+}

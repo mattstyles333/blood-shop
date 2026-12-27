@@ -29,6 +29,8 @@ pub struct App {
     pub url: str = "",
     /// What a new cart's body begins with: where the shopper is and came from.
     pub create: str = "{",
+    /// The campaign's text with this address's `utm_` tags, held until the tag says `keep-tags`.
+    pub unkept: str = "",
     /// The drawer as the server drew it last, the empty one, and the row of an add.
     pub html: str = "",
     pub empty: str = "",
@@ -1203,6 +1205,12 @@ priv fn sign_in(a: App, mut t: Turn, known: bool) {
     t.work.push(.Go(to))
 }
 
+/// Whether the page says the visitor agreed to keeping where they came from.
+priv fn agreed(said: std.json.Value) -> bool {
+    let .Some(all) = said.get_view("attrs") else { return false }
+    all.get_view("keep-tags") is .Some(_)
+}
+
 /// The tag as it is now: a framework may change it at any time.
 priv fn look(mut a: App, mut t: Turn, m: web.Message) {
     // Said at the start, and again when they change.
@@ -1210,6 +1218,11 @@ priv fn look(mut a: App, mut t: Turn, m: web.Message) {
         "start" => match m.body.get_view("start") { .Some(x) => written(x), .None => { return } },
         "attrs" => written(m.body),
         _ => { return },
+    }
+    // Agreed after the page was opened: what this address said is kept now.
+    if m.kind == "attrs" && !a.unkept.is_empty() && agreed(m.body) {
+        t.work.push(.Keep { key: "campaign", value: a.unkept.clone() })
+        a.unkept = ""
     }
     a.signin = match m.kind {
         "start" => match m.body.get_view("start") { .Some(x) => attribute(x, "signin"), .None => "" },
@@ -1290,8 +1303,22 @@ pub fn update(state: str, m: web.Message) -> str {
             a.tag_locale = a.locale.clone()
             a.due = !(a.tag_market.is_empty() && a.tag_locale.is_empty()) && !t.id.is_empty()
             if a.locale.is_empty() { a.locale = web.part(m.body, "lang") }
-            let (came, keep) = arrived(a.url, m.kept("campaign") ?? "", t.now)
-            if keep is .Some(text) { t.work.push(.Keep { key: "campaign", value: text }) }
+            let before: str = m.kept("campaign") ?? ""
+            let (came, keep) = arrived(a.url, before, t.now)
+            if keep is .Some(text) {
+                if (match m.body.get_view("start") { .Some(x) => agreed(x), .None => false }) {
+                    t.work.push(.Keep { key: "campaign", value: text })
+                } else {
+                    // Without a yes the tags count for this page view only; a discount code is kept.
+                    a.unkept = text
+                    if said_code(a.url) is .Some(code) {
+                        let only: str = "/?discount="
+                        std.enc.push_percent(mut only, code, std.enc.PercentSet.Component)
+                        let (_, plain) = arrived(only, before, t.now)
+                        if plain is .Some(kept) { t.work.push(.Keep { key: "campaign", value: kept }) }
+                    }
+                }
+            }
             let body: str = create_body(came, a.market, a.locale, "{}")
             a.create = body[0u64..body.len() - 1u64].clone()
             expose_create(a, mut t)

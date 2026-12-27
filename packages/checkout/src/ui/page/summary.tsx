@@ -9,6 +9,11 @@ import { days, useWords, type Said } from "../words.ts";
 /** When it arrives and what delivery costs, in one line; empty while nothing is known. */
 export function deliveryLine(cart: Cart, say: Said): string {
   const option = cart.shipping_options.find((each) => each.selected);
+  if (option?.kind === "collect") {
+    const ready = option.ready ? say("collect.ready", { d: days(say, option.ready.from, option.ready.to) }) : "";
+    const fee = option.amount && option.amount.amount !== 0 ? option.amount.display : "";
+    return [option.place?.name ?? option.name, ready, fee].filter(Boolean).join(" · ");
+  }
   const estimate = cart.delivery_estimate;
   const arrives = estimate?.arrives ?? option?.arrives;
   const cost = option?.amount ?? cart.delivery_from?.amount;
@@ -39,7 +44,7 @@ function Sums({ cart }: { cart: Cart }) {
   const rows = [
     [say("subtotal"), totals.subtotal],
     ...cart.discounts.filter((each) => each.applied && each.amount && each.amount.amount !== 0).map((each) => [each.code ?? each.title, each.amount] as const),
-    [say("delivery"), totals.shipping],
+    [say(cart.shipping_options.some((each) => each.selected && each.kind === "collect") ? "ck.collect" : "delivery"), totals.shipping],
     [say("total"), totals.total],
     [say("credit"), cart.use_credit ? cart.credit?.applied : null],
     ...(cart.gift_cards ?? []).map((each) => [say("gift.card", { n: each.last4 }), each.applied] as const),

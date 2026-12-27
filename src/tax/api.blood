@@ -1,0 +1,281 @@
+/// Setting tax up: the tax classes a shop sells in, where it is registered, the rates we know and
+/// a sum to try them with. The rate rows themselves are `rules`.
+namespace tax
+
+/// Tax classes, registrations, known rates and a try-out, for staff.
+@derive(http.Api, kit.Docs)
+@http.Api(prefix: "/v1", description: "Tax set-up")
+pub service TaxApi {
+    /// The tax classes, in their `position`, then by code. A class is a kind of goods that is taxed
+    /// alike: a product names one in `tax_class`, and a rate row
+    /// (`PUT /v1/admin/tax_rates`) says what it pays in a country. Every shop has `standard` (a
+    /// product that names none) and `delivery` (delivery charges; falls back to `standard`). A code
+    /// first used on a product, a rate or a custom line gets its record by itself, so nothing has
+    /// to be made first.
+    /// List: tax_classes.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    /// Refuses: bad_request, invalid_input.
+    @http.get(path: "/admin/tax_classes")
+    @http.request(req)
+    fn tax_classes_list(req: http.Request, limit: Option<u64>, cursor: Option<str>) -> kit.List<TaxClass> fails { http.Answered }
+
+    /// One tax class, with what uses it.
+    /// - `code`: its code.
+    /// Refuses: not_found.
+    @http.get(path: "/admin/tax_classes/{code}")
+    fn tax_classes_get(code: str) -> TaxClass fails { http.Answered }
+
+    /// Creates a tax class, or renames and reorders it. Idempotent. Needed only for a name a person
+    /// reads: a code in use already has a record.
+    /// - `code`: 1 to 64 bytes, no `/`. It is what `tax_class` names on products and rates.
+    /// Refuses: invalid_input.
+    @http.put(path: "/admin/tax_classes/{code}")
+    fn tax_classes_put(code: str, input: TaxClassInput) -> TaxClass fails { http.Answered }
+
+    /// Removes a tax class that nothing uses. While a product, a tax rate or a custom line in a
+    /// basket names it, it stays and the refusal says which; `standard` and `delivery` always stay.
+    /// - `code`: its code.
+    /// Refuses: not_found, in_use.
+    @http.delete(path: "/admin/tax_classes/{code}")
+    fn tax_classes_delete(code: str) fails { http.Answered }
+
+    /// Where the shop is registered for tax, by country. An invoice prints the number of the
+    /// delivery's country, else the seller's own number from the settings. Registrations change no
+    /// amount: rates do.
+    /// List: tax_registrations.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    /// Refuses: bad_request, invalid_input.
+    @http.get(path: "/admin/tax_registrations")
+    @http.request(req)
+    fn tax_registrations_list(req: http.Request, limit: Option<u64>, cursor: Option<str>) -> kit.List<TaxRegistration> fails { http.Answered }
+
+    /// The registration in one country.
+    /// - `country`: ISO 3166 alpha-2.
+    /// Refuses: not_found.
+    @http.get(path: "/admin/tax_registrations/{country}")
+    fn tax_registrations_get(country: str) -> TaxRegistration fails { http.Answered }
+
+    /// Creates or replaces the registration in one country. Idempotent. Under the EU's One Stop
+    /// Shop, give the home country `domestic` with its number, and each other EU country you sell
+    /// to `oss` with that same number. The number is checked for its form only, not with the tax
+    /// office.
+    /// - `country`: ISO 3166 alpha-2.
+    /// Refuses: invalid_input.
+    @http.put(path: "/admin/tax_registrations/{country}")
+    fn tax_registrations_put(country: str, input: TaxRegistrationInput) -> TaxRegistration fails { http.Answered }
+
+    /// Removes the registration in one country.
+    /// - `country`: ISO 3166 alpha-2.
+    /// Refuses: not_found.
+    @http.delete(path: "/admin/tax_registrations/{country}")
+    fn tax_registrations_delete(country: str) fails { http.Answered }
+
+    /// The standard and reduced rates this server knows, for the EU's 27 countries, GB, CH, NO, AU,
+    /// NZ and CA with its provinces, each with the official page it was read from and the day. They
+    /// change nothing until applied, and a shop's own rate rows always win. All in one page.
+    @http.get(path: "/admin/tax_presets")
+    fn tax_presets_list() -> kit.List<TaxPreset> fails { http.Answered }
+
+    /// The known rates of one country.
+    /// - `country`: ISO 3166 alpha-2.
+    /// Refuses: not_found.
+    @http.get(path: "/admin/tax_presets/{country}")
+    fn tax_presets_get(country: str) -> TaxPreset fails { http.Answered }
+
+    /// Writes ordinary rate rows from the known rates of a country: the country's row and, for the
+    /// standard rate, its provinces'. Without `classes` it writes class `standard` at the standard
+    /// rate, which delivery then follows. A row that is there already is left as it is and listed
+    /// in `kept`, unless `replace` is true; where the kept country row has another rate, no province
+    /// row is added over it; the replaced row then has the whole price taxed. All or
+    /// nothing, and safe to repeat; a repeat with the same `Idempotency-Key` writes nothing, with
+    /// `written` empty and the rows that are there now in `kept`. For a taxed share, a zero rate or an exemption, use
+    /// `PUT /v1/admin/tax_rates`.
+    /// - `country`: ISO 3166 alpha-2.
+    /// Refuses: not_found, invalid_input.
+    @http.post(path: "/admin/tax_presets/{country}/apply")
+    fn tax_presets_apply(country: str, input: TaxPresetApply) -> TaxPresetApplied fails { http.Answered }
+
+    /// The tax of one amount as a basket would work it out, from the shop's own rate rows. A class
+    /// or a country without a row pays nothing. `delivery` uses the `delivery` rows of the place,
+    /// else `standard`. Reads only.
+    /// Refuses: invalid_input.
+    @http.post(path: "/admin/tax/calculate")
+    fn tax_calculate(input: TaxTry) -> TaxTried fails { http.Answered }
+}
+
+/// A kind of goods that is taxed alike.
+@derive(std.Json, kit.Shape)
+pub struct TaxClass {
+    /// What `tax_class` names on products, rates and custom lines.
+    @kit.Shape(example: "optical", read_only: true)
+    pub code: str,
+    /// What staff read; the code until someone names it.
+    @kit.Shape(example: "Optical goods")
+    pub name: str,
+    @kit.Shape(example: "Frames and lenses, part exempt")
+    pub description: str,
+    /// Order in lists, lowest first.
+    @kit.Shape(example: "2")
+    pub position: i64,
+    /// Products that name it.
+    @kit.Shape(example: "12", read_only: true)
+    pub products: i64,
+    /// Rate rows for it.
+    @kit.Shape(example: "1", read_only: true)
+    pub rates: i64,
+    /// Custom lines in baskets that name it.
+    @kit.Shape(example: "0", read_only: true)
+    pub custom_lines: i64,
+    /// Configurators whose live document names it.
+    @kit.Shape(example: "0", read_only: true)
+    pub configurators: i64,
+}
+
+/// What a tax class is called.
+@derive(std.Json, kit.Shape)
+pub struct TaxClassInput {
+    /// What staff read, 1 to 100 bytes.
+    @kit.Shape(example: "Optical goods")
+    pub name: str,
+    /// Up to 500 bytes.
+    @kit.Shape(example: "Frames and lenses, part exempt")
+    pub description: str = "",
+    /// Order in lists, lowest first.
+    @kit.Shape(example: "2")
+    pub position: i64 = 0,
+}
+
+/// One country the shop is registered in for tax.
+@derive(std.Json, kit.Shape)
+pub struct TaxRegistration {
+    /// ISO 3166 alpha-2.
+    @kit.Shape(example: "DE", read_only: true)
+    pub country: str,
+    /// The number printed on invoices for deliveries there.
+    @kit.Shape(example: "NL123456789B01")
+    pub number: str,
+    /// `domestic`, `oss` (EU One Stop Shop) or `ioss` (EU import One Stop Shop).
+    @kit.Shape(example: "oss")
+    pub scheme: str,
+}
+
+/// A registration as it is written.
+@derive(std.Json, kit.Shape)
+pub struct TaxRegistrationInput {
+    /// 4 to 30 letters, digits, spaces, dots, dashes or slashes, with at least one digit.
+    @kit.Shape(example: "NL123456789B01")
+    pub number: str,
+    /// `domestic` (default), `oss` or `ioss`.
+    @kit.Shape(example: "domestic")
+    pub scheme: str = "domestic",
+}
+
+/// The rates of one country as we read them.
+@derive(std.Json, kit.Shape)
+pub struct TaxPreset {
+    /// ISO 3166 alpha-2.
+    @kit.Shape(example: "CA")
+    pub country: str,
+    /// The name written into the rate rows: VAT or GST.
+    @kit.Shape(example: "GST")
+    pub name: str,
+    /// Parts per million: 200000 is 20%.
+    @kit.Shape(example: "50000")
+    pub standard_rate_ppm: i64,
+    /// The other rates there, highest first; 0 is a zero rate. Which goods take them is the tax
+    /// office's to say.
+    @kit.Shape(example: "[0]")
+    pub reduced_rates_ppm: Vec<i64>,
+    /// Provinces with their own standard rate row.
+    pub regions: Vec<TaxPresetRegion> = [],
+    /// The official page the rates were read from.
+    @kit.Shape(example: "https://www.gov.uk/vat-rates", format: "uri")
+    pub source: str,
+    /// The day they were read there.
+    @kit.Shape(example: "2026-12-27", format: "date")
+    pub checked_on: str,
+}
+
+/// A province's standard rate.
+@derive(std.Json, kit.Shape)
+pub struct TaxPresetRegion {
+    /// The code an address's `region` has, such as BC.
+    @kit.Shape(example: "BC")
+    pub r#region: str,
+    /// Parts per million, everything charged there together.
+    @kit.Shape(example: "120000")
+    pub rate_ppm: i64,
+    /// The name of the tax there.
+    @kit.Shape(example: "GST + PST")
+    pub name: str,
+    /// The names inside the rate; empty when it is one tax.
+    pub components: Vec<engine.TaxComponent> = [],
+}
+
+/// Which classes to write from a country's known rates.
+@derive(std.Json, kit.Shape)
+pub struct TaxPresetApply {
+    /// Left out or empty: `standard` at the standard rate.
+    pub classes: Vec<TaxPresetClass> = [],
+    /// Write over rows that are there.
+    @kit.Shape(example: "false")
+    pub replace: bool = false,
+}
+
+/// One class and the known rate it takes.
+@derive(std.Json, kit.Shape)
+pub struct TaxPresetClass {
+    /// The class's code.
+    @kit.Shape(example: "standard")
+    pub tax_class: str,
+    /// One of the preset's `standard_rate_ppm` or `reduced_rates_ppm`; left out for the standard.
+    @kit.Shape(example: "200000")
+    pub rate_ppm: Option<i64> = .None,
+}
+
+/// What applying known rates did.
+@derive(std.Json, kit.Shape)
+pub struct TaxPresetApplied {
+    /// The rows written.
+    pub written: Vec<rules.RuleTaxRate>,
+    /// The rows that were there and were left as they are.
+    pub kept: Vec<rules.RuleTaxRate>,
+}
+
+/// An amount to try the shop's rates on.
+@derive(std.Json, kit.Shape)
+pub struct TaxTry {
+    /// ISO 3166 alpha-2 country of the delivery.
+    @kit.Shape(example: "GB")
+    pub country: str,
+    /// The province or state, when the address has one.
+    pub r#region: Option<str> = .None,
+    /// The tax class of the goods, or `delivery`.
+    @kit.Shape(example: "optical")
+    pub tax_class: str,
+    /// Minor units of any currency: 10000 is 100.00. The whole line after discounts.
+    @kit.Shape(example: "10000")
+    pub amount: i64,
+    /// Whether `amount` holds the tax, as the market's prices do or not.
+    @kit.Shape(example: "true")
+    pub inclusive: bool,
+    /// The buyer is tax-exempt.
+    @kit.Shape(example: "false")
+    pub exempt: bool = false,
+}
+
+/// The tax of the amount. `net` plus `tax` is `gross`, and the parts add up to them.
+@derive(std.Json, kit.Shape)
+pub struct TaxTried {
+    /// Without tax, minor units.
+    @kit.Shape(example: "9333")
+    pub net: i64,
+    @kit.Shape(example: "667")
+    pub tax: i64,
+    @kit.Shape(example: "10000")
+    pub gross: i64,
+    /// What is taxed, and what is not and why.
+    pub parts: Vec<engine.TaxPart>,
+}

@@ -163,6 +163,14 @@ priv fn send_back(store: str, order: str, order_currency: str, currency: str, am
     said
 }
 
+/// What a credit note of `orders.refund` is for: the units named, or what the return brought back.
+/// Money given by amount is for nothing in particular.
+priv fn given_parts(store: str, order: str, ask: RefundAsk, amount: i64, carriage: i64) -> Vec<engine.TaxPart> needs { sql.Db } fails { sql.Error } {
+    if ask.line != "" { return taken_parts(store, order, ask.line, ask.units)? }
+    if ask.return_id != "" { return refunded_parts(store, order, ask.return_id, amount, carriage)? }
+    []
+}
+
 /// What `orders.refund` was sent.
 pub struct RefundAsk {
     /// Minor units; 0 with `lines`.
@@ -213,6 +221,8 @@ pub fn flow_refund(store: str, order: str, ask: RefundAsk) -> str needs { sql.Db
     // A card refund of this return that failed left its credit note standing: it is sent again
     // without another.
     let resend: bool = false
+    // The delivery charge this call adds to a return.
+    let added_carriage: i64 = 0
     if ask.delivery && ask.return_id == "" { fail kit.refuse("invalid_input", "`delivery` goes with `return_id`.") }
     if ask.return_id != "" {
         if lines || purpose != "" || !ask.money || (ask.cur != "" && ask.cur != o.currency) {
@@ -236,6 +246,7 @@ pub fn flow_refund(store: str, order: str, ask: RefundAsk) -> str needs { sql.Db
         // What failed goes again first: it has its credit note, delivery would need another.
         if resend && carriage > 0i64 { fail kit.refuse("invalid_state", "Send the failed refund again first, without `delivery`.") }
         if carriage > 0i64 {
+            added_carriage = carriage
             let _ = sql"update return_request set delivery = delivery + $carriage where store_id = $store and id = ${ask.return_id}".exec()?
         }
         if cap <= 0 { fail kit.refuse("invalid_state", "This return has been paid back.") }
@@ -275,9 +286,9 @@ pub fn flow_refund(store: str, order: str, ask: RefundAsk) -> str needs { sql.Db
             fail kit.refuse("invalid_input", "`to: account` is a note on an order on terms: no payment, and goods only.")
         }
         if amount > charge_left(store, order, o.currency)? { fail kit.refuse("invalid_input", "Above what is left of the charge.") }
-        ledger(store, order, "credit_note", amount, o.currency)?
+        ledger(store, order, "credit_note", amount, o.currency, given_parts(store, order, ask, amount, added_carriage)?)?
         if ask.return_id != "" {
-            let _ = sql"update return_request set noted_on_account = noted_on_account + $amount
+            let _ = sql"update return_request set noted_on_account = noted_on_account + $amount, updated_at = now()
                 where store_id = $store and id = ${ask.return_id}".exec()?
         }
         // Units taken off have their own mail.
@@ -344,7 +355,7 @@ pub fn flow_refund(store: str, order: str, ask: RefundAsk) -> str needs { sql.Db
     let left: i64 = if currency == o.currency { charge_left(store, order, currency)? } else { 0 }
     let due = credit.refund_note(one, amount, excess_in(store, order, currency)?, left, terms)
     let .Some(note) = due else { fail kit.refuse("invalid_input", "Above what is left of the charge, or above what is owed back.") }
-    ledger(store, order, "credit_note", note, currency)?
+    ledger(store, order, "credit_note", note, currency, given_parts(store, order, ask, note, added_carriage)?)?
     let said = send_back(store, order, o.currency, currency, amount, note > 0, to, ask.key, ask.payment_id, ask.reference, ask.purpose == "payment" || resend, ask.return_id)?
     credit.take_back(store, order)?
     after_ledger(store, order, !ask.more)?

@@ -37,6 +37,8 @@ pub struct Facts {
     pub head: Head,
     /// The market's first country: where tax is worked out until there is an address.
     pub country: str,
+    /// Every country the market sends to; empty means any.
+    pub countries: Vec<str> = [],
     pub tax_inclusive: bool,
     pub market_open: bool,
     /// Other markets that serve the address's country when this one does not.
@@ -55,7 +57,6 @@ pub struct Facts {
     /// The codes on the cart with where each came from, in their order.
     pub codes: Vec<(str, cart.types.DiscountSource)>,
     /// Name of the tax at each rate, for the rows of `taxes`.
-    pub tax_names: Map<i64, str>,
     /// Credit the signed-in owner can spend on this cart, minor units.
     pub credit_available: Option<i64>,
     /// The gift cards put in, soonest expiry first.
@@ -312,6 +313,7 @@ priv fn engine_facts(f: Facts) -> engine.CartFacts {
             ships: good.ships,
             voucher: good.voucher,
             gift_of: line.gift_of.clone(),
+            split: good.split.clone(),
         })
     }
     let codes: Vec<str> = []
@@ -329,6 +331,20 @@ priv fn engine_facts(f: Facts) -> engine.CartFacts {
     })
 }
 
+/// The tax rows of a cart or an order. What no rate row speaks of has no row.
+pub fn tax_rows(sums: Vec<engine.TaxPart>, currency: str, locale: str) -> Vec<cart.types.Tax> {
+    let out: Vec<cart.types.Tax> = []
+    for s in sums {
+        if s.treatment == "taxed" && s.rate_ppm == 0 { continue }
+        out.push(cart.types.Tax {
+            name: if s.name == "" { "Tax" } else { s.name.clone() }, rate_ppm: s.rate_ppm,
+            amount: .Some(kit.money(s.tax, currency, locale)), treatment: s.treatment.clone(),
+            net: .Some(kit.money(s.net, currency, locale)),
+        })
+    }
+    out
+}
+
 /// The engine's totals. A tax class without a rate is totalled at 0 and reported, so that there
 /// are always totals to show (contract section 7). None only for sums too large to hold.
 priv fn totalled(mut facts: engine.CartFacts) -> (Option<engine.CartTotals>, bool) {
@@ -340,9 +356,9 @@ priv fn totalled(mut facts: engine.CartFacts) -> (Option<engine.CartTotals>, boo
             engine.TaxRateMissing { country, tax_classes } => {
                 missing = true
                 for class in tax_classes {
-                    facts.tax_rules.push(engine.TaxRule { country: country.clone(), r#region: .None, tax_class: class.clone(), rate_ppm: 0 })
+                    facts.tax_rules.push(engine.TaxRule { country: country.clone(), r#region: .None, tax_class: class.clone(), rate_ppm: 0, untaxed_as: "taxed" })
                     if facts.destination is .Some(to) && to.r#region is .Some(at) {
-                        facts.tax_rules.push(engine.TaxRule { country: country.clone(), r#region: .Some(at.clone()), tax_class: class.clone(), rate_ppm: 0 })
+                        facts.tax_rules.push(engine.TaxRule { country: country.clone(), r#region: .Some(at.clone()), tax_class: class.clone(), rate_ppm: 0, untaxed_as: "taxed" })
                     }
                 }
             },
@@ -461,6 +477,32 @@ priv fn cheapest_delivery(move facts: engine.CartFacts, rules_of: view rules.Rul
     .Some(cart.types.DeliveryFrom { amount: .Some(kit.money(amount, currency, locale)), country: country.clone(), min_days, max_days })
 }
 
+/// The ways this market gets goods to the shopper, sending first, and why one is closed to this
+/// basket.
+priv fn fulfilment(facts: engine.CartFacts, countries: [str], t: engine.CartTotals, locale: str) -> Vec<cart.types.Fulfilment> {
+    let lang = cart.words.Lang.of(locale)
+    let goods: i64 = 0
+    for l in t.lines { goods += (l.goods ?? 0) - (l.discount ?? 0) }
+    let out: Vec<cart.types.Fulfilment> = []
+    for collect in [false, true] {
+        let way: engine.Way = try { engine.way(facts.clone(), countries, goods, collect)? } catch { _ => continue }
+        if !way.there { continue }
+        let why: Option<cart.words.Key> = if !way.weight {
+            .Some(if collect { cart.words.Key.FulfilNoCollectWeight } else { cart.words.Key.FulfilNoShipWeight })
+        } else if !way.value {
+            .Some(if collect { cart.words.Key.FulfilNoCollectValue } else { cart.words.Key.FulfilNoShipValue })
+        } else {
+            .None
+        }
+        out.push(cart.types.Fulfilment {
+            kind: if collect { cart.types.ShippingKind.Collect } else { cart.types.ShippingKind.Ship },
+            available: why is .None,
+            message: match why { .Some(key) => .Some(cart.words.word(lang, key)), .None => .None },
+        })
+    }
+    out
+}
+
 /// The store credit a cart would spend: all of it, up to the total.
 priv fn spent_of(available: i64, total: i64) -> i64 {
     if available < total { available } else { total }
@@ -494,14 +536,14 @@ priv fn room_for(free: Option<i64>, of_variant: i64, own: i64) -> Option<i64> {
     .Some(units.saturating_sub(of_variant.saturating_sub(own)))
 }
 
-/// An amount without the tax inside it at `rate_ppm`, as the engine takes it out.
-priv fn net(amount: i64, rate_ppm: i64) -> i64 {
-    try { engine.net_of(amount, rate_ppm)? } catch { _ => amount }
+/// An amount without the tax inside it under `rule`, as the engine takes it out.
+priv fn net(amount: i64, rule: engine.TaxRule) -> i64 {
+    try { engine.rule_net(amount, rule.clone())? } catch { _ => amount }
 }
 
-priv fn net_each(amount: Option<i64>, rate_ppm: i64) -> Option<i64> {
+priv fn net_each(amount: Option<i64>, rule: engine.TaxRule) -> Option<i64> {
     match amount {
-        .Some(a) => .Some(net(a, rate_ppm)),
+        .Some(a) => .Some(net(a, rule)),
         .None => .None,
     }
 }
@@ -521,7 +563,7 @@ pub fn parts_to(amounts: Vec<i64>, unit: i64) -> Vec<i64> {
     out
 }
 
-priv fn shown_parts(parts: Vec<CustomPart>, inside: i64, unit: Option<i64>, ink: Ink) -> Vec<cart.types.LinePart> {
+priv fn shown_parts(parts: Vec<CustomPart>, inside: engine.TaxRule, unit: Option<i64>, ink: Ink) -> Vec<cart.types.LinePart> {
     let amounts: Vec<i64> = []
     for part in parts { amounts.push(net(part.unit_amount, inside)) }
     if unit is .Some(u) { amounts = parts_to(amounts, u) }
@@ -534,9 +576,9 @@ priv fn shown_parts(parts: Vec<CustomPart>, inside: i64, unit: Option<i64>, ink:
 
 /// A configuration's amounts for a buyer who is charged no tax. Price lines that added up to the
 /// unit price or the line charge still do: the rounding goes to the largest.
-priv fn net_form(move c: cart.types.Configuration, rate_ppm: i64, quantity: i64, currency: str, locale: str) -> cart.types.Configuration {
-    let unit: Option<i64> = match c.unit { .Some(m) => .Some(net(m.amount, rate_ppm)), .None => .None }
-    let charge: Option<i64> = match c.line_charge { .Some(m) => .Some(net(m.amount, rate_ppm)), .None => .None }
+priv fn net_form(move c: cart.types.Configuration, rule: engine.TaxRule, quantity: i64, currency: str, locale: str) -> cart.types.Configuration {
+    let unit: Option<i64> = match c.unit { .Some(m) => .Some(net(m.amount, rule)), .None => .None }
+    let charge: Option<i64> = match c.line_charge { .Some(m) => .Some(net(m.amount, rule)), .None => .None }
     let gross_sums: Vec<i64> = [0, 0]
     let net_sums: Vec<i64> = [0, 0]
     let largest: Vec<Option<u64>> = [.None, .None]
@@ -548,7 +590,7 @@ priv fn net_form(move c: cart.types.Configuration, rate_ppm: i64, quantity: i64,
             continue
         }
         let k: u64 = if p.charge is engine.Charge.Line { 1u64 } else { 0u64 }
-        let own: i64 = net(m.amount, rate_ppm)
+        let own: i64 = net(m.amount, rule)
         amounts.push(.Some(own))
         if p.included { continue }
         gross_sums[k] = gross_sums[k].saturating_add(m.amount)
@@ -712,11 +754,11 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         }
         waits = first_wait(waits, line_wait(good.sent_in, private_later, put_off))
 
-        // The rate whose tax is inside the price and not charged; 0 where the price is what is charged.
-        let inside: i64 = if exempt && f.tax_inclusive {
-            try { engine.tax_rate(facts.tax_rules.view_of(), taxed_country, taxed_region, good.tax_class)? } catch { _ => 0 }
-        } else {
-            0
+        // The rate row whose tax is inside the price and not charged; at rate 0 where the price is
+        // what is charged.
+        let inside: engine.TaxRule = engine.untaxed_rule(taxed_country, good.tax_class)
+        if exempt && f.tax_inclusive {
+            inside = try { engine.tax_rule(facts.tax_rules.view_of(), taxed_country, taxed_region, good.tax_class)? } catch { _ => inside.clone() }
         }
         let gross_unit: Option<i64> = either(line.fixed_unit, good.unit)
         let gross_charge: Option<i64> = either(line.fixed_charge, good.line_charge)
@@ -748,7 +790,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         }
 
         let configuration: Option<cart.types.Configuration> = match good.configuration {
-            .Some(c) => .Some(if f.hidden { unpriced_form(c.clone()) } else if inside > 0 { net_form(c.clone(), inside, line.quantity, ink.currency, ink.locale) } else { c.clone() }),
+            .Some(c) => .Some(if f.hidden { unpriced_form(c.clone()) } else if inside.rate_ppm > 0 { net_form(c.clone(), inside, line.quantity, ink.currency, ink.locale) } else { c.clone() }),
             .None => .None,
         }
         let product: Option<cart.types.ProductRef> = if line.source == "custom" {
@@ -770,6 +812,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
             unit: ink.of(unit),
             total: ink.of(subtotal),
             tax: ink.of(match total { .Some(t) => t.tax, .None => .None }),
+            tax_parts: match total { .Some(t) => if f.hidden { [] } else { t.tax_parts.clone() }, .None => [] },
             subtotal: ink.of(subtotal),
             discount: match total {
                 .Some(t) => ink.of(if (t.discount ?? 0) > 0 { t.discount } else { .None }),
@@ -985,23 +1028,12 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         }
 
         if !f.hidden {
-            let by_rate: Map<i64, i64> = Map.new()
-            let order: Vec<i64> = []
-            let parts: Vec<(i64, i64)> = []
-            for l in t.lines { parts.push((l.tax_rate_ppm ?? 0, l.tax ?? 0)) }
-            parts.push((t.shipping_tax_rate_ppm, t.shipping_tax))
-            for (rate, amount) in parts {
-                if amount == 0 { continue }
-                if by_rate.lookup(rate) is .None { order.push(rate) }
-                by_rate.insert(rate, (by_rate.lookup(rate) ?? 0).saturating_add(amount))
+            let parts: Vec<engine.TaxPart> = []
+            for l in t.lines {
+                for p in l.tax_parts { parts.push(p.clone()) }
             }
-            for rate in order {
-                let name: str = match f.tax_names.get_view(rate) {
-                    .Some(n) => n.to_owned(),
-                    .None => "Tax",
-                }
-                taxes.push(cart.types.Tax { name, rate_ppm: rate, amount: ink.of(by_rate.lookup(rate)) })
-            }
+            for p in t.shipping_tax_parts { parts.push(p.clone()) }
+            taxes = tax_rows(engine.tax_sums(parts), ink.currency, ink.locale)
         }
     } else {
         partial = true
@@ -1135,6 +1167,10 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
     } else {
         .None
     }
+    let ways: Vec<cart.types.Fulfilment> = match totals {
+        .Some(t) if ships && !f.hidden => fulfilment(facts.clone(), f.countries.view_of(), t.clone(), locale),
+        _ => [],
+    }
     // Nothing priced: no sum of the goods. What is owed today (`due`) stays.
     if cart.types.nothing_priced(lines.clone()) {
         sums.subtotal = .None
@@ -1187,6 +1223,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         expires_at: head.expires_at.clone(),
         pricing,
         delivery_from,
+        fulfilment: move ways,
         delivery_estimate: move estimate_of,
         approval: f.approval.clone(),
         quote: f.quote.clone(),

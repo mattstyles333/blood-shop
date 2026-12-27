@@ -30,6 +30,9 @@ pub struct LineRow {
     pub discount: i64,
     pub total: i64,
     pub tax: i64,
+    pub rate: i64,
+    pub parts: str,
+    pub exempt: bool,
     pub configuration: Option<str>,
     pub reference: Option<str>,
     /// The configurator version the line was sold with, `""` for none.
@@ -49,7 +52,7 @@ pub fn line_rows(store: str, order: str) -> Vec<LineRow> needs { sql.Db } fails 
     sql"select l.id, l.sku, l.variant_id as variant, l.handle,
             coalesce(l.shown, jsonb_build_object('title', l.title, 'variant_title', l.variant_title))::text as shown,
             l.quantity::bigint as quantity, l.unit_amount as unit, l.line_charge_amount as line_charge,
-            l.discount_amount as discount, l.total, l.tax_amount as tax, l.configuration::text as configuration, l.reference,
+            l.discount_amount as discount, l.total, l.tax_amount as tax, l.tax_rate_ppm::bigint as rate, l.tax_parts::text as parts, (select o.tax_exempt from orders o where o.store_id = l.store_id and o.id = l.order_id) as exempt, l.configuration::text as configuration, l.reference,
             coalesce(l.configurator_version_id, '') as version,
             l.shipped_quantity::bigint as shipped, l.returned_quantity::bigint as returned, l.cancelled_quantity::bigint as cancelled,
             (coalesce(c.answers, '{}'::jsonb) || coalesce(l.answers, '{}'::jsonb))::text as answers,
@@ -136,7 +139,7 @@ pub fn hanging_of(store: str, order: str, zone: str) -> HangingRow needs { sql.D
                         where e.store_id = s.store_id and e.shipment_id = s.id)) order by s.shipped_at, s.id), '[]')
                 from shipment s where s.store_id = $store and s.order_id = $order and s.status <> 'cancelled')::text as shipments,
             (select coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'status', r.status, 'message', r.message, 'replace_with', (select coalesce(jsonb_agg(jsonb_build_object('variant_id', w.wish -> 'variant', 'title', w.wish -> 'title',
-                            'quantity', w.wish -> 'quantity') order by w.at), '[]')
+                            'quantity', w.wish -> 'quantity', 'kept', coalesce(w.wish ->> 'kept', '')) order by w.at), '[]')
                         from jsonb_array_elements(coalesce(r.replace_with, '[]')) with ordinality w(wish, at)),
                     'lines', (select coalesce(jsonb_agg(jsonb_build_object('line_id', l.order_line_id, 'quantity', l.quantity)
                             order by l.order_line_id), '[]') from return_line l

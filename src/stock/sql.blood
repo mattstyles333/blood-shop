@@ -1,13 +1,43 @@
 /// Every query of the admin operations of stock. Each one filters by the store.
 namespace stock
 
+/// A location as the database answers it: the countries as JSON text.
+@derive(sql.Row)
+priv struct LocationRow {
+    code: str,
+    name: str,
+    position: i64,
+    countries: str,
+    also_elsewhere: bool,
+    status: str,
+    is_default: bool,
+}
+
+priv fn location_of(row: LocationRow) -> StockLocation fails { sql.Error } {
+    let held: str = row.countries.clone()
+    let countries: Vec<str> = try { std.json.decode<Vec<str>>(held)? } catch { _ => fail sql.Error.Decode }
+    StockLocation { code: row.code.clone(), name: row.name.clone(), position: row.position, countries, also_elsewhere: row.also_elsewhere, status: row.status.clone(), is_default: row.is_default }
+}
+
+priv fn location_columns() -> sql.Query {
+    sql"select code, name, position::bigint as position, to_json(countries)::text as countries, also_elsewhere, status, is_default from location"
+}
+
 pub fn locations_after(store: str, after: str, limit: u64) -> Vec<StockLocation> needs { sql.Db } fails { sql.Error } {
     let take = limit.to_i64()
-    sql"select code, name, position::bigint as position, status, is_default from location where store_id = $store and code > $after order by code limit $take".query_as<StockLocation>()?
+    let columns = location_columns()
+    let out: Vec<StockLocation> = []
+    for row in sql"${columns} where store_id = $store and code > $after order by code limit $take".query_as<LocationRow>()? {
+        out.push(location_of(row.clone())?)
+    }
+    out
 }
 
 pub fn find_location(store: str, code: str) -> Option<StockLocation> needs { sql.Db } fails { sql.Error } {
-    sql"select code, name, position::bigint as position, status, is_default from location where store_id = $store and code = $code".query_opt<StockLocation>()?
+    let columns = location_columns()
+    let found = sql"${columns} where store_id = $store and code = $code".query_opt<LocationRow>()?
+    let .Some(row) = found else { return .None }
+    .Some(location_of(row)?)
 }
 
 /// Writers of a store's locations take turns, so two cannot each remove the other's last active one.
@@ -28,9 +58,12 @@ priv fn keep_default(store: str) needs { sql.Db } fails { sql.Error } {
 }
 
 pub fn upsert_location(store: str, code: str, input: StockLocationInput) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"insert into location (store_id, code, name, position, status)
-        values ($store, $code, ${input.name}, ${input.position}::int, ${input.status})
+    let countries = std.json.encode(input.countries)
+    let _ = sql"insert into location (store_id, code, name, position, countries, also_elsewhere, status)
+        values ($store, $code, ${input.name}, ${input.position}::int,
+            array(select jsonb_array_elements_text(${countries}::jsonb)), ${input.also_elsewhere}, ${input.status})
         on conflict (store_id, code) do update set name = excluded.name, position = excluded.position,
+            countries = excluded.countries, also_elsewhere = excluded.also_elsewhere,
             status = excluded.status, updated_at = now()".exec()?
     keep_default(store)?
 }

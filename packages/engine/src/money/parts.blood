@@ -1,0 +1,166 @@
+/// Sums, shares and re-pricing of tax parts (contract section 34.4). Parts keep the amounts they
+/// were sold with; nothing here works a rate back out of an amount.
+namespace engine
+
+/// Whether two parts belong on one row: same treatment, rate, share and base.
+pub fn same_row(a: TaxPart, b: TaxPart) -> bool {
+    a.treatment == b.treatment && a.rate_ppm == b.rate_ppm && a.taxable_ppm == b.taxable_ppm && a.taxable_of == b.taxable_of
+}
+
+/// Whether two parts are the same piece of a line: one row and one tax class.
+pub fn same_piece(a: TaxPart, b: TaxPart) -> bool {
+    same_row(a.clone(), b.clone()) && a.tax_class == b.tax_class
+}
+
+/// A part with another net and tax.
+pub fn part_of(p: TaxPart, net: i64, tax: i64) -> TaxPart {
+    TaxPart {
+        tax_class: p.tax_class.clone(), name: p.name.clone(), rate_ppm: p.rate_ppm, treatment: p.treatment.clone(),
+        net, tax, taxable_ppm: p.taxable_ppm, taxable_of: p.taxable_of.clone(), components: p.components.clone(),
+    }
+}
+
+/// The parts summed into one row for each treatment, rate and share, in the order first met. Parts
+/// of nothing are left out.
+pub fn tax_sums(parts: Vec<TaxPart>) -> Vec<TaxPart> {
+    let out: Vec<TaxPart> = []
+    for p in parts {
+        if p.net == 0 && p.tax == 0 { continue }
+        let found = false
+        for i in 0u64..out.len() {
+            if !same_row(out[i].clone(), p.clone()) { continue }
+            found = true
+            out[i].net = out[i].net.saturating_add(p.net)
+            out[i].tax = out[i].tax.saturating_add(p.tax)
+            if out[i].name == "" { out[i].name = p.name.clone() }
+            break
+        }
+        if !found { out.push(p.clone()) }
+    }
+    out
+}
+
+/// `pool` over `weights` by largest remainder. What the weights cannot hold goes to the first.
+pub fn spread(pool: i64, weights: Vec<i64>) -> Vec<i64> fails { std.Overflow, BadMoneyInput } {
+    let whole = total_of(weights.view_of())?
+    let inside: i64 = std.num.min(pool, whole)
+    let shares: Vec<i64> = if whole == 0 {
+        let none: Vec<i64> = []
+        for _ in weights { none.push(0) }
+        none
+    } else {
+        split(inside, weights.view_of())?
+    }
+    if pool > inside && !shares.is_empty() { shares[0u64] = shares[0u64].checked_add(pool - inside)? }
+    shares
+}
+
+/// Takes `gross`, of which `tax` is tax, out of the parts `left`: the tax in proportion to each
+/// part's tax, the rest in proportion to each part's net. The answer adds up to `gross` and `tax`,
+/// no part gives more than it has while `gross` and `tax` are within what is left, and all of it
+/// takes every part exactly. One part in the answer for each of `left`.
+///
+/// Example: of 3333 + 667 taxed and 6000 exempt, 1000 with 77 of tax is 330 + 77 and 593.
+pub fn apportion(left: Vec<TaxPart>, gross: i64, tax: i64) -> Vec<TaxPart> fails { std.Overflow, BadMoneyInput } {
+    let nets: Vec<i64> = []
+    let taxes: Vec<i64> = []
+    for p in left {
+        nets.push(std.num.max(p.net, 0))
+        taxes.push(std.num.max(p.tax, 0))
+    }
+    let taken = spread(tax, taxes)?
+    let rest = spread(gross - tax, nets)?
+    let out: Vec<TaxPart> = []
+    for i in 0u64..left.len() { out.push(part_of(left[i].clone(), rest[i], taken[i])) }
+    out
+}
+
+/// The parts a line or a delivery was sold with: `kept`, when they add up to `total` and `tax`,
+/// else one part at `rate_ppm`, as a sale from before parts has it.
+pub fn kept_parts(kept: Vec<TaxPart>, total: i64, tax: i64, rate_ppm: i64, exempt: bool) -> Vec<TaxPart> {
+    let net: i64 = 0
+    let held: i64 = 0
+    for p in kept {
+        net = net.saturating_add(p.net)
+        held = held.saturating_add(p.tax)
+    }
+    if !kept.is_empty() && held == tax && net.saturating_add(held) == total { return kept.clone() }
+    [TaxPart {
+        tax_class: "standard", name: "", rate_ppm: rate_ppm, treatment: if exempt { "exempt" } else { "taxed" },
+        net: total - tax, tax,
+    }]
+}
+
+/// The rate row the parts of one tax class were worked out with.
+pub fn rule_of(parts: Vec<TaxPart>, country: str) -> TaxRule {
+    let rule = untaxed_rule(country, "standard")
+    if parts.is_empty() { return rule }
+    rule.tax_class = parts[0u64].tax_class.clone()
+    rule.name = parts[0u64].name.clone()
+    let bare: str = "exempt"
+    for p in parts {
+        if p.rate_ppm == 0 && p.treatment != "taxed" { bare = p.treatment.clone() }
+    }
+    rule.untaxed_as = parts[0u64].treatment.clone()
+    for p in parts {
+        if p.treatment != "taxed" || p.rate_ppm == 0 { continue }
+        rule.rate_ppm = p.rate_ppm
+        rule.name = p.name.clone()
+        rule.taxable_ppm = p.taxable_ppm
+        rule.taxable_of = p.taxable_of.clone()
+        rule.components = p.components.clone()
+        rule.untaxed_as = bare.clone()
+    }
+    rule
+}
+
+/// The parts of a new `amount` for a line already sold: each tax class keeps its rate row, and
+/// takes of the amount what it took of the old one. `before` must add up to something.
+pub fn reprice_parts(before: Vec<TaxPart>, amount: i64, inclusive: bool, exempt: bool, country: str) -> Vec<TaxPart> fails { std.Overflow, BadMoneyInput } {
+    let classes: Vec<str> = []
+    for p in before {
+        if !classes.contains(p.tax_class) { classes.push(p.tax_class.clone()) }
+    }
+    let weights: Vec<i64> = []
+    let of: Vec<Vec<TaxPart>> = []
+    for class in classes {
+        let own: Vec<TaxPart> = []
+        let weight: i64 = 0
+        for p in before {
+            if p.tax_class != class { continue }
+            own.push(p.clone())
+            weight = weight.checked_add(p.net)?.checked_add(if inclusive { p.tax } else { 0 })?
+        }
+        weights.push(weight)
+        of.push(own)
+    }
+    let shares = spread(amount, weights)?
+    let out: Vec<TaxPart> = []
+    for i in 0u64..classes.len() {
+        for p in tax_parts(shares[i], rule_of(of[i].clone(), country), inclusive, exempt)? { out.push(p.clone()) }
+    }
+    out
+}
+
+/// `pool` in proportion to `weights`, each share rounded down and what is left over to the largest
+/// weight, the first of equals. With no weight at all it goes to the first.
+pub fn by_value(pool: i64, weights: [i64]) -> Vec<i64> fails { std.Overflow, BadMoneyInput } {
+    let whole = total_of(weights)?
+    let out: Vec<i64> = []
+    let left: i64 = pool
+    let largest: u64 = 0u64
+    let top: i64 = -1
+    let i: u64 = 0u64
+    for w in weights {
+        let share: i64 = if whole == 0 { 0 } else { mul_divide(w, pool, whole)?.quotient }
+        left -= share
+        out.push(share)
+        if w > top {
+            top = w
+            largest = i
+        }
+        i += 1u64
+    }
+    if !out.is_empty() { out[largest] = out[largest].checked_add(left)? }
+    out
+}

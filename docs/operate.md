@@ -1,12 +1,12 @@
 # Running Blood Shop
 
-**Read this first.** Blood Shop is written in Blood 0.0.24, a pre-alpha language. The compiler,
+**Read this first.** Blood Shop is written in Blood 0.0.25, a pre-alpha language. The compiler,
 its standard library and its TLS and Postgres packages are young and unaudited, and they change
 without backward compatibility. For you that means:
 
 - A fault can stop the whole server process (a panic or a failed overflow check is not caught).
   Docker starts it again; requests in flight are lost.
-- A newer Blood may not build this code unchanged. The image pins 0.0.24 by checksum.
+- A newer Blood may not build this code unchanged. The image pins 0.0.25 by checksum.
 - TLS never runs inside the server: Caddy does it, in and out.
 - Do not put money or personal data you cannot afford to lose behind it without your own review.
 
@@ -384,8 +384,34 @@ saved secret in `deploy/.env` as `TOKEN_SECRET=...` and run `docker compose up -
 - `docker kill` and `docker stop` count as your own stop: Docker does not restart after them.
 - A server that hangs without exiting shows as `unhealthy`; Docker does not restart it.
 
-Nothing here sends alerts. Watch `docker compose ps` and `https://<your address>/readyz`, which
-answers 200 when the database is reachable.
+The server sends no alerts of its own. Point an outside checker (any uptime monitor, every few
+minutes) at two addresses, neither needing a key, and have it tell you when one is not 200:
+
+- `https://<your address>/readyz`: 200 when the database is reachable.
+- `https://<your address>/readyz/work`: 200 `{"status":"ok"}`, or 503 with what is late, for
+  example `{"status":"late","late":["mail","payments"]}`. The answer is kept for 30 seconds.
+
+Late means owed and not done, over all stores of the server:
+
+- `mail`: a customer mail not sent 15 minutes after it was queued (four retries fit in that), or
+  given up in the last 24 hours. A store that sends nothing (`MAIL_MODE=log`, no receiver of its
+  own) owes none. An address the receiving server refuses for good (`RCPT TO` answered 5.1.x or
+  5.2.1, or not a usable address) is not counted. Any other refusal at `RCPT TO`, or a mail
+  receiver's 400 or 422, counts only once three different addresses have had one. The checkup's
+  `late_mail` counts all of these.
+- `webhooks`: a delivery to an active endpoint overdue by 30 minutes, or given up in the last 24
+  hours. Disabled endpoints, `webhooks: false` and `WEBHOOKS_ENABLED=false` owe none.
+- `payments`: money taken with no order, or not yet written to its order, or a refund, capture or
+  release the provider has not answered, each for 15 minutes. A refund the provider has accepted
+  and still calls pending is not late.
+- `jobs`: the job runner has not gone round for 5 minutes, a live payment has waited 15 minutes for
+  the payments runner, or a claimed import, export, bulk or planned change was dropped 15 minutes
+  ago.
+
+Mail and webhooks given up stay late for 24 hours. `GET /v1/admin/checkup` with a store's key
+says how many and since when (`late_mail`, `late_webhooks`, `late_payments`).
+
+Watch `docker compose ps` too.
 
 Logs: `docker compose logs app`, JSON lines without request bodies or tokens, 5 files of 10 MB.
 
@@ -470,6 +496,8 @@ sets its own, by API or in the console:
 - Live needs `PAYMENTS_MODE=live`. Going live, and any change on a server in that mode, needs the
   owner or a secret key with the scope `payments`. On such a server a store that sets test keys
   takes test money: its orders are confirmed and nothing is paid.
+- While the test provider is the only way to pay, `GET /v1/admin/checkup` says `only_test_payment`:
+  orders can be placed and no money is taken. It stops no sale.
 - `PAYMENTS_MODE=off` stops new payments of every store, with its own keys or not. In `sandbox`
   a store's live keys take nothing new. Payments under way are still read and refunded.
 - Secrets are stored encrypted under `TOKEN_SECRET`. If that changes, a store with its own keys
@@ -519,16 +547,18 @@ a Revolut account.
 **Wallets and card fields.** Also set `REVOLUT_PUBLIC_KEY`. The cart and the order then list
 `apple_pay`, `google_pay`, `revolut_pay`, `card` (fields) and `page`, `payment_setup` says what the
 browser loads, and the browser part is `sdk/src/pay/revolut.ts`, served at `/pay-revolut.js`. On the hosted
-checkout the card is taken by Revolut's embedded checkout: their card field needs an order before it
-can be drawn, the embedded checkout does not. It has its own "Pay", which takes the place of ours. A
-page of your own
+checkout with `card_form: widget` the card is taken on Revolut's page (the button redirects): Revolut's
+embedded checkout hands back no promise live, so it is taken out again before it orders anything.
+It asks for an order as soon as it draws, so it cannot draw a card form on a basket. For card inputs
+in your page use `field` with the React checkout; the classic hosted checkout draws none. A page of
+your own
 that has a content policy must allow these origins (read from Revolut's script, which documents no
 list: try them with a report-only policy first; in sandbox the first is
 `sandbox-merchant.revolut.com`):
 
 - `script-src`: `https://merchant.revolut.com https://applepay.cdn-apple.com https://pay.google.com`
 - `frame-src`: `https://merchant.revolut.com https://merchant-redirect.revolut.com https://checkout.revolut.com https://pay.google.com`
-- `connect-src`: `https://merchant.revolut.com https://assets.revolut.com https://pay.google.com https://google.com`
+- `connect-src`: `https://merchant.revolut.com https://assets.revolut.com https://pay.google.com https://google.com https://www.google.com`
 
 **A card field under our Pay button.** `REVOLUT_CARD_FORM=field` (`widget`, the default, keeps the
 embedded checkout); a store with its own keys may choose for itself with `card_form`. The page then asks `payment_sessions.create` for a Revolut order before there
@@ -547,9 +577,20 @@ same file at the same path. Then, for each host, `bloodshop payments register-do
 doctor <store>` reads the file at each of the storefront's addresses and says which do not serve
 it. Revolut's sandbox has no Apple Pay.
 
-The adapter has been run only against a stand-in written from Revolut's documentation
-(`examples/payment-stand-in`), and nothing at all has run Revolut's script. Work through this list
-with a sandbox account before going live, and the last five with a live one:
+What has been run against a live account (December 2026): orders created, read and cancelled, and
+Revolut's script drawing the card field and the Revolut Pay button. Nothing has been paid, captured,
+refunded or disputed, and no webhook has arrived; the rest rests on a stand-in
+(`examples/payment-stand-in`). Seen live:
+
+- `metadata`, `capture_mode` or `redirect_url` sent as `null` answers 500.
+- `redirect_url` may not be an IP address or `localhost`: a checkout on such an address cannot be
+  paid live.
+- `Idempotency-Key` on creating an order is ignored.
+- An order past `expire_pending_after` reads `pending` without `token` and `checkout_url`, and
+  `failed` some time later.
+- Cancelling a cancelled order answers 200. An amount of 0 or 1p is accepted.
+
+Work through this list with a sandbox account before going live, and the last five with a live one:
 
 - [ ] A card payment is paid: the shopper is sent back and the order reads paid.
 - [ ] A test card that is declined, then a good one on the same page: one paid payment.
@@ -559,14 +600,14 @@ with a sandbox account before going live, and the last five with a live one:
 - [ ] A part refund, then the rest: both show as done here and in the account.
 - [ ] A refund that the card refuses shows as failed here.
 - [ ] A cancelled order cannot be paid from an old link.
-- [ ] Hosted checkout, "Check and pay": the embedded checkout draws there, its amount equals the
+- [ ] Hosted checkout, "Check and pay": the card field (`field`, React checkout) draws there, its amount equals the
   total on the page (it is drawn before any order exists), and one press of its "Pay" places one
   order and pays it.
 - [ ] The same: a declined card, then a good one without leaving the step; Back from 3-D Secure; a
   discount or delivery changed before pressing charges the new total or asks again.
 - [ ] The same: which of its own wallets it shows there, and that each gives a paid order with the
   address typed here.
-- [ ] An order paid later from its mail link: the embedded checkout draws and pays.
+- [ ] An order paid later from its mail link can be paid.
 - [ ] Revolut Pay, on a computer and on a phone that leaves the page and comes back.
 - [ ] Google Pay with a test card: the sheet's total follows the address and delivery chosen, a
   destination you do not ship to is refused in the sheet, and the paid order has the full address.
@@ -642,8 +683,17 @@ The adapter has been run only against a stand-in written from Stripe's documenta
 - [ ] With a live key, a real phone: Apple Pay on a registered domain.
 ## Private data
 
-Shoppers' files and private answers are purged when their time is up (`docs/kit.md`). Nothing runs
-the purge on its own yet: run `bloodshop purge` in the `app` container, for example daily.
+The server deletes old personal data by itself, every hour and on every shop:
+
+- Shoppers' files, private answers and saved prescriptions whose time is up (`docs/kit.md`).
+- Baskets not changed for 30 days, with their lines, answers and files. A basket stays while it is
+  an order's or a quote's, waits for a company's approval, or has a card payment that may still pay
+  or holds money (give that back under `payment_sessions`). The report of baskets left keeps their
+  counts, without the person.
+- Sign-ins of customers and staff, 30 days after they expired.
+
+The checkup says `old_data_kept` when this has not run for two days. `bloodshop purge` still deletes
+the files, private answers and saved prescriptions at once.
 
 ## Uploads, downloads and memory
 
@@ -842,6 +892,10 @@ and run `deploy/upgrade.sh`. It takes mail only from the server, on a network th
 share (not from the host), and sends only over TLS 1.2 or newer with a certificate that is valid
 for `RELAY_HOST`. There is no plain-text fallback. To use a relay of your own instead, set
 `SMTP_HOST`: the server speaks plain SMTP, so it must be on a private network you control.
+
+To run `deploy/relay.sh` without Compose, set `RELAY_NETWORK` to the IPv4 network it takes mail
+from (such as `10.0.0.0/16`): it then listens on its own address, and every host of that network
+may send. Keep port 25 unreachable from outside it. With Compose leave it unset.
 
 - **`sent` means the relay took the mail,** not that the provider did. Mail held in the relay is
   not checked again: it goes out as it was written.

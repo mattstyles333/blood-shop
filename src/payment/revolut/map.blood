@@ -113,9 +113,16 @@ pub fn revolut_found(order: RevolutOrder) -> Found {
             last_error = .Some(revolut_error(last.decline_reason ?? ""))
         }
     }
-    let action: Option<cart.types.PaymentAction> = match order.checkout_url {
-        .Some(url) => if said == .NeedsAction { .Some(cart.types.PaymentAction { kind: .Redirect, url: .Some(url.clone()) }) } else { .None },
-        .None => .None,
+    // While Revolut works on a payment the page only asks again: a card box or button still stored
+    // for the order would offer to pay a second time.
+    let action: Option<cart.types.PaymentAction> = if said == .Waits {
+        .Some(cart.types.PaymentAction { kind: .Poll, provider: .Some("revolut") })
+    } else {
+        match order.checkout_url {
+            .Some(url) => if said == .NeedsAction { .Some(cart.types.PaymentAction { kind: .Redirect, url: .Some(url.clone()) }) } else { .None },
+            // A lapsed order has no page left: a stored "poll" must not outlive the processing.
+            .None => if said == .NeedsAction { .Some(cart.types.PaymentAction { kind: .NoAction }) } else { .None },
+        }
     }
     Found { ref: order.id.clone(), said, method, action, last_error }
 }
@@ -143,7 +150,7 @@ pub fn revolut_origins(mode: str) -> RevolutOrigins {
     RevolutOrigins {
         script: [own.clone(), "https://applepay.cdn-apple.com", "https://pay.google.com"],
         frame: [own.clone(), "https://merchant-redirect.revolut.com", "https://checkout.revolut.com", "https://pay.google.com"],
-        connect: [own, "https://assets.revolut.com", "https://pay.google.com", "https://google.com"],
+        connect: [own, "https://assets.revolut.com", "https://pay.google.com", "https://google.com", "https://www.google.com"],
     }
 }
 

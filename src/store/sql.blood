@@ -226,6 +226,7 @@ priv struct SettingsRow {
     invoices: str,
     mail: str,
     checkout_ui: str,
+    old_data_late: bool,
 }
 
 pub fn find_settings(store: str) -> Option<Settings> needs { sql.Db } fails { sql.Error } {
@@ -239,7 +240,8 @@ pub fn find_settings(store: str) -> Option<Settings> needs { sql.Db } fails { sq
             (settings->'dispatch')::text as dispatch, coalesce(settings->'search', '{}')::text as search,
             coalesce(settings->'invoices', '{}')::text as invoices,
             coalesce(settings->'mail', '{}')::text as mail,
-            coalesce(settings->>'checkout_ui', '') as checkout_ui
+            coalesce(settings->>'checkout_ui', '') as checkout_ui,
+            not exists (select 1 from purge_run where ran_at > now() - interval '2 days') as old_data_late
         from store where id = $store".query_opt<SettingsRow>()?
     let .Some(r) = row else { return .None }
     .Some(Settings {
@@ -256,6 +258,7 @@ pub fn find_settings(store: str) -> Option<Settings> needs { sql.Db } fails { sq
         invoices: document.settings_of(r.invoices),
         mail: mail_of(r.mail),
         checkout_ui: checkout_ui_of(r.checkout_ui),
+        old_data_late: r.old_data_late,
         dispatch: match r.dispatch {
             .Some(text) => dispatch_of(text),
             .None => .None,
@@ -338,4 +341,11 @@ pub fn has_configurators(store: str) -> bool needs { sql.Db } fails { sql.Error 
 
 pub fn handle_of(store: str) -> str needs { sql.Db } fails { sql.Error } {
     sql"select handle from store where id = $store".scalar<str>()?
+}
+
+/// Whether the storefront's checkout takes orders: its own `settings.checkout.enabled`, else the
+/// store's.
+pub fn checkout_open(store: str, front: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(f.settings->'checkout'->>'enabled', s.settings->'checkout'->>'enabled', 'true') <> 'false'
+        from storefront f join store s on s.id = f.store_id where f.store_id = $store and f.id = $front".scalar<bool>()?
 }

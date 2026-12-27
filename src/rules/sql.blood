@@ -77,22 +77,37 @@ priv struct TaxListRow {
     tax_class: str,
     rate_ppm: i64,
     name: str,
+    taxable_ppm: i64,
+    taxable_of: str,
+    untaxed_as: str,
+    components: str,
 }
 
 pub fn taxes_after(store: str, country: str, tax_class: str, r#region: str, limit: u64) -> Vec<RuleTaxRate> needs { sql.Db } fails { sql.Error } {
     let take = limit.to_i64()
-    let rows = sql"select country, region, tax_class, rate_ppm::bigint as rate_ppm, name from tax_rate
+    let rows = sql"select country, region, tax_class, rate_ppm::bigint as rate_ppm, name, taxable_ppm::bigint as taxable_ppm,
+            taxable_of, untaxed_as, components::text as components from tax_rate
         where store_id = $store and (country, tax_class, coalesce(region, '')) > ($country, $tax_class, ${r#region})
         order by country, tax_class, coalesce(region, '') limit $take".query_as<TaxListRow>()?
     let out: Vec<RuleTaxRate> = []
-    for r in rows { out.push(RuleTaxRate { country: r.country.clone(), r#region: r.r#region.clone(), tax_class: r.tax_class.clone(), rate_ppm: r.rate_ppm, name: r.name.clone() }) }
+    for r in rows { out.push(RuleTaxRate { country: r.country.clone(), r#region: r.r#region.clone(), tax_class: r.tax_class.clone(), rate_ppm: r.rate_ppm, name: r.name.clone(),
+        taxable_ppm: r.taxable_ppm, taxable_of: r.taxable_of.clone(), untaxed_as: r.untaxed_as.clone(), components: components_of(r.components)? }) }
     out
 }
 
+/// The names inside a rate, as its row keeps them.
+pub fn components_of(text: str) -> Vec<engine.TaxComponent> fails { sql.Error } {
+    try { std.json.decode<Vec<engine.TaxComponent>>(text)? } catch { _ => fail sql.Error.Decode }
+}
+
 pub fn save_tax(store: str, input: RuleTaxRate) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"insert into tax_rate (store_id, country, region, tax_class, rate_ppm, name)
-        values ($store, ${input.country}, ${input.r#region}, ${input.tax_class}, ${input.rate_ppm}::int, ${input.name})
-        on conflict (store_id, country, tax_class, region) do update set rate_ppm = excluded.rate_ppm, name = excluded.name, updated_at = now()".exec()?
+    let components = std.json.encode(input.components)
+    let _ = sql"insert into tax_rate (store_id, country, region, tax_class, rate_ppm, name, taxable_ppm, taxable_of, untaxed_as, components)
+        values ($store, ${input.country}, ${input.r#region}, ${input.tax_class}, ${input.rate_ppm}::int, ${input.name},
+            ${input.taxable_ppm}::int, ${input.taxable_of}, ${input.untaxed_as}, ${components}::jsonb)
+        on conflict (store_id, country, tax_class, region) do update set rate_ppm = excluded.rate_ppm, name = excluded.name,
+            taxable_ppm = excluded.taxable_ppm, taxable_of = excluded.taxable_of, untaxed_as = excluded.untaxed_as,
+            components = excluded.components, updated_at = now()".exec()?
 }
 
 pub fn remove_tax(store: str, country: str, tax_class: str, r#region: Option<str>) -> bool needs { sql.Db } fails { sql.Error } {

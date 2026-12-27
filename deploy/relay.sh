@@ -42,13 +42,25 @@ umask 077
 printf '[%s]:%s %s:%s\n' "$host" "$port" "$RELAY_USER" "$RELAY_PASSWORD" > /etc/postfix/sasl_passwd
 umask 022
 
-# Listen on the network shared with the server only, and take mail from that network only.
-inside=$(getent hosts relay-inside | awk '{ print $1; exit }')
-cidr=$(ip -o -4 addr show | awk -v ip="$inside" '{ split($4, a, "/"); if (a[1] == ip) print $4 }')
-[ -n "$cidr" ] || fail "cannot tell which network the server is on"
-eval "$(ipcalc -n -p "$cidr")"
-# Docker gives the host the network's first address: processes on the host may not send.
-gateway="${NETWORK%.*}.$((${NETWORK##*.} + 1))"
+# Listen on one address only, and take mail from one network only.
+network=${RELAY_NETWORK:-}
+if [ -n "$network" ]; then
+    # Outside Compose, where no name or gateway of Docker exists: the network is named, and the
+    # relay listens on its own address. Every host of that network may send.
+    printf '%s\n' "$network" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}/([89]|[12][0-9]|3[0-2])$' ||
+        fail "RELAY_NETWORK is not an IPv4 network such as 10.0.0.0/16"
+    inside=$(ip -o -4 addr show scope global | awk '{ split($4, a, "/"); print a[1]; exit }')
+    [ -n "$inside" ] || fail "no network address to listen on"
+    allowed=$network
+else
+    inside=$(getent hosts relay-inside | awk '{ print $1; exit }')
+    cidr=$(ip -o -4 addr show | awk -v ip="$inside" '{ split($4, a, "/"); if (a[1] == ip) print $4 }')
+    [ -n "$cidr" ] || fail "cannot tell which network the server is on"
+    eval "$(ipcalc -n -p "$cidr")"
+    # Docker gives the host the network's first address: processes on the host may not send.
+    gateway="${NETWORK%.*}.$((${NETWORK##*.} + 1))"
+    allowed="!$gateway, $NETWORK/$PREFIX"
+fi
 
 name=${MAIL_FROM:-}
 name=${name##*@}
@@ -68,7 +80,7 @@ postconf -e \
     "inet_protocols = ipv4" \
     "inet_interfaces = $inside" \
     "smtp_bind_address = 0.0.0.0" \
-    "mynetworks = !$gateway, $NETWORK/$PREFIX" \
+    "mynetworks = $allowed" \
     "smtpd_relay_restrictions = permit_mynetworks, reject" \
     "smtpd_recipient_restrictions = permit_mynetworks, reject" \
     "relayhost = [$host]:$port" \

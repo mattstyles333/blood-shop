@@ -4,6 +4,7 @@ import { useCart, useCheckout, usePayment, type UseOrder } from "../../react/ind
 import type { Order } from "../../core/types.ts";
 import { useParts } from "../context.ts";
 import { useWords } from "../words.ts";
+import { useCardRow } from "../parts/card.tsx";
 
 export type NextStep = NonNullable<Order["next_steps"]>[number];
 
@@ -97,7 +98,7 @@ function Answer({ need, order, use }: { need: Need; order: Order; use: UseOrder 
         <>
           <label className="bsc-button bsc-o-file" aria-busy={busy}>
             {say(busy ? "ck.sending" : "photo.label")}
-            <input type="file" className="bsc-sr" accept="image/*,application/pdf" disabled={busy} onChange={(event) => event.target.files?.[0] && void photo(event.target.files[0])} />
+            <input type="file" className="bsc-sr" accept="image/jpeg,image/png,image/webp,application/pdf" disabled={busy} onChange={(event) => event.target.files?.[0] && void photo(event.target.files[0])} />
           </label>
           <p>{say("photo.how")}</p>
         </>
@@ -137,7 +138,8 @@ function Typed({ step, only, busy, quiet, send }: { step: Step; only: string[]; 
     each.options.length ? (
       <Select key={each.id} name={each.id} label={each.label} options={[{ value: "", label: "–" }, ...each.options.map((option) => ({ value: option.id, label: option.label }))]} />
     ) : (
-      <Field key={each.id} name={each.id} label={each.label} hint={each.help || undefined} autoComplete="off" />
+      // An iPhone's decimal keypad has no minus sign, so only a field that cannot be negative.
+      <Field key={each.id} name={each.id} label={each.label} hint={each.help || undefined} autoComplete="off" {...(each.kind === "number" && typeof each.min === "number" && each.min >= 0 && { inputMode: "decimal" as const })} />
     );
   return (
     <form onSubmit={submit} noValidate>
@@ -168,6 +170,7 @@ function Pay({ id, partial }: { id: string; partial: boolean }) {
   const say = useWords();
   const { Choice, Notice } = useParts();
   const payment = usePayment({ id });
+  const card = useCardRow(payment);
   const { notices } = useCart();
   const { status } = useCheckout();
   const busy = payment.busy || status.step === "confirming";
@@ -176,7 +179,8 @@ function Pay({ id, partial }: { id: string; partial: boolean }) {
   return (
     <div className="bsc-o-act">
       {payment.methods.length > 1 && <Choice legend={say("ck.payment")} value={payment.method} options={payment.methods.map((each) => ({ value: each.code, label: each.label }))} onChange={(code) => payment.choose(code as NonNullable<typeof payment.method>)} />}
-      <div className="bsc-card" ref={payment.fieldsRef} />
+      <div className="bsc-card" {...card.row} />
+      {card.wrong}
       {payment.fieldsState === "loading" && <div className="bsc-bone" />}
       {payment.fieldsState === "failed" && <Notice tone="bad" role="alert" title={say("broke.msg")} />}
       {payment.declined && (

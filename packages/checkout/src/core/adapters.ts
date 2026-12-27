@@ -82,7 +82,9 @@ export function cardMessage(setup: PaymentSetup, locale: string, cart: Pick<Cart
 /** A card field under the page's own Pay button: it is drawn for one order of the provider. */
 export const hasField = (setup: PaymentSetup | undefined) => setup?.card_form === "field";
 
-export const fieldMessage = (setup: PaymentSetup, locale: string, token: string) => ({
+/** `billed`: a billing postcode goes with `submit`, so the field need not ask for one. */
+export const fieldMessage = (setup: PaymentSetup, locale: string, token: string, billed = false) => ({
+  billed,
   do: "card",
   box: "card",
   form: "field",
@@ -113,7 +115,9 @@ export function submitMessage(provider: string, token: string, outcome: string, 
     confirm: {
       token,
       email: order.email ?? "",
-      ...(at && { name: `${at.first_name} ${at.last_name}`.trim(), billing: { countryCode: at.country, postcode: at.postcode ?? "", city: at.city, streetLine1: at.line1 } }),
+      ...(at && { name: `${at.first_name} ${at.last_name}`.trim() }),
+      // Without a postcode the field asks for one itself: nothing empty is sent over it.
+      ...(at?.postcode && { billing: { countryCode: at.country, postcode: at.postcode, city: at.city, streetLine1: at.line1 } }),
     },
   };
 }
@@ -135,7 +139,7 @@ export function endingOf(provider: string, told: any): Ending {
   const status: string = told.status ?? "";
   if (provider !== "stripe") {
     if (status === "approved" || status === "other_amount") return "approved";
-    return status === "declined" || status === "closed" ? status : "waiting";
+    return status === "declined" || status === "closed" || status === "invalid" ? status : "waiting";
   }
   if (status === "succeeded" || status === "requires_capture") return "approved";
   if (status === "processing") return "waiting";

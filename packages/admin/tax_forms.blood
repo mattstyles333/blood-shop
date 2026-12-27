@@ -1,0 +1,416 @@
+/// The dialogs of the Tax page and what they send.
+namespace admin
+
+/// What a field of the form `form_` holds: what was typed, else `fallback`. A field that came
+/// into the form after the last change keeps its own value.
+fn typed_or(a: App, form_: str, name: str, fallback: str) -> str {
+    if a.typed_form == form_ {
+        for i in 0u64..a.typed.len() {
+            if a.typed[i].name == name { return a.typed[i].value.clone() }
+        }
+    }
+    fallback.clone()
+}
+
+/// `form` whose fields already hold their values.
+fn tax_form(a: App, name: str, fields: Vec<Field>, submit: str, danger: bool, extra: Vec<cart.html.Html>) -> cart.html.Html {
+    let p: Option<Problem> = if a.refused_at == name { .Some(problem_of(a.refused_status, a.refused)) } else { .None }
+    let kids: Vec<cart.html.Html> = []
+    for i in 0u64..extra.len() { kids.push(extra[i].clone()) }
+    let names: Vec<str> = []
+    for i in 0u64..fields.len() {
+        names.push(fields[i].name.clone())
+        let error: str = match p { .Some(x) => at_field(x, fields[i].name), .None => "" }
+        kids.push(control("$name-${fields[i].name}", fields[i], error))
+    }
+    if p is .Some(x) { kids.push(refusal(x, names)) }
+    let attrs: Vec<cart.html.Attr> = [a_("type", "submit"), cls(if danger { "danger" } else { "primary" })]
+    if a.busy(name) { attrs.push(flag_("disabled")) }
+    kids.push(el("button", attrs, [t(submit)]))
+    el("form", [a_("novalidate", ""), a_("data-form", name)], kids)
+}
+
+/// `tax-rate:GB/optical/` as its kind and what it is about.
+fn halves(dialog_: str) -> (str, str) {
+    let cut: u64 = try { dialog_.find(":")? } catch { std.NotFound { .. } => return (dialog_.clone(), "") }
+    (dialog_[0u64..cut].clone(), dialog_[cut + 1u64..dialog_.len()].clone())
+}
+
+fn rate_at(d: TaxData, id: str) -> Option<u64> {
+    let .Some(rows) = d.rates else { return .None }
+    for i in 0u64..rows.len() {
+        if "${rows[i].country}/${rows[i].class}/${rows[i].r#region}" == id { return .Some(i) }
+    }
+    .None
+}
+
+fn class_at(d: TaxData, code: str) -> Option<u64> {
+    let .Some(rows) = d.classes else { return .None }
+    for i in 0u64..rows.len() {
+        if rows[i].code == code { return .Some(i) }
+    }
+    .None
+}
+
+fn reg_at(d: TaxData, land: str) -> Option<u64> {
+    let .Some(rows) = d.regs else { return .None }
+    for i in 0u64..rows.len() {
+        if rows[i].country == land { return .Some(i) }
+    }
+    .None
+}
+
+/// Countries to choose from: those with known rates, a market or a rate.
+fn lands_of(d: TaxData) -> Vec<(str, str)> {
+    let codes: Vec<str> = market_countries(d)
+    for i in 0u64..d.presets.len() { codes.push(web.part(d.presets[i], "country")) }
+    if d.rates is .Some(rows) {
+        for i in 0u64..rows.len() { codes.push(rows[i].country.clone()) }
+    }
+    let out: Vec<(str, str)> = [("", "Choose a country")]
+    for x in by_name(codes) { out.push(x.clone()) }
+    out
+}
+
+fn class_choices(d: TaxData) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if d.classes is .Some(all) {
+        for i in 0u64..all.len() { out.push((all[i].code.clone(), class_name(all[i].name, all[i].code))) }
+    }
+    out
+}
+
+fn preset_at(d: TaxData, land: str) -> Option<std.json.Value> {
+    for i in 0u64..d.presets.len() {
+        if web.part(d.presets[i], "country") == land { return .Some(d.presets[i].clone()) }
+    }
+    .None
+}
+
+fn known_rates(preset: std.json.Value) -> Vec<(str, str)> {
+    let standard: i64 = web.whole(preset, "standard_rate_ppm")
+    let out: Vec<(str, str)> = [("", "Do not add"), ("$standard", "${percent_of(standard)}%, the standard rate")]
+    for x in list_of(member_of(preset, "reduced_rates_ppm")) {
+        let n: i64 = x.as_i64() ?? 0i64
+        out.push(("$n", if n == 0i64 { "0%, the zero rate" } else { "${percent_of(n)}%, a reduced rate" }))
+    }
+    out
+}
+
+fn country_dialog(a: App, d: TaxData) -> cart.html.Html {
+    let form_: str = "tax-country"
+    let land: str = typed_or(a, form_, "country", "")
+    let lands: Vec<(str, str)> = [("", "Choose a country")]
+    let codes: Vec<str> = []
+    for i in 0u64..d.presets.len() { codes.push(web.part(d.presets[i], "country")) }
+    for x in by_name(codes) { lands.push(x.clone()) }
+    let fields: Vec<Field> = [Field { name: "country", label: "Country", kind: "select", options: lands, value: land.clone(), hint: "A country not listed: close this and use Add a rate by hand." }]
+    let extra: Vec<cart.html.Html> = []
+    if preset_at(d, land) is .Some(p) {
+        let source: str = web.part(p, "source")
+        let standard: i64 = web.whole(p, "standard_rate_ppm")
+        let classes = class_choices(d)
+        let chosen: Vec<str> = []
+        for i in 0u64..classes.len() {
+            let (code, name) = classes[i].clone()
+            let rate: str = typed_or(a, form_, "class:$land:$code", if code == "standard" { "$standard" } else { "" })
+            if !rate.is_empty() { chosen.push(code.clone()) }
+            fields.push(Field { name: "class:$land:$code", label: "Rate for $name", kind: "select", options: known_rates(p), value: rate, hint: if code == "delivery" { "Without one, delivery uses the Standard rate." } else { "" } })
+        }
+        let regions = list_of(member_of(p, "regions")).len()
+        let said: Vec<cart.html.Html> = [
+            t("Official source, read ${day_of(web.part(p, "checked_on"))}: "),
+            el("a", [a_("href", source), a_("target", "_blank"), a_("rel", "noopener")], [t(source)]),
+        ]
+        extra.push(el("p", [], said))
+        if regions > 0u64 { extra.push(el("p", [cls("hint")], [t("At the standard rate, $regions provinces get a row of their own too.")])) }
+        extra.push(el("p", [cls("hint")], [t("Which goods take a reduced rate or an exemption is for your tax office to say. A part that is exempt is set afterwards, with Change.")]))
+        let there: Vec<cart.html.Html> = []
+        if d.rates is .Some(rows) {
+            for i in 0u64..rows.len() {
+                if rows[i].country != land || !chosen.contains(rows[i].class.clone()) { continue }
+                there.push(el("li", [], [t("${class_label(d, rows[i].class)} in ${place(land, rows[i].region)}: ${share_sentence(rows[i].rate, rows[i].taxable, rows[i].of_, rows[i].rest)}")]))
+            }
+        }
+        if !there.is_empty() {
+            extra.push(el("div", [cls("private")], [tag("strong", if typed_or(a, form_, "replace:$land", "").is_empty() { "These rows are there already and are kept:" } else { "These rows will be replaced:" }), el("ul", [], there)]))
+            fields.push(Field { name: "replace:$land", label: "Replace them with the known rates", kind: "checkbox", value: if typed_or(a, form_, "replace:$land", "").is_empty() { "" } else { "true" }, hint: "A replaced row has the whole price taxed again." })
+        }
+    }
+    dialog("Add a country", [tax_form(a, form_, fields, "Add rates", false, extra)])
+}
+
+fn rate_dialog(a: App, d: TaxData, id: str) -> cart.html.Html {
+    let form_: str = a.dialog.clone()
+    let at = rate_at(d, id)
+    if !id.is_empty() && at.is_none() { return none() }
+    let fields: Vec<Field> = []
+    let title: str = "Add a rate"
+    let name: str = "VAT"
+    let rate: str = ""
+    let share: str = "100"
+    let of_: str = "paid"
+    let rest: str = "exempt"
+    let parts: str = ""
+    if at is .Some(i) {
+        if d.rates is .Some(rows) {
+            title = "${class_label(d, rows[i].class)} in ${place(rows[i].country, rows[i].region)}"
+            name = rows[i].name.clone()
+            rate = percent_of(rows[i].rate)
+            share = percent_of(rows[i].taxable)
+            of_ = rows[i].of_.clone()
+            rest = rows[i].rest.clone()
+            parts = rows[i].components.clone()
+        }
+    } else {
+        let land: str = typed_or(a, form_, "country", "")
+        fields.push(Field { name: "country", label: "Country", kind: "select", options: lands_of(d), value: land.clone(), required: true })
+        let regions = cart.address.regions(land)
+        if !regions.is_empty() {
+            let options: Vec<(str, str)> = [("", "The whole country")]
+            for i in 0u64..regions.len() { options.push((regions[i].value.clone(), regions[i].label.clone())) }
+            fields.push(Field { name: "region", label: "Province or state", kind: "select", options: options, value: typed_or(a, form_, "region", "") })
+        }
+        fields.push(Field { name: "tax_class", label: "Class", kind: "select", options: class_choices(d), value: typed_or(a, form_, "tax_class", "standard") })
+    }
+    fields.push(Field { name: "name", label: "Name of the tax", value: typed_or(a, form_, "name", name), hint: "What the shopper reads, such as VAT.", required: true })
+    fields.push(Field { name: "rate_ppm", label: "Rate (%)", kind: "money", value: typed_or(a, form_, "rate_ppm", rate), hint: if parts.is_empty() { "Such as 5.5. 0 charges nothing." } else { "This rate is made of several taxes; a new rate is one tax." }, required: true })
+    fields.push(Field { name: "taxable_ppm", label: "Share of the price that is taxed (%)", kind: "money", value: typed_or(a, form_, "taxable_ppm", share), hint: "100 when the whole price is taxed. With 50, half of it is.", required: true })
+    fields.push(Field { name: "taxable_of", label: "The share is of", kind: "select", options: [("paid", "What the customer pays, tax included"), ("net", "The price before tax")], value: typed_or(a, form_, "taxable_of", of_) })
+    fields.push(Field { name: "untaxed_as", label: "The rest is", kind: "select", options: [("exempt", "Exempt"), ("zero_rated", "Zero-rated"), ("outside_scope", "Outside the tax")], value: typed_or(a, form_, "untaxed_as", rest), hint: "At a rate of 0 this says what the whole price is." })
+    dialog(title, [tax_form(a, form_, fields, "Save rate", false, [])])
+}
+
+fn class_dialog(a: App, d: TaxData, code: str) -> cart.html.Html {
+    let form_: str = a.dialog.clone()
+    if code.is_empty() {
+        return dialog("Add a class", [tax_form(a, form_, [
+            Field { name: "name", label: "Name", value: typed_or(a, form_, "name", ""), required: true },
+            Field { name: "code", label: "Code on products", value: typed_or(a, form_, "code", ""), hint: "What a product's tax class field says. Left empty, it is made from the name." },
+        ], "Add class", false, [])])
+    }
+    let .Some(i) = class_at(d, code) else { return none() }
+    let .Some(rows) = d.classes else { return none() }
+    let name: str = class_name(rows[i].name, code)
+    dialog("Rename $name", [tax_form(a, form_, [Field { name: "name", label: "Name", value: typed_or(a, form_, "name", name), hint: "Products name this class $code; that does not change.", required: true }], "Save name", false, [])])
+}
+
+fn reg_dialog(a: App, d: TaxData, land: str) -> cart.html.Html {
+    let form_: str = a.dialog.clone()
+    let number: str = ""
+    let scheme: str = "domestic"
+    let fields: Vec<Field> = []
+    let title: str = "Add a registration"
+    if land.is_empty() {
+        fields.push(Field { name: "country", label: "Country", kind: "select", options: lands_of(d), value: typed_or(a, form_, "country", ""), required: true })
+    } else {
+        let .Some(i) = reg_at(d, land) else { return none() }
+        if d.regs is .Some(rows) {
+            number = rows[i].number.clone()
+            scheme = rows[i].scheme.clone()
+        }
+        title = "Registration in ${country(land)}"
+    }
+    fields.push(Field { name: "number", label: "Number", value: typed_or(a, form_, "number", number), required: true })
+    fields.push(Field { name: "scheme", label: "Scheme", kind: "select", options: schemes(), value: typed_or(a, form_, "scheme", scheme) })
+    dialog(title, [tax_form(a, form_, fields, "Save registration", false, [])])
+}
+
+fn tax_dialog(a: App, d: TaxData) -> cart.html.Html {
+    let (kind, id) = halves(a.dialog)
+    match kind {
+        "tax-country" => country_dialog(a, d),
+        "tax-rate" => rate_dialog(a, d, id),
+        "tax-class" => class_dialog(a, d, id),
+        "tax-reg" => reg_dialog(a, d, id),
+        "tax-rdel" => {
+            let .Some(i) = rate_at(d, id) else { return none() }
+            let .Some(rows) = d.rates else { return none() }
+            let what: str = "${class_label(d, rows[i].class)} in ${place(rows[i].country, rows[i].region)}"
+            dialog("Delete the rate for $what", [tax_form(a, a.dialog, [], "Delete rate", true, [tag("p", "${share_sentence(rows[i].rate, rows[i].taxable, rows[i].of_, rows[i].rest)}. Without this row no tax is charged on such goods there, unless another row applies.")])])
+        },
+        "tax-cdel" => {
+            let .Some(i) = class_at(d, id) else { return none() }
+            let .Some(rows) = d.classes else { return none() }
+            dialog("Delete the class ${class_name(rows[i].name, id)}", [tax_form(a, a.dialog, [], "Delete class", true, [tag("p", "Nothing uses it.")])])
+        },
+        "tax-gdel" => {
+            if reg_at(d, id).is_none() { return none() }
+            dialog("Remove the registration in ${country(id)}", [tax_form(a, a.dialog, [], "Remove registration", true, [tag("p", "Invoices for deliveries there print your own number from the settings.")])])
+        },
+        _ => none(),
+    }
+}
+
+/// Says at its field what is wrong, and goes there.
+fn mistake(mut a: App, mut turn: Turn, form_: str, path: str, message: str) {
+    complain(mut a, form_, path, message)
+    turn.work.push(.Focus("dialog [aria-invalid]"))
+}
+
+/// The body of `PUT /v1/admin/tax_rates`.
+fn rate_body(mut a: App, mut turn: Turn, d: TaxData, id: str, form_: str, m: web.Message) -> Option<str> {
+    let land: str = field(m, "country")
+    let r#region: str = field(m, "region")
+    let class: str = field(m, "tax_class")
+    let parts: str = ""
+    let old_rate: i64 = -1i64
+    if id.is_empty() {
+        if land.is_empty() {
+            mistake(mut a, mut turn, form_, "country", "Choose the country.")
+            return .None
+        }
+        if rate_at(d, "$land/$class/${r#region}").is_some() {
+            mistake(mut a, mut turn, form_, "tax_class", "There is a rate for this class there already: close this and use Change on its row.")
+            return .None
+        }
+    } else {
+        let .Some(i) = rate_at(d, id) else { return .None }
+        let .Some(rows) = d.rates else { return .None }
+        land = rows[i].country.clone()
+        r#region = rows[i].r#region.clone()
+        class = rows[i].class.clone()
+        parts = rows[i].components.clone()
+        old_rate = rows[i].rate
+    }
+    let name: str = field(m, "name")
+    if name.is_empty() {
+        mistake(mut a, mut turn, form_, "name", "Name the tax, such as VAT.")
+        return .None
+    }
+    let .Some(rate) = ppm_of(field(m, "rate_ppm")) else {
+        mistake(mut a, mut turn, form_, "rate_ppm", "Write a percent from 0 to 100, with at most four decimals.")
+        return .None
+    }
+    let share: i64 = ppm_of(field(m, "taxable_ppm")) ?? 0i64
+    if share < 1i64 {
+        mistake(mut a, mut turn, form_, "taxable_ppm", "Write a percent above 0, up to 100, with at most four decimals.")
+        return .None
+    }
+    let body: Vec<str> = ["\"country\":${q(land)}"]
+    member(mut body, "region", r#region)
+    body.push("\"tax_class\":${q(class)}")
+    body.push("\"name\":${q(name)}")
+    body.push("\"rate_ppm\":$rate")
+    body.push("\"taxable_ppm\":$share")
+    member(mut body, "taxable_of", field(m, "taxable_of"))
+    member(mut body, "untaxed_as", field(m, "untaxed_as"))
+    if !parts.is_empty() && rate == old_rate { body.push("\"components\":$parts") }
+    .Some(object(body))
+}
+
+/// The body of `tax_presets.apply`.
+fn apply_body(mut a: App, mut turn: Turn, d: TaxData, form_: str, m: web.Message) -> Option<str> {
+    if preset_at(d, field(m, "country")).is_none() {
+        mistake(mut a, mut turn, form_, "country", "Choose a country; its known rates then show here.")
+        return .None
+    }
+    let classes: Vec<str> = []
+    let land: str = field(m, "country")
+    let prefix: str = "class:$land:"
+    let all = fields_of(m)
+    for i in 0u64..all.len() {
+        if !all[i].name.starts_with(prefix.clone()) || all[i].value.is_empty() { continue }
+        classes.push("{\"tax_class\":${q(all[i].name[prefix.len()..all[i].name.len()].clone())},\"rate_ppm\":${all[i].value}}")
+    }
+    if classes.is_empty() {
+        mistake(mut a, mut turn, form_, "class:$land:standard", "Choose a rate for at least one class.")
+        return .None
+    }
+    .Some(object(["\"classes\":${array(classes)}", "\"replace\":${!field(m, "replace:$land").is_empty()}"]))
+}
+
+/// A submit of the Tax page.
+pub fn tax_submit(mut a: App, mut turn: Turn, name: str, m: web.Message) {
+    if name == "tax-try" {
+        tax_keep(mut a, m)
+        return
+    }
+    if !tax_may_write(mut a, mut turn) { return }
+    let d = tax_data(mut a, mut turn)
+    let (kind, id) = halves(name)
+    match kind {
+        "tax-country" => if apply_body(mut a, mut turn, d, name, m) is .Some(body) {
+            write(mut a, mut turn, name, "POST", "/v1/admin/tax_presets/${seg(field(m, "country"))}/apply", body, "")
+        },
+        "tax-rate" => if rate_body(mut a, mut turn, d, id, name, m) is .Some(body) {
+            let v = parsed(body)
+            try_row(mut a, web.part(v, "country"), web.part(v, "region"), web.part(v, "tax_class"))
+            write(mut a, mut turn, name, "PUT", "/v1/admin/tax_rates", body, "Rate saved.")
+        },
+        "tax-rdel" => {
+            let p = id.split("/")
+            if p.len() == 3u64 {
+                write(mut a, mut turn, name, "DELETE", with_query("/v1/admin/tax_rates", [("country", p[0u64].clone()), ("tax_class", p[1u64].clone()), ("region", p[2u64].clone())]), "", "Rate deleted.")
+            }
+        },
+        "tax-class" => {
+            let called: str = field(m, "name")
+            if called.is_empty() {
+                mistake(mut a, mut turn, name, "name", "Give the class a name.")
+                return
+            }
+            let code: str = id.clone()
+            let description: str = ""
+            // A new class goes after those there are.
+            let position: i64 = if d.classes is .Some(rows) { rows.len().to_i64() } else { 0i64 }
+            if id.is_empty() {
+                code = field(m, "code")
+                if code.is_empty() { code = code_from(called) }
+                if code.is_empty() || code.contains("/") {
+                    mistake(mut a, mut turn, name, "code", "Write a code without /, such as the name in small letters.")
+                    return
+                }
+                if class_at(d, code).is_some() {
+                    mistake(mut a, mut turn, name, "code", "There is a class with this code already.")
+                    return
+                }
+            } else if class_at(d, id) is .Some(i) {
+                if d.classes is .Some(rows) {
+                    description = rows[i].description.clone()
+                    position = rows[i].position
+                }
+            }
+            write(mut a, mut turn, name, "PUT", "/v1/admin/tax_classes/${seg(code)}", object(["\"name\":${q(called)}", "\"description\":${q(description)}", "\"position\":$position"]), "Class saved.")
+        },
+        "tax-cdel" => write(mut a, mut turn, name, "DELETE", "/v1/admin/tax_classes/${seg(id)}", "", "Class deleted."),
+        "tax-reg" => {
+            let land: str = if id.is_empty() { field(m, "country") } else { id.clone() }
+            if land.is_empty() {
+                mistake(mut a, mut turn, name, "country", "Choose the country.")
+                return
+            }
+            if id.is_empty() && reg_at(d, land).is_some() {
+                mistake(mut a, mut turn, name, "country", "There is a registration there already: close this and use Change on its row.")
+                return
+            }
+            if field(m, "number").is_empty() {
+                mistake(mut a, mut turn, name, "number", "Write the number your tax office gave you.")
+                return
+            }
+            write(mut a, mut turn, name, "PUT", "/v1/admin/tax_registrations/${seg(land)}", object(["\"number\":${q(field(m, "number"))}", "\"scheme\":${q(field(m, "scheme"))}"]), "Registration saved.")
+        },
+        "tax-gdel" => write(mut a, mut turn, name, "DELETE", "/v1/admin/tax_registrations/${seg(id)}", "", "Registration removed."),
+        _ => {},
+    }
+}
+
+/// What a finished write says, and where the focus goes.
+pub fn tax_written(mut a: App, mut turn: Turn, form_: str, body: str) {
+    let (kind, _) = halves(form_)
+    if kind == "tax-country" {
+        let v = parsed(body)
+        let written = list_of(member_of(v, "written"))
+        let kept = list_of(member_of(v, "kept")).len()
+        a.notice = "${written.len()} ${if written.len() == 1u64 { "rate" } else { "rates" }} added${if kept > 0u64 { ", $kept left as it was" } else { "" }}."
+        turn.work.push(.Say(a.notice.clone()))
+        if !written.is_empty() { try_row(mut a, web.part(written[0u64], "country"), "", web.part(written[0u64], "tax_class")) }
+    }
+    let to: str = match kind {
+        "tax-country" | "tax-rate" => "#tax-try",
+        "tax-rdel" => "#tax-rates",
+        "tax-class" | "tax-cdel" => "#tax-classes",
+        _ => "#tax-regs",
+    }
+    turn.work.push(.Focus(to))
+}

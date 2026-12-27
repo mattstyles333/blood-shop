@@ -213,6 +213,8 @@ export interface PaymentState {
   /** The server's sentence about the last try. */
   message: string | null;
   declined: boolean;
+  /** The card field refused what is typed: say so by the card, the order (if one stands) waits. */
+  cardWrong: boolean;
   /** How the `test` provider's payment is to end; null with every real provider. */
   testOutcome: string | null;
 }

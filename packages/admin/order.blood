@@ -62,6 +62,7 @@ pub fn order_screen(mut a: App, mut turn: Turn, id: str) -> Screen {
     body.push(el("header", [cls("head")], head))
     body.push(actions(s))
     body.push(needs_view(s))
+    body.push(answers_view(s))
     let items: Vec<cart.html.Html> = []
     for i in 0u64..s.order.lines.len() { items.push(line_view(s.order.lines[i], left(s, s.order.lines[i].id), off(s, s.order.lines[i].id), s.order.tax_included)) }
     body.push(section("items", "Items", items))
@@ -285,6 +286,23 @@ fn parcels(o: Order) -> cart.html.Html {
     section("parcels", "Parcels", [table("Parcels", [Column { head: "Sent" }, Column { head: "Carrier" }, Column { head: "Tracking" }, Column { head: "Units" }], rows, "Nothing here yet.")])
 }
 
+/// What staff can type or add themselves: an answer a customer sent by email, or a newer one.
+fn answers_view(s: StaffOrder) -> cart.html.Html {
+    if s.answerable.is_empty() { return none() }
+    let rows: Vec<Vec<cart.html.Html>> = []
+    for i in 0u64..s.answerable.len() {
+        let line: str = s.answerable[i].line_id.clone()
+        let step: str = s.answerable[i].field.clone()
+        let file: bool = s.answerable[i].input.kind == "file"
+        let replaces: bool = s.answerable[i].replaces
+        let what: str = if file { if replaces { "Replace with a file" } else { "Add a file" } } else if replaces { "Replace by typing" } else { "Type it in" }
+        let act: cart.html.Html = el("button", [a_("type", "button"), a_("data-do", "open"), a_("data-dialog", "${if replaces { "redo" } else { "give" }}:$step:$line"),
+            a_("aria-label", "$what: ${s.answerable[i].input.label}, ${line_title(s.order, line)}")], [t(what)])
+        rows.push([t(s.answerable[i].input.label), t(line_title(s.order, line)), t(if replaces { "Answered or waived" } else { "Not answered" }), act])
+    }
+    section("answers", "Answers", [table("Answers", [Column { head: "Question" }, Column { head: "Item" }, Column { head: "State" }, Column { head: "Action" }], rows, "Nothing here yet.")])
+}
+
 fn needs_view(s: StaffOrder) -> cart.html.Html {
     if s.order.needs.is_empty() { return none() }
     let rows: Vec<Vec<cart.html.Html>> = []
@@ -295,7 +313,6 @@ fn needs_view(s: StaffOrder) -> cart.html.Html {
         let key: str = s.order.needs[i].field ?? ""
         let acts: Vec<cart.html.Html> = []
         if s.order.needs[i].status == "open" && !line.is_empty() && code_ != "refund_due" && s.order.status != "cancelled" {
-            if s.order.needs[i].input.is_some() { acts.push(action("Answer", "answer:$key:$line", "")) }
             acts.push(action("Waive", "waive:$key:$line", ""))
         }
         rows.push([t(s.order.needs[i].message), t(line_title(s.order, line)), state(s.order.needs[i].status.clone()), el("span", [cls("row")], acts)])

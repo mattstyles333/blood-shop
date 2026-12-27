@@ -92,15 +92,50 @@ pub fn answer_custom(order: str, line: str, sent: str, who: Answerer) -> bool ne
     if who == Answerer.Shopper {
         fail kit.invalid([kit.field_error("answers.prescription", "invalid", "Upload the prescription and send the file's ID.")])
     }
+    let typed = typed_prescription(text)?
+    files.put_answers(files.Line.Order(line.clone()), [files.Answer { field: PRESCRIPTION.clone(), value: kit.json(std.json.encode(typed)) }])?
+    settle_prescription(store, order, line)?
+    true
+}
+
+/// `replace_answer` for a custom line: `.None` when the line is not one.
+pub fn replace_custom(order: str, line: str, field: str, sent: str) -> Option<bool> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    let store = kit.need_store()?
+    let custom = sql"select exists (select 1 from order_line where store_id = $store and order_id = $order and id = $line
+        and variant_id is null and source = 'custom')".scalar<bool>()?
+    if !custom { return .None }
+    let there = sql"select exists (select 1 from private_answer where store_id = $store and order_line_id = $line
+            and field in (${PRESCRIPTION}, ${PRESCRIPTION_FILE}) and value is not null)
+        or exists (select 1 from order_need where store_id = $store and order_id = $order and line_id = $line
+            and field = ${PRESCRIPTION} and status = 'waived')".scalar<bool>()?
+    if field != PRESCRIPTION {
+        fail kit.invalid([kit.field_error("answers.$field", "not_asked", "This line has no such question.")])
+    }
+    if !there {
+        fail kit.invalid([kit.field_error("answers.prescription", "nothing_to_replace", "Nothing is there to replace: use needs/{need}/answer.")])
+    }
+    let holder = files.Line.Order(line.clone())
+    let (slot, other, value): (str, str, str) = if uploaded_file(order, sent)? is .Some(file) {
+        (PRESCRIPTION_FILE.clone(), PRESCRIPTION.clone(), std.json.encode(file))
+    } else {
+        (PRESCRIPTION.clone(), PRESCRIPTION_FILE.clone(), std.json.encode(typed_prescription(sent)?))
+    }
+    let other_there = files.read_answers(files.Line.Order(line.clone()))?.any({ a => a.field == other })
+    if !other_there && files.answer_is(holder, slot, value)? { return .Some(false) }
+    files.drop_answer(files.Line.Order(line.clone()), other)?
+    files.put_answers(files.Line.Order(line.clone()), [files.Answer { field: slot, value: kit.json(value) }])?
+    settle_prescription(store, order, line)?
+    .Some(true)
+}
+
+priv fn typed_prescription(text: str) -> Vec<cart.CustomOption> fails { http.Answered } {
     let typed: Vec<cart.CustomOption> = try { std.json.decode<Vec<cart.CustomOption>>(text)? } catch {
         _ => fail kit.invalid([kit.field_error("answers.prescription", "invalid", "Send a file's ID, or a list of label and value.")])
     }
     if typed.len() == 0u64 || typed.len() > 30u64 || typed.any({ o => o.label.len() == 0u64 || o.label.len() > 100u64 || o.value.len() > 500u64 }) {
         fail kit.invalid([kit.field_error("answers.prescription", "invalid", "Give 1 to 30 entries, each with a label and a value.")])
     }
-    files.put_answers(files.Line.Order(line.clone()), [files.Answer { field: PRESCRIPTION.clone(), value: kit.json(std.json.encode(typed)) }])?
-    settle_prescription(store, order, line)?
-    true
+    typed
 }
 
 priv fn settle_prescription(store: str, order: str, line: str) needs { sql.Db } fails { sql.Error } {

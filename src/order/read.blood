@@ -36,7 +36,8 @@ priv fn lines_of(store: str, order: str, locale: str) -> Vec<SoldLine> needs { s
             free_gift: r.free_gift,
             id: r.id.clone(), sku: r.sku.clone(), variant: r.variant.clone(), handle: r.handle.clone(),
             shown: decoded<Shown>(r.shown)?, quantity: r.quantity, unit: r.unit, line_charge: r.line_charge,
-            discount: r.discount, total: r.total, tax: r.tax, configuration, reference: r.reference.clone(),
+            discount: r.discount, total: r.total, tax: r.tax,
+            tax_parts: if r.unit is .None { [] } else { engine.kept_parts(parts_in(r.parts), r.total, r.tax, r.rate, r.exempt) }, configuration, reference: r.reference.clone(),
             shipped: r.shipped, returned: r.returned, cancelled: r.cancelled,
             answers: if r.answers == "{}" { .None } else { .Some(r.answers.clone()) },
             gift: r.gift.clone(),
@@ -57,6 +58,7 @@ priv fn parts_of(store: str, head: HeadRow) -> Parts needs { sql.Db } fails { sq
             .Some(cart.types.ChosenShipping {
                 code: rate.code.clone(), name: rate.name.clone(), min_days: rate.min_days, max_days: rate.max_days,
                 arrives: rate.arrives.clone(), kind: rate.kind, place: rate.place.clone(),
+                ready: if rate.days.is_empty() { rate.ready.clone() } else { .None },
             })
         },
         .None => .None,
@@ -164,14 +166,17 @@ priv struct ChosenDay {
 }
 
 /// Stores the day an order should leave, for staff to filter and sort by. A chosen day keeps the
-/// one it was placed with.
+/// one it was placed with, until all that is left to send replaces what came back.
 pub fn keep_dispatch_by(store: str, order: str) needs { sql.Db, kit.Ctx } fails { sql.Error } {
     let zone = kit.Ctx.zone()
     let lead = sql"select coalesce(max((shown->'lead_days'->>'max')::int), 0)::bigint from order_line
         where store_id = $store and order_id = $order and quantity > shipped_quantity + cancelled_quantity".scalar<i64>()?
     if leaves_on(store, order, zone, lead)? is .Some(day) {
         let _ = sql"update orders set dispatch_by = ${day}::date
-            where store_id = $store and id = $order and delivery_day is null".exec()?
+            where store_id = $store and id = $order and (delivery_day is null or not exists (select 1 from order_line l
+                where l.store_id = $store and l.order_id = $order and l.quantity > l.shipped_quantity + l.cancelled_quantity
+                    and not exists (select 1 from return_request r where r.store_id = $store and r.order_id = $order
+                        and r.exchange -> 'lines' ? l.id)))".exec()?
     }
 }
 
@@ -219,6 +224,8 @@ priv fn estimate_of(order: cart.types.Order, day_chosen: bool, unknown: bool) ->
 priv fn expected_dispatch(store: str, order: str, zone: str, lines: Vec<cart.types.Line>) -> Option<str> needs { sql.Db } fails { sql.Error } {
     let longest: u32 = 0u32
     for line in lines {
+        // What has all gone, an exchanged item among it, holds nothing up.
+        if (line.shipped ?? 0) >= line.quantity { continue }
         if line.lead_days is .Some(lead) {
             if lead.max > longest { longest = lead.max }
         }
@@ -318,7 +325,11 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
                 let more: i64 = x.value - x.back
                 // Asked for only while the order owes it; on terms it goes on the account.
                 let due: i64 = if x.on_terms { 0 } else { std.num.max(std.num.min(more, x.owed), 0) }
+                let shop: bool = who.kind == kit.Kind.Secret
                 r.exchange = .Some(cart.types.Exchange {
+                    price: if shop { match x.price { .Some(p) => .Some(if p == "today" { cart.types.SwapPrice.Today } else { cart.types.SwapPrice.Paid }), .None => .None } } else { .None },
+                    value_paid: if shop { match x.value_paid { .Some(v) => .Some(kit.money(v, head.currency, locale)), .None => .None } } else { .None },
+                    value_today: if shop { match x.value_today { .Some(v) => .Some(kit.money(v, head.currency, locale)), .None => .None } } else { .None },
                     back: kit.money(x.back, head.currency, locale), value: kit.money(x.value, head.currency, locale),
                     to_pay: if due > 0 { .Some(kit.money(due, head.currency, locale)) } else { .None },
                     on_account: if x.on_terms && more > 0 { .Some(kit.money(more, head.currency, locale)) } else { .None },
@@ -403,6 +414,7 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
         if out.shipping_option is .Some(s) {
             let kept: cart.types.ChosenShipping = s.clone()
             kept.arrives = .None
+            kept.ready = .None
             out.shipping_option = .Some(move kept)
         }
     }
@@ -415,6 +427,7 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
             kept.min_days = .None
             kept.max_days = .None
             kept.arrives = .None
+            kept.ready = .None
             out.shipping_option = .Some(move kept)
         }
     }

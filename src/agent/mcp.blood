@@ -242,6 +242,13 @@ priv fn body_schema(spec: std.json.Value, operation: std.json.Value) -> Option<v
     if target.len() > 0u64 { component(spec, target.replace("#/components/schemas/", "")) } else { .Some(schema) }
 }
 
+/// The schema `typed` with `said` as its description; as it is when it has one.
+priv fn described(typed: str, said: str) -> str {
+    if !typed.starts_with("{\"") || typed.contains("\"description\"") { return typed.clone() }
+    let bytes: [u8] = typed
+    "{\"description\":${std.json.encode(said)},${std.bytes.to_str(bytes[1u64..bytes.len]) ?? ""}"
+}
+
 /// The arguments of one tool: path and query parameters, the tokens it takes and the body's own
 /// fields, side by side.
 pub fn input_schema(spec: std.json.Value, op: ToolOp) -> str {
@@ -259,7 +266,10 @@ pub fn input_schema(spec: std.json.Value, op: ToolOp) -> str {
                 match seen(items[i], "schema") {
                     .Some(schema) => {
                         refs_of(schema, mut refs)
-                        property(mut properties, mut taken, name, local_refs(schema))
+                        let said: str = text_of(items[i], "description")
+                        let typed: str = local_refs(schema)
+                        // What a path argument names is said beside its type.
+                        property(mut properties, mut taken, name, if at == "path" && said.len() > 0u64 { described(typed, said) } else { typed })
                     },
                     .None => property(mut properties, mut taken, name, "null"),
                 }

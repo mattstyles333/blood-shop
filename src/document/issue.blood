@@ -8,6 +8,8 @@ priv struct About {
     delivery: i64,
     delivery_tax: i64,
     inclusive: bool,
+    exempt: bool,
+    delivery_parts: str,
     settings: str,
     skipped: bool,
     ledger: i64,
@@ -34,6 +36,7 @@ priv struct LineRow {
     tax: i64,
     rate_ppm: i64,
     discount: i64,
+    parts: str,
 }
 
 @derive(sql.Row)
@@ -51,6 +54,10 @@ priv struct RateName {
 
 priv fn lines_of(text: str) -> Vec<Line> fails { sql.Error } {
     try { std.json.decode<Vec<Line>>(text)? } catch { _ => fail sql.Error.Decode }
+}
+
+priv fn kept_parts_in(text: str) -> Vec<engine.TaxPart> {
+    try { std.json.decode<Vec<engine.TaxPart>>(text)? } catch { _ => [] }
 }
 
 /// The rate delivery was taxed at: the order keeps its tax, not its rate.
@@ -73,11 +80,12 @@ priv fn facts_of(store: str, order: str, about: About, by_shipment: bool) -> Fac
     let lines: Vec<Sold> = []
     for l in sql"select id, case when coalesce(variant_title, '') = '' then title else title || ', ' || variant_title end as title,
             nullif(sku, '') as sku, quantity::bigint as quantity, cancelled_quantity::bigint as cancelled, total,
-            tax_amount as tax, tax_rate_ppm::bigint as rate_ppm, discount_amount as discount
+            tax_amount as tax, tax_rate_ppm::bigint as rate_ppm, discount_amount as discount, tax_parts::text as parts
         from order_line where store_id = $store and order_id = $order order by position, id".query_as<LineRow>()? {
         lines.push(Sold {
             id: l.id.clone(), title: l.title.clone(), sku: l.sku.clone(), quantity: l.quantity, cancelled: l.cancelled,
             total: l.total, tax: l.tax, rate_ppm: l.rate_ppm, discount: l.discount,
+            parts: kept_parts_in(l.parts),
         })
     }
     let names: Vec<(i64, str)> = []
@@ -99,9 +107,69 @@ priv fn facts_of(store: str, order: str, about: About, by_shipment: bool) -> Fac
     let delivery: i64 = if about.inclusive { about.delivery } else { about.delivery + about.delivery_tax }
     let rate = delivery_rate(delivery, about.delivery_tax, names.clone())
     Facts {
+        returned: returned_of(store, order)?,
         lines, delivery, delivery_tax: about.delivery_tax, delivery_rate: rate, tax_names: names,
-        ledger: about.ledger, delivery_more: about.delivery_more, by_shipment, shipments,
+        ledger: about.ledger, delivery_parts: kept_parts_in(about.delivery_parts), tax_exempt: about.exempt, delivery_more: about.delivery_more, by_shipment, shipments,
     }
+}
+
+@derive(sql.Row)
+priv struct ReturnRow {
+    return_id: str,
+    line_id: str,
+    /// What the units returned of the line were sold for.
+    worth: i64,
+    noted: i64,
+    delivery: i64,
+}
+
+/// What each line of the order is being credited for by returns, newest return first: a return's
+/// credit goes over its lines by their worth, and what is above them is its delivery charge.
+priv fn returned_of(store: str, order: str) -> Vec<Returned> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select r.id as return_id, l.order_line_id as line_id,
+            (o.total * (coalesce(l.units_before, 0) + l.quantity) / o.quantity
+                - o.total * coalesce(l.units_before, 0) / o.quantity)::bigint as worth,
+            -- What this transaction credits for the return: its refunds, and for a note on account
+            -- (no refund row) what the ledger took off now beyond them. Earlier credits have
+            -- their credit notes, which before this change did not say which line.
+            (coalesce((select sum(f.note) from refund f where f.store_id = r.store_id and f.return_id = r.id
+                    and f.created_at = now()), 0)
+                + case when r.updated_at = now() then least(r.noted_on_account, greatest(0,
+                    coalesce((select sum(m.amount) from money_entry m where m.store_id = r.store_id and m.order_id = r.order_id
+                        and m.kind = 'credit_note' and m.created_at = now()), 0)
+                    - coalesce((select sum(f.note) from refund f where f.store_id = r.store_id and f.order_id = r.order_id
+                        and f.created_at = now()), 0))) else 0 end)::bigint as noted,
+            r.delivery
+        from return_request r
+        join return_line l on l.store_id = r.store_id and l.return_id = r.id
+        join order_line o on o.store_id = l.store_id and o.id = l.order_line_id
+        where r.store_id = $store and r.order_id = $order
+        order by r.created_at desc, r.id desc, l.order_line_id".query_as<ReturnRow>()?
+    let out: Vec<Returned> = []
+    let i: u64 = 0u64
+    while i < rows.len() {
+        let id: str = rows[i].return_id.clone()
+        let noted: i64 = rows[i].noted
+        let delivery: i64 = rows[i].delivery
+        let lines: Vec<str> = []
+        let weights: Vec<i64> = []
+        let worth: i64 = 0
+        while i < rows.len() && rows[i].return_id == id {
+            lines.push(rows[i].line_id.clone())
+            weights.push(rows[i].worth)
+            worth += rows[i].worth
+            i += 1u64
+        }
+        if noted <= 0 { continue }
+        let goods: i64 = std.num.min(noted, worth)
+        let shares = split(goods, weights)
+        for k in 0u64..lines.len() {
+            if shares[k] > 0 { out.push(Returned { line_id: .Some(lines[k].clone()), gross: shares[k] }) }
+        }
+        let carriage: i64 = std.num.min(noted - goods, delivery)
+        if carriage > 0 { out.push(Returned { gross: carriage }) }
+    }
+    out
 }
 
 /// The next number of a kind. The counter is locked last of all, so that a transaction that waits
@@ -128,7 +196,13 @@ priv fn write_doc(store: str, order: str, doc: Doc, names: Vec<(i64, str)>, corr
             coalesce((select s.shipped_at from shipment s where s.store_id = o.store_id and s.id = $shipment),
                 case when $kind = 'invoice' then o.placed_at end, now()),
             case when $kind = 'invoice' then o.terms_due_at end, o.currency, ${sum.net}, ${sum.tax}, ${sum.gross},
-            ${taxes}::jsonb, ${lines}::jsonb, ${seller}::jsonb,
+            ${taxes}::jsonb, ${lines}::jsonb, ${seller}::jsonb
+                -- A credit note keeps the number of the invoice it corrects, whatever is registered since.
+                || case when $kind = 'credit_note' then coalesce((select jsonb_strip_nulls(jsonb_build_object(
+                        'vat_number', x.seller->>'vat_number')) from invoice x where x.store_id = o.store_id and x.id = $corrects),
+                    '{}'::jsonb)
+                else coalesce((select jsonb_build_object('vat_number', t.number) from tax_registration t
+                    where t.store_id = o.store_id and t.country = o.shipping_address->>'country'), '{}'::jsonb) end,
             jsonb_strip_nulls(jsonb_build_object(
                 'name', coalesce(nullif(trim(concat_ws(' ', o.first_name, o.last_name)), ''),
                     nullif(trim(concat_ws(' ', coalesce(o.billing_address, o.shipping_address)->>'first_name',
@@ -150,7 +224,7 @@ priv fn write_doc(store: str, order: str, doc: Doc, names: Vec<(i64, str)>, corr
 /// every change. The caller holds the order's lock, and takes no other lock afterwards.
 pub fn issue_due(store: str, order: str) needs { sql.Db } fails { sql.Error } {
     let found = sql"select o.status, o.currency, o.shipping_total as delivery, o.shipping_tax as delivery_tax,
-            o.tax_inclusive as inclusive, coalesce(s.settings->'invoices', '{}')::text as settings,
+            o.tax_inclusive as inclusive, o.tax_exempt as exempt, o.shipping_tax_parts::text as delivery_parts, coalesce(s.settings->'invoices', '{}')::text as settings,
             exists (select 1 from invoice_skip k where k.store_id = o.store_id and k.order_id = o.id) as skipped,
             coalesce((select sum(case m.kind when 'charge' then m.amount when 'credit_note' then -m.amount else 0 end)
                 from money_entry m where m.store_id = o.store_id and m.order_id = o.id and m.currency = o.currency), 0)::bigint as ledger,

@@ -206,3 +206,80 @@ test "lines added to an invoiced order get their own invoice, and the books stil
     assert t.gross == 10517 && t.net + t.tax == 10517
     assert have.len() == 3u64
 }
+
+/// Two lines of 10000 at 40 percent of 20: each is 3333+667 taxed and 6000 exempt.
+priv fn apportioned(cancelled: i64, ledger: i64) -> Facts {
+    let parts = try { engine.tax_parts(10000, engine.TaxRule { country: "GB", r#region: .None, tax_class: "optical", rate_ppm: 200000, taxable_ppm: 400000 }, true, false)? } catch { _ => [] }
+    let a = sold("a", 1, 10000, 667, 200000, cancelled)
+    a.parts = parts.clone()
+    let b = sold("b", 1, 10000, 667, 200000, cancelled)
+    b.parts = parts.clone()
+    Facts { lines: [a, b], delivery: 0, delivery_tax: 0, delivery_rate: 0, ledger }
+}
+
+test "units cancelled after money given back do not take a row below nothing" {
+    // Two lines of 10000 at 40 percent of 20: each is 3333+667 taxed and 6000 exempt.
+    let parts = try { engine.tax_parts(10000, engine.TaxRule { country: "GB", r#region: .None, tax_class: "optical", rate_ppm: 200000, taxable_ppm: 400000 }, true, false)? } catch { _ => [] }
+    // 10000 given back, then both lines taken off with nothing left charged.
+    let have = issue(apportioned(1, 0), issue(apportioned(0, 10000), issue(apportioned(0, 20000), [])))
+    let taxed: i64 = 0
+    let exempt: i64 = 0
+    for d in have {
+        let sign: i64 = if d.kind == "invoice" { 1 } else { -1 }
+        for l in d.lines {
+            for p in l.parts {
+                if p.treatment == "taxed" { taxed += sign * (p.net + p.tax) } else { exempt += sign * (p.net + p.tax) }
+                assert p.net >= 0 && p.tax >= 0
+            }
+        }
+    }
+    assert taxed == 0 && exempt == 0
+}
+
+/// One pair at 160.00, its frame 100.00 holding 20% and its lenses 60.00 holding none, and a cloth.
+priv fn lensed(ledger: i64, returned: i64) -> Facts {
+    let pair = sold("pair", 1, 16000, 1667, 200000)
+    pair.parts = [
+        engine.TaxPart { tax_class: "frame", name: "VAT", rate_ppm: 200000, treatment: "taxed", net: 8333, tax: 1667 },
+        engine.TaxPart { tax_class: "lens", name: "VAT", rate_ppm: 0, treatment: "zero_rated", net: 6000, tax: 0 },
+    ]
+    let f = Facts { lines: [pair, sold("cloth", 1, 1050, 50, 50000)], delivery: 0, delivery_tax: 0, delivery_rate: 0, ledger }
+    if returned > 0 { f.returned = [Returned { line_id: .Some("pair"), gross: returned }] }
+    f
+}
+
+test "a return gives back the returned line's own tax" {
+    let have = issue(lensed(17050, 0), [])
+    have = issue(lensed(1050, 16000), have)
+    let t = sums(have[1].lines)
+    // All of the pair's 16.67, none of the cloth's 0.50.
+    assert t.gross == 16000 && t.tax == 1667
+    assert missing(lensed(1050, 16000), have).len() == 0u64
+}
+
+test "half a return gives back half of each of the line's parts" {
+    let have = issue(lensed(17050, 0), [])
+    have = issue(lensed(9050, 8000), have)
+    // 80.00 of 160.00 holding 16.67: 8.335, half up to 8.34.
+    let t = sums(have[1].lines)
+    assert t.gross == 8000 && t.tax == 834
+    // The rest of it then takes all that is left.
+    have = issue(lensed(1050, 16000), have)
+    let rest = net_of(have)
+    assert rest.gross == 1050 && rest.tax == 50
+}
+
+/// The pair has left, the cloth has not.
+priv fn pair_sent(ledger: i64, returned: i64) -> Facts {
+    let f = lensed(ledger, returned)
+    f.by_shipment = true
+    f.shipments = [parcel("s1", "pair", 1)]
+    f
+}
+
+test "a return before the rest has shipped is credited at once, from its own line" {
+    let have = issue(pair_sent(17050, 0), [])
+    have = issue(pair_sent(1050, 16000), have)
+    let t = sums(have[have.len() - 1u64].lines)
+    assert have.len() == 2u64 && t.gross == 16000 && t.tax == 1667
+}

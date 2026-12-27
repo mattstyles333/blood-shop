@@ -19,7 +19,7 @@ checkout, `cart.js` and the React checkout all use them.
 | `load` | `box`, `script`, `public_key`, `options.locale` | Loads the provider's script. Answers `ready` or `failed`. |
 | `card` | `box`, provider fields below | Draws card fields into `box` before any order exists. Answers `ready`; `own: true` means the fields have their own Pay button. |
 | `pay_button` | `box`, fields below | Draws the provider's own button for one way of paying (`revolut`: Revolut Pay). Answers `ready` with `own: true`. |
-| `check` | `box` | Checks what was typed. Answers `checked`, with `error` if it cannot be paid with. |
+| `check` | `box` | Checks what was typed. Answers `checked`, with `error` if it cannot be paid with. It may answer later: wait for it. |
 | `submit` | `box`, `confirm` | Confirms the order's payment with what is typed. Ends with `ended`. |
 | `confirm` | `box`, `secret` | The provider's window for a payment that waits for one more step (`stripe`). |
 | `express` | `box`, fields below | Draws wallet buttons. Answers `ready`; no `available` means none were drawn. |
@@ -64,13 +64,25 @@ the card inputs are the provider's and the button is ours.
    and `card` again.
 3. The press: `check`, then `carts.checkout` with `payment_method: "card"` and
    `payment_session: id`. `price_changed` means a new session and the card typed again.
+   A checkout without `payment_session` (another way to pay, another tab) closes the field's
+   provider order first, so the basket is never payable twice. `payment_in_progress` from it, or
+   from `payment_sessions.create`, means the card's money may be taken: do not offer to pay; say it
+   is being confirmed, ask `payment_sessions.create` again until `state` is `paid`, and check out
+   with that `id`. A token instead means nothing was taken.
 4. Only when the order answers `payment.action.kind` `submit`: `submit`. Nothing is taken before.
    - `revolut`: `confirm` `{token, name, email, billing}`, `token` being `payment.action.token`
-     and `billing` `{countryCode, postcode, city, streetLine1}`; Revolut requires `name` and
-     `billing`. `failed` means the field was drawn for another order: draw it again with this
+     and `billing` `{countryCode, postcode, city, streetLine1}`; Revolut requires `name`. With a
+     billing postcode, send `billed: true` in `card`: the field then asks for none. Without one,
+     leave `billing` out and the field asks. `failed` means the field was drawn for another order: draw it again with this
      token.
    - `test`: `confirm` `{payment, outcome}`, `payment` being `payment.action.token`.
-5. `ended` `declined` leaves the order's payment waiting: keep the field and `submit` the same
+5. `ended` `invalid` (`revolut`): the field refused the card after `submit`; nothing was taken. Say
+   so by the field, and `submit` the same `confirm` again at the next press. Revolut's field answers
+   `validate` and a refused `submit` only by `onValidation`, some milliseconds later (`[]`: nothing
+   wrong), and speaks there while the shopper types; `check` waits for that answer, and takes the
+   last word if none comes in 4 seconds. A bank's check may take minutes, so a page puts no timeout
+   on `submit` that would pay again: it reads the order meanwhile.
+6. `ended` `declined` leaves the order's payment waiting: keep the field and `submit` the same
    `confirm` again. Do not call `carts.checkout` for an order that exists. `orders.pay` is only for
    starting over (a payment that ended, or a page opened later): it closes the open payment and
    answers a new `token`, so the field is drawn again and the card typed again.

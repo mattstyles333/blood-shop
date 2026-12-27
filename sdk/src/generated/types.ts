@@ -428,6 +428,13 @@ export interface Store {
   name: string;
   /** Which storefront the key is of. */
   storefront: StorefrontRef;
+  /** False while this storefront's checkout is closed: say so before the shopper tries. */
+  checkout_open: boolean;
+  /**
+   * Why it is closed, in the reply's language; null while open.
+   * @example "Checkout is closed at the moment."
+   */
+  checkout_message: string | null;
   /**
    * The time zone dates are shown in.
    * @example "Europe/London"
@@ -795,7 +802,9 @@ export interface StorefrontSettings {
   policies: Policy[];
   brand: BrandSettings | null;
   /**
-   * Free-form checkout switches.
+   * Switches of the checkout. `enabled`: false closes it (default true). `own`: true sends
+   * shoppers to the storefront's own `/checkout` and order pages, not the server's (default
+   * false). A storefront's `settings.checkout` overrides these.
    * @example {"enabled":true}
    */
   checkout: JsonValue;
@@ -822,7 +831,9 @@ export interface StorefrontSettingsInput {
   policies?: Policy[];
   brand?: BrandSettingsInput | null;
   /**
-   * Free-form checkout switches.
+   * Switches of the checkout. `enabled`: false closes it (default true). `own`: true sends
+   * shoppers to the storefront's own `/checkout` and order pages, not the server's (default
+   * false). A storefront's `settings.checkout` overrides these.
    * @example {"enabled":true}
    */
   checkout?: JsonValue;
@@ -1430,7 +1441,9 @@ export interface Settings {
   /** The look as it was set; what is left out takes its default in `store.get`. */
   brand: BrandSettings;
   /**
-   * Free-form checkout switches.
+   * Switches of the checkout. `enabled`: false closes it (default true). `own`: true sends
+   * shoppers to the storefront's own `/checkout` and order pages, not the server's (default
+   * false). A storefront's `settings.checkout` overrides these.
    * @example {"enabled":true}
    */
   checkout: JsonValue;
@@ -1464,6 +1477,8 @@ export interface Settings {
    * @example [{"path":"brand.accent","code":"contrast","message":"accent #ffee00 on paper #ffffff has a contrast of 1.2:1 and needs 4.5:1: the pages use #7a7100."}]
    */
   warnings: ProblemField[];
+  /** True when the server has not deleted old personal data for two days; it should every hour. */
+  old_data_late: boolean;
 }
 
 /** The body of `PUT /v1/admin/settings`. */
@@ -1491,7 +1506,9 @@ export interface SettingsInput {
   /** The look of the pages. */
   brand?: BrandSettingsInput | null;
   /**
-   * Free-form checkout switches.
+   * Switches of the checkout. `enabled`: false closes it (default true). `own`: true sends
+   * shoppers to the storefront's own `/checkout` and order pages, not the server's (default
+   * false). A storefront's `settings.checkout` overrides these.
    * @example {"enabled":true}
    */
   checkout?: JsonValue;
@@ -2301,7 +2318,7 @@ export interface ProductInput {
   intake_required?: boolean;
   /**
    * For a `gift_card`: the amounts a shopper may choose, one per currency. Empty: only the
-   * variants' prices.
+   * variants' prices. A variant, priced in a price list, is needed all the same.
    */
   gift_amounts?: GiftAmount[];
   /** Lists sort by this, lowest first. */
@@ -3766,6 +3783,13 @@ export interface StockLocation {
    */
   position: number;
   /**
+   * The countries it serves first (ISO 3166 alpha-2); empty means every country.
+   * @example ["DE"]
+   */
+  countries: string[];
+  /** Whether it also sends to countries it does not serve, when those that do have too little. */
+  also_elsewhere: boolean;
+  /**
    * `active` or `disabled`.
    * @example "active"
    */
@@ -3799,6 +3823,17 @@ export interface StockLocationInput {
    * @example 0
    */
   position?: number;
+  /**
+   * The countries this place serves first, as two-letter ISO 3166 codes such as `GB` or `DE`.
+   * Left empty, it serves every country.
+   * @example ["DE"]
+   */
+  countries?: string[];
+  /**
+   * Send to other countries too, when the places that serve them have too little. Without it,
+   * this place sends only to its `countries`. Changes nothing while `countries` is empty.
+   */
+  also_elsewhere?: boolean;
   /**
    * `active` or `disabled`.
    * @example "active"
@@ -4563,6 +4598,20 @@ export interface RuleZoneInput {
   rates?: RuleZoneRateInput[];
 }
 
+/** One name inside one rate, such as GST beside PST. */
+export interface TaxComponent {
+  /**
+   * What it is called on the invoice.
+   * @example "GST"
+   */
+  name: string;
+  /**
+   * Its share of the rate, parts per million; the names of a rate add up to it.
+   * @example 50000
+   */
+  rate_ppm: number;
+}
+
 /** The tax rate of one country or region for one tax class. */
 export interface RuleTaxRate {
   /**
@@ -4590,6 +4639,24 @@ export interface RuleTaxRate {
    * @example "VAT"
    */
   name: string;
+  /**
+   * The share of the price that is taxed, 1 to 1000000 parts per million: 400000 is 40%.
+   * @example 1000000
+   */
+  taxable_ppm: number;
+  /**
+   * `paid`: a share of what the customer pays, tax included. `net`: of the price before tax.
+   * @example "paid"
+   */
+  taxable_of: string;
+  /**
+   * What the untaxed share is, or the whole at a rate of 0: `exempt`, `zero_rated` or
+   * `outside_scope`.
+   * @example "exempt"
+   */
+  untaxed_as: string;
+  /** Names inside the rate, such as GST and PST; their rates add up to `rate_ppm`. */
+  components: TaxComponent[];
 }
 
 /** The tax rate of one country or region for one tax class. */
@@ -4619,6 +4686,24 @@ export interface RuleTaxRateInput {
    * @example "VAT"
    */
   name: string;
+  /**
+   * The share of the price that is taxed, 1 to 1000000 parts per million: 400000 is 40%.
+   * @example 1000000
+   */
+  taxable_ppm?: number;
+  /**
+   * `paid`: a share of what the customer pays, tax included. `net`: of the price before tax.
+   * @example "paid"
+   */
+  taxable_of?: string;
+  /**
+   * What the untaxed share is, or the whole at a rate of 0: `exempt`, `zero_rated` or
+   * `outside_scope`.
+   * @example "exempt"
+   */
+  untaxed_as?: string;
+  /** Names inside the rate, such as GST and PST; their rates add up to `rate_ppm`. */
+  components?: TaxComponent[];
 }
 
 export interface RuleTaxRateList {
@@ -6083,6 +6168,231 @@ export interface Configurator {
   warnings: ConfiguratorWarning[];
 }
 
+/** Whole minor units per currency code, as `{"GBP":1500,"EUR":1800}`. A currency left out is not priced there. */
+export type LensPrice = Record<string, number>;
+
+/** Making time this adds. */
+export interface LensLeadDays {
+  /** Fewest working days. */
+  min?: number;
+  /** Most. */
+  max?: number;
+}
+
+/** A number, a number field as `step.field`, a sum of up to 10 fields, or the size of the difference of two. */
+export type LensOperand = number | string | {
+  sum: string[];
+} | {
+  abs_diff: string[];
+};
+
+/** An object with exactly one key. It names only steps written before the one it is on. `{"is":["use","reading"]}`: that choice step has this option. `{"in":["use",["reading","distance"]]}`: any of these. `answered` (also true of an answer to be sent later), `present` (`step` or `step.field` has a value), `gte`/`lte`/`gt`/`lt`/`eq` compare two numbers, `product` is `[attribute, value]` of the product, and `not`, `all`, `any` join conditions. */
+export type LensCondition = {
+  is: [string, string];
+} | {
+  in: [string, string[]];
+} | {
+  answered: string;
+} | {
+  present: string;
+} | {
+  gte: LensOperand[];
+} | {
+  lte: LensOperand[];
+} | {
+  gt: LensOperand[];
+} | {
+  lt: LensOperand[];
+} | {
+  eq: LensOperand[];
+} | {
+  product: [string, JsonValue];
+} | {
+  not: LensCondition;
+} | {
+  all: LensCondition[];
+} | {
+  any: LensCondition[];
+};
+
+export interface LensPriceWhen {
+  /** Names the price list key `step.option.id`. */
+  id: string;
+  when: LensCondition;
+  price?: LensPrice;
+  /** Instead of `price`: staff price it (`on_request`) or approve it first. */
+  status?: "on_request" | "needs_confirmation";
+}
+
+export interface LensOption {
+  /** Letters, digits, `_`, `-`, `.`; up to 64. */
+  id: string;
+  /** Shown to shoppers. */
+  label: string;
+  help?: string;
+  /** Passed to the page as written. */
+  media?: JsonValue;
+  when?: LensCondition;
+  price?: LensPrice;
+  /** Instead of `price`: staff price it (`on_request`) or approve it first. */
+  status?: "on_request" | "needs_confirmation";
+  /** Charged once a `line` (the default), per `unit`, or per `side` (eye). */
+  charge?: "line" | "unit" | "side";
+  included_when?: LensCondition;
+  /** The first that holds replaces `price`, which must then be given. */
+  price_when?: LensPriceWhen[];
+  /** Shown but not choosable, for this reason. */
+  unavailable?: string;
+  /** Why, when `when` rules it out. */
+  unavailable_message?: string;
+  /** `true` or a condition: ticked at first. */
+  default?: true | LensCondition;
+  lead_days?: LensLeadDays;
+}
+
+export interface LensField {
+  /** Lower case letters, digits and `_`. */
+  id: string;
+  label: string;
+  help?: string;
+  kind: "number" | "choice" | "text";
+  /** Must be filled. */
+  required?: boolean;
+  min?: number;
+  max?: number;
+  /** Allowed increment. */
+  step?: number;
+  /** For `choice`. */
+  options?: {
+  id: string;
+  label: string;
+}[];
+  /** For `text`. */
+  max_length?: number;
+  /** Asked only when this eye is in the job. */
+  side?: "left" | "right";
+  /** A number not required that conditions compare: read blank as 0. */
+  blank?: "zero";
+}
+
+export interface LensRule {
+  id: string;
+  when?: LensCondition;
+  require: LensCondition;
+  /** Shown when `require` does not hold. */
+  message: string;
+  /** A `warning` does not stop the sale. */
+  severity?: "error" | "warning";
+}
+
+export interface LensStep {
+  /** Lower case letters, digits and `_`; answers are keyed by it. */
+  id: string;
+  /** The question. */
+  label: string;
+  help?: string;
+  /** `choice` one option, `multi_choice` several, `text`, `form` fields, `file` an upload. */
+  kind: "choice" | "multi_choice" | "text" | "form" | "file";
+  /** The line cannot be bought without it. */
+  required?: boolean;
+  when?: LensCondition;
+  lead_days?: LensLeadDays;
+  /** `choice` and `multi_choice`. */
+  options?: LensOption[];
+  /** `multi_choice`: fewest. */
+  min?: number;
+  /** `multi_choice`: most. */
+  max?: number;
+  /** `text`. */
+  max_length?: number;
+  price?: LensPrice;
+  /** Instead of `price`: staff price it (`on_request`) or approve it first. */
+  status?: "on_request" | "needs_confirmation";
+  /** Charged once a `line` (the default), per `unit`, or per `side` (eye). */
+  charge?: "line" | "unit" | "side";
+  /** `form`; beside a preset, further fields. */
+  fields?: LensField[];
+  /** `form`: checks across the answers. */
+  rules?: LensRule[];
+  /** `form`: writes the fields and rules of a spectacle prescription (per eye `right_`/`left_` `sphere`, `cylinder`, `axis`, `add`, `prism`, `base`; `pd`, `right_pd`, `left_pd`). Write none of them yourself. */
+  preset?: "optical_rx";
+  /** Preset: what each eye's sphere plus cylinder must be within. */
+  sph_cyl?: {
+  min?: number;
+  max?: number;
+};
+  /** Preset: whether the PD is asked; `required` when left out. */
+  pd?: "required" | "optional" | "none";
+  /** Preset, with `pd` `optional`: a blank PD is asked for after ordering. */
+  pd_blank?: "confirm";
+  /** `false` leaves the fields out; a condition asks them only while it holds. */
+  add?: boolean | LensCondition;
+  /** `false` leaves the fields out; a condition asks them only while it holds. */
+  prism?: boolean | LensCondition;
+  /** Preset: two prisms per eye. */
+  second_prism?: boolean;
+  /** `form`, `file`: may be sent after ordering. Such a step has no price. */
+  may_defer?: boolean;
+  /** `form`, `text`, `file`: health or other private answers. */
+  private?: boolean;
+  /** `file`, required: content types, as `image/jpeg`, `application/pdf`. */
+  accept?: string[];
+  /** `form` with `may_defer`: the file step it can be read from. */
+  read_from?: string;
+}
+
+export interface LensRow {
+  /** One option ID for each of `keys`. */
+  at: string[];
+  price?: LensPrice;
+  status?: "on_request";
+  when?: LensCondition;
+}
+
+export interface LensPriceTable {
+  id: string;
+  /** The price line's name. */
+  label?: string;
+  /** 1 to 3 choice steps; with several, each `required` and without `when`. */
+  keys: string[];
+  /** Charged once a `line` (the default), per `unit`, or per `side` (eye). */
+  charge?: "line" | "unit" | "side";
+  /** Each has `price` or `status`. */
+  rows: LensRow[];
+  /** A combination with no row; `unavailable` when left out. */
+  missing?: "unavailable" | "needs_confirmation";
+}
+
+/** Added without being chosen; it has a `price` or a `status`. */
+export interface LensFee {
+  id: string;
+  label: string;
+  price?: LensPrice;
+  /** Instead of `price`: staff price it (`on_request`) or approve it first. */
+  status?: "on_request" | "needs_confirmation";
+  /** Charged once a `line` (the default), per `unit`, or per `side` (eye). */
+  charge?: "line" | "unit" | "side";
+  when?: LensCondition;
+  lead_days?: LensLeadDays;
+}
+
+/** A configurator: what a shopper is asked about a product and what it costs. A product names it by code. `examples` are a small one and an optical one; both are accepted as they stand. */
+export interface LensDoc {
+  /** The questions, in order. */
+  steps: LensStep[];
+  /** Prices that depend on several choices. */
+  price_tables?: LensPriceTable[];
+  fees?: LensFee[];
+  sides?: {
+  /** A choice step saying which eyes, before any per-eye form. */
+  step: string;
+  left: string[];
+  right: string[];
+};
+  /** By field ID: the numbers a `from` price is worked out with. */
+  typical?: Record<string, number>;
+}
+
 /** A configurator as written. */
 export interface ConfiguratorInput {
   /**
@@ -6092,9 +6402,9 @@ export interface ConfiguratorInput {
   name: string;
   /**
    * The document: steps, price tables, fees and sides. At most 100,000 bytes.
-   * @example {"steps":[{"id":"lens_use","label":"What are they for?","kind":"choice","options":[{"id":"distance","label":"Distance"}]}]}
+   * @example {"steps":[{"id":"coating","label":"Coating","kind":"choice","required":true,"options":[{"id":"none","label":"None","default":true},{"id":"antireflective","label":"Anti-reflective","price":{"GBP":1500}}]}]}
    */
-  doc: JsonValue;
+  doc: LensDoc;
 }
 
 /** Where a text stands. */
@@ -8150,6 +8460,52 @@ export interface Media {
   srcset: string | null;
 }
 
+/** One part of the tax of an amount: what is taxed at a rate, or what is not and why. */
+export interface TaxPart {
+  /**
+   * Tax class of the goods or delivery it is of.
+   * @example "optical"
+   */
+  tax_class: string;
+  /**
+   * The tax's name; empty when no rate row says one.
+   * @example "VAT"
+   */
+  name: string;
+  /**
+   * Parts per million; 0 for a part that bears no tax.
+   * @example 200000
+   */
+  rate_ppm: number;
+  /**
+   * `taxed`, `exempt`, `zero_rated`, `outside_scope` or `reverse_charge`.
+   * @example "taxed"
+   */
+  treatment: string;
+  /**
+   * Without tax, minor units.
+   * @example 3333
+   */
+  net: number;
+  /**
+   * Tax, minor units.
+   * @example 667
+   */
+  tax: number;
+  /**
+   * The rate row's share; 1000000 for a part that bears no tax.
+   * @example 400000
+   */
+  taxable_ppm: number;
+  /**
+   * The rate row's `paid` or `net`.
+   * @example "paid"
+   */
+  taxable_of: string;
+  /** The names inside the rate. */
+  components: TaxComponent[];
+}
+
 /** What a line cost before its price moved (contract section 19). */
 export interface Was {
   unit: Money | null;
@@ -8209,6 +8565,11 @@ export interface Line {
   total: Money | null;
   /** The tax on this line, after discount. */
   tax: Money | null;
+  /**
+   * The line in parts, minor units of its currency: what is taxed at which rate and what is
+   * not. Empty when it has no price.
+   */
+  tax_parts: TaxPart[];
   /** Goods before discount, and before tax in an exclusive market. */
   subtotal: Money | null;
   discount: Money | null;
@@ -8275,10 +8636,19 @@ export interface WithheldMethod {
 
 /** One tax rate's share (contract section 19, `taxes[]`). */
 export interface Tax {
+  /** @example "VAT" */
   name: string;
   /** Parts per million: 200000 is 20%. */
   rate_ppm: number;
+  /** The tax; 0 for a row that bears none. */
   amount: Money | null;
+  /**
+   * `taxed`, `exempt`, `zero_rated`, `outside_scope` or `reverse_charge`.
+   * @example "taxed"
+   */
+  treatment: string;
+  /** What the row's tax is on, without tax. Null on an order made before rows said it. */
+  net: Money | null;
 }
 
 /** Store credit on a cart (contract section 15). */
@@ -8351,6 +8721,21 @@ export interface DeliveryFrom {
   max_days: number | null;
 }
 
+/** One of the two ways the goods reach the shopper, and whether it is open to this basket. */
+export interface Fulfilment {
+  kind: ShippingKind;
+  /**
+   * False when no rate of this kind takes the basket, for its weight or its value. Whether an
+   * address is served is a blocker (`not_deliverable`), not said here.
+   */
+  available: boolean;
+  /**
+   * Why it is not available, to show the shopper.
+   * @example "This basket cannot be collected."
+   */
+  message: string | null;
+}
+
 /** The unpaid order a cart is waiting on; the cart then shows its lines and sums (contract section 19). */
 export interface OpenOrder {
   id: string;
@@ -8383,6 +8768,19 @@ export interface TaxRule {
   tax_class: string;
   /** Rate in parts per million: 200000 is 20%. */
   rate_ppm: number;
+  /** What the shopper reads, such as VAT. */
+  name: string;
+  /** The share of the price that is taxed, 1 to 1,000,000: 400000 is 40%. */
+  taxable_ppm: number;
+  /** `paid`: a share of what the customer pays, tax included. `net`: of the price before tax. */
+  taxable_of: string;
+  /**
+   * What the untaxed share is, or the whole at a rate of 0: `exempt`, `zero_rated` or
+   * `outside_scope`.
+   */
+  untaxed_as: string;
+  /** The names inside the rate; empty when it has one. */
+  components: TaxComponent[];
 }
 
 /** One step of a line's quantity ladder. */
@@ -8391,6 +8789,25 @@ export interface PricingTier {
   min_quantity: number;
   /** One unit of this line, as configured; null when on request or hidden. */
   unit_amount: number | null;
+}
+
+/** What of a line's unit price and once-only charge is of one tax class. */
+export interface ClassPrice {
+  /**
+   * A tax class of the shop.
+   * @example "optical"
+   */
+  tax_class: string;
+  /**
+   * Of one unit, minor units.
+   * @example 6000
+   */
+  unit: number;
+  /**
+   * Of the once-only charge of the line, minor units.
+   * @example 0
+   */
+  charge: number;
 }
 
 /** A line as `engine.CartItem` takes it, with its ladder. */
@@ -8410,6 +8827,8 @@ export interface PricingLine {
   ladder: PricingTier[];
   /** The gift discount that added it. */
   gift_of?: string;
+  /** `unit_amount` and `line_charge` by tax class, when the line has more than one. */
+  split?: ClassPrice[];
 }
 
 /** What a discount does. */
@@ -8617,6 +9036,12 @@ export interface Cart {
   /** The chosen one has `selected`. */
   shipping_options: ShippingOption[];
   delivery_from: DeliveryFrom | null;
+  /**
+   * The ways this market gets goods to the shopper, `ship` before `collect`, known without an
+   * address: with both, offer the choice from the start. Empty where nothing is to be sent and
+   * while prices are hidden.
+   */
+  fulfilment?: Fulfilment[];
   /** When what is made or worked on to order is ready; null for what leaves at once. */
   delivery_estimate?: DeliveryEstimate;
   open_order: OpenOrder | null;
@@ -8970,6 +9395,11 @@ export interface CartBundleAdd {
   bundle: string;
   /** @example 1 */
   quantity?: number;
+  /**
+   * What the shopper chose, by part: needed for a part with several `skus` or a lens document.
+   * The bundle's `skus` are what a part offers; a basket takes `choices`, not `skus`.
+   * @example [{"part":0,"sku":"TEE-M"}]
+   */
   choices?: BundleChoice[];
   /** The version the cart was read at. */
   version?: number | null;
@@ -9014,6 +9444,11 @@ export interface ChosenShipping {
   kind: ShippingKind;
   /** Where it is collected. */
   place?: Place;
+  /**
+   * For `collect`: the two dates between which it can be collected, as said when it was ordered.
+   * Left out with `arrives`, and once a day was chosen (`delivery_day`).
+   */
+  ready?: Arrives;
 }
 
 /** Store credit on an order or quote, for its owner only (contract section 19). */
@@ -9087,7 +9522,15 @@ export interface Replacement {
   quantity: number;
   /** Of a wish only. */
   variant_id?: string;
+  /**
+   * Of an exchange whose new line kept the returned line's options: which, as the buyer sees
+   * them. Private values are not said.
+   */
+  kept?: string;
 }
+
+/** How an exchange is priced: at the price paid, or at today's. */
+export type SwapPrice = "paid" | "today";
 
 /** What an exchange came to, worked out once. */
 export interface Exchange {
@@ -9101,6 +9544,10 @@ export interface Exchange {
   on_account?: Money;
   /** Paid back once the items are received, or nothing. */
   to_refund?: Money;
+  /** For staff: the pricing chosen, and what the replacement costs under each. */
+  price?: SwapPrice;
+  value_paid?: Money;
+  value_today?: Money;
 }
 
 /** A return of goods (contract section 19). */
@@ -10087,6 +10534,22 @@ export interface NeedAnswerInput {
   answer: JsonValue;
 }
 
+/** The new answer of a question that has one. */
+export interface ReplaceAnswerInput {
+  /** @example "oln_01" */
+  line_id: string;
+  /**
+   * As `products.configure` takes this step: values, or the ID of a file of this order.
+   * @example "file_01j9z3k4m5n6p7q8r9s0t1v2w3"
+   */
+  answer: JsonValue;
+  /**
+   * Why, for staff only: 1 to 300 characters.
+   * @example "Customer sent a newer prescription by email."
+   */
+  note: string;
+}
+
 /** Which question is waived. */
 export interface NeedWaiveInput {
   /** @example "oln_01" */
@@ -10129,6 +10592,37 @@ export interface ReturnSummaryList {
   page: PageInfo;
 }
 
+/** One line that goes out in an exchange. */
+export interface ReplacementInput {
+  /**
+   * The SKU to send; or give `variant_id`.
+   * @example "TEE-M"
+   */
+  sku?: string | null;
+  /** A variant ID. */
+  variant_id?: string | null;
+  /**
+   * 1 to 9999. Units beyond those coming back get the same options.
+   * @example 1
+   */
+  quantity?: number;
+  /**
+   * A configured product's answers, by step. Left out, the options of the line it replaces are
+   * kept; `{}` sends none. Options the new product does not offer are refused.
+   */
+  answers?: JsonValue;
+  /** The note on the line. */
+  reference?: string | null;
+  /** Not taken on an exchange: send `answers`. */
+  prescription_id?: string | null;
+  /**
+   * Only without `answers`: the returned line whose options to keep, needed when several could
+   * be meant and they differ.
+   * @example "oln_0123456789abcdef"
+   */
+  like_line?: string | null;
+}
+
 /** Agreeing to a return. */
 export interface ReturnApproveInput {
   /**
@@ -10141,8 +10635,19 @@ export interface ReturnApproveInput {
    * @example "Use the label in the parcel."
    */
   message?: string | null;
-  /** An exchange: what goes out instead. Each names `sku` or `variant_id`, not both. */
-  replace_with?: CartLineInput[] | null;
+  /**
+   * An exchange: what goes out instead. Each names `sku` or `variant_id`, not both. Without
+   * `answers` it keeps the options of the returned line whose product has the same configurator,
+   * prescription and files among them; `answers: {}` asks for none.
+   */
+  replace_with?: ReplacementInput[] | null;
+  /**
+   * How an exchange is priced; `paid` when not named. `paid`: of the same product the shopper
+   * pays what they paid, plus the difference at today's price between what goes out and what
+   * comes back; another product is at today's price. Both take the returned line's percentage
+   * discount off and never exceed today's list price. `today`: today's price, nothing off.
+   */
+  price?: SwapPrice | null;
   /** Credit all the return is worth now, without waiting for the item. */
   refund_now?: boolean;
   /** Answer with what would happen and change nothing. */
@@ -10330,6 +10835,13 @@ export interface StaffOrderRow {
    * @example "2026-01-07"
    */
   dispatch_by: string | null;
+  /**
+   * Where the goods go; empty when the order has no delivery or billing address.
+   * @example "GB"
+   */
+  country: string;
+  /** The order's tax rows, each with `net`, tax and `treatment`; `currency` says their money. */
+  taxes: Tax[];
 }
 
 export interface StaffOrderRowList {
@@ -10410,6 +10922,24 @@ export interface StaffNote {
   edited_at: string | null;
 }
 
+/** Something of a line staff can type or add a file for, on a line nothing of which was sent. */
+export interface StaffAnswerable {
+  /** @example "oln_01" */
+  line_id: string;
+  /**
+   * The step, with what it takes: `input.id` is the `need` of `orders.answer_need` and the
+   * `field` of `orders.replace_answer`.
+   */
+  input: ResolvedStep;
+  /**
+   * True when an answer is there, or staff waived the question: use `orders.replace_answer`.
+   * False while nothing was answered at this step and the question is open: use
+   * `orders.answer_need`.
+   * @example false
+   */
+  replaces: boolean;
+}
+
 /** One order as staff see it. Sums are minor units in the order's currency. */
 export interface StaffOrder {
   /** @example ["vip"] */
@@ -10455,6 +10985,8 @@ export interface StaffOrder {
    * it cannot be sent.
    */
   hold_gone: boolean;
+  /** What staff can type or add on its lines. */
+  answerable: StaffAnswerable[];
 }
 
 /** The price of a line that was on request. */
@@ -10774,6 +11306,8 @@ export interface StockAlertInput {
   variant: string;
   /** @example "sam@example.com" */
   email: string;
+  /** The market's code, which says where stock is counted; left out, the storefront's default. */
+  market?: string | null;
 }
 
 /** The same whether the address had asked before or not. */
@@ -11065,6 +11599,13 @@ export interface TaxRow {
   /** Parts per million: 200000 is 20%. */
   rate_ppm: number;
   tax: number;
+  /** What the tax is on, without tax: with `treatment`, the boxes of a VAT return. */
+  net: number;
+  /**
+   * `taxed`, `exempt`, `zero_rated`, `outside_scope` or `reverse_charge`.
+   * @example "taxed"
+   */
+  treatment: string;
 }
 
 export interface TaxTotal {
@@ -11398,6 +11939,11 @@ export interface Export {
   expires_at: string | null;
 }
 
+export interface ExportList {
+  data: Export[];
+  page: PageInfo;
+}
+
 export interface BulkInput {
   /**
    * The records, as their path names them: `products`.
@@ -11471,6 +12017,11 @@ export interface BulkChange {
   /** @example "2026-12-23T09:00:00Z" */
   created_at: string;
   finished_at: string | null;
+}
+
+export interface BulkChangeList {
+  data: BulkChange[];
+  page: PageInfo;
 }
 
 export interface BulkRecordList {
@@ -13305,12 +13856,13 @@ export interface SearchPinList {
 
 export interface SearchPinInput {
   /**
-   * Product IDs, first one first; at most 50.
+   * Product IDs (`prod_…`, the `id` of `products.admin_list`), not handles; first one first, at
+   * most 50.
    * @example ["prod_01"]
    */
   pinned?: string[];
   /**
-   * Product IDs to leave out; at most 200.
+   * Product IDs, not handles, to leave out; at most 200.
    * @example ["prod_02"]
    */
   hidden?: string[];
@@ -13318,7 +13870,7 @@ export interface SearchPinInput {
 
 export interface SearchPinAdd {
   /**
-   * Product IDs to pin after those already pinned.
+   * Product IDs (`prod_…`), not handles, to pin after those already pinned.
    * @example ["prod_01"]
    */
   pinned?: string[];
@@ -13381,6 +13933,253 @@ export interface TestClockRun {
   mails: TestClockList;
   /** Orders cancelled since the call began, which gives their reserved stock back. */
   holds_ended: TestClockList;
+}
+
+/** A kind of goods that is taxed alike. */
+export interface TaxClass {
+  /**
+   * What `tax_class` names on products, rates and custom lines.
+   * @example "optical"
+   */
+  code: string;
+  /**
+   * What staff read; the code until someone names it.
+   * @example "Optical goods"
+   */
+  name: string;
+  /** @example "Frames and lenses, part exempt" */
+  description: string;
+  /**
+   * Order in lists, lowest first.
+   * @example 2
+   */
+  position: number;
+  /**
+   * Products that name it.
+   * @example 12
+   */
+  products: number;
+  /**
+   * Rate rows for it.
+   * @example 1
+   */
+  rates: number;
+  /**
+   * Custom lines in baskets that name it.
+   * @example 0
+   */
+  custom_lines: number;
+  /**
+   * Configurators whose live document names it.
+   * @example 0
+   */
+  configurators: number;
+}
+
+export interface TaxClassList {
+  data: TaxClass[];
+  page: PageInfo;
+}
+
+/** What a tax class is called. */
+export interface TaxClassInput {
+  /**
+   * What staff read, 1 to 100 bytes.
+   * @example "Optical goods"
+   */
+  name: string;
+  /**
+   * Up to 500 bytes.
+   * @example "Frames and lenses, part exempt"
+   */
+  description?: string;
+  /**
+   * Order in lists, lowest first.
+   * @example 2
+   */
+  position?: number;
+}
+
+/** One country the shop is registered in for tax. */
+export interface TaxRegistration {
+  /**
+   * ISO 3166 alpha-2.
+   * @example "DE"
+   */
+  country: string;
+  /**
+   * The number printed on invoices for deliveries there.
+   * @example "NL123456789B01"
+   */
+  number: string;
+  /**
+   * `domestic`, `oss` (EU One Stop Shop) or `ioss` (EU import One Stop Shop).
+   * @example "oss"
+   */
+  scheme: string;
+}
+
+export interface TaxRegistrationList {
+  data: TaxRegistration[];
+  page: PageInfo;
+}
+
+/** A registration as it is written. */
+export interface TaxRegistrationInput {
+  /**
+   * 4 to 30 letters, digits, spaces, dots, dashes or slashes, with at least one digit.
+   * @example "NL123456789B01"
+   */
+  number: string;
+  /**
+   * `domestic` (default), `oss` or `ioss`.
+   * @example "domestic"
+   */
+  scheme?: string;
+}
+
+/** A province's standard rate. */
+export interface TaxPresetRegion {
+  /**
+   * The code an address's `region` has, such as BC.
+   * @example "BC"
+   */
+  region: string;
+  /**
+   * Parts per million, everything charged there together.
+   * @example 120000
+   */
+  rate_ppm: number;
+  /**
+   * The name of the tax there.
+   * @example "GST + PST"
+   */
+  name: string;
+  /** The names inside the rate; empty when it is one tax. */
+  components: TaxComponent[];
+}
+
+/** The rates of one country as we read them. */
+export interface TaxPreset {
+  /**
+   * ISO 3166 alpha-2.
+   * @example "CA"
+   */
+  country: string;
+  /**
+   * The name written into the rate rows: VAT or GST.
+   * @example "GST"
+   */
+  name: string;
+  /**
+   * Parts per million: 200000 is 20%.
+   * @example 50000
+   */
+  standard_rate_ppm: number;
+  /**
+   * The other rates there, highest first; 0 is a zero rate. Which goods take them is the tax
+   * office's to say.
+   * @example [0]
+   */
+  reduced_rates_ppm: number[];
+  /** Provinces with their own standard rate row. */
+  regions: TaxPresetRegion[];
+  /**
+   * The official page the rates were read from.
+   * Format: uri.
+   * @example "https://www.gov.uk/vat-rates"
+   */
+  source: string;
+  /**
+   * The day they were read there.
+   * Format: date.
+   * @example "2026-12-27"
+   */
+  checked_on: IsoDate;
+}
+
+export interface TaxPresetList {
+  data: TaxPreset[];
+  page: PageInfo;
+}
+
+/** One class and the known rate it takes. */
+export interface TaxPresetClass {
+  /**
+   * The class's code.
+   * @example "standard"
+   */
+  tax_class: string;
+  /**
+   * One of the preset's `standard_rate_ppm` or `reduced_rates_ppm`; left out for the standard.
+   * @example 200000
+   */
+  rate_ppm?: number | null;
+}
+
+/** Which classes to write from a country's known rates. */
+export interface TaxPresetApply {
+  /** Left out or empty: `standard` at the standard rate. */
+  classes?: TaxPresetClass[];
+  /**
+   * Write over rows that are there.
+   * @example false
+   */
+  replace?: boolean;
+}
+
+/** What applying known rates did. */
+export interface TaxPresetApplied {
+  /** The rows written. */
+  written: RuleTaxRate[];
+  /** The rows that were there and were left as they are. */
+  kept: RuleTaxRate[];
+}
+
+/** An amount to try the shop's rates on. */
+export interface TaxTry {
+  /**
+   * ISO 3166 alpha-2 country of the delivery.
+   * @example "GB"
+   */
+  country: string;
+  /** The province or state, when the address has one. */
+  region?: string | null;
+  /**
+   * The tax class of the goods, or `delivery`.
+   * @example "optical"
+   */
+  tax_class: string;
+  /**
+   * Minor units of any currency: 10000 is 100.00. The whole line after discounts.
+   * @example 10000
+   */
+  amount: number;
+  /**
+   * Whether `amount` holds the tax, as the market's prices do or not.
+   * @example true
+   */
+  inclusive: boolean;
+  /**
+   * The buyer is tax-exempt.
+   * @example false
+   */
+  exempt?: boolean;
+}
+
+/** The tax of the amount. `net` plus `tax` is `gross`, and the parts add up to them. */
+export interface TaxTried {
+  /**
+   * Without tax, minor units.
+   * @example 9333
+   */
+  net: number;
+  /** @example 667 */
+  tax: number;
+  /** @example 10000 */
+  gross: number;
+  /** What is taxed, and what is not and why. */
+  parts: TaxPart[];
 }
 
 /** Every `code` a refusal of this server can carry. */
