@@ -1614,6 +1614,7 @@ export interface Price {
   price_label: string | null;
 }
 
+/** Working days; say them so, and weeks only by fives. */
 export interface LeadDays {
   min: number;
   max: number;

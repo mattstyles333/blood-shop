@@ -80,7 +80,7 @@ priv fn final_word(said: Said) -> bool {
 }
 
 priv fn claim_payment_step<T>(
-    tx: u64, store: str, want: Want, before: |u64| -> Result<Step<T>, http.Answered> from { before }, mut taken: bool, mut throttled: bool, mut marked: bool,
+    tx: u64, store: str, want: Want, before: |u64| -> Result<Step<T>, http.Answered> from {}, mut taken: bool, mut throttled: bool, mut marked: bool,
 ) -> Result<Claimed<T, PaymentClaim>, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     let go = match before(tx)? {
         .Stop(value) => return .Ok(.Stopped(value)),
@@ -207,8 +207,8 @@ priv fn write_heard(store: str, want: Want, payment_id: str, claim: PaymentClaim
 /// Step 3 for a payment: `None` when the claim was lost and nothing was to be written.
 priv fn finish_payment<T>(
     tx: u64, store: str, want: Want, payment_id: str, claim: PaymentClaim, asked: Asked, throttled: bool, mut lost: bool,
-    after: |u64, Verdict| -> Result<T, http.Answered> from { after },
-) -> Result<Option<T>, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    after: |u64, Verdict| -> Result<T, http.Answered> from {},
+) -> Result<Option<T>, http.Answered> from {} needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     let go_on: Result<Option<Verdict>, http.Answered> = provide { sql.InTx(tx) } {
         try {
             lock_for_result(store, claim.order_id, payment_id)?
@@ -308,7 +308,7 @@ priv fn keep_trace(store: str, payment_id: str, claim: PaymentClaim, asked: Aske
 /// Steps 2 and 3 of `with_payment`, for the caller that holds the row (or only reads it).
 priv fn call_and_write<T>(
     settings: Settings, store: str, want: Want, go: Go, claim: PaymentClaim, throttled: bool, started_ns: u64,
-    after: |u64, Verdict| -> Result<T, http.Answered> from { after },
+    after: |u64, Verdict| -> Result<T, http.Answered> from {},
 ) -> Outcome<T> needs { sql.Db, sql.pg.Pg, kit.Ctx, Provider, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
     let asked: Asked = if throttled { Asked {} } else { ask_payment(settings, store, want, go, claim, started_ns) }
     // A `Look` that closed something holds the row from here on.
@@ -361,8 +361,8 @@ priv fn call_and_write<T>(
 pub fn with_payment<T>(
     store: str,
     want: Want,
-    before: |u64| -> Result<Step<T>, http.Answered> from { before },
-    after: |u64, Verdict| -> Result<T, http.Answered> from { after },
+    before: |u64| -> Result<Step<T>, http.Answered> from {},
+    after: |u64, Verdict| -> Result<T, http.Answered> from {},
 ) -> Outcome<T> needs { sql.Db, sql.pg.Pg, kit.Ctx, Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
     if !Desk.enter() { fail too_busy() }
     defer Desk.leave()

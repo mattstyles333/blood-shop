@@ -1,7 +1,7 @@
-# Setting up Blood 0.0.22
+# Setting up Blood 0.0.24
 
-Blood is pre-alpha and changes without backward compatibility, so use exactly 0.0.22.
-The `toolchain` line in `workspace.blood` pins it: another installed `blood` hands over to 0.0.22 in this
+Blood is pre-alpha and changes without backward compatibility, so use exactly 0.0.24.
+The `toolchain` line in `workspace.blood` pins it: another installed `blood` hands over to 0.0.24 in this
 repository. `package.lock` belongs to the same version.
 
 ## Requirements
@@ -13,14 +13,14 @@ repository. `package.lock` belongs to the same version.
 ## Install
 
 ```sh
-curl -fsSLO https://github.com/anomalyco/blood/raw/v0.0.22/tools/install/install.sh
-sh install.sh --version 0.0.22
+curl -fsSLO https://github.com/anomalyco/blood/raw/v0.0.24/tools/install/install.sh
+sh install.sh --version 0.0.24
 export PATH="$HOME/.blood/bin:$PATH"
-blood -V    # blood 0.0.22
+blood -V    # blood 0.0.24
 ```
 
 The toolchain goes in `~/.blood`. The standard library and packages are in the Blood
-repository at tag `v0.0.22`; `package.lock` pins the packages this server uses.
+repository at tag `v0.0.24`; `package.lock` pins the packages this server uses.
 
 ## Once per clone
 
@@ -72,5 +72,5 @@ python3 -m http.server 8081 -d examples/cart
 
 ## Formatting
 
-Blood 0.0.22 has no formatter (`blood fmt` answers "formatting is not implemented yet"), so the
+Blood 0.0.24 has no formatter (`blood fmt` answers "formatting is not implemented yet"), so the
 hook only runs `blood check .`. Indent with four spaces and follow the style of nearby code.
