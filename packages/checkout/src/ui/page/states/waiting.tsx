@@ -1,6 +1,10 @@
 /** While money may be moving: nothing to press that could pay again. */
 import { useEffect, useState } from "react";
+import type { Notice, Order } from "../../../core/types.ts";
+import { useParts } from "../../context.ts";
+import { MoneyBack } from "../../parts/back.tsx";
 import { useWords } from "../../words.ts";
+import { SignIn } from "../details.tsx";
 import { Screen } from "./screen.tsx";
 
 export function Confirming() {
@@ -63,11 +67,13 @@ export function Held({ number, onCheck, continueUrl }: { number: string | null; 
 }
 
 /** The order was ended: never thanked for. */
-export function Cancelled({ message, continueUrl }: { message: string | null | undefined; continueUrl: string }) {
+export function Cancelled({ order, continueUrl }: { order: Order; continueUrl: string }) {
   const say = useWords();
   return (
     <Screen title={say("ck.cancelled")}>
-      <p>{message ?? say("expired.away")}</p>
+      <p>{order.cancel_message ?? say("expired.away")}</p>
+      {order.number && <p>{say("order.h", { n: order.number })}</p>}
+      <MoneyBack order={order} />
       <a className="bsc-link" href={continueUrl}>
         {say("empty.keep")}
       </a>
@@ -76,11 +82,20 @@ export function Cancelled({ message, continueUrl }: { message: string | null | u
 }
 
 /** The basket could not be read at all, or the shop refused it with a `message`: there is none to show yet. */
-export function Unreached({ message }: { message: string | null | undefined }) {
+export function Unreached({ notice }: { notice: Notice | undefined }) {
   const say = useWords();
+  const { Field } = useParts();
+  const [email, setEmail] = useState("");
+  const signIn = notice?.code === "sign_in_required";
   return (
-    <Screen title={say(navigator.onLine ? "ck.down" : "sync.offline.h")}>
-      <p role="alert">{message || say("ck.down.msg")}</p>
+    <Screen title={say(signIn ? "signin.go" : navigator.onLine ? "ck.down" : "sync.offline.h")}>
+      <p role="alert">{notice?.message || say("ck.down.msg")}</p>
+      {signIn && (
+        <>
+          <Field label={say("email")} name="email" type="email" autoComplete="email" inputMode="email" autoCapitalize="off" spellCheck={false} value={email} onChange={(event) => setEmail(event.target.value)} />
+          <SignIn email={email.trim()} />
+        </>
+      )}
       <button type="button" className="bsc-button" onClick={() => location.reload()}>
         {say("pay.again.plain")}
       </button>

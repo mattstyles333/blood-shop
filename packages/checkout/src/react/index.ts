@@ -54,6 +54,11 @@ export function useServer(): { url: string; publishableKey: string } {
   return useShopStore().store.options;
 }
 
+/** Whether the site's visitor has agreed, as `keepTags` was told. */
+export function useConsent(): boolean {
+  return useShopStore().snapshot.agreed;
+}
+
 export function useCart(): UseCart {
   const { store, snapshot } = useShopStore();
   const { cart, lines, count, totals, amountsCurrent, useCredit, saving, offline, notices, changed } = snapshot;

@@ -20,7 +20,7 @@ function Starter() {
 }
 
 createRoot(document.getElementById("root")!).render(
-  <BloodShop url={query.get("url")!} publishableKey={query.get("key")!} testOutcome={() => query.get("outcome") ?? "paid"} {...(query.get("locale") && { locale: query.get("locale")! })}>
+  <BloodShop url={query.get("url")!} publishableKey={query.get("key")!} testOutcome={() => query.get("outcome") ?? "paid"} head={query.get("head") !== "no"} {...(query.get("locale") && { locale: query.get("locale")! })}>
     {query.has("pay") ? (
       <CheckoutPage order={{ id: query.get("pay")!, token: query.get("token")! }} />
     ) : query.has("order") ? (

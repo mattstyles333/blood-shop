@@ -5,6 +5,7 @@ import type { Cart } from "../../core/types.ts";
 import { useParts } from "../context.ts";
 import { chosen, Picture } from "../parts/lines.tsx";
 import { days, useWords, type Said } from "../words.ts";
+import { useShell } from "../shop.tsx";
 
 /** When it arrives and what delivery costs, in one line; empty while nothing is known. */
 export function deliveryLine(cart: Cart, say: Said): string {
@@ -116,6 +117,7 @@ export function Summary({ amount }: { amount: string | null }) {
   const cart = useCart();
   const [open, setOpen] = useState(false);
   const lines = cart.lines;
+  const { head } = useShell();
   const only = lines.length === 1 ? lines[0]! : null;
   const full = cart.cart;
   if (!full) return null;
@@ -128,9 +130,11 @@ export function Summary({ amount }: { amount: string | null }) {
   const under = what === name ? "" : what;
   return (
     <>
-      <header className="bsc-head">
-        <Logo />
-      </header>
+      {head && (
+        <header className="bsc-head">
+          <Logo />
+        </header>
+      )}
       <h1 className="bsc-sr">{say("checkout")}</h1>
       <div className="bsc-pair" data-one={only ? "" : undefined}>
         {only ? (
