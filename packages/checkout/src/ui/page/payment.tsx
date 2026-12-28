@@ -8,6 +8,7 @@ import { ShopNotes } from "../notes.tsx";
 import { days, useWords } from "../words.ts";
 import { deliveryLine } from "./summary.tsx";
 import { useCardRow } from "../parts/card.tsx";
+import { usePage } from "../shop.tsx";
 
 export function Delivery() {
   const say = useWords();
@@ -34,6 +35,7 @@ export function Delivery() {
 /** What stands beside the button: when it comes, returns and whom to ask. */
 function Sure() {
   const say = useWords();
+  const page = usePage();
   const store = useStore();
   const { cart } = useCart();
   const returns = store?.policies.find((each) => each.code === "returns");
