@@ -257,7 +257,7 @@ function useOffline(): boolean {
 
 function Row({ row, one, fault, href, onRemove, onFixed }: { row: BasketLine; one: boolean; fault: string | undefined; href: string | null; onRemove(): void; onFixed(): void }) {
   const say = useWords();
-  const { Money } = useParts();
+  const { Money, LineExtra } = useParts();
   const cart = useCart();
   const { set } = useCheckout();
   const line = row.line;
@@ -294,6 +294,7 @@ function Row({ row, one, fault, href, onRemove, onFixed }: { row: BasketLine; on
       <div className="bsc-row-more">
         {variant && <p>{variant}</p>}
         {summary && <p className="bsc-soft">{summary}</p>}
+        {line && <LineExtra line={line} />}
         {line?.reference && <p className="bsc-soft">{line.reference}</p>}
         {was && <p className="bsc-warn">{was}</p>}
         {wrong && (

@@ -160,6 +160,7 @@ function Going({ order }: { order: Order }) {
 
 function Bought({ order, use }: { order: Order; use: UseOrder }) {
   const say = useWords();
+  const { LineExtra } = useParts();
   // A value of its own, or one for each eye.
   const told = (row: { value: string | null; right: string | null; left: string | null }) =>
     row.value ?? [row.right && `${say("rx.right")} ${row.right}`, row.left && `${say("rx.left")} ${row.left}`].filter(Boolean).join(", ");
@@ -185,6 +186,7 @@ function Bought({ order, use }: { order: Order; use: UseOrder }) {
                   </div>
                 ))}
               </dl>
+              <LineExtra line={line} />
               {line.total && <p className="bsc-money">{line.total.display}</p>}
               {rows.some((row) => row.private) && !entered[line.id] && (
                 <button

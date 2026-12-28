@@ -7,7 +7,7 @@ import { faces, variables } from "./brand.ts";
 import { PartsContext, type Parts } from "./context.ts";
 import { Choice } from "./parts/choice.tsx";
 import { Field, Select } from "./parts/field.tsx";
-import { Lines } from "./parts/lines.tsx";
+import { LineExtra, Lines } from "./parts/lines.tsx";
 import { Money } from "./parts/money.tsx";
 import { Notice } from "./parts/notice.tsx";
 import { PayBar } from "./parts/paybar.tsx";
@@ -44,7 +44,7 @@ export interface BloodShopProps extends CheckoutProviderProps {
 export const ShellContext = createContext<{ bottomInset: number; head: boolean; drawerWallets: NonNullable<BloodShopProps["drawerWallets"]>; shopUrl?: string | undefined }>({ bottomInset: 0, head: true, drawerWallets: "always" });
 export const useShell = () => useContext(ShellContext);
 
-const PARTS: Parts = { Field, Select, Choice, Money, Lines, Notice, Sheet, PayBar, Wallets };
+const PARTS: Parts = { Field, Select, Choice, Money, Lines, LineExtra, Notice, Sheet, PayBar, Wallets };
 
 function Shell({ url, publishableKey, locale, words, components, initial, children }: BloodShopProps) {
   const store = useStore();

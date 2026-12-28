@@ -25,6 +25,26 @@ The packages hold compiled ES modules and their types; `core`, `react` and `ui` 
 payment providers' files (`pay-<provider>.js`, and for `@bloodshop/sdk/cart` the basket's engine)
 are not in the packages: the browser fetches them from your shop's server.
 
+## Your own words on a line
+
+`components.LineExtra` is drawn under a line's chosen values in the drawer, the checkout's summary
+and the order page. It is given `line` (`sku`, `product.handle`, `answers` by step without the
+private ones, `quantity` and the rest of the server's line). Nothing is drawn by default, and
+nothing where yours returns `null`.
+
+```tsx
+import { BloodShop, CheckoutPage, type LineExtraProps } from "@bloodshop/checkout/ui";
+
+function Note({ line }: LineExtraProps) {
+  const answers = (line.answers ?? {}) as Record<string, unknown>;
+  return answers.use === "sv-distance-freeform" ? <p>We replace the lenses in the picture.</p> : null;
+}
+
+<BloodShop url={url} publishableKey={key} components={{ LineExtra: Note }}>
+  <CheckoutPage />
+</BloodShop>;
+```
+
 ## Styles and your own CSS
 
 The styles are in the cascade layer `bsc`, and a rule outside any layer wins over every layered

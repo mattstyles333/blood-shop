@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useCart } from "../../react/index.ts";
 import type { BasketLine, Line } from "../../core/types.ts";
 import { useParts } from "../context.ts";
@@ -19,6 +19,19 @@ export function chosen(line: Line | null): string {
   return parts.filter(Boolean).join(", ");
 }
 
+export interface LineExtraProps {
+  /** The server's line, of the basket or of an order: `sku`, `product.handle`, `answers`, `quantity`. */
+  line: Line;
+}
+
+/**
+ * A site's own words about one line, under what was chosen: in the drawer, the checkout and the
+ * order page. Ours says nothing; give your own as `components.LineExtra`.
+ */
+export function LineExtra(_: LineExtraProps): ReactNode {
+  return null;
+}
+
 export interface LinesProps {
   lines: BasketLine[];
   current: boolean;
@@ -32,7 +45,7 @@ export interface LinesProps {
 
 export function Lines({ lines, current, onRemove, faults = {}, edit = false }: LinesProps) {
   const say = useWords();
-  const { Money } = useParts();
+  const { Money, LineExtra } = useParts();
   const { setQuantity, remove, keepPrice, openLine, lineSaved } = useCart();
   // Kept when the sheet is closed, so that what was typed is there when it opens again.
   const [lenses, setLenses] = useState<{ line: string; at: string; open: boolean } | null>(null);
@@ -80,6 +93,7 @@ export function Lines({ lines, current, onRemove, faults = {}, edit = false }: L
               </p>
               {line?.reference && <p className="bsc-hint">{line.reference}</p>}
               <p className="bsc-hint">{chosen(line)}</p>
+              {line && <LineExtra line={line} />}
               {was && <p className="bsc-warn">{was}</p>}
               {moved && !was && <p className="bsc-warn">{faults[line!.id] ?? problems[0]?.message}</p>}
               {fault && !moved && <p className="bsc-error">{fault}</p>}
