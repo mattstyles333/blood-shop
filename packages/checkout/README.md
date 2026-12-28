@@ -134,7 +134,7 @@ where each goes (`examples/checkout-html`; a whole shop: `examples/demo/site`):
 | --- | --- | --- |
 | `<bloodshop-basket>` | A button with the count; it opens the drawer. So does an add by `cart.js` or the lens form on the same page, or `shop.cart.open()`. It stands in for `<shop-cart>`, which is hidden beside it. It has no way to add goods of its own. An add by `cart.js` that the shop has not answered (offline, or no reply for 5 seconds) is said beside it until it arrives or the next press. | `checkout-url` (`/checkout`), `drawer-wallets` (`always`, `after_consent` with `keep-tags` as the yes, `never`; the first basket element's holds) |
 | `<bloodshop-checkout>` | The checkout, then the thank you. | `continue-url` (`/`), `shop-url` |
-| `<bloodshop-order>` | The order named by the page's address: `/orders/<id>#token=…` as the shop's mails link it, or `?order=<id>`. Without one, the order this browser placed last. | `continue-url`, `shop-url`, `order`, `order-token` |
+| `<bloodshop-order>` | The order named by the page's address: `/orders/<id>#token=…` as the shop's mails link it, or `?order=<id>`. Without a token, a signed-in customer's own order opens by their session. Without an id, the order this browser placed last. | `continue-url`, `shop-url`, `order`, `order-token` |
 
 `locale` goes on any of them; the first element's holds for the page. All elements of a page share
 one basket. They are drawn in the page's own DOM, inside `.bsc`, and the styles are in the cascade

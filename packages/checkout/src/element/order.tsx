@@ -1,6 +1,7 @@
 /**
  * `<bloodshop-order>`: the order the page's address names, as the shop's mails link it
  * (`/orders/<id>#token=…`), or as `?order=<id>`; else the one this browser placed last.
+ * Without a token, a signed-in customer's own order is read by their session.
  */
 import { saved } from "../../../../sdk/src/cart/net.ts";
 import { useParts } from "../ui/context.ts";

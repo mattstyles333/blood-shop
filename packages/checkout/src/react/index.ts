@@ -94,6 +94,11 @@ export function useCheckout(): UseCheckout {
   };
 }
 
+/** How often somebody has signed out of this page; for our own order page. */
+export function useSignOuts(): number {
+  return useShopStore().snapshot.signIn.left;
+}
+
 export function useOrder(order?: { id: string; token?: string }): UseOrder {
   const { store, snapshot } = useShopStore();
   const id = order?.id;

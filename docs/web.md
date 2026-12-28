@@ -231,4 +231,11 @@ by writing storage itself:
 - `customer()`: the kept token or null.
 - `refresh()`: after `POST /v1/me/company/select` or an approval by staff.
 
+A signed-in customer's own order needs no order token: `<bloodshop-order order="ord_…">` (or the path
+`/orders/<id>`) and `<shop-configurator order="…">` read it with the kept session, so an account page can
+link to it. An order token, where given, is used too.
+
+`<shop-configurator>` watches `variant`: another value draws that variant's form and keeps what was
+entered that it still asks.
+
 `shop:signin` is fired on the element when a shopper presses "Sign in" or a session has ended.

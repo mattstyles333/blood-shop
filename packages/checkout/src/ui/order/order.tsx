@@ -3,7 +3,7 @@
  * later. The steps, the headline and what is waited for are the server's; nothing is worked out here.
  */
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
-import { useOrder, useStore, type UseOrder } from "../../react/index.ts";
+import { useOrder, useSignOuts, useStore, type UseOrder } from "../../react/index.ts";
 import type { Order } from "../../core/types.ts";
 import { useParts } from "../context.ts";
 import { MoneyBack } from "../parts/back.tsx";
@@ -31,9 +31,15 @@ export function OrderPage({ order: asked, fresh }: OrderPageProps) {
   const other = !!asked && !!use.order && use.order.id !== asked.id;
   const order = other ? null : use.order;
   const { loading, error, refresh } = use;
+  // Signing out takes the order away: it is asked for again, and the answer says why it is not shown.
+  const left = useSignOuts();
+  const asOf = useRef(left);
   useEffect(() => {
-    if (other && !loading && !error) refresh();
-  }, [other, loading, error, refresh]);
+    if (loading) return;
+    const signedOut = left !== asOf.current;
+    asOf.current = left;
+    if (signedOut || (other && !error)) refresh();
+  }, [left, other, loading, error, refresh]);
   // Straight after paying, the page that was there is gone: the thank you takes focus.
   const head = useRef<HTMLHeadingElement>(null);
   const shown = !!order;
