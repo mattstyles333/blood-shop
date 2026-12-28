@@ -70,6 +70,9 @@ export function ShopProvider({
   const pathname = usePathname();
   // The package's pages are drawn inside its own styles; ours are left outside them.
   const theirs = pathname === "/checkout" || pathname.startsWith("/orders/");
+  // These pages need the basket's code, and it stays once mounted: unmounted on leaving, the next
+  // add would go to a basket whose drawer is gone.
+  if (theirs && !wanted) setWanted(true);
 
   const api = useRef<BasketApi | null>(null);
   const waiting = useRef<((ready: BasketApi) => void)[]>([]);
@@ -142,7 +145,7 @@ export function ShopProvider({
     <ShopContext.Provider value={shop}>
       {header}
       {theirs ? null : <main>{children}</main>}
-      {wanted || theirs ? (
+      {wanted ? (
         <Suspense fallback={null}>
           <Basket
             url={url}

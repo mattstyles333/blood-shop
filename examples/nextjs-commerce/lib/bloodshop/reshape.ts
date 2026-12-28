@@ -89,25 +89,18 @@ export function reshapeProduct(
   publicUrl: string,
 ): Product {
   const media = product.media.filter((each) => each.kind === "image");
-  // One picture may be given to several variants (each size of a colour): it is shown once.
-  const pictures = [...new Map(media.map((each) => [each.url, each])).values()];
-  const images = pictures.map((each) => image(each, publicUrl, product.title));
+  const images = media.map((each) => image(each, publicUrl, product.title));
   const variants = product.variants.map((variant) => {
-    // Its own picture, else one of a variant with the same first option (the same colour).
-    const first = product.options[0]?.code;
-    const alike = product.variants.filter(
-      (other) =>
-        first && other.options[first] === variant.options[first],
+    // The server says which picture shows this variant. One that shows them all is no jump.
+    const own = media.findIndex(
+      (each) =>
+        each.id === variant.image_id && (each.variant_id || each.options),
     );
-    const shot =
-      media.find((each) => each.variant_id === variant.id) ??
-      media.find((each) => alike.some((other) => other.id === each.variant_id));
-    const own = pictures.findIndex((each) => each.url === shot?.url);
     return {
       id: variant.id,
       title: variant.title,
-      availableForSale:
-        !!variant.price.unit && !GONE.includes(variant.availability.status),
+      // Stock only: a variant without a price can be chosen, and the button says why not.
+      availableForSale: !GONE.includes(variant.availability.status),
       selectedOptions: product.options.flatMap((option) => {
         const value = option.values.find(
           (each) => each.code === variant.options[option.code],
@@ -139,7 +132,9 @@ export function reshapeProduct(
     id: product.handle,
     handle: product.handle,
     title: product.title,
-    availableForSale: variants.some((variant) => variant.availableForSale),
+    availableForSale: variants.some(
+      (variant) => variant.availableForSale && variant.price.amount !== "",
+    ),
     description,
     descriptionHtml,
     options: product.options.map((option) => ({
