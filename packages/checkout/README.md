@@ -5,6 +5,51 @@ Layers without a look: `core` (the store: basket, details, paying, the order; no
 `useOrder`). The public types are `src/react/types.ts` and `src/core/types.ts`. React 19 is a peer
 dependency; there is nothing else.
 
+## Install
+
+The packages are not published yet. In a clone of Blood Shop, `tools/packages.sh` writes
+`bloodshop-sdk-<version>.tgz` and `bloodshop-checkout-<version>.tgz` into `target/packages/`
+(or a folder you name). In your app, install both at once, as the checkout depends on the SDK:
+
+```sh
+npm install ./bloodshop-sdk-0.1.0.tgz ./bloodshop-checkout-0.1.0.tgz
+```
+
+```tsx
+import { BloodShop, CheckoutPage } from "@bloodshop/checkout/ui";
+import "@bloodshop/checkout/ui.css";
+```
+
+The packages hold compiled ES modules and their types; `core`, `react` and `ui` are the entries.
+`react` and `ui` begin with `"use client"`. TypeScript needs React's types (`@types/react`). The
+payment providers' files (`pay-<provider>.js`, and for `@bloodshop/sdk/cart` the basket's engine)
+are not in the packages: the browser fetches them from your shop's server.
+
+## Styles and your own CSS
+
+The styles are in the cascade layer `bsc`, and a rule outside any layer wins over every layered
+one. A reset such as `* { margin: 0; padding: 0 }` (`create-next-app` writes one) therefore takes
+the spacing away: put it in a layer named before `bsc`, in the stylesheet read first:
+
+```css
+@layer reset, bsc;
+@layer reset { * { margin: 0; padding: 0; } }
+```
+
+Tailwind 4's reset is its layer `base`, which must come before `bsc`, and its utilities after it:
+
+```css
+@layer theme, base, bsc, components, utilities;
+```
+
+Put that line first, before `tailwindcss` is imported
+(`examples/nextjs-commerce/app/layers.css`).
+
+The large pictures in the drawer, the checkout and the order page are wide boxes that show the whole
+photograph. `--bsc-picture-shape` gives them a shape instead, width divided by height:
+`.bsc { --bsc-picture-shape: 1; }` for squares. With `--bsc-picture-fit: cover` the photograph
+fills the box.
+
 - The server says what is missing (`checkout.status`) and formats money (`display`). Nothing is
   worked out in the browser.
 - Card fields and wallet buttons go into elements of the page's own tree (`fieldsRef`, `ref`).
@@ -75,8 +120,8 @@ there (`:where(button:not(.bsc *))`) or put them in a layer of their own that co
 
 The store setting `checkout_ui: "react"` makes the server's own checkout address serve the same page.
 
-Inside this repository the package imports `sdk/` by a relative path, so the npm way
-(`examples/checkout-astro`) works from a checkout of the repository, not yet from a published package.
+Inside this repository the package's source imports `sdk/` by a relative path, which is how
+`examples/checkout-astro` takes it; a site elsewhere installs the packages (above).
 
 ## In a site's own repository
 
@@ -96,3 +141,16 @@ into the same basket with `createStore({ url, publishableKey })`, then `start()`
 
 `tools/checkout.sh` type-checks, builds and says the compressed sizes. `dev/serve.sh` serves a page
 without styles that goes the whole way against a shop.
+
+## For maintainers: publishing
+
+Publishing is the owner's step; until then both packed manifests say `private`.
+
+1. Make sure the `@bloodshop` scope on npm is yours and `npm whoami` names a member of it.
+2. Set the new version in `sdk/package.json` and `packages/checkout/package.json` (the same in both:
+   the checkout depends on exactly the SDK's version), and update both lock files with
+   `npm install --package-lock-only`.
+3. In `tools/packages.mjs` take out the two `private: true`.
+4. `tools/packages.sh`, then install the two tarballs in an empty project and try them.
+5. `npm publish target/packages/bloodshop-sdk-<version>.tgz --access public`, then
+   `npm publish target/packages/bloodshop-checkout-<version>.tgz --access public`.
