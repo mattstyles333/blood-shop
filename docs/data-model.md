@@ -176,6 +176,13 @@ a filter can name (rows nothing names any more stay) and `product_facet` which p
 
 `product_row`, `facet_value`, `product_facet`, `catalog_version`, `catalog_counts`
 
+### Best sellers (`0123`)
+
+`product_sales` is the `best_selling` order: units sold in 90 days and the place of each product
+that sold, rebuilt hourly by the `refresh_sales` job from paid and on-account orders.
+
+`product_sales`
+
 ## Diagram
 
 Main relations only; every table also belongs to a `store`.

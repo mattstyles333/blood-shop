@@ -1,0 +1,37 @@
+/// The best-selling order: a rollup of units sold per product, rebuilt by a background job.
+namespace catalog
+
+/// Rebuilds the best-selling order of every store from the orders of the last 90 days. Only
+/// orders that were paid or accepted on account count, less their cancelled and returned units;
+/// a free replacement for a claim is no sale. Returns 0: one round does everything.
+pub fn refresh_sales() -> u64 needs { sql.Db } fails { sql.Error } {
+    let _: i64 = sql.tx_write { mut t =>
+        provide { sql.InTx(t.id()) } { rebuild_sales()? }
+    }?
+    0u64
+}
+
+priv fn rebuild_sales() -> i64 needs { sql.Db } fails { sql.Error } {
+    // Two servers on one database: the second leaves it to the first.
+    if !sql"select pg_try_advisory_xact_lock(hashtext('product_sales'))".scalar<bool>()? { return 0i64 }
+    sql"with fresh as (
+            select o.store_id, v.product_id, sum(l.quantity - l.cancelled_quantity - l.returned_quantity)::bigint as units
+            from orders o
+            join order_line l on l.store_id = o.store_id and l.order_id = o.id
+            join variant v on v.store_id = l.store_id and v.id = l.variant_id
+            where o.placed_at > now() - interval '90 days' and o.status <> 'cancelled'
+                and o.payment_status <> 'unpaid' and o.replaces_order_id is null
+            group by o.store_id, v.product_id
+            having sum(l.quantity - l.cancelled_quantity - l.returned_quantity) > 0),
+        placed as (
+            select f.store_id, f.product_id, f.units,
+                row_number() over (partition by f.store_id order by f.units desc, p.rank, p.id) as place
+            from fresh f join product_row p on p.store_id = f.store_id and p.id = f.product_id),
+        gone as (
+            delete from product_sales s where not exists (
+                select 1 from placed f where f.store_id = s.store_id and f.product_id = s.product_id))
+        insert into product_sales (store_id, product_id, units, place)
+        select store_id, product_id, units, place from placed
+        on conflict (store_id, product_id) do update set units = excluded.units, place = excluded.place
+        where (product_sales.units, product_sales.place) <> (excluded.units, excluded.place)".exec()?
+}

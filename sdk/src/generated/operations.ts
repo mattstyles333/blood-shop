@@ -201,7 +201,7 @@ export interface Shop {
       price_max?: number;
       /** only what the product page says is available: stock, backorder, service and made to order. */
       in_stock?: boolean;
-      /** `rank` (default), `relevance` (default with `q`), `newest`, `title`, `price_asc` or `price_desc`. `relevance` without `q` is `rank`. `title` goes by the title in the reply's language, case and accents second. */
+      /** `rank` (default), `relevance` (default with `q`), `newest`, `title`, `price_asc`, `price_desc` or `best_selling`: most units sold in the last 90 days first (paid or on-account orders, less cancelled and returned units), then by rank. It is worked out about once an hour. `relevance` without `q` is `rank`. `title` goes by the title in the reply's language, case and accents second. */
       sort?: string;
       /** page size, 1 to 100, default 20. */
       limit?: number;
@@ -269,7 +269,7 @@ export interface Shop {
       created_until?: string;
       /** Changed at or after this moment. */
       updated_since?: string;
-      /** One of `handle`, `created`, `oldest`, `updated`, `title`; the first is the default. */
+      /** One of `handle`, `created`, `oldest`, `updated`, `title`, `best_selling`; the first is the default. */
       sort?: string;
     }, options?: CallOptions): Promise<AdminProductList>;
     /**
