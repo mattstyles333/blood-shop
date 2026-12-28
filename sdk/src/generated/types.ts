@@ -3333,7 +3333,10 @@ export interface CompanyCart {
 export interface CompanySelected {
   /** Null when acting for yourself. */
   active_company: Company | null;
-  /** The cart in hand when it moved, else your newest open cart here for the choice, else null. */
+  /**
+   * The cart that moved to the company (the one in hand, or without `cart_id` your own), else
+   * your newest open cart here for the choice, else null.
+   */
   cart: CompanyCart | null;
 }
 

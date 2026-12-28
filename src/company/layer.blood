@@ -204,6 +204,8 @@ pub layer Accounts.Live: Accounts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
                 }
             }
             try {
+                // Without a cart in hand, the person's own basket comes along. Its row before the company's.
+                let own: Option<str> = if in_hand.len() == 0u64 && target.len() > 0u64 { hold_own_cart(store, customer, target)? } else { .None }
                 // Holds off a suspension until the session and cart are written.
                 if target.len() > 0u64 && lock_row(store, target)? != .Some("approved") { fail kit.refuse("conflict", "This company is not approved.") }
                 kit.hold_person(store, customer)?
@@ -213,6 +215,7 @@ pub layer Accounts.Live: Accounts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
                     cart.take_contact(store, held)?
                     let _ = cart.apply_location(store, held, "")?
                 }
+                if own is .Some(id) { let _ = bring_own_cart(store, id, customer, target)? }
             } catch {
                 http.Answered { answer } => fail http.Answered { answer },
                 e => fail kit.db_error(e),
@@ -303,6 +306,10 @@ pub layer Accounts.Live: Accounts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
         let company = invited_company(store, customer, id)?
         if kit.replay() is .Some(_) { return mine(store, customer, company)? }
         try {
+            // As signing in does: a session that acts for nobody now acts for this company, and the
+            // person's own basket comes with it. The basket's row before the company's.
+            let starts: bool = kit.Ctx.caller().company is .None
+            let own: Option<str> = if starts { hold_own_cart(store, customer, company)? } else { .None }
             let _ = lock_row(store, company)?
             kit.hold_person(store, customer)?
             let taken = sql"update company_invite set accepted_at = now()
@@ -314,11 +321,11 @@ pub layer Accounts.Live: Accounts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
             let _ = sql"insert into company_member (store_id, company_id, customer_id, role, order_limit)
                 values ($store, $company, $customer, ${a.role}, ${a.order_limit})
                 on conflict (store_id, company_id, customer_id) do nothing".exec()?
-            // As signing in does: a session that acts for nobody now acts for this company.
-            if kit.Ctx.caller().company is .None {
+            if starts {
                 let session: str = (kit.Ctx.caller().session_id ?? "").clone()
-                let _ = sql"update customer_session set company_id = $company where store_id = $store and id = $session and customer_id = $customer
+                let switched = sql"update customer_session set company_id = $company where store_id = $store and id = $session and customer_id = $customer
                     and exists (select 1 from company where store_id = $store and id = $company and status = 'approved')".exec()?
+                if switched == 1i64 && own is .Some(id) { let _ = bring_own_cart(store, id, customer, company)? }
             }
             kit.emit("company.member_joined", "company", company, kit.empty_object())?
         } catch {
