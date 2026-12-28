@@ -62,7 +62,7 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
     prefix: `bs.${options.key.slice(-12)}.`,
     start,
     page: ["keep-tags", "ask-tags"],
-    observed: ["product", "variant", "line", "order", "need", "layout", "signin"],
+    observed: ["product", "variant", "line", "order", "need", "layout", "quantity", "token", "signin"],
     file: () =>
       (file ??= (async () => {
         const reply = await get(`/v1/store${query({ locale })}`, "application/json");

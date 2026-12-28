@@ -48,7 +48,7 @@ cd blood-shop && deploy/start.sh --demo
 
 This builds the image, starts the server, Postgres, TLS and backups on `https://localhost:8443`,
 and on the first start prints a publishable key for a store, `demo`. `--demo` fills it with twelve
-invented products and prints the address of a page that shows them; leave it out for an empty store. On `localhost` the
+invented products; leave it out for an empty store. On `localhost` the
 certificate is self-signed; fetch its root to call the server:
 
 ```sh

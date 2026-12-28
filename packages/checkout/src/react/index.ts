@@ -94,6 +94,13 @@ export function useCheckout(): UseCheckout {
   };
 }
 
+/** The sign-in alone, for a page that is not the checkout: `useCheckout` also says the checkout was begun. */
+export function useSignIn(): Pick<UseCheckout, "signIn" | "requestCode" | "enterCode" | "signOut"> {
+  const { store, snapshot } = useShopStore();
+  const { requestCode, enterCode, signOut } = store;
+  return { signIn: snapshot.signIn, requestCode, enterCode, signOut };
+}
+
 /** How often somebody has signed out of this page; for our own order page. */
 export function useSignOuts(): number {
   return useShopStore().snapshot.signIn.left;

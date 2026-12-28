@@ -235,7 +235,7 @@ A signed-in customer's own order needs no order token: `<bloodshop-order order="
 `/orders/<id>`) and `<shop-configurator order="…">` read it with the kept session, so an account page can
 link to it. An order token, where given, is used too.
 
-`<shop-configurator>` watches `variant`: another value draws that variant's form and keeps what was
-entered that it still asks.
+`<shop-configurator>` watches `variant`, `quantity` and `token`: another value draws that variant's
+form, counts that many or reads the order with that token, and keeps what was entered that it still asks.
 
 `shop:signin` is fired on the element when a shopper presses "Sign in" or a session has ended.
