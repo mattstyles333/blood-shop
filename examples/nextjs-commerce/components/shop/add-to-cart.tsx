@@ -1,11 +1,11 @@
 "use client";
 
-import { useCart } from "@bloodshop/checkout/react";
 import { PlusIcon } from "@heroicons/react/24/outline";
 import clsx from "clsx";
 import { Product, ProductVariant } from "lib/bloodshop/types";
 import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
+import { intent, useShop } from "./provider";
 
 /** The variant the address's parameters name, or the only one there is. */
 export function useSelectedVariant(
@@ -21,10 +21,14 @@ export function useSelectedVariant(
 }
 
 export function AddToCart({ product }: { product: Product }) {
-  const { add } = useCart();
+  const { add, warm } = useShop();
   const variant = useSelectedVariant(product.variants);
-  const soldOut = variant ? !variant.availableForSale : !product.availableForSale;
-  const disabled = soldOut || !product.buyable || !variant;
+  const unpriced =
+    (variant?.price ?? product.priceRange.minVariantPrice).amount === "";
+  const soldOut = variant
+    ? !variant.availableForSale
+    : !product.availableForSale && !unpriced;
+  const disabled = soldOut || unpriced || !product.buyable || !variant;
 
   const press = async () => {
     if (!variant) return;
@@ -42,6 +46,7 @@ export function AddToCart({ product }: { product: Product }) {
     <button
       type="button"
       onClick={press}
+      {...intent(warm)}
       disabled={disabled}
       aria-label={!variant && !soldOut ? "Please select an option" : undefined}
       className={clsx(
@@ -49,7 +54,7 @@ export function AddToCart({ product }: { product: Product }) {
         disabled ? "cursor-not-allowed opacity-60" : "hover:opacity-90",
       )}
     >
-      {soldOut || !product.buyable ? null : (
+      {soldOut || unpriced || !product.buyable ? null : (
         <div className="absolute left-0 ml-4">
           <PlusIcon className="h-5" />
         </div>
@@ -58,7 +63,9 @@ export function AddToCart({ product }: { product: Product }) {
         ? "Chosen With The Shop's Form"
         : soldOut
           ? "Out Of Stock"
-          : "Add To Cart"}
+          : unpriced
+            ? "Price on request"
+            : "Add To Cart"}
     </button>
   );
 }

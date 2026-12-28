@@ -1561,6 +1561,11 @@ export interface ShownMedia {
    * @example "var_01mag26dnhas5wt37rgh3wd9qv"
    */
   variant_id: string | null;
+  /**
+   * Option code to value code: it shows every variant that has all of these; `null` for none.
+   * @example {"colour":"black"}
+   */
+  options: Record<string, string> | null;
   /** Ready for the `srcset` attribute, for an uploaded picture; `null` for an outside one. */
   srcset: string | null;
 }
@@ -1811,6 +1816,12 @@ export interface ShownVariant {
    * configured first: then `products.configure` says it, as `delivery_estimate`.
    */
   delivery: Delivery | null;
+  /**
+   * The entry of `media` that shows this variant: show it when the variant is chosen. `null`
+   * when none does.
+   * @example "med_01mag26dny5s4db55f0v9cmmkd"
+   */
+  image_id: string | null;
 }
 
 export interface CollectionLink {
@@ -2078,6 +2089,11 @@ export interface AdminMedia {
   role: string | null;
   /** @example "AV-100-BLK" */
   variant: string | null;
+  /**
+   * Option code to value code of the variants it shows; `null` for none.
+   * @example {"colour":"black"}
+   */
+  options: Record<string, string> | null;
   width: number | null;
   height: number | null;
   position: number;
@@ -2251,6 +2267,13 @@ export interface MediaInput {
    * @example "AV-100-BLK"
    */
   variant?: string | null;
+  /**
+   * Option code to value code: the picture of every variant that has all of these, such as
+   * each size of one colour. A variant shows its own `variant` picture first, then one whose
+   * `options` fit it (more pairs first), then one of the product. Not together with `variant`.
+   * @example {"colour":"black"}
+   */
+  options?: Record<string, string> | null;
   width?: number | null;
   height?: number | null;
   /** Left out: the order in the list. */
@@ -10030,7 +10053,8 @@ export interface Reopened {
 
 export interface CheckoutLinkInput {
   /**
-   * The page the shopper is on: a page of this storefront.
+   * The page the shopper is on: a page of this storefront, or, while payments are not live, one
+   * on `http://localhost`, `http://127.0.0.1` or `http://[::1]`.
    * @example "https://shop.example.com/checkout/return"
    */
   return_url?: string | null;

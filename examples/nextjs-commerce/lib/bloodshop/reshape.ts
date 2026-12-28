@@ -6,13 +6,16 @@ import type {
   Product as ShopProduct,
   ProductCard,
 } from "../../../../sdk/src/index";
+import { siteName } from "../utils";
 import type { Collection, Image, Money, Product } from "./types";
 
 const NO_IMAGE: Image = { url: "", altText: "", width: 0, height: 0 };
 const GONE = ["out_of_stock", "unavailable"];
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" };
 
-/** The template formats money itself, from major units. */
+/**
+ * The template formats money itself, from major units. No price is an empty `amount`, never 0.
+ */
 export function money(value: ShopMoney | null, currency = "GBP"): Money {
   const code = value?.currency ?? currency;
   const digits = new Intl.NumberFormat("en", {
@@ -20,14 +23,20 @@ export function money(value: ShopMoney | null, currency = "GBP"): Money {
     currency: code,
   }).resolvedOptions().maximumFractionDigits!;
   return {
-    amount: ((value?.amount ?? 0) / 10 ** digits).toFixed(digits),
+    amount: value ? (value.amount / 10 ** digits).toFixed(digits) : "",
     currencyCode: code,
   };
 }
 
 /** The `seo` object of a product or collection, as far as its texts were written. */
-export const seoTexts = (seo: unknown) =>
-  (seo ?? {}) as { title?: string; description?: string };
+export const seoTexts = (seo: unknown) => {
+  const texts = (seo ?? {}) as { title?: string; description?: string };
+  // The layout puts the site's name after every title: one already written there is dropped.
+  const suffix = ` | ${siteName}`;
+  return texts.title?.endsWith(suffix)
+    ? { ...texts, title: texts.title.slice(0, -suffix.length) }
+    : texts;
+};
 
 const compareAt = (price: Price) =>
   price.compare_at ? money(price.compare_at) : null;
@@ -63,6 +72,7 @@ export function reshapeCard(card: ProductCard, publicUrl: string): Product {
     descriptionHtml: "",
     options: [],
     priceRange: { maxVariantPrice: unit, minVariantPrice: unit },
+    priceFrom: card.price.status === "from",
     compareAtPrice: compareAt(card.price),
     variants: [],
     featuredImage: picture,
@@ -79,25 +89,18 @@ export function reshapeProduct(
   publicUrl: string,
 ): Product {
   const media = product.media.filter((each) => each.kind === "image");
-  // One picture may be given to several variants (each size of a colour): it is shown once.
-  const pictures = [...new Map(media.map((each) => [each.url, each])).values()];
-  const images = pictures.map((each) => image(each, publicUrl, product.title));
+  const images = media.map((each) => image(each, publicUrl, product.title));
   const variants = product.variants.map((variant) => {
-    // Its own picture, else one of a variant with the same first option (the same colour).
-    const first = product.options[0]?.code;
-    const alike = product.variants.filter(
-      (other) =>
-        first && other.options[first] === variant.options[first],
+    // The server says which picture shows this variant. One that shows them all is no jump.
+    const own = media.findIndex(
+      (each) =>
+        each.id === variant.image_id && (each.variant_id || each.options),
     );
-    const shot =
-      media.find((each) => each.variant_id === variant.id) ??
-      media.find((each) => alike.some((other) => other.id === each.variant_id));
-    const own = pictures.findIndex((each) => each.url === shot?.url);
     return {
       id: variant.id,
       title: variant.title,
-      availableForSale:
-        !!variant.price.unit && !GONE.includes(variant.availability.status),
+      // Stock only: a variant without a price can be chosen, and the button says why not.
+      availableForSale: !GONE.includes(variant.availability.status),
       selectedOptions: product.options.flatMap((option) => {
         const value = option.values.find(
           (each) => each.code === variant.options[option.code],
@@ -111,6 +114,7 @@ export function reshapeProduct(
   });
   const prices = variants
     .map((variant) => variant.price)
+    .filter((price) => price.amount !== "")
     .sort((a, b) => Number(a.amount) - Number(b.amount));
   const unit = money(product.price.unit);
   // Markdown or HTML, whichever the shop holds.
@@ -128,7 +132,9 @@ export function reshapeProduct(
     id: product.handle,
     handle: product.handle,
     title: product.title,
-    availableForSale: variants.some((variant) => variant.availableForSale),
+    availableForSale: variants.some(
+      (variant) => variant.availableForSale && variant.price.amount !== "",
+    ),
     description,
     descriptionHtml,
     options: product.options.map((option) => ({
@@ -140,6 +146,9 @@ export function reshapeProduct(
       minVariantPrice: prices[0] ?? unit,
       maxVariantPrice: prices[prices.length - 1] ?? unit,
     },
+    priceFrom:
+      product.price.status === "from" ||
+      new Set(prices.map((price) => price.amount)).size > 1,
     compareAtPrice: compareAt(product.price),
     variants,
     featuredImage: images[0] ?? NO_IMAGE,

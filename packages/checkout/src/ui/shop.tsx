@@ -31,11 +31,17 @@ export interface BloodShopProps extends CheckoutProviderProps {
   drawerWallets?: "always" | "after_consent" | "never";
   /** False: no logo row of ours on the checkout, the order page and the drawer. */
   head?: boolean;
+  /**
+   * Your shop's address. Given, "Back to the shop" leads there from the thank-you page, the order
+   * page and where a payment ends without an order; empty, those pages lead nowhere. Left out, they
+   * are as without it, with "Continue shopping" to `continueUrl` where there is one.
+   */
+  shopUrl?: string;
   /** The host's own page, inside the provider and outside our styles, beside e.g. a basket drawer. */
   around?: ReactNode;
 }
 
-export const ShellContext = createContext<{ bottomInset: number; head: boolean; drawerWallets: NonNullable<BloodShopProps["drawerWallets"]> }>({ bottomInset: 0, head: true, drawerWallets: "always" });
+export const ShellContext = createContext<{ bottomInset: number; head: boolean; drawerWallets: NonNullable<BloodShopProps["drawerWallets"]>; shopUrl?: string | undefined }>({ bottomInset: 0, head: true, drawerWallets: "always" });
 export const useShell = () => useContext(ShellContext);
 
 const PARTS: Parts = { Field, Select, Choice, Money, Lines, Notice, Sheet, PayBar, Wallets };
@@ -73,8 +79,8 @@ function Shell({ url, publishableKey, locale, words, components, initial, childr
 }
 
 export function BloodShop(props: BloodShopProps & { children: ReactNode }) {
-  const { words: _words, components: _components, bottomInset = 0, head = true, drawerWallets = "always", initial: _initial, around, children, ...provider } = props;
-  const shell = useMemo(() => ({ bottomInset, head, drawerWallets }), [bottomInset, head, drawerWallets]);
+  const { words: _words, components: _components, bottomInset = 0, head = true, drawerWallets = "always", initial: _initial, around, shopUrl, children, ...provider } = props;
+  const shell = useMemo(() => ({ bottomInset, head, drawerWallets, shopUrl }), [bottomInset, head, drawerWallets, shopUrl]);
   return (
     <CheckoutProvider {...provider}>
       <ShellContext.Provider value={shell}>

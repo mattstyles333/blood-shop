@@ -20,7 +20,7 @@ const HIDDEN_COLLECTION = /^(homepage|hidden)-/;
 function sort(sortKey?: string, reverse?: boolean): ProductQuery["sort"] {
   if (sortKey === "PRICE") return reverse ? "price_desc" : "price_asc";
   if (sortKey === "CREATED_AT") return "newest";
-  // The API has no best-selling order: "Trending" is the shop's own ranking.
+  if (sortKey === "BEST_SELLING") return "best_selling";
   return undefined;
 }
 

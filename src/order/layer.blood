@@ -19,6 +19,20 @@ priv fn return_pages(urls: Vec<str>) -> Vec<str> needs { payment.Desk } {
     out
 }
 
+/// Whether a local address counts as a page of the shop: only while no live payment can be taken.
+priv fn local_allowed() -> bool needs { payment.Desk } { !(payment.Desk.base().mode is payment.Mode.Live) }
+
+/// Refuses a `return_url` that is no page of `pages`. While no live payment can be taken
+/// (`PAYMENTS_MODE` is not `live`) a local address is one too, on any port. Every operation that
+/// takes a `return_url` for a checkout or a payment asks here.
+priv fn need_return_url(url: str, pages: Vec<str>) needs { payment.Desk } fails { http.Answered } {
+    if people.return_url_ok(url, pages, local_allowed()) { return }
+    let refused = kit.problem("invalid_input", "Some fields were refused.")
+    refused.fields.push(kit.field_error("return_url", "not_allowed", people.RETURN_URL_REFUSED))
+    refused.fix = "Send a page of one of the storefront's `urls`, or add yours to them with a secret key: PUT /v1/admin/storefronts/{code}. A local address needs no entry only while payments are not live."
+    fail http.Answered { answer: kit.problem_response(refused) }
+}
+
 pub layer OrderApi.Live: OrderApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio, mail.Mailer } {
     fn orders_get(id: str) -> cart.types.Order fails { http.Answered } { look_at_order(id)? }
 
@@ -36,12 +50,7 @@ pub layer OrderApi.Live: OrderApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.De
     }
 
     fn carts_checkout(id: str, input: CheckoutInput) -> cart.types.OrderReply fails { http.Answered } {
-        if input.return_url is .Some(url) {
-            let local: bool = !(payment.Desk.base().mode is payment.Mode.Live)
-            if !people.return_url_ok(url, return_pages(kit.need_storefront()?.urls), local) {
-                fail kit.invalid([kit.field_error("return_url", "not_allowed", people.RETURN_URL_REFUSED)])
-            }
-        }
+        if input.return_url is .Some(url) { need_return_url(url, return_pages(kit.need_storefront()?.urls))? }
         place(Checkout {
             cart_id: id.clone(), version: .Some(input.version), payment_method: input.payment_method,
             expected_total: input.expected_total, use_credit: input.use_credit, expected_due: input.expected_due,
@@ -56,12 +65,7 @@ pub layer OrderApi.Live: OrderApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.De
     }
 
     fn orders_pay(id: str, input: PayInput) -> cart.types.OrderReply fails { http.Answered } {
-        if input.return_url is .Some(url) {
-            let local: bool = !(payment.Desk.base().mode is payment.Mode.Live)
-            if !people.return_url_ok(url, return_pages(kit.need_storefront()?.urls), local) {
-                fail kit.invalid([kit.field_error("return_url", "not_allowed", people.RETURN_URL_REFUSED)])
-            }
-        }
+        if input.return_url is .Some(url) { need_return_url(url, return_pages(kit.need_storefront()?.urls))? }
         pay(Pay {
             order_id: id.clone(), payment_method: input.payment_method, return_url: input.return_url.clone(),
             use_credit: input.use_credit, expected_due: input.expected_due, test_outcome: input.test_outcome.clone(),
@@ -100,11 +104,7 @@ pub layer OrderApi.Live: OrderApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.De
 pub fn checkout_address(id: str, return_url: Option<str>) -> Option<str> needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Stdio } fails { http.Answered } {
     let front = kit.need_storefront()?
     let urls = front.urls.clone()
-    if return_url is .Some(url) {
-        if !people.return_url_ok(url, urls) {
-            fail kit.invalid([kit.field_error("return_url", "not_allowed", "Use a page of this storefront.")])
-        }
-    }
+    if return_url is .Some(url) { need_return_url(url, urls)? }
     let who = kit.Ctx.caller()
     let public_url: str = payment.Desk.settings().public_url.clone()
     let store = kit.need_store()?
@@ -112,7 +112,7 @@ pub fn checkout_address(id: str, return_url: Option<str>) -> Option<str> needs {
         checkout.link(store, front.id, id, who.session_id ?? "", return_url ?? "", public_url)?
     } catch { e => fail kit.db_error(e) }
     if hosted is .Some(url) { return .Some(url.clone()) }
-    let .Some(origin) = checkout_origin(return_url.clone(), urls) else { return .None }
+    let .Some(origin) = checkout_origin(return_url.clone(), urls, local_allowed()) else { return .None }
     let base: str = try { cart.page_base_of(store, id)? } catch { e => fail kit.db_error(e) }
     .Some("$origin$base/checkout?cart=$id")
 }
@@ -137,17 +137,19 @@ priv fn unpaid_page(cart_id: str, return_url: Option<str>) -> Option<str> needs 
         let base: str = if public_url.ends_with("/") { "${public_url}checkout" } else { "$public_url/checkout" }
         return .Some("$base/${front.id}/order?open=$order#token=$token")
     }
-    let .Some(origin) = checkout_origin(return_url, front.urls.clone()) else { return .None }
+    let .Some(origin) = checkout_origin(return_url, front.urls.clone(), local_allowed()) else { return .None }
     let base: str = try { cart.page_base_of(store, cart_id)? } catch { e => fail kit.db_error(e) }
     .Some("$origin$base/orders/$order#token=$token")
 }
 
-/// Which of the storefront's origins: the one the shopper is on, else the main one.
-pub fn checkout_origin(page: Option<str>, origins: Vec<str>) -> Option<str> {
+/// Which of the storefront's origins: the one the shopper is on, else the main one. `local` takes
+/// the origin of a local page too, listed or not.
+pub fn checkout_origin(page: Option<str>, origins: Vec<str>, local: bool = false) -> Option<str> {
     if page is .Some(url) {
         for origin in origins {
             if people.return_url_ok(url, [origin.clone()]) { return .Some(people.base_of(origin)) }
         }
+        if local && people.local_origin(url) is .Some(origin) { return .Some(origin.clone()) }
     }
     match (try origins.get(0u64)).ok() {
         .Some(main) => .Some(people.base_of(main)),

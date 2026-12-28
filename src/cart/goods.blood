@@ -118,13 +118,6 @@ priv struct VariantRow {
     lead_min_days: Option<i64>,
     lead_max_days: Option<i64>,
     shown: bool,
-    image_id: Option<str>,
-    image_url: Option<str>,
-    image_alt: Option<str>,
-    image_kind: Option<str>,
-    image_role: Option<str>,
-    image_width: Option<i64>,
-    image_height: Option<i64>,
     free: i64,
 }
 
@@ -148,17 +141,56 @@ priv fn variants(store: str, storefront: str, hidden: str, country: str, ids: Ve
             (v.status = 'active' and p.status = 'active'
                 and $open and (p.all_storefronts or exists (select 1 from product_storefront ps
                 where ps.store_id = v.store_id and ps.product_id = p.id and ps.storefront_id = $storefront))) as shown,
-            m.id as image_id, m.url as image_url, m.alt as image_alt, m.kind as image_kind, m.role as image_role,
-            m.width::bigint as image_width, m.height::bigint as image_height,
             $free as free
         from variant v
         join product p on p.store_id = v.store_id and p.id = v.product_id
-        left join lateral (select * from media m where m.store_id = v.store_id and m.product_id = p.id and m.kind = 'image'
-                and (m.variant_id is null or m.variant_id = v.id)
-            order by (m.variant_id is null), m.position, m.id limit 1) m on true
         where v.store_id = $store and v.id in (select jsonb_array_elements_text(${wanted}::jsonb))".query_as<VariantRow>()?
     for r in rows { out.insert(r.id.clone(), r.clone()) }
     out
+}
+
+@derive(sql.Row)
+priv struct PictureRow {
+    product_id: str,
+    /// "" for a picture of no one variant.
+    variant_id: str,
+    /// The picture's option values as JSON; "" for none.
+    options: str,
+    id: str,
+    url: str,
+    alt: str,
+    role: Option<str>,
+    width: Option<i64>,
+    height: Option<i64>,
+}
+
+/// The pictures that may show one of these variants (IDs as a JSON list), in the product's order.
+priv fn pictures(store: str, ids: Vec<str>) -> Vec<PictureRow> needs { sql.Db } fails { sql.Error } {
+    if ids.len() == 0u64 { return [] }
+    let wanted = std.json.encode(ids)
+    sql"select m.product_id, coalesce(m.variant_id, '') as variant_id, coalesce(m.options::text, '') as options,
+            m.id, m.url, m.alt, m.role, m.width::bigint as width, m.height::bigint as height
+        from media m
+        where m.store_id = $store and m.kind = 'image'
+            and m.product_id in (select v.product_id from variant v where v.store_id = $store
+                and v.id in (select jsonb_array_elements_text(${wanted}::jsonb)))
+            and (m.variant_id is null or m.variant_id in (select jsonb_array_elements_text(${wanted}::jsonb)))
+        order by m.position, m.url".query_as<PictureRow>()?
+}
+
+/// The variant's picture, by `catalog.picture_rank`.
+priv fn picture_of(all: Vec<PictureRow>, product: str, variant: str, chosen: Map<str, str>) -> Option<PictureRow> {
+    let ranks: Vec<Option<u64>> = []
+    for m in all {
+        if m.product_id != product {
+            ranks.push(.None)
+            continue
+        }
+        let held: Option<Map<str, str>> = try { .Some(std.json.decode<Map<str, str>>(m.options)?) } catch { _ => .None }
+        ranks.push(catalog.picture_rank(m.variant_id == variant, m.variant_id.len() > 0u64 && m.variant_id != variant, held, chosen))
+    }
+    let best = catalog.best_pictures(ranks)
+    if best.is_empty() { .None } else { .Some(all[best[0u64]].clone()) }
 }
 
 /// The collections named in `wanted` that hold each product: what a discount may be limited to.
@@ -353,6 +385,7 @@ pub fn read(head: HeadRow, cart_id: str, lines: Vec<LineRow>, ladders: bool, lim
     }
     let country = stock.cart_country(store, cart_id, head.market_id)?
     let found = variants(store, storefront, kept.products.clone(), country, ids)?
+    let shots = pictures(store, ids)?
 
     let wanted: Vec<price.Wanted> = []
     let priced: Vec<str> = []
@@ -417,19 +450,16 @@ pub fn read(head: HeadRow, cart_id: str, lines: Vec<LineRow>, ladders: bool, lim
         let lead = lead_of(v.lead_min_days, v.lead_max_days)
         let shelf = catalog.availability(kind, policy, v.free, .None)
         let free: Option<i64> = if policy == catalog.StockPolicy.Tracked { .Some(if v.free > 0 { v.free } else { 0 }) } else { .None }
-        let image: Option<cart.types.Media> = match v.image_url {
-            .Some(url) => {
-                let image_id: str = (v.image_id ?? "").clone()
-                .Some(cart.types.Media {
-                    url: url.clone(),
-                    alt: product_words.pick(v.product_id, "media.$image_id.alt", (v.image_alt ?? "").clone()),
-                    width: v.image_width,
-                    height: v.image_height,
-                    kind: cart.types.MediaKind.Image,
-                    role: v.image_role.clone(),
-                    srcset: asset.srcset(url, v.image_width),
-                })
-            },
+        let image: Option<cart.types.Media> = match picture_of(shots, v.product_id, v.id, chosen) {
+            .Some(m) => .Some(cart.types.Media {
+                url: m.url.clone(),
+                alt: product_words.pick(v.product_id, "media.${m.id}.alt", m.alt),
+                width: m.width,
+                height: m.height,
+                kind: cart.types.MediaKind.Image,
+                role: m.role.clone(),
+                srcset: asset.srcset(m.url, m.width),
+            }),
             .None => .None,
         }
         let holding: Vec<str> = []

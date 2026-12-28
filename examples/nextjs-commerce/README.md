@@ -25,8 +25,12 @@ command out. The home page shows the collections `homepage-featured` (three prod
 | `SHOP_PUBLISHABLE_KEY_FILE` | A file holding the key, read on each request, for a key that changes. Wins over the variable. |
 | `SHOP_PUBLIC_URL` | The shop as a browser reaches it. Default: `SHOP_URL`. |
 | `SITE_URL` | Where this storefront is served, for the sitemap and link previews. |
-| `SITE_NAME` | Default: `Blood Shop`. |
+| `SITE_NAME` | Default: `Blood Shop`. A shop's page title ending in `\| SITE_NAME` is not given it twice. |
 | `REVALIDATION_SECRET` | Point the shop's webhooks at `/api/revalidate?secret=…` to show a change at once, not after a minute. |
+
+`STOREFRONT_URL` is read by `seed/load.sh`, not by the storefront: where this storefront is
+served, which the shop keeps for the links in its mails and the way back from a payment
+(`STOREFRONT_URL=http://localhost:3000 seed/load.sh …`).
 
 All are read when a page is asked for, so `npm run build` needs no running shop and one build
 serves any shop.
@@ -39,7 +43,7 @@ to the shop server and everything else here, and set `SHOP_PUBLIC_URL` to that h
 
 ## What differs from the original
 
-- `lib/bloodshop` (477 lines, in place of `lib/shopify`) reads the Store API with the publishable
+- `lib/bloodshop` (488 lines, in place of `lib/shopify`) reads the Store API with the publishable
   key. Its function names and the shapes it returns are the template's.
 - The basket drawer, checkout and order page are [`packages/checkout`](../../packages/checkout),
   themed with the template's colours, in place of `components/cart`. "Add To Cart", the count badge
@@ -50,6 +54,11 @@ to the shop server and everything else here, and set `SHOP_PUBLIC_URL` to that h
   home page tiles and slides are square.
 - A drop stands where the template's triangle logo was.
 - Next.js 16 and React 19.3. The canary-only flags are gone and pages render on request.
+- The checkout package is fetched when a basket is wanted (a pointer, finger or focus on a basket
+  button, a basket kept in the browser, a `?discount=` or `utm_` address, the checkout and order
+  pages), not on every page.
+- `/agents`, also low on the home page, holds a prompt that gives a coding agent this shop's
+  address and publishable key.
 - A line at the top says it is a demo, and the footer links the API.
-- "Trending" sorts by the shop's ranking: the API has no best-selling order.
+- "Trending" is the shop's `sort=best_selling`: units sold in the last 90 days, then its ranking.
 - A product that needs choices first (a configurator) cannot be added here.
