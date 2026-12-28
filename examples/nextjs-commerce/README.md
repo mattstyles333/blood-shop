@@ -60,5 +60,6 @@ to the shop server and everything else here, and set `SHOP_PUBLIC_URL` to that h
 - `/agents`, also low on the home page, holds a prompt that gives a coding agent this shop's
   address and publishable key.
 - A line at the top says it is a demo, and the footer links the API.
-- "Trending" sorts by the shop's ranking: the API has no best-selling order.
+- "Trending" sorts by the shop's ranking; `BEST_SELLING` in `lib/constants.ts` asks for
+  `sort=best_selling` instead, where the server has it.
 - A product that needs choices first (a configurator) cannot be added here.

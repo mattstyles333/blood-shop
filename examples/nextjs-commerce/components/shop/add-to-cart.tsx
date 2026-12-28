@@ -25,8 +25,10 @@ export function AddToCart({ product }: { product: Product }) {
   const variant = useSelectedVariant(product.variants);
   const unpriced =
     (variant?.price ?? product.priceRange.minVariantPrice).amount === "";
-  const soldOut = variant ? !variant.availableForSale : !product.availableForSale;
-  const disabled = soldOut || !product.buyable || !variant;
+  const soldOut = variant
+    ? !variant.availableForSale
+    : !product.availableForSale && !unpriced;
+  const disabled = soldOut || unpriced || !product.buyable || !variant;
 
   const press = async () => {
     if (!variant) return;
@@ -52,18 +54,18 @@ export function AddToCart({ product }: { product: Product }) {
         disabled ? "cursor-not-allowed opacity-60" : "hover:opacity-90",
       )}
     >
-      {soldOut || !product.buyable ? null : (
+      {soldOut || unpriced || !product.buyable ? null : (
         <div className="absolute left-0 ml-4">
           <PlusIcon className="h-5" />
         </div>
       )}
       {!product.buyable
         ? "Chosen With The Shop's Form"
-        : unpriced
-          ? "Price On Request"
-          : soldOut
-            ? "Out Of Stock"
-          : "Add To Cart"}
+        : soldOut
+          ? "Out Of Stock"
+          : unpriced
+            ? "Price on request"
+            : "Add To Cart"}
     </button>
   );
 }
