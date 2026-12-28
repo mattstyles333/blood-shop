@@ -46,8 +46,8 @@ function Sure() {
     <div className="bsc-sure">
       {when && <p>{when}</p>}
       <p>
-        {returns && <a href={returns.url}>{returns.title}</a>}
-        {terms && <a href={terms.url}>{terms.title}</a>}
+        {returns && <a href={page(returns.url)}>{returns.title}</a>}
+        {terms && <a href={page(terms.url)}>{terms.title}</a>}
         {mail && <a href={`mailto:${mail}`}>{say("help", { mail })}</a>}
       </p>
     </div>

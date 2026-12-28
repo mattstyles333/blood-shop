@@ -93,7 +93,10 @@ function read(brand: string | null): Store["brand"] | undefined {
 
 /** What the element that draws the page says of it: the shop's address, and our logo row. */
 function Shell({ said, children }: { said: Config; children: ReactNode }) {
-  return <ShellContext.Provider value={{ ...useShell(), shopUrl: said.shopUrl, head: said.head }}>{children}</ShellContext.Provider>;
+  // The server's own page (it alone gives `brand`) has as `shop-url` the page the shopper came from,
+  // not the shop's home: only its origin starts a page's address.
+  const pagesUrl = said.brand && said.shopUrl ? new URL(said.shopUrl, location.href).origin : undefined;
+  return <ShellContext.Provider value={{ ...useShell(), shopUrl: said.shopUrl, head: said.head, ...(pagesUrl && { pagesUrl }) }}>{children}</ShellContext.Provider>;
 }
 
 /** The brand's colours are set on `.bsc`, which each element needs of its own. */
