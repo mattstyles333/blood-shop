@@ -134,15 +134,17 @@ pub fn write_media(store: str, id: str, body: str) needs { sql.Db } fails { sql.
         left join variant v on v.store_id = $store and v.product_id = $id and v.sku = e->>'variant'
         where e->>'url' = m.url and v.id is not distinct from m.variant_id)".exec()?
     let _ = sql"update media m set alt = e->>'alt', kind = e->>'kind', role = e->>'role', width = (e->>'width')::int,
-            height = (e->>'height')::int, position = coalesce((e->>'position')::int, n::int - 1)
+            height = (e->>'height')::int, position = coalesce((e->>'position')::int, n::int - 1),
+            options = nullif(nullif(e->'options', 'null'::jsonb), '{}'::jsonb)
         from jsonb_array_elements(${body}::jsonb->'media') with ordinality t(e, n)
         where m.store_id = $store and m.product_id = $id and e->>'url' = m.url
             and m.variant_id is not distinct from (select v.id from variant v where v.store_id = $store and v.product_id = $id and v.sku = e->>'variant')
-            and (m.alt, m.kind, m.role, m.width, m.height, m.position) is distinct from
-                (e->>'alt', e->>'kind', e->>'role', (e->>'width')::int, (e->>'height')::int, coalesce((e->>'position')::int, n::int - 1))".exec()?
-    let _ = sql"insert into media (store_id, product_id, variant_id, url, alt, kind, role, width, height, position)
+            and (m.alt, m.kind, m.role, m.width, m.height, m.position, m.options) is distinct from
+                (e->>'alt', e->>'kind', e->>'role', (e->>'width')::int, (e->>'height')::int, coalesce((e->>'position')::int, n::int - 1),
+                nullif(nullif(e->'options', 'null'::jsonb), '{}'::jsonb))".exec()?
+    let _ = sql"insert into media (store_id, product_id, variant_id, url, alt, kind, role, width, height, position, options)
         select $store, $id, v.id, e->>'url', e->>'alt', e->>'kind', e->>'role', (e->>'width')::int, (e->>'height')::int,
-            coalesce((e->>'position')::int, n::int - 1)
+            coalesce((e->>'position')::int, n::int - 1), nullif(nullif(e->'options', 'null'::jsonb), '{}'::jsonb)
         from jsonb_array_elements(${body}::jsonb->'media') with ordinality t(e, n)
         left join variant v on v.store_id = $store and v.product_id = $id and v.sku = e->>'variant'
         where not exists (select 1 from media m where m.store_id = $store and m.product_id = $id and m.url = e->>'url'

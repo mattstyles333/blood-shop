@@ -294,6 +294,16 @@ pub fn product_faults(handle: str, input: ProductInput, defined: Vec<Attribute>)
             }
             if !known { fault(mut faults, "$path.variant", "unknown_value", "Name the SKU of one of this product's variants.") }
         }
+        if input.media[i].options is .Some(held) && held.len() > 0u64 {
+            if input.media[i].variant is .Some(_) { fault(mut faults, "$path.options", "not_allowed", "Give `variant` or `options`, not both.") }
+            let codes = held.keys_view()
+            let values = held.values_view()
+            for j in 0u64..codes.len {
+                if !has_value(input.options, codes[j], values[j]) {
+                    fault(mut faults, "$path.options.${codes[j]}", "unknown_value", "Name a value of one of this product's `options`, as in `${kit.OPTIONS_EXAMPLE}`.")
+                }
+            }
+        }
         let of: str = input.media[i].variant ?? ""
         let key = "$of\n${input.media[i].url}"
         if seen.contains_str(key) { fault(mut faults, "$path.url", "duplicate", "The same image is listed twice.") }
@@ -340,4 +350,42 @@ pub fn collection_faults(handle: str, input: CollectionInput) -> Vec<engine.Prob
     }
     kit.show_rule(mut faults)
     faults
+}
+
+/// How well a picture serves one variant: higher is better, `None` is not at all. The variant's
+/// own picture (`own`) wins; a picture of another variant (`other`) never serves; one with
+/// `options` serves when every pair is the variant's (`chosen`, more pairs first); one of the
+/// product comes last.
+pub fn picture_rank(own: bool, other: bool, options: Option<Map<str, str>>, chosen: Map<str, str>) -> Option<u64> {
+    if own { return .Some(std.u64.MAX) }
+    if other { return .None }
+    let .Some(held) = options else { return .Some(0u64) }
+    let codes = held.keys_view()
+    let values = held.values_view()
+    for i in 0u64..codes.len {
+        if (chosen.lookup(codes[i].clone()) ?? "") != values[i] { return .None }
+    }
+    .Some(codes.len)
+}
+
+/// The places in a list of pictures that serve one variant, best first, from the rank of each
+/// (`picture_rank`). Equals keep the list's order. The first is the variant's picture.
+pub fn best_pictures(ranks: Vec<Option<u64>>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let taken: Vec<bool> = Vec.filled(ranks.len(), false)
+    loop () {
+        let at: u64 = ranks.len()
+        let best: u64 = 0u64
+        for i in 0u64..ranks.len() {
+            let .Some(rank) = ranks[i] else { continue }
+            if !taken[i] && (at == ranks.len() || rank > best) {
+                at = i
+                best = rank
+            }
+        }
+        if at == ranks.len() { return out }
+        taken[at] = true
+        out.push(at)
+        continue()
+    }
 }
