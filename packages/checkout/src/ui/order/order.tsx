@@ -2,7 +2,7 @@
  * An order's own page: the thank you after checkout, and the same page from the mail's link weeks
  * later. The steps, the headline and what is waited for are the server's; nothing is worked out here.
  */
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { useOrder, useStore, type UseOrder } from "../../react/index.ts";
 import type { Order } from "../../core/types.ts";
 import { useParts } from "../context.ts";
@@ -66,10 +66,11 @@ export function OrderPage({ order: asked, fresh }: OrderPageProps) {
           {order.status === "cancelled" && <MoneyBack order={order} />}
           {needs && <Action key={needs.code} step={needs} order={order} use={use} />}
         </div>
-        <div className="bsc-o-pictures">
+        <div className="bsc-o-pictures" style={{ "--bsc-n": Math.min(order.lines.length, 4), "--bsc-more": order.lines.length > 4 ? "3rem" : "0px" } as CSSProperties}>
           {order.lines.slice(0, 4).map((line) => (
             <Picture key={line.id} src={line.image?.url ?? null} srcset={line.image?.srcset} sizes={order.lines.length > 1 ? "96px" : "(min-width: 880px) 480px, 100vw"} alt={line.title} eager />
           ))}
+          {order.lines.length > 4 && <span className="bsc-o-more">+{order.lines.length - 4}</span>}
         </div>
       </div>
       <div className="bsc-o-steps">
