@@ -27,6 +27,7 @@ for (const [name, kind] of Object.entries(KINDS)) {
           shopUrl: this.getAttribute("shop-url") ?? tag?.getAttribute("data-shop-url") ?? undefined,
           checkoutUrl: said("checkout-url"),
           drawerWallets: said("drawer-wallets"),
+          head: said("head") !== "false",
           order: this.getAttribute("order"),
           orderToken: this.getAttribute("order-token"),
           brand: this.getAttribute("brand"),

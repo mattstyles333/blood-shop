@@ -29,6 +29,8 @@ export interface Config {
   checkoutUrl: string;
   /** `after_consent` or `never` for the basket drawer's wallet buttons; empty or `always` loads them at once. */
   drawerWallets: string;
+  /** False: no logo row of ours. */
+  head: boolean;
   /** The order to show, where the page's address does not name it. */
   order: string | null;
   orderToken: string | null;
@@ -89,9 +91,9 @@ function read(brand: string | null): Store["brand"] | undefined {
   }
 }
 
-/** The shop's address of the element that draws the page. */
-function ShopUrl({ said, children }: { said: string | undefined; children: ReactNode }) {
-  return <ShellContext.Provider value={{ ...useShell(), shopUrl: said }}>{children}</ShellContext.Provider>;
+/** What the element that draws the page says of it: the shop's address, and our logo row. */
+function Shell({ said, children }: { said: Config; children: ReactNode }) {
+  return <ShellContext.Provider value={{ ...useShell(), shopUrl: said.shopUrl, head: said.head }}>{children}</ShellContext.Provider>;
 }
 
 /** The brand's colours are set on `.bsc`, which each element needs of its own. */
@@ -100,7 +102,7 @@ function Frame({ one, first }: { one: Placed; first: boolean }) {
   const say = useWords();
   return (
     <div className={`bsc bsc-in-${one.kind}`} lang={say.locale} style={brand ? (variables(brand) as CSSProperties) : undefined}>
-      <ShopUrl said={one.config.shopUrl}>{PAGES[one.kind](one.config, first)}</ShopUrl>
+      <Shell said={one.config}>{PAGES[one.kind](one.config, first)}</Shell>
     </div>
   );
 }
