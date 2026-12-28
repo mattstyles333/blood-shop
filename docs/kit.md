@@ -1628,7 +1628,7 @@ of the bulk changes, as the key or person that planned it.
 
 ## What an agent reads: the guide, the blueprint, the checkup and MCP
 
-- `GET /llms.txt` and `/v1/guide` (Markdown), `/v1/blueprint`, `/v1/admin/checkup` and `bloodshop doctor <store>`. Pure text in `src/agent`; `src/app/agent.blood` gathers the facts by running operations with the caller's key.
+- `GET /llms.txt` and `/v1/guide` (Markdown), `/llms/parts.md` (the ready parts in full, keyless or with a key, like the guide), `/v1/blueprint`, `/v1/admin/checkup` and `bloodshop doctor <store>`. Pure text in `src/agent`; `src/app/agent.blood` gathers the facts by running operations with the caller's key.
 - A guide names only operations in `Operations.list()`, so a new operation appears when it is served.
 - `POST /mcp` (`src/app/mcp.blood`, `src/agent/mcp.blood`): stateless Streamable HTTP, 2026-07-28 and the `initialize` handshake. Tool names are operation IDs with underscores; schemas come from the OpenAPI document. A `pk_` key sees storefront tools, an `sk_` key the admin tools its scopes allow, and every call has HTTP's own scope check.
 - A secret key's `tools/list` is the ten common calls plus `find_operations`, `describe_operation` and `call_operation` (`agent.COMMON`, `mcp_tools.blood`); `?areas=catalog,orders` or `?areas=all` lists tools of their own. Rights are still checked where the operation runs. Each tool's line is made once at start and is the same for every key; a list is picked from them for the caller at each request, so nothing made for one key is kept.

@@ -8,7 +8,7 @@ struct Inside {
 }
 
 priv fn is_agent_operation(operation: str) -> bool {
-    operation == "store.llms" || operation == "store.guide" || operation == "store.blueprint" || operation == "store.checkup"
+    operation == "store.llms" || operation == "store.llms_parts" || operation == "store.guide" || operation == "store.blueprint" || operation == "store.checkup"
 }
 
 priv fn served_of(ops: Vec<kit.Operation>) -> Vec<agent.Served> {
@@ -104,6 +104,25 @@ priv fn markdown(text: str) -> http.Response {
 
 priv fn json_text(text: str) -> http.Response { json_response(200u16, text.clone()) }
 
+/// What no operation tells a publishable key, and the guide needs: the storefront's addresses and
+/// the handles of its menus.
+priv fn own_facts(mut facts: agent.Facts, key: str) needs { sql.Db } fails { http.Answered } {
+    try {
+        let who: Option<kit.Caller> = identify_unnoted(key, "", "req_guide")?
+        let .Some(caller) = who else { return }
+        let .Some(front) = caller.storefront else { return }
+        let store: str = (caller.store_id ?? "").clone()
+        let menus: str = sql"select coalesce(json_agg(m.handle order by m.handle), '[]')::text from (
+                select distinct handle from menu where store_id = $store and (storefront_id is null or storefront_id = ${front.id})) m".scalar<str>()?
+        facts.menus = try { std.json.decode<Vec<str>>(menus)? } catch { _ => [] }
+        facts.own_order_page = sql"select coalesce(settings->>'order_page', '') = 'own' from storefront
+            where store_id = $store and id = ${front.id}".scalar<bool>()?
+        facts.urls = front.urls.clone()
+    } catch {
+        _ => fail kit.refuse("internal", "The storefront could not be read."),
+    }
+}
+
 /// One of the agent operations, the caller's key already at hand in `kit.Operations`. `keyed` is
 /// whether a key came with the request.
 priv fn agent_reply(operation: str, keyed: bool, storefront: Option<str>, origin: str, key: str) -> http.Response needs { sql.Db, kit.Operations, payment.Desk, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
@@ -112,8 +131,18 @@ priv fn agent_reply(operation: str, keyed: bool, storefront: Option<str>, origin
         match operation {
             "store.llms" | "store.guide" => {
                 // An installation key has no shop: it reads what a caller without a key reads.
-                let facts: Option<agent.Facts> = if keyed && !key.starts_with("ik_") { .Some(gather()?) } else { .None }
+                let facts: Option<agent.Facts> = if keyed && !key.starts_with("ik_") {
+                    let found = gather()?
+                    own_facts(mut found, key)?
+                    .Some(found)
+                } else {
+                    .None
+                }
                 markdown(agent.guide(facts, served, parts_of(origin, key)))
+            },
+            "store.llms_parts" => {
+                let facts: Option<agent.Facts> = if keyed && !key.starts_with("ik_") { .Some(gather()?) } else { .None }
+                markdown(agent.parts_page(facts, served, parts_of(origin, key)))
             },
             "store.blueprint" => {
                 let facts = gather()?

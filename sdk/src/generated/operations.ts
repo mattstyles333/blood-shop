@@ -59,6 +59,14 @@ export interface Shop {
      */
     llms(options?: CallOptions): Promise<Response>;
     /**
+     * The ready parts of `/llms.txt` in full, in Markdown.
+     * Their attributes, events, script calls and CSS variables.
+     * No key needed; with a key it is about that shop.
+     *
+     * `GET /llms/parts.md`. No key needed.
+     */
+    llms_parts(options?: CallOptions): Promise<Response>;
+    /**
      * The same guide as `/llms.txt`.
      *
      * `GET /v1/guide`. Any key of the store. Also reads the customer token.
@@ -6336,6 +6344,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     cart_drawer: {"method":"GET","path":"/v1/cart_drawer","query":true,"tokens":["customer"]},
     checkout_words: {"method":"GET","path":"/v1/checkout_words","query":true,"tokens":["customer"]},
     llms: {"method":"GET","path":"/llms.txt","response":"raw"},
+    llms_parts: {"method":"GET","path":"/llms/parts.md","response":"raw"},
     guide: {"method":"GET","path":"/v1/guide","tokens":["customer"],"response":"raw"},
     blueprint: {"method":"GET","path":"/v1/blueprint","tokens":["customer"]},
     checkup: {"method":"GET","path":"/v1/admin/checkup","query":true},

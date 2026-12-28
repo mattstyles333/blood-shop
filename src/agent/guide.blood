@@ -22,7 +22,8 @@ pub fn comma(list: Vec<str>, most: u64) -> str {
     out
 }
 
-priv fn line(mut out: str, text: str) {
+/// Adds one line.
+pub fn line(mut out: str, text: str) {
     out.push(text)
     out.push("\n")
 }
@@ -34,7 +35,7 @@ pub fn storefront_ops(served: Vec<Served>) -> str {
     let methods: Vec<str> = []
     for op in served {
         if op.path.starts_with("/v1/admin") || op.path.starts_with("/v1/webhooks/") || op.path.starts_with("/v1/test_payments/") { continue }
-        if op.path.starts_with("/media/") || op.id == "store.llms" || op.id == "store.guide" || op.id == "store.cart_drawer" || op.id == "store.blueprint" { continue }
+        if op.path.starts_with("/media/") || op.id == "store.llms" || op.id == "store.guide" || op.id == "store.llms_parts" || op.id == "store.cart_drawer" || op.id == "store.blueprint" { continue }
         let found = false
         for i in 0u64..paths.len() {
             if paths[i] == op.path {
@@ -257,39 +258,28 @@ priv fn ready(mut out: str, parts: Parts, served: Vec<Served>) {
     let have = ready_parts(parts, served)
     if have.is_empty() { return }
     line(mut out, "\n## Ready parts: use these\n")
+    line(mut out, "All their attributes, events, calls and CSS variables: `GET SHOP/llms/parts.md`.")
     if parts.cart && parts.hosted && has(served, "carts.create") && has(served, "carts.checkout_link") && has(served, "products.configure") {
-        line(mut out, "A finished site keeps its own product pages: add `<shop-cart>` (its Checkout is hosted), then per product `data-shop-add`, or with choices `shop.cart.add({sku, configuration, title, image})`, then `.open()`. `configuration` is `{\"<step id>\":value}` as under \"A lens form of your own\": test it with `POST …/configure` until `complete` and `valid`.")
+        line(mut out, "A finished site keeps its own product pages: add `<shop-cart>` (Checkout is hosted), then per product `data-shop-add`, or with choices `shop.cart.add({sku, configuration, title, image})`, then `.open()`. `configuration` is `{\"<step id>\":value}` as under \"A lens form of your own\": test it with `POST …/configure`.")
     }
     for i in 0u64..have.len() {
         let part = have[i].clone()
         line(mut out, "\n### ${i + 1u64}. `${part.name}`\n\n${part.does}${if part.html.starts_with("(") { "" } else { "\n\n```\n${part.html.replace("POST ${parts.origin}/", "POST SHOP/")}\n```" }}")
         if part.name == "<shop-cart>" { cart_part(mut out, parts, served) }
-        if part.name == "<shop-configurator>" { configurator_part(mut out) }
     }
     if parts.react {
-        let origin: str = if parts.origin.len() > 0u64 { parts.origin.clone() } else { "SHOP" }
-        line(mut out, "\n### Which checkout\n\nFirst that fits: 1. Hosted: nothing to build. 2. On your own site: without React, `<script type=\"module\" src=\"$origin/checkout-ui.js\" data-key=\"pk_…\"></script>` draws `<bloodshop-basket>` (button, drawer), `<bloodshop-checkout>` and `<bloodshop-order>` from the basket of `cart.js`; in React, npm `@bloodshop/checkout`: `<BloodShop url publishableKey><CheckoutPage /></BloodShop>`. 3. Your own drawing over `@bloodshop/checkout/core`.")
+        line(mut out, "\n### Which checkout\n\nFirst that fits: 1. Hosted: nothing to build. 2. On your own site: `checkout-ui.js` (a tag like `cart.js`'s) beside `cart.js` draws `<bloodshop-basket checkout-url=\"/checkout\">`, `<bloodshop-checkout>` and `<bloodshop-order>`; in React, npm `@bloodshop/checkout`. 3. Your own drawing over `@bloodshop/checkout/core`.")
     }
     if parts.cart && has(served, "carts.create") && has(served, "auth.sign_in") {
         let select: str = if has(served, "me.company") { "; after `me.select_company` `shop.cart.use(reply.cart, {replace: true})`, then `.refresh()`" } else { "" }
-        line(mut out, "\nYour sign-in page: give the whole reply of `POST /v1/auth/sessions` to `shop.cart.signed_in(reply)`: the parts then use the customer and `reply.cart`. `shop.cart.signed_out()` on sign-out and after `me.delete` (forgets the person); `shop.cart.customer()` is the token for your own calls (keep no copy)$select. `signin=\"/sign-in\"` on the elements is their \"Sign in\" link, with `return_url` (default `/account`).")
+        line(mut out, "\nYour sign-in page: give `POST /v1/auth/sessions`' whole reply to `shop.cart.signed_in(reply)`; `shop.cart.signed_out()` on sign-out and after `me.delete`$select.")
     }
     line(mut out, "\nShop notices (`notes[]` on products, carts, orders) show in basket and checkout; on product and order pages draw each `html` under its `title`.")
-    line(mut out, "\nScript tags take `data-market`, `data-locale`. CSS variables on the elements: `--accent`, `--on-accent`, `--ink`, `--muted`, `--paper`, `--wash`, `--field`, `--line`, `--edge`, `--bad`, `--ok`, `--warn` (each also `-wash`), `--head-bg`, `--head-ink`, `--picture-bg`, `--shade`, `--font`, `--radius`. Dark ground: `color-scheme:dark` and set `--ink` to `--edge`. The `<shop-cart>` button is `--basket-ink` (text, border; else `--accent`) on `--basket-paper` (else `--paper`): set both for a dark header.")
-}
-
-priv fn configurator_part(mut out: str) {
-    line(mut out, "\n- `layout=\"form\"` adds job reference, quantity and \"Add and start the next job\".")
-    line(mut out, "- `line=\"<line id>\"` changes a basket line. `order=\"<order id>\" need=\"<needs[].field>\" line=\"<needs[].line_id>\" token=\"<order token>\"` (`token` for guests only) on your order page asks what an order waits for.")
-    line(mut out, "- Draw the order's `next_steps[]` in order (`title`, `detail`, `state`, dates: `NextStep` in openapi.json).")
-    line(mut out, "- Lead with `headline`; `needs_you` is the one step, or null.")
-    line(mut out, "- Shown before scripts run: put `GET /v1/products/{handle}/configurator` (`Accept: text/html`; `?layout=form` if the element has it) inside the element.")
-    line(mut out, "- Events: `shop:change`, `shop:added`, `shop:refused`; `shop:answered` when an order's question is.")
 }
 
 priv fn cart_part(mut out: str, parts: Parts, served: Vec<Served>) {
-    line(mut out, "\n- A product without choices: `<a href=\"/cart\" data-shop-add=\"SKU\" data-shop-title=\"Name\" data-shop-image=\"/photo.jpg\">Add to basket</a>` (also `data-shop-quantity`). Make `/cart` a page with `<shop-cart>`: approval mails link to `/cart?cart=<id>`.\n- Wallet button (Apple Pay, Google Pay) on a product page without choices, without the drawer: `<shop-express sku=\"SKU\">` (`variant`, `quantity`, `country` optional).")
-    line(mut out, "- `shop` is `window.shop` (in module scripts): `shop.cart.add(…)`, `await .token()` (`{id, token}` or null), `.use({id, token} or reorder reply, {replace: true})` (never a second basket), `.open()`, `.close()`, `.state`, `.on(\"change\"|\"added\"|\"refused\"|\"checkout\"|\"paid\", fn)`. Give `<shop-cart>` `display:inline-block;min-width:10em;min-height:48px` so nothing moves as it loads.")
+    line(mut out, "\n- A product without choices: `<a href=\"/cart\" data-shop-add=\"SKU\" data-shop-title=\"Name\" data-shop-image=\"/photo.jpg\">Add to basket</a>`. Make `/cart` a page with `<shop-cart>`: approval mails link `/cart?cart=<id>`.")
+    line(mut out, "- In module scripts `shop` is `window.shop`. Give `<shop-cart>` `display:inline-block;min-width:10em;min-height:48px`; else things move.")
     if !(parts.hosted && has(served, "carts.checkout_link")) {
         line(mut out, "- **You still build the pages.** Its Checkout button goes to `/checkout?cart=<id>` on your site (the last chapter), where the basket's token is in `localStorage` under `bs.<last 12 characters of the key>.token` (`.id` beside it). A placed order links to `/orders/{id}#token=…`.")
     }
@@ -312,6 +302,7 @@ priv fn shop(mut out: str, facts: Facts, served: Vec<Served>) {
         line(mut out, "- Languages: ${comma(tags, 8u64)}; send `locale=` or `Accept-Language`. A language switch is required.")
     }
     for policy in facts.store.policies { line(mut out, "- ${policy.title}: ${policy.url}") }
+    addresses_known(mut out, facts, served)
     if facts.collections.len() > 0u64 {
         let handles: Vec<str> = []
         for c in facts.collections { handles.push("`${c.handle}` (${c.product_count})") }
@@ -337,6 +328,24 @@ priv fn shop(mut out: str, facts: Facts, served: Vec<Served>) {
     }
     let can = capabilities(facts, served)
     if can.len() > 0u64 { line(mut out, "- Can do: ${comma(can, 20u64)}") }
+}
+
+/// The storefront's own addresses and menus: what no reply to a publishable key says.
+priv fn addresses_known(mut out: str, facts: Facts, served: Vec<Served>) {
+    if has(served, "menus.get") {
+        let handles: Vec<str> = []
+        for handle in facts.menus { handles.push("`$handle`") }
+        line(mut out, if handles.is_empty() { "- Menus: none written; draw your own links." } else { "- Menus (`/v1/menus/{handle}`): ${comma(handles, 12u64)}" })
+    }
+    let change: str = "with a secret key: `PUT /v1/admin/storefronts/${facts.store.storefront.code}` (whole storefront: `GET` first)"
+    if facts.urls.is_empty() {
+        line(mut out, "- This storefront has no `urls`, the addresses of its pages. Set them $change.")
+        return
+    }
+    let urls: Vec<str> = []
+    for url in facts.urls { urls.push("`$url`") }
+    let orders: str = if facts.own_order_page { "Order mails lead to `/orders/{id}` there" } else { "Order mails lead to the hosted order page unless `settings.order_page` is `own`" }
+    line(mut out, "- This storefront's `urls`: ${comma(urls, 4u64)}. Hosted checkout's logo and policy links and mails' page links use the first, not your `return_url`. $orders. Change both $change.")
 }
 
 priv fn browse(mut out: str, facts: Facts, served: Vec<Served>) {
@@ -447,9 +456,9 @@ priv fn order_page(mut out: str, parts: Parts, served: Vec<Served>) {
     if parts.hosted && has(served, "carts.checkout_link") {
         line(mut out, "Serves your account pages' links, and mails when `settings.order_page` is `own`.")
     }
-    line(mut out, "The link in a mail ends in `#token=<order token>`, signed in or not: send it as `Order-Token`.")
+    line(mut out, "The link in a mail ends in `#token=<order token>`, signed in or not: send it as `Order-Token`. Draw the order's `headline`, then `next_steps[]` in order.")
     line(mut out, "1. `GET /v1/orders/<id>`: `number` (`null` until placed: unpaid), `status`, `lines[]`, `totals` with `tax_words`, `payment`, `needs[]`, `shipments[]` (tracking), `expected_dispatch` (say \"sent by … at the latest\"), `refunded` (sum sent back, not in `totals`) with `refunds[]`, `returns[].refunded` (credit for a return), shown even where prices are gated, `documents[]` (each `url` with `Order-Token` gives a PDF, with `Accept: text/html` a page to print), `notes[]`.")
-    line(mut out, "2. **What to do**: `payment.next` (`pay_again`…) and each `needs[]` with `status: \"open\"`: show its `message` with the control that fills it (`payment_needed` is the pay button; a file: `POST /v1/files?order_id=<id>` with `Order-Token`; other answers as under lens form of your own). `with_us`, `answered` are done. A need with `or_input` also takes a file (`answers.<or_input.id>`), which `<shop-configurator>` does not draw.")
+    line(mut out, "2. **What to do**: `payment.next` (`pay_again`…) and each `needs[]` with `status: \"open\"`: show its `message` with the control that fills it (`payment_needed` is the pay button; a file: `POST /v1/files?order_id=<id>` with `Order-Token`; other answers as under lens form of your own). `with_us`, `answered` are done. A need with `or_input` also takes a file (`answers.<or_input.id>`), which `<shop-configurator order=…>` does not draw.")
     if has(served, "orders.line_answers") { line(mut out, "3. **What was entered**, before and after paying: `GET /v1/orders/<id>/lines/<line id>/answers` `rows[]`: each `label` with `value`, or `right` and `left`, as sent. Never store or log them.") }
     if has(served, "orders.pay") { line(mut out, "4. Unpaid: `POST /v1/orders/<id>/pay` `{\"payment_method\":\"<payment_methods[].code>\"}`; follow `payment.action`.") }
     if has(served, "orders.answer") { line(mut out, "5. Item the shopper posts in: `POST /v1/orders/<id>/answers` `{\"line_id\":\"<line id>\",\"tracking\":{\"tracking_number\":\"…\"}}`; it reads `on_its_way` until received.") }

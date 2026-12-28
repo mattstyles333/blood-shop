@@ -8,6 +8,7 @@ import { ShopNotes } from "../notes.tsx";
 import { days, useWords } from "../words.ts";
 import { deliveryLine } from "./summary.tsx";
 import { useCardRow } from "../parts/card.tsx";
+import { usePage } from "../shop.tsx";
 
 export function Delivery() {
   const say = useWords();
@@ -34,6 +35,7 @@ export function Delivery() {
 /** What stands beside the button: when it comes, returns and whom to ask. */
 function Sure() {
   const say = useWords();
+  const page = usePage();
   const store = useStore();
   const { cart } = useCart();
   const returns = store?.policies.find((each) => each.code === "returns");
@@ -46,8 +48,8 @@ function Sure() {
     <div className="bsc-sure">
       {when && <p>{when}</p>}
       <p>
-        {returns && <a href={returns.url}>{returns.title}</a>}
-        {terms && <a href={terms.url}>{terms.title}</a>}
+        {returns && <a href={page(returns.url)}>{returns.title}</a>}
+        {terms && <a href={page(terms.url)}>{terms.title}</a>}
         {mail && <a href={`mailto:${mail}`}>{say("help", { mail })}</a>}
       </p>
     </div>
