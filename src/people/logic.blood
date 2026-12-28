@@ -128,8 +128,9 @@ priv fn has_signin(url: str) -> bool {
 pub const RETURN_URL_REFUSED: str = "Use a page of this storefront, one of its `urls` (a secret key sets them: PUT /v1/admin/storefronts/{code}); while payments are not live, http://localhost, http://127.0.0.1 and http://[::1] work too, on any port. At most 500 characters, no spaces, no signin parameter."
 
 /// `http://localhost`, `http://127.0.0.1` or `http://[::1]`, any port, and nothing that only starts
-/// like one (`http://localhost.example`, `http://localhost:1@example`).
-priv fn loopback(url: str) -> bool {
+/// like one (`http://localhost.example`, `http://localhost:1@example`). Answers the address's
+/// origin: scheme, host and port.
+pub fn local_origin(url: str) -> Option<str> {
     for host in ["http://localhost", "http://127.0.0.1", "http://[::1]"] {
         if !url.starts_with(host) { continue }
         let b: [u8] = url
@@ -139,11 +140,12 @@ priv fn loopback(url: str) -> bool {
             i += 1u64
             let from: u64 = i
             while i < b.len && b[i] >= '0' && b[i] <= '9' { i += 1u64 }
-            if i == from { return false }
+            if i == from { return .None }
         }
-        return i == b.len || b[i] == '/' || b[i] == '?' || b[i] == '#'
+        if i == b.len || b[i] == '/' || b[i] == '?' || b[i] == '#' { return .Some("${url[0u64..i]}") }
+        return .None
     }
-    false
+    .None
 }
 
 /// The return address a link may go to: on one of the storefront's `urls`, at most 500 bytes,
@@ -151,7 +153,7 @@ priv fn loopback(url: str) -> bool {
 /// live) takes a loopback address too, so that a shop front can be built before it has one.
 pub fn return_url_ok(url: str, origins: Vec<str>, local: bool = false) -> bool {
     if url.len() > 500u64 || !one_word(url) || has_signin(url) { return false }
-    if local && loopback(url) { return true }
+    if local && local_origin(url) is .Some(_) { return true }
     for origin in origins {
         let base = base_of(origin)
         if base.len() > 0u64 && (url == base || url.starts_with("$base/") || url.starts_with("$base?")) { return true }
