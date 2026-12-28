@@ -47,3 +47,5 @@ export const TAGS = {
 };
 
 export const HIDDEN_PRODUCT_TAG = "hidden";
+
+export const REPOSITORY = "https://github.com/mattstyles333/blood-shop";

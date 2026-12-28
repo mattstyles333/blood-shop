@@ -27,6 +27,8 @@ export type Product = {
   descriptionHtml: string;
   options: ProductOption[];
   priceRange: { maxVariantPrice: Money; minVariantPrice: Money };
+  /** The price shown is the lowest of several, to be said as "From …". */
+  priceFrom: boolean;
   compareAtPrice: Money | null;
   /** Empty on a card of a list: nothing there reads them. */
   variants: ProductVariant[];

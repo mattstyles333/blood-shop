@@ -61,15 +61,18 @@ export default async function ProductPage(props: {
     name: product.title,
     description: product.description,
     image: product.featuredImage.url,
-    offers: {
-      "@type": "AggregateOffer",
-      availability: product.availableForSale
-        ? "https://schema.org/InStock"
-        : "https://schema.org/OutOfStock",
-      priceCurrency: product.priceRange.minVariantPrice.currencyCode,
-      highPrice: product.priceRange.maxVariantPrice.amount,
-      lowPrice: product.priceRange.minVariantPrice.amount,
-    },
+    // No offer for a product without a price: it must not read as free.
+    offers: product.priceRange.minVariantPrice.amount
+      ? {
+          "@type": "AggregateOffer",
+          availability: product.availableForSale
+            ? "https://schema.org/InStock"
+            : "https://schema.org/OutOfStock",
+          priceCurrency: product.priceRange.minVariantPrice.currencyCode,
+          highPrice: product.priceRange.maxVariantPrice.amount,
+          lowPrice: product.priceRange.minVariantPrice.amount,
+        }
+      : undefined,
   };
 
   return (
@@ -134,8 +137,9 @@ async function RelatedProducts({ id }: { id: string }) {
                 label={{
                   title: product.title,
                   was: product.compareAtPrice?.amount,
-                  amount: product.priceRange.maxVariantPrice.amount,
-                  currencyCode: product.priceRange.maxVariantPrice.currencyCode,
+                  amount: product.priceRange.minVariantPrice.amount,
+                  from: product.priceFrom,
+                  currencyCode: product.priceRange.minVariantPrice.currencyCode,
                 }}
                 src={product.featuredImage?.url}
                 fill
