@@ -801,6 +801,9 @@ export interface Shop {
      * Chooses who the session acts for: one of the person's approved companies, or themselves.
      * The open cart in hand (`cart_id`, with its `Cart-Token`) moves to the chosen company when it is
      * this person's or nobody's and acts for no company yet. A company's cart never moves.
+     * Without `cart_id`, on a `trade` or `both` storefront, the person's own open cart here moves to
+     * the chosen company: the newest with goods, unless the company's cart is newer. The reply's
+     * `cart` is the one to go on with. Choosing yourself moves nothing.
      *
      * `POST /v1/me/company/select`. Any key of the store. Needs the customer token. Also reads the cart token.
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
@@ -845,7 +848,7 @@ export interface Shop {
      * Joins the company an invite is for.
      *
      * `POST /v1/me/invites/{id}/accept`. Any key of the store. Needs the customer token.
-     * @param id the invite.
+     * @param id the invite. A session that acted for nobody now acts for this company, and on a `trade` or `both` storefront the person's own open cart here moves to it, as `me.select_company` moves it: read the cart again. A session that acts for a company may not check out a person's own cart (blocker `cart_not_for_company`).
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */

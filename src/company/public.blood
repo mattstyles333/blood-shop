@@ -220,6 +220,46 @@ pub fn take_cart(store: str, cart_id: str, customer_id: str, company_id: str) ->
     moved == 1i64
 }
 
+@derive(sql.Row)
+priv struct OwnCart {
+    id: str,
+    own: bool,
+}
+
+/// The person's own basket that goes with them when their session starts to act for a company and
+/// names no cart: of their open baskets here, their own and that company's, the newest with goods,
+/// else the newest, and only when it is their own. An express basket, one with a card field or
+/// money waiting, another company's and one that is not theirs stay. The row is held, so call this
+/// before the company is locked; [[bring_own_cart]] then moves it. Nothing on a retail storefront.
+pub fn hold_own_cart(store: str, customer_id: str, company_id: str) -> Option<str> needs { sql.Db, kit.Ctx } fails { sql.Error } {
+    if !offered() { return .None }
+    let front: str = match kit.Ctx.storefront() {
+        .Some(f) => f.id.clone(),
+        .None => "",
+    }
+    let found = sql"select c.id, c.company_id is null as own from cart c
+        where c.store_id = $store and c.customer_id = $customer_id and c.storefront_id = $front and c.status = 'open'
+            and not c.express and c.expires_at > now() and (c.company_id is null or c.company_id = $company_id)
+            and not exists (select 1 from payment_session p where p.store_id = c.store_id and p.cart_id = c.id
+                and p.state in ('open', 'ending', 'captured', 'refunding'))
+        order by exists (select 1 from cart_line l where l.store_id = c.store_id and l.cart_id = c.id and l.gift_of is null) desc,
+            c.updated_at desc, c.id desc
+        limit 1 for no key update of c".query_opt<OwnCart>()?
+    match found {
+        .Some(f) => if f.own { .Some(f.id.clone()) } else { .None },
+        .None => .None,
+    }
+}
+
+/// Moves a held basket to the company as `me.select_company` with `cart_id` does: its contact,
+/// the buyer's branch and the company's prices. True when it moved.
+pub fn bring_own_cart(store: str, cart_id: str, customer_id: str, company_id: str) -> bool needs { sql.Db, kit.Ctx } fails { sql.Error } {
+    if !take_cart(store, cart_id, customer_id, company_id)? { return false }
+    cart.take_contact(store, cart_id)?
+    let _ = cart.apply_location(store, cart_id, "")?
+    true
+}
+
 /// An admin who may order for the company at this total.
 @derive(sql.Row)
 pub struct Approver {
