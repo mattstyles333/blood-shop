@@ -38,6 +38,12 @@ description; `product.sku_text` is kept by statement triggers on `variant`. A co
 unchangeable versions; deleting one means setting `archived_at`. A sold or moved variant cannot be
 deleted: archive it.
 
+A picture of `media` belongs to one variant (`variant_id`), to every variant with some option values
+(`options`, option code to value code), or to the product. A variant shows its own picture, else
+one whose `options` fit it (more pairs first), else one of the product (`catalog.picture_rank`):
+product reads (`variants[].image_id`), baskets, orders and feeds choose alike. An order line keeps
+the address chosen when it was placed.
+
 `configurator`, `configurator_version`, `product`, `product_option`, `product_option_value`,
 `variant`, `media`, `attribute`, `collection`, `collection_product`
 

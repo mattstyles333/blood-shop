@@ -180,11 +180,33 @@ priv fn hidden_value(p: AdminProduct, option: str, value: str) -> bool {
     used
 }
 
-/// The media a shopper sees: not those of a variant that is not active.
+/// Whether `options` fit some variant of `p`, and none that is active.
+priv fn only_inactive(p: AdminProduct, options: Option<Map<str, str>>) -> bool {
+    if options.is_none() { return false }
+    let used = false
+    for v in p.variants {
+        if picture_rank(false, false, options.clone(), v.options) is .None { continue }
+        if v.status == ProductStatus.Active { return false }
+        used = true
+    }
+    used
+}
+
+/// The entry of `media` that shows the variant, by `picture_rank`. Only pictures count.
+priv fn variant_image(media: Vec<AdminMedia>, v: AdminVariant) -> Option<str> {
+    let ranks: Vec<Option<u64>> = []
+    for m in media {
+        ranks.push(if m.kind == MediaKind.Image { picture_rank(m.variant == .Some(v.sku.clone()), m.variant.is_some() && m.variant != .Some(v.sku.clone()), m.options.clone(), v.options) } else { .None })
+    }
+    let best = best_pictures(ranks)
+    if best.is_empty() { .None } else { .Some(media[best[0u64]].id.clone()) }
+}
+
+/// The media a shopper sees: not those of variants that are not active.
 priv fn public_media(p: AdminProduct) -> Vec<AdminMedia> {
     let out: Vec<AdminMedia> = []
     for m in p.media {
-        let shown = true
+        let shown = !only_inactive(p, m.options)
         if m.variant is .Some(sku) {
             for v in p.variants {
                 if v.sku == sku && v.status != ProductStatus.Active { shown = false }
@@ -228,6 +250,7 @@ priv fn shown_image(s: Showing, p: AdminProduct, m: AdminMedia) -> ShownMedia {
         width: m.width,
         height: m.height,
         variant_id,
+        options: m.options.clone(),
         srcset: m.srcset.clone(),
     }
 }
@@ -301,6 +324,7 @@ pub fn translated_object(texts: text.Texts, id: str, prefix: str, held: kit.Json
 }
 
 pub fn product_view(s: Showing, p: AdminProduct, collections: Vec<CollectionLink>) -> Product {
+    let shown = public_media(p)
     let variants: Vec<ShownVariant> = []
     for v in p.variants {
         if v.status != ProductStatus.Active { continue }
@@ -314,10 +338,11 @@ pub fn product_view(s: Showing, p: AdminProduct, collections: Vec<CollectionLink
             weight_g: v.weight_g,
             price: never_nought(price_of(s, v.id), lowest([price_of(s, p.id), cheapest_of(s, p)], s.no_price.clone()), p.configurator != .None),
             availability: variant_availability(s, p, v),
+            image_id: variant_image(shown, v),
         })
     }
     let media: Vec<ShownMedia> = []
-    for m in public_media(p) { media.push(shown_image(s, p, m)) }
+    for m in shown { media.push(shown_image(s, p, m)) }
     Product {
         id: p.id.clone(),
         handle: p.handle.clone(),
