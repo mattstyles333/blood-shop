@@ -46,6 +46,9 @@ to the shop server and everything else here, and set `SHOP_PUBLIC_URL` to that h
   and the variant picker are the template's.
 - Pictures come from the shop server in the sizes it makes (`lib/image-loader.ts`).
 - Compare-at prices are shown struck through.
+- The demo's pictures are square photographs, not cut-outs, so they fill their frames, and the
+  home page tiles and slides are square.
+- A drop stands where the template's triangle logo was.
 - Next.js 16 and React 19.3. The canary-only flags are gone and pages render on request.
 - A line at the top says it is a demo, and the footer links the API.
 - "Trending" sorts by the shop's ranking: the API has no best-selling order.

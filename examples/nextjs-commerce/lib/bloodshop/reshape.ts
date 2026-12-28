@@ -79,7 +79,9 @@ export function reshapeProduct(
   publicUrl: string,
 ): Product {
   const media = product.media.filter((each) => each.kind === "image");
-  const images = media.map((each) => image(each, publicUrl, product.title));
+  // One picture may be given to several variants (each size of a colour): it is shown once.
+  const pictures = [...new Map(media.map((each) => [each.url, each])).values()];
+  const images = pictures.map((each) => image(each, publicUrl, product.title));
   const variants = product.variants.map((variant) => {
     // Its own picture, else one of a variant with the same first option (the same colour).
     const first = product.options[0]?.code;
@@ -87,12 +89,10 @@ export function reshapeProduct(
       (other) =>
         first && other.options[first] === variant.options[first],
     );
-    let own = media.findIndex((each) => each.variant_id === variant.id);
-    if (own < 0) {
-      own = media.findIndex((each) =>
-        alike.some((other) => other.id === each.variant_id),
-      );
-    }
+    const shot =
+      media.find((each) => each.variant_id === variant.id) ??
+      media.find((each) => alike.some((other) => other.id === each.variant_id));
+    const own = pictures.findIndex((each) => each.url === shot?.url);
     return {
       id: variant.id,
       title: variant.title,

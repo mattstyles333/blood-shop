@@ -85,7 +85,7 @@ export default async function ProductPage(props: {
           <div className="h-full w-full basis-full lg:basis-4/6">
             <Suspense
               fallback={
-                <div className="relative aspect-square h-full max-h-[550px] w-full overflow-hidden" />
+                <div className="relative mx-auto aspect-square w-full max-w-[550px] overflow-hidden" />
               }
             >
               <Gallery
