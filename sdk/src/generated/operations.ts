@@ -848,7 +848,7 @@ export interface Shop {
      * Joins the company an invite is for.
      *
      * `POST /v1/me/invites/{id}/accept`. Any key of the store. Needs the customer token.
-     * @param id the invite. A session that acted for nobody now acts for this company, and on a `trade` or `both` storefront the person's own open cart here moves to it, as `me.select_company` moves it: read the cart again. A session that acts for a company may not check out a person's own cart (blocker `cart_not_for_company`).
+     * @param id the invite. A session that acted for nobody now acts for this company, and on a `trade` or `both` storefront the person's own open cart here moves to it, as `me.select_company` moves it: read the cart again. A buyer or admin acting for a company may not check out a person's own cart (blocker `cart_not_for_company`); a viewer may, as it stays theirs.
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
