@@ -8,11 +8,12 @@ Typed client of a Blood Shop server. No runtime dependencies; browsers, Workers 
 On the server's side, once: make the tables, a store and a publishable key (`bloodshop migrate`,
 `bloodshop store create demo`, then `bloodshop keys create demo --kind publishable`).
 
-The package is not published. Pack it in this folder and install the archive in your app:
+The package is not published. `tools/packages.sh`, in a clone of Blood Shop, writes the archive
+(and the React checkout's) into `target/packages/`; install it in your app:
 
 ```sh
-npm install && npm pack
-cd ../my-app && npm install ../bloodshop/sdk/bloodshop-sdk-0.1.0.tgz
+tools/packages.sh
+cd ../my-app && npm install ../bloodshop/target/packages/bloodshop-sdk-0.1.0.tgz
 ```
 
 <!-- quickstart -->
