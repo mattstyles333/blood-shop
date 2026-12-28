@@ -31,9 +31,13 @@ export function OrderPage({ order: asked, fresh }: OrderPageProps) {
   const other = !!asked && !!use.order && use.order.id !== asked.id;
   const order = other ? null : use.order;
   const { loading, error, refresh } = use;
+  // Signing out takes the order away: it is asked for again, and the answer says why it is not shown.
+  const had = useRef(false);
+  if (order) had.current = true;
+  const gone = had.current && !use.order;
   useEffect(() => {
-    if (other && !loading && !error) refresh();
-  }, [other, loading, error, refresh]);
+    if ((other || gone) && !loading && !error) refresh();
+  }, [other, gone, loading, error, refresh]);
   // Straight after paying, the page that was there is gone: the thank you takes focus.
   const head = useRef<HTMLHeadingElement>(null);
   const shown = !!order;
