@@ -268,6 +268,7 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
       <div className="bsc-main">
         <div className="bsc-column" style={{ paddingBottom: shell.bottomInset, "--bsc-inset": `${shell.bottomInset}px` } as CSSProperties}>
           <Trouble />
+          <OwnBasket />
           {notices.map((each) => (
             <Notice key={`${each.place}${each.ref}`} tone="bad" role="alert">
               <p>{sentence(each, say)}</p>
@@ -324,6 +325,38 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
         </div>
       </div>
     </div>
+  );
+}
+
+/** A buyer acting for a company, with a basket still their own: the server takes it only once they say for whom it is. */
+function OwnBasket() {
+  const say = useWords();
+  const { Notice } = useParts();
+  const { status, signIn, buyFor } = useCheckout();
+  const [busy, setBusy] = useState(false);
+  const [refused, setRefused] = useState("");
+  const own = status.missing.find((each) => each.code === "cart_not_for_company");
+  if (!own) return null;
+  const pick = (company: boolean) => {
+    setBusy(true);
+    setRefused("");
+    void buyFor(company).then((result) => {
+      if (!result.ok) setRefused(result.message || say("ck.down"));
+      setBusy(false);
+    });
+  };
+  return (
+    <Notice tone="bad" role="alert" title={own.message}>
+      {refused && <p>{refused}</p>}
+      {signIn.company && (
+        <button type="button" className="bsc-quiet" disabled={busy} onClick={() => pick(true)}>
+          {say("ck.forco", { co: signIn.company.name })}
+        </button>
+      )}
+      <button type="button" className="bsc-quiet" disabled={busy} onClick={() => pick(false)}>
+        {say("ck.forme")}
+      </button>
+    </Notice>
   );
 }
 

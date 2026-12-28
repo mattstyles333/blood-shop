@@ -1,6 +1,6 @@
 /** Who and where: email (with the sign-in code in place), one name field and the address. */
 import { useEffect, useRef, useState } from "react";
-import { useCheckout } from "../../react/index.ts";
+import { useCheckout, useSignIn } from "../../react/index.ts";
 import type { AddressInput } from "../../core/types.ts";
 import type { CountryField } from "../../../../../sdk/src/generated/types.ts";
 import { useParts } from "../context.ts";
@@ -17,7 +17,7 @@ export interface Said {
 export function SignIn({ email }: { email: string }) {
   const say = useWords();
   const { Field } = useParts();
-  const { signIn, requestCode, enterCode, signOut } = useCheckout();
+  const { signIn, requestCode, enterCode, signOut } = useSignIn();
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
   // Nothing of an earlier sign-in is left in the box.

@@ -4,7 +4,7 @@
  * No amount is worked out here.
  */
 import { createShop, ShopProblem, type Shop, type TokenKind, type TokenStorage } from "../../../../sdk/src/index.ts";
-import type { CartAdd, CartCreate, CartLineInput, CartPatch, Line, Order, SavedAddress } from "../../../../sdk/src/generated/types.ts";
+import type { CartAdd, CartCreate, CartLineInput, CartPatch, Company, Line, Order, SavedAddress } from "../../../../sdk/src/generated/types.ts";
 import { forget, markOut, random, saved } from "../../../../sdk/src/cart/net.ts";
 import { shopSearch } from "./address.ts";
 import { arrived, type Campaign } from "./campaign.ts";
@@ -178,6 +178,7 @@ export function createStore(options: Options) {
     countries: [] as Country[],
     customer: null as Customer | null,
     savedAddresses: [] as SavedAddress[],
+    company: null as Company | null,
     codeSentTo: null as string | null,
     codeRequest: "",
     signingIn: false,
@@ -907,6 +908,7 @@ export function createStore(options: Options) {
     state.changed = null;
     state.customer = null;
     state.savedAddresses = [];
+    state.company = null;
     state.codeSentTo = null;
     state.order = null;
     state.stale = false;
@@ -922,6 +924,7 @@ export function createStore(options: Options) {
     who = null;
     state.customer = null;
     state.savedAddresses = [];
+    state.company = null;
     // Its prices may have been the customer's own.
     state.stale = true;
     note("cart", "session_ended", "customer");
@@ -938,6 +941,7 @@ export function createStore(options: Options) {
       if (at !== time || !kept.get("customer")) return;
       state.customer = me.customer;
       state.savedAddresses = addresses;
+      state.company = me.active_company;
     } catch {
       // Without them the page is a guest's. A session that has ended was told.
     }
@@ -1238,6 +1242,18 @@ export function createStore(options: Options) {
     },
     signedIn: (reply: SignedIn) => void signedIn(reply),
     signOut: () => signOut(),
+    /** For a basket still the buyer's own while they act for a company (`cart_not_for_company`). */
+    async buyFor(company: boolean): Promise<Result> {
+      const id = kept.get("id");
+      try {
+        await shop.me.select_company({ company_id: company ? (state.company?.id ?? null) : null, ...(id && { cart_id: id }) });
+        if (!company) state.company = null;
+        await refresh();
+        return { ok: true };
+      } catch (problem) {
+        return failed(problem);
+      }
+    },
     requestApproval: (note_?: string) => approval((id) => shop.carts.request_approval(id, { ...(note_ && { note: note_ }) }, { include: "pricing" })),
     withdrawApproval: () => approval((id) => shop.carts.withdraw_approval(id, { include: "pricing" })),
     declineApproval: (message?: string) => approval((id) => shop.carts.decline_approval(id, { ...(message && { message }) }, { include: "pricing" })),
@@ -1399,7 +1415,7 @@ export function createStore(options: Options) {
       status,
       values,
       countries: state.countries,
-      signIn: { customer: state.customer, savedAddresses: state.savedAddresses, left, codeSentTo: state.codeSentTo, busy: state.signingIn },
+      signIn: { customer: state.customer, savedAddresses: state.savedAddresses, company: state.company, left, codeSentTo: state.codeSentTo, busy: state.signingIn },
       payment,
       order: state.order,
       orderLoading: state.orderLoading,

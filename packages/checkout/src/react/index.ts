@@ -68,7 +68,7 @@ export function useCart(): UseCart {
 
 export function useCheckout(): UseCheckout {
   const { store, snapshot, search } = useShopStore();
-  const { set, chooseShipping, chooseDeliveryDay, requestCode, enterCode, signedIn, signOut, requestApproval, withdrawApproval, declineApproval, requestQuote, owe } = store;
+  const { set, chooseShipping, chooseDeliveryDay, requestCode, enterCode, signedIn, signOut, buyFor, requestApproval, withdrawApproval, declineApproval, requestQuote, owe } = store;
   const basket = snapshot.cart?.lines.length ? snapshot.cart.id : null;
   useEffect(() => store.begun(), [store, basket]);
   return {
@@ -87,11 +87,19 @@ export function useCheckout(): UseCheckout {
     enterCode,
     signedIn,
     signOut,
+    buyFor,
     requestApproval,
     withdrawApproval,
     declineApproval,
     requestQuote,
   };
+}
+
+/** The sign-in alone, for a page that is not the checkout: `useCheckout` also says the checkout was begun. */
+export function useSignIn(): Pick<UseCheckout, "signIn" | "requestCode" | "enterCode" | "signOut"> {
+  const { store, snapshot } = useShopStore();
+  const { requestCode, enterCode, signOut } = store;
+  return { signIn: snapshot.signIn, requestCode, enterCode, signOut };
 }
 
 /** How often somebody has signed out of this page; for our own order page. */

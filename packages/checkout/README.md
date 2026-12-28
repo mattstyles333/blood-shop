@@ -128,7 +128,7 @@ untried.
 ## Without React
 
 One tag: `<script type="module" src="https://<shop server>/checkout-ui.js" data-key="pk_…">`, then
-where each goes (`examples/checkout-html`; a whole shop: `examples/demo/site`):
+where each goes (`examples/checkout-html`):
 
 | Element | Shows | Attributes |
 | --- | --- | --- |

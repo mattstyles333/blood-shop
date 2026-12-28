@@ -3,7 +3,7 @@
  * later. The steps, the headline and what is waited for are the server's; nothing is worked out here.
  */
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
-import { useOrder, useSignOuts, useStore, type UseOrder } from "../../react/index.ts";
+import { useOrder, useSignIn, useSignOuts, useStore, type UseOrder } from "../../react/index.ts";
 import type { Order } from "../../core/types.ts";
 import { useParts } from "../context.ts";
 import { MoneyBack } from "../parts/back.tsx";
@@ -11,6 +11,7 @@ import { Leave } from "../parts/leave.tsx";
 import { useShell } from "../shop.tsx";
 import { chosen, Picture } from "../parts/lines.tsx";
 import { Skeleton } from "../page/checkout.tsx";
+import { SignIn } from "../page/details.tsx";
 import { ShopNotes } from "../notes.tsx";
 import { days, useWords } from "../words.ts";
 import { addressLine } from "../page/collect.tsx";
@@ -26,27 +27,43 @@ export interface OrderPageProps {
 export function OrderPage({ order: asked, fresh }: OrderPageProps) {
   const say = useWords();
   const { Notice } = useParts();
-  const use = useOrder(asked);
+  // With none asked for, the one shown is asked for again after a sign-out, which forgets it.
+  const [was, setWas] = useState<{ id: string }>();
+  const wanted = asked ?? was;
+  const use = useOrder(wanted);
+  const { signIn } = useSignIn();
   // The store may still hold the order this browser placed last: only the one asked for is drawn.
   const other = !!asked && !!use.order && use.order.id !== asked.id;
   const order = other ? null : use.order;
   const { loading, error, refresh } = use;
-  // Signing out takes the order away: it is asked for again, and the answer says why it is not shown.
+  // Signing out takes the order away, and signing in may bring it: it is asked for again, and the
+  // answer says why it is not shown.
   const left = useSignOuts();
   const asOf = useRef(left);
+  const who = signIn.customer?.id;
+  const knew = useRef(who);
+  const seen = useRef<string>(undefined);
+  if (order) seen.current = order.id;
   useEffect(() => {
     if (loading) return;
     const signedOut = left !== asOf.current;
+    const signedIn = !!who && who !== knew.current;
     asOf.current = left;
-    if (signedOut || (other && !error)) refresh();
-  }, [left, other, loading, error, refresh]);
+    knew.current = who;
+    if (signedOut && !asked && seen.current) setWas({ id: seen.current });
+    if (signedOut || (signedIn && !order) || (other && !error)) refresh();
+  }, [left, who, order, asked, other, loading, error, refresh]);
   // Straight after paying, the page that was there is gone: the thank you takes focus.
   const head = useRef<HTMLHeadingElement>(null);
   const shown = !!order;
   useEffect(() => {
     if (fresh && shown) head.current?.focus();
   }, [fresh, shown]);
-  if (!order)
+  if (!order) {
+    // Not signed in, an order of another and one that never was are told alike: nothing of either.
+    if (error && !error.ok && error.code === "not_found" && !signIn.customer) return <Closed signIn />;
+    // Signed out with no order to ask for: nothing is on its way.
+    if (!wanted && left > 0 && !loading && !error) return <Closed />;
     return use.error && !use.error.ok ? (
       <div className="bsc-order">
         <Notice tone="bad" role="alert" title={use.error.message}>
@@ -58,6 +75,7 @@ export function OrderPage({ order: asked, fresh }: OrderPageProps) {
     ) : (
       <Skeleton />
     );
+  }
   const thank = order.status !== "pending_payment" && order.status !== "cancelled" && (fresh ?? (Date.now() - Date.parse(order.created_at) < 86_400_000));
   const name = order.shipping_address?.first_name || order.billing_address?.first_name;
   const needs = order.needs_you;
@@ -107,6 +125,32 @@ function Logo() {
   const { head } = useShell();
   if (!head) return null;
   return <div className="bsc-head">{logo ? <img className="bsc-logo" src={logo.url} alt={logo.alt || store.name} width={logo.width} height={logo.height} /> : <p className="bsc-logo">{store?.name}</p>}</div>;
+}
+
+/** No order to show: what to do about it, and the sign-in where that may bring it. */
+function Closed({ signIn }: { signIn?: boolean }) {
+  const say = useWords();
+  const { Field, Notice } = useParts();
+  const [email, setEmail] = useState("");
+  return (
+    <div className="bsc-order">
+      <div className="bsc-closed">
+        <Logo />
+        <Notice tone="bad" role="alert" title={say("ck.nolink")}>
+          <p>{say("ck.nolink.msg")}</p>
+        </Notice>
+        {signIn && (
+          <>
+            <p>{say("signin.why")}</p>
+            <Field label={say("email")} name="email" type="email" autoComplete="email" inputMode="email" autoCapitalize="off" spellCheck={false} value={email} onChange={(event) => setEmail(event.target.value)} />
+            <SignIn email={email.trim()} />
+          </>
+        )}
+        <Contact />
+        <Back />
+      </div>
+    </div>
+  );
 }
 
 function Row({ step, shownAbove }: { step: NextStep; shownAbove: boolean }) {
