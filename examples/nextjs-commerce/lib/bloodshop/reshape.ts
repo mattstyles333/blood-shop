@@ -91,8 +91,11 @@ export function reshapeProduct(
   const media = product.media.filter((each) => each.kind === "image");
   const images = media.map((each) => image(each, publicUrl, product.title));
   const variants = product.variants.map((variant) => {
-    // The server says which picture shows this variant.
-    const own = media.findIndex((each) => each.id === variant.image_id);
+    // The server says which picture shows this variant. One that shows them all is no jump.
+    const own = media.findIndex(
+      (each) =>
+        each.id === variant.image_id && (each.variant_id || each.options),
+    );
     return {
       id: variant.id,
       title: variant.title,

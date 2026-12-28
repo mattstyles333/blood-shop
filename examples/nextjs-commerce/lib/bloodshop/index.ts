@@ -2,7 +2,7 @@ import { marked } from "marked";
 import { revalidateTag } from "next/cache";
 import { NextRequest, NextResponse } from "next/server";
 import type { MenuEntry, Shop } from "../../../../sdk/src/index";
-import { BEST_SELLING, TAGS } from "../constants";
+import { TAGS } from "../constants";
 import { found, shop } from "./client";
 import {
   reshapeCard,
@@ -20,9 +20,7 @@ const HIDDEN_COLLECTION = /^(homepage|hidden)-/;
 function sort(sortKey?: string, reverse?: boolean): ProductQuery["sort"] {
   if (sortKey === "PRICE") return reverse ? "price_desc" : "price_asc";
   if (sortKey === "CREATED_AT") return "newest";
-  if (sortKey === "BEST_SELLING" && BEST_SELLING) {
-    return "best_selling" as ProductQuery["sort"];
-  }
+  if (sortKey === "BEST_SELLING") return "best_selling";
   return undefined;
 }
 

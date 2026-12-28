@@ -40,9 +40,6 @@ export const sorting: SortFilterItem[] = [
   },
 ];
 
-/** "Trending" asks the shop for `sort=best_selling`; false leaves the shop's own ranking. */
-export const BEST_SELLING = false;
-
 export const TAGS = {
   collections: "collections",
   products: "products",

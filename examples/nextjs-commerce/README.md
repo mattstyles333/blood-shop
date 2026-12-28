@@ -43,7 +43,7 @@ to the shop server and everything else here, and set `SHOP_PUBLIC_URL` to that h
 
 ## What differs from the original
 
-- `lib/bloodshop` (477 lines, in place of `lib/shopify`) reads the Store API with the publishable
+- `lib/bloodshop` (488 lines, in place of `lib/shopify`) reads the Store API with the publishable
   key. Its function names and the shapes it returns are the template's.
 - The basket drawer, checkout and order page are [`packages/checkout`](../../packages/checkout),
   themed with the template's colours, in place of `components/cart`. "Add To Cart", the count badge
@@ -60,6 +60,5 @@ to the shop server and everything else here, and set `SHOP_PUBLIC_URL` to that h
 - `/agents`, also low on the home page, holds a prompt that gives a coding agent this shop's
   address and publishable key.
 - A line at the top says it is a demo, and the footer links the API.
-- "Trending" sorts by the shop's ranking; `BEST_SELLING` in `lib/constants.ts` asks for
-  `sort=best_selling` instead, where the server has it.
+- "Trending" is the shop's `sort=best_selling`: units sold in the last 90 days, then its ranking.
 - A product that needs choices first (a configurator) cannot be added here.
