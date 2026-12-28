@@ -4,6 +4,7 @@ import type { PaymentCode } from "../../../core/types.ts";
 import { useParts } from "../../context.ts";
 import { useWords } from "../../words.ts";
 import { useCardRow } from "../../parts/card.tsx";
+import { Leave } from "../../parts/leave.tsx";
 import { TestPayment } from "../payment.tsx";
 import { Screen } from "./screen.tsx";
 import { Cancelled, Confirming, Held, Unheard } from "./waiting.tsx";
@@ -17,11 +18,7 @@ export function OrderDue({ link, continueUrl, placed }: { link: { id: string; to
   const { notices } = useCart();
   const confirming = useCheckout().status.step === "confirming";
   const mail = useStore()?.contact.email;
-  const keep = (
-    <a className="bsc-link" href={continueUrl}>
-      {say("empty.keep")}
-    </a>
-  );
+  const keep = <Leave className="bsc-link" continueUrl={continueUrl} />;
   if (!order || order.id !== link.id) {
     if (!error)
       return (

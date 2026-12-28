@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import type { Notice, Order } from "../../../core/types.ts";
 import { useParts } from "../../context.ts";
 import { MoneyBack } from "../../parts/back.tsx";
+import { Leave } from "../../parts/leave.tsx";
 import { useWords } from "../../words.ts";
 import { SignIn } from "../details.tsx";
 import { Screen } from "./screen.tsx";
@@ -45,9 +46,7 @@ export function Unheard({ number, onCheck, continueUrl }: { number: string | nul
       <p className="bsc-hint" role="status">
         {asked ? say("ck.check.none") : ""}
       </p>
-      <a className="bsc-link" href={continueUrl}>
-        {say("empty.keep")}
-      </a>
+      <Leave className="bsc-link" continueUrl={continueUrl} />
     </Screen>
   );
 }
@@ -74,9 +73,7 @@ export function Cancelled({ order, continueUrl }: { order: Order; continueUrl: s
       <p>{order.cancel_message ?? say("expired.away")}</p>
       {order.number && <p>{say("order.h", { n: order.number })}</p>}
       <MoneyBack order={order} />
-      <a className="bsc-link" href={continueUrl}>
-        {say("empty.keep")}
-      </a>
+      <Leave className="bsc-link" continueUrl={continueUrl} />
     </Screen>
   );
 }

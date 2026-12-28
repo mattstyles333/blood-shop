@@ -10053,7 +10053,8 @@ export interface Reopened {
 
 export interface CheckoutLinkInput {
   /**
-   * The page the shopper is on: a page of this storefront.
+   * The page the shopper is on: a page of this storefront, or, while payments are not live, one
+   * on `http://localhost`, `http://127.0.0.1` or `http://[::1]`.
    * @example "https://shop.example.com/checkout/return"
    */
   return_url?: string | null;

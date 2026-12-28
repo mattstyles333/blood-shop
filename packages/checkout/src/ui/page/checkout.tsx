@@ -5,6 +5,7 @@ import { hasField } from "../../core/adapters.ts";
 import type { Notice as CartNotice } from "../../core/types.ts";
 import { useParts } from "../context.ts";
 import { OrderPage } from "../order/order.tsx";
+import { Leave } from "../parts/leave.tsx";
 import { ShopNotes } from "../notes.tsx";
 import { useShell } from "../shop.tsx";
 import { useWords, type Said } from "../words.ts";
@@ -229,7 +230,7 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
             <button type="button" className="bsc-button" aria-busy={!!see && shown.loading} onClick={() => (see === placed.ref ? shown.refresh() : setSee(placed.ref!))}>
               {say("say.see.order")}
             </button>
-            <a href={continueUrl}>{say("empty.keep")}</a>
+            <Leave continueUrl={continueUrl} />
           </div>
         </div>
       );
@@ -239,9 +240,7 @@ function BasketPage({ continueUrl }: { continueUrl: string }) {
           <h1>{say(closed ? "closed.h" : "empty.msg")}</h1>
           {closed && <p>{say("closed.msg")}</p>}
           {closed && cart.notices.some((each) => each.code === "check_orders" || each.code === "payment_in_progress") && <p role="alert">{say("ck.closed.paying")}</p>}
-          <a className="bsc-button" href={continueUrl}>
-            {say("empty.keep")}
-          </a>
+          <Leave className="bsc-button" continueUrl={continueUrl} />
         </div>
       </div>
     );
