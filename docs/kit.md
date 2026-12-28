@@ -576,6 +576,17 @@ at shutdown, and is `failed` after six. A delivery still waiting after three day
 (within ten minutes if it was never sent; one being retried, at its next failure or within about
 four days), so a dead endpoint's queue does not grow without limit.
 
+Two events of an order that carry rules of their own:
+
+- `order.cancelled`: once each time the order becomes `cancelled` (shopper, staff, expiry,
+  `carts.reopen`), written with the cancel; a refund that fails later is `refund.failed`. Units
+  taken off line by line are `order.lines_cancelled`, also the last ones: the order itself is not
+  cancelled by that.
+- `order.answered`: an answer given after ordering, or a question staff waived. `data` is
+  `line_id` (`null` for the order's phone number), `field` (the step ID), `met` (nothing is asked
+  there any more; `false` e.g. for a photo the shop still has to read) and `waived`. One event per
+  step sent. A replaced answer is `order.answer_replaced` (`line_id`, `field`).
+
 What a receiver is told:
 
 - A delivery is a `POST` of `{"id","type","created_at","subject":{"type","id"},"data"}`. A 2xx
