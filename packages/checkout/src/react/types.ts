@@ -141,6 +141,8 @@ export interface UseCheckout {
   signedIn(reply: SignedIn): void;
   /** Forgets the person and everything kept of them, at once. */
   signOut(): void;
+  /** When `status.missing` has `cart_not_for_company`: the basket goes to `signIn.company`, or with false the person buys for themselves. */
+  buyFor(company: boolean): Promise<Result>;
   /** Asks the company's approver, when `status.step` is `approval`. */
   requestApproval(note?: string): Promise<Result>;
   /** Takes the asking back. */

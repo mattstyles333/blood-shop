@@ -23,6 +23,7 @@ import type {
   Quote,
   Store,
   ReturnInput,
+  Company,
 } from "../../../../sdk/src/generated/types.ts";
 
 export type { Address, AddressInput, Cart, Country, Customer, Line, Money, Order, PaymentCode, PaymentMethod, SavedAddress, ShippingOption, SignedIn, Totals, WithheldMethod, FileInfo, LineAnswers, Quote, Store, ReturnInput };
@@ -187,6 +188,8 @@ export interface SignInState {
   /** Null for a guest, and until a kept session has been read. */
   customer: Customer | null;
   savedAddresses: SavedAddress[];
+  /** The company the person acts for; null for themselves. */
+  company: Company | null;
   /** Rises when the person has left this page: a form forgets what was typed too. */
   left: number;
   /** The address a code was mailed to and waits to be entered. */
