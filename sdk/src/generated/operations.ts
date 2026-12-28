@@ -332,6 +332,8 @@ export interface Shop {
       variant?: string;
       /** one of the market's currencies; left out, its first. */
       currency?: string;
+      /** with `Accept: text/html`, `form` draws the form of `<shop-configurator layout="form">`. */
+      layout?: string;
     }, options?: CallOptions): Promise<ResolvedDoc>;
     /**
      * Checks and prices one set of answers; a product without a configurator is priced on its

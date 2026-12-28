@@ -190,7 +190,7 @@ priv fn intro(mut out: str, parts: Parts, served: Vec<Served>) {
 priv fn basics(mut out: str, served: Vec<Served>) {
     line(mut out, "\n## Basics\n")
     line(mut out, "- Every call: `Authorization: Bearer <publishable key>`. A `pk_` key is safe in a browser; CORS is open. Never put an `sk_` (staff) key in a page.")
-    line(mut out, "- JSON; unknown fields are refused. Schemas and examples: `GET SHOP/openapi.json` (large: read one path at a time).")
+    line(mut out, "- JSON; unknown fields are refused. Schemas, examples: `GET SHOP/openapi.json` (large: read per path).")
     let tokens: str = "`Cart-Token` (from creating a basket)"
     if has(served, "carts.checkout") { tokens.push(", `Order-Token` (from checkout)") }
     if has(served, "auth.sign_in") { tokens.push(", `Customer-Token` (from sign-in)") }
@@ -200,7 +200,7 @@ priv fn basics(mut out: str, served: Vec<Served>) {
     } else if has(served, "auth.sign_in") {
         line(mut out, "- Signed-in calls also send `Customer-Token`.")
     }
-    line(mut out, "- **Money**: `{amount, currency, display}`, amount in minor units. Show `display`; never add, convert or round. `null` is unknown or hidden, never 0.")
+    line(mut out, "- **Money**: `{amount, currency, display}`, amount in minor units. Show `display`; never do sums on it. `null` is unknown or hidden, never 0.")
     line(mut out, "- **Names**: a field that takes only an ID ends in `_id` (`line_id`); a bare name (`variant`) also takes a handle, code or SKU.")
     line(mut out, "- Errors are `application/problem+json` `{code, detail, fix, fields[{path,message}]}`: branch on `code`. 422 your request, 409 a state (read again), 429 and 503 wait and retry.")
 }
@@ -228,7 +228,7 @@ pub fn ready_parts(parts: Parts, served: Vec<Served>) -> Vec<BlueprintPart> {
         out.push(BlueprintPart {
             name: "<shop-cart>",
             html: "<shop-cart></shop-cart>\n<script type=\"module\" src=\"$origin/cart.js\" data-key=\"$key\"></script>",
-            does: "Basket button and drawer: totals, codes, store credit, wallets, start of checkout, lost replies, unpaid orders, changed prices.",
+            does: "Basket button and drawer: totals, codes, credit, wallets, checkout, lost replies, unpaid orders, price changes.",
         })
     }
     if parts.configure && has(served, "products.configure") {
@@ -242,7 +242,7 @@ pub fn ready_parts(parts: Parts, served: Vec<Served>) -> Vec<BlueprintPart> {
         out.push(BlueprintPart {
             name: "hosted checkout",
             html: "POST $origin/v1/carts/<id>/checkout_link {\"return_url\":\"<the page the shopper is on>\"}",
-            does: "Sign-in, delivery, approval and payment: send the shopper to the reply's `url` (works once, for ten minutes); with `settings.checkout.own` your `/checkout`. `return_url`: a page under the storefront's `urls`; any `http://localhost:<port>` too until payments are live.",
+            does: "Sign-in to payment: send the shopper to the reply's `url` (once, ten minutes); `settings.checkout.own`: your `/checkout`. `return_url`: a page under the storefront's `urls`; any `http://localhost:<port>` too until payments are live.",
         })
         out.push(BlueprintPart {
             name: "hosted order page",
@@ -258,7 +258,7 @@ priv fn ready(mut out: str, parts: Parts, served: Vec<Served>) {
     if have.is_empty() { return }
     line(mut out, "\n## Ready parts: use these\n")
     if parts.cart && parts.hosted && has(served, "carts.create") && has(served, "carts.checkout_link") && has(served, "products.configure") {
-        line(mut out, "A finished site needing only basket and checkout keeps its product pages and lens form: add `<shop-cart>` (its Checkout is hosted), then per product `data-shop-add`, or with choices `shop.cart.add({sku, configuration, title, image})`, then `.open()`. `configuration` is `{\"<step id>\":value}` as under \"A lens form of your own\": test it with `POST …/configure` until `complete` and `valid`.")
+        line(mut out, "A finished site keeps its own product pages: add `<shop-cart>` (its Checkout is hosted), then per product `data-shop-add`, or with choices `shop.cart.add({sku, configuration, title, image})`, then `.open()`. `configuration` is `{\"<step id>\":value}` as under \"A lens form of your own\": test it with `POST …/configure` until `complete` and `valid`.")
     }
     for i in 0u64..have.len() {
         let part = have[i].clone()
@@ -268,22 +268,22 @@ priv fn ready(mut out: str, parts: Parts, served: Vec<Served>) {
     }
     if parts.react {
         let origin: str = if parts.origin.len() > 0u64 { parts.origin.clone() } else { "SHOP" }
-        line(mut out, "\n### Which checkout\n\nTake the first that fits. 1. The hosted one: nothing to build. 2. The React page on your own site: without React, `<script type=\"module\" src=\"$origin/checkout-ui.js\" data-key=\"pk_…\"></script>` draws `<bloodshop-basket>` (button, drawer), `<bloodshop-checkout>` and `<bloodshop-order>` from the basket of `cart.js`; in React, npm `@bloodshop/checkout`: `<BloodShop url publishableKey><CheckoutPage /></BloodShop>`. 3. Your own drawing over `@bloodshop/checkout/core`, only when neither can show the journey.")
+        line(mut out, "\n### Which checkout\n\nTake the first that fits. 1. Hosted: nothing to build. 2. On your own site: without React, `<script type=\"module\" src=\"$origin/checkout-ui.js\" data-key=\"pk_…\"></script>` draws `<bloodshop-basket>` (button, drawer), `<bloodshop-checkout>` and `<bloodshop-order>` from the basket of `cart.js`; in React, npm `@bloodshop/checkout`: `<BloodShop url publishableKey><CheckoutPage /></BloodShop>`. 3. Your own drawing over `@bloodshop/checkout/core`.")
     }
     if parts.cart && has(served, "carts.create") && has(served, "auth.sign_in") {
-        let select: str = if has(served, "me.company") { "; `shop.cart.refresh()` after `me.select_company`" } else { "" }
-        line(mut out, "\nYour sign-in page: give the whole reply of `POST /v1/auth/sessions` to `shop.cart.signed_in(reply)`: the parts then use the customer and `reply.cart`. `shop.cart.signed_out()` on sign-out and after `me.delete` (on return everything kept of the person is gone); `shop.cart.customer()` is the token for your own calls (keep no copy)$select. `signin=\"/sign-in\"` on the elements is where their \"Sign in\" leads, with `return_url` in the query (default `/account`).")
+        let select: str = if has(served, "me.company") { "; after `me.select_company` `shop.cart.use(reply.cart, {replace: true})`" } else { "" }
+        line(mut out, "\nYour sign-in page: give the whole reply of `POST /v1/auth/sessions` to `shop.cart.signed_in(reply)`: the parts then use the customer and `reply.cart`. `shop.cart.signed_out()` on sign-out and after `me.delete` (forgets the person); `shop.cart.customer()` is the token for your own calls (keep no copy)$select. `signin=\"/sign-in\"` on the elements is their \"Sign in\" link, with `return_url` (default `/account`).")
     }
-    line(mut out, "\nShop notices (`notes[]` on products, carts, orders) show by themselves in basket and checkout; on your product and order pages draw each `html` under its `title`.")
-    line(mut out, "\nScript tags take `data-market`, `data-locale`. CSS variables on the elements: `--accent`, `--on-accent`, `--ink`, `--muted`, `--paper`, `--wash`, `--field`, `--line`, `--edge`, `--bad`, `--ok`, `--warn` (each also `-wash`), `--head-bg`, `--head-ink`, `--picture-bg`, `--shade`, `--font`, `--radius`. Dark ground: `color-scheme:dark` and set `--ink` to `--edge`.")
+    line(mut out, "\nShop notices (`notes[]` on products, carts, orders) show in basket and checkout; on product and order pages draw each `html` under its `title`.")
+    line(mut out, "\nScript tags take `data-market`, `data-locale`. CSS variables on the elements: `--accent`, `--on-accent`, `--ink`, `--muted`, `--paper`, `--wash`, `--field`, `--line`, `--edge`, `--bad`, `--ok`, `--warn` (each also `-wash`), `--head-bg`, `--head-ink`, `--picture-bg`, `--shade`, `--font`, `--radius`. Dark ground: `color-scheme:dark` and set `--ink` to `--edge`. The `<shop-cart>` button is `--basket-ink` (text, border; else `--accent`) on `--basket-paper` (else `--paper`): set both for a dark header.")
 }
 
 priv fn configurator_part(mut out: str) {
     line(mut out, "\n- `layout=\"form\"` adds job reference, quantity and \"Add and start the next job\".")
     line(mut out, "- `line=\"<line id>\"` changes a basket line. `order=\"<order id>\" need=\"<needs[].field>\" line=\"<needs[].line_id>\" token=\"<order token>\"` (`token` for guests only) on your order page asks what an order waits for.")
-    line(mut out, "- What happens next: draw the order's `next_steps[]` in order (`title`, `detail`, `state`, dates: `NextStep` in openapi.json).")
-    line(mut out, "- Lead with `headline`; `needs_you` is the shopper's one step, or null.")
-    line(mut out, "- Shown before scripts run: put `GET /v1/products/{handle}/configurator` (`Accept: text/html`) inside the element.")
+    line(mut out, "- Draw the order's `next_steps[]` in order (`title`, `detail`, `state`, dates: `NextStep` in openapi.json).")
+    line(mut out, "- Lead with `headline`; `needs_you` is the one step, or null.")
+    line(mut out, "- Shown before scripts run: put `GET /v1/products/{handle}/configurator` (`Accept: text/html`; `?layout=form` if the element has it) inside the element.")
     line(mut out, "- Events: `shop:change`, `shop:added`, `shop:refused`; `shop:answered` when an order's question is.")
 }
 
@@ -297,7 +297,7 @@ priv fn cart_part(mut out: str, parts: Parts, served: Vec<Served>) {
 
 priv fn shop(mut out: str, facts: Facts, served: Vec<Served>) {
     line(mut out, "\n## This shop: ${facts.store.name}\n")
-    line(mut out, "- Storefront `${facts.store.storefront.code}` (${facts.store.storefront.kind}). Style from `GET /v1/store` and draw its contact and policies in the footer. Every policy `url` starting `/` needs that page on your site (`/pages/{handle}`): the hosted checkout, order page and mails link there. Never load a brand font or logo from a CDN; font `url: null`: use the rest of `family`. `markets[].delivery` `{from, free_from}` is for \"delivery from …\" and \"free over …\".")
+    line(mut out, "- Storefront `${facts.store.storefront.code}` (${facts.store.storefront.kind}). Style from `GET /v1/store` and draw its contact and policies in the footer. Each policy `url` starting `/` is a page your site needs: checkout and mails link there. No brand font or logo from a CDN; font `url: null`: use the rest of `family`. `markets[].delivery` `{from, free_from}` (`null` where prices are gated) is for \"delivery from …\" and \"free over …\".")
     for market in facts.store.markets {
         let access: str = if market.price_access == "public" { "prices public" } else { "prices only ${market.price_access.replace("_", " ")}" }
         let tax: str = if market.tax_inclusive { "with tax" } else { "without tax" }
@@ -341,7 +341,7 @@ priv fn shop(mut out: str, facts: Facts, served: Vec<Served>) {
 
 priv fn browse(mut out: str, facts: Facts, served: Vec<Served>) {
     line(mut out, "\n### List and product\n")
-    line(mut out, "1. `GET /v1/products?limit=24&facets=true`, plus `collection=<handle>`, `q=<words>` (typos forgiven; with `searched_for` say \"Showing results for …\"), `sort=price_asc|price_desc|newest|title|best_selling`, `price_min`/`price_max`, `in_stock=true`, `filter[<code>]=a,b` from `facets`. Next page: add `cursor=<page.next_cursor>`. `updated_since` misses changes of price, stock and translation.")
+    line(mut out, "1. `GET /v1/products?limit=24&facets=true`, plus `collection=<handle>`, `q=<words>` (typos forgiven; with `searched_for` say \"Showing results for …\"), `sort=price_asc|price_desc|newest|title|best_selling`, `price_min`/`price_max`, `in_stock=true`, `filter[<code>]=a,b` from `facets`. Next page: add `cursor=<page.next_cursor>`. `updated_since` misses price, stock and translation changes.")
     let handle: str = if facts.products.len() > 0u64 { facts.products[0u64].handle.clone() } else { "<handle>" }
     line(mut out, "2. `GET /v1/products/$handle`: `variants[]` (`id`, `sku`, `options`, `price`, `availability`), `media` (put `srcset` on the `<img>` with `sizes`; `null` for outside pictures; show the entry a variant's `image_id` names; a product PUT may give one picture `options` like `{\"colour\":\"black\"}`), `configurable`, `requires_configuration`, `intake_required` (shopper posts in their own item after ordering). A variant's `delivery {arrives {from, to}, order_by}` is the cart's dates for it, sent cheapest; show nothing when absent.")
     line(mut out, "3. `price.status`: `priced` show `unit.display`; `from` show \"from …\", never the bare item's price; `sign_in` \"sign in for prices\"; `on_request`, `unpriced` no price, not buyable online. `availability.status` `out_of_stock`, `unavailable`: not buyable. With `lead_days` (order lines too) say the making time in working days (weeks only by fives). Required by law, unasked: `price.per_unit.display` beside the price wherever present (card, product), and `price.price_label` beside a struck-through `compare_at` where the market's `show_lowest_price` is true. An `attributes[].value` is text, number, `true`/`false`, `{value,label}` or a list of those.")
@@ -353,7 +353,7 @@ priv fn product_page(mut out: str, served: Vec<Served>) {
     line(mut out, "- Related products: `links[]`$cart_too.")
 }
 
-priv fn configure(mut out: str, facts: Facts, served: Vec<Served>) {
+priv fn configure(mut out: str, facts: Facts, served: Vec<Served>, secret: bool) {
     if !has(served, "products.configure") { return }
     if facts.configured is .None && facts.store.name.len() > 0u64 { return }
     line(mut out, "\n### A lens form of your own\n")
@@ -361,15 +361,15 @@ priv fn configure(mut out: str, facts: Facts, served: Vec<Served>) {
     let code: str = market_of(facts).code.clone()
     let market: str = if code.len() > 0u64 { "\"market\":\"$code\"," } else { "" }
     line(mut out, "2. After every change: `POST /v1/products/<handle>/configure` `{$market\"variant\":\"<sku>\",\"quantity\":1,\"answers\":{\"<step id>\":value}}` (saves nothing): choice `\"option_id\"`, multi_choice `[\"id\"]`, form `{\"field_id\":value}`, text `\"words\"`, file `\"<file id>\"`, later `{\"defer\":true}` where `may_defer` (`\"prescription\":{\"defer\":true}`, not an option that says later).")
-    if has(served, "files.create") { line(mut out, "   Upload a file first: `POST /v1/files?cart_id=<id>&purpose=…&filename=…` with `Cart-Token`, raw bytes as body (so make the basket first). **Once a file is among the answers, send `Cart-Token` on `products.configure` too.** Your file input lists `image/jpeg,image/png,image/webp,application/pdf`: never `image/*` or `image/heic`, or an iPhone sends HEIC, which staff's browsers cannot show (the server still takes it).")  }
+    if has(served, "files.create") { line(mut out, "   Upload a file first: `POST /v1/files?cart_id=<id>&purpose=…&filename=…` with `Cart-Token`, raw bytes as body (so make the basket first). **Once a file is among the answers, send `Cart-Token` on `products.configure` too.** Your file input lists `image/jpeg,image/png,image/webp,application/pdf`: never `image/*` or `image/heic`, or an iPhone sends HEIC, which staff cannot see.")  }
     line(mut out, "   Send every answer, preselected too (`default: true` only says what to tick).")
     line(mut out, "3. Show `problems[]` (`message`, `field`) by their step, `line_total.display` and `price_lines`; never sum them. Allow \"add to basket\" when `complete`, `valid` and `status` `priced`; also when `on_request` or `needs_confirmation`, saying on the button that no money is taken (only method `none`) and the order waits for the shop. Send the reply's `answers` to the cart.")
     line(mut out, "4. Draw what is out from that reply `r`, for step `s`:")
     line(mut out, "```js\nstepShown   = r.visible_steps.includes(s.id)\nfieldShown  = f => !(r.hidden_fields ?? []).includes(`$${s.id}.$${f.id}`)\noptionOpen  = o => o.available && !(r.hidden_options ?? []).includes(`$${s.id}.$${o.id}`)\nstepProblems = r.problems.filter(p => p.field === `answers.$${s.id}` || p.field?.startsWith(`answers.$${s.id}.`))\n```")
-    line(mut out, "5. `confirm_pd` names prescription forms sent without a PD (pupillary distance): buyable; say the PD is asked for after ordering.")
+    line(mut out, "5. `confirm_pd`: forms sent without a PD are buyable; say it is asked for after ordering.")
     line(mut out, "6. Show a step with one possible answer as a fact; ask the right eye first.")
     if has(served, "orders.answer") { line(mut out, "What an order waits for: `POST /v1/orders/<id>/answers` `{\"line_id\":\"<line id>\",\"answers\":{…}}`. A need with `missing: [\"pd\"]` takes the PD alone, `{\"<field>\":{\"pd\":63}}`; the rest is kept. Before payment show a typed prescription back for checking.") }
-    if has(served, "orders.answer_need") && has(served, "files.create") { line(mut out, "A prescription or other answer sent by email, added with a secret `write` key alone: `POST /v1/files?order_id=<id>&purpose=rx_photo&filename=rx.jpg` (raw bytes), then `POST /v1/admin/orders/<id>/needs/rx_photo/answer` `{\"line_id\":\"<line id>\",\"answer\":\"<file id>\"}`; typed, `needs/rx/answer` with the values. To change one already there: `POST /v1/admin/orders/<id>/answers/<step>/replace` with `line_id`, `answer` and `note`.") }
+    if secret && has(served, "orders.answer_need") && has(served, "files.create") { line(mut out, "An answer sent by email, added with a `write` secret key: `POST /v1/files?order_id=<id>&purpose=rx_photo&filename=rx.jpg` (raw bytes), then `POST /v1/admin/orders/<id>/needs/rx_photo/answer` `{\"line_id\":\"<line id>\",\"answer\":\"<file id>\"}`; typed, `needs/rx/answer` with the values. To change one: `POST /v1/admin/orders/<id>/answers/<step>/replace` with `line_id`, `answer` and `note`.") }
     match facts.configured {
         .Some(done) => {
             let total: str = match done.result.line_total {
@@ -404,7 +404,7 @@ priv fn basket(mut out: str, facts: Facts, served: Vec<Served>) {
     if facts.configured is .Some(done) && done.result.status == "sign_in" { line(mut out, "   Prices here are for signed-in buyers: sign in first and send `Customer-Token` with the basket.") }
     line(mut out, "2. `POST /v1/carts/<id>/lines` `{\"lines\":[…],\"version\":n}`; `PATCH /v1/carts/<id>/lines/<line_id>` `{\"quantity\":2,\"version\":n}`; `DELETE /v1/carts/<id>/lines/<line_id>?version=n`.")
     line(mut out, "3. Draw from each reply. 409 `version` (another tab): read the cart, repeat the change.")
-    line(mut out, "   Before an address delivery and tax are estimates (`tax_estimated`): show `delivery_from` as \"Delivery from <amount.display>\" (0 reads \"Free\").")
+    line(mut out, "   Before an address `totals.total` leaves delivery out and tax is an estimate (`tax_estimated`): show `delivery_from` as \"Delivery from <amount.display>\" (0 reads \"Free\").")
     line(mut out, "4. Show `lines[].total.display`, `totals`, `lines[].problems[]`, `blockers[]` (`message`; `operation` is the openapi.json `operationId` that clears it). `ready: true`: can be checked out.")
     line(mut out, "   Say `tax_words.lines` beside unit prices, line totals and `totals.subtotal`, `tax_words.total` beside `totals.total`.")
     if has(served, "discounts.get") {
@@ -430,7 +430,7 @@ priv fn checkout(mut out: str, facts: Facts, served: Vec<Served>, hosted: bool) 
         line(mut out, "\nCheckout: not served by this server yet. Fetch this guide again later.")
         return
     }
-    if !hosted && has(served, "carts.checkout_link") { line(mut out, "No checkout page of your own: `POST /v1/carts/<id>/checkout_link` `{\"return_url\":\"<your shop>\"}` and send the shopper to the `url` in the reply, a hosted checkout that works once, for ten minutes. A storefront with `settings.checkout.own` true gets its own `/checkout` page back instead. `return_url` there is a page under the storefront's `urls` (`http://localhost` too until payments are live) or is left out. To build your own, call:\n") }
+    if !hosted && has(served, "carts.checkout_link") { line(mut out, "No checkout page of your own: `POST /v1/carts/<id>/checkout_link` `{\"return_url\":\"<your shop>\"}` and send the shopper to the `url` in the reply, a hosted checkout (once, ten minutes). A storefront with `settings.checkout.own` true gets its own `/checkout` page back instead. `return_url` there is a page under the storefront's `urls` (`http://localhost` too until payments are live) or is left out. To build your own, call:\n") }
     line(mut out, "3. `POST /v1/carts/<id>/checkout` (after any pending `carts.update`) with `Idempotency-Key`: `{\"version\":n,\"payment_method\":\"<a payment_methods[].code>\",\"expected_total\":<totals.total.amount as shown>,\"return_url\":\"<a page of yours, e.g. https://your.shop/paid>\"}`.")
     line(mut out, "   Offer only `payment_methods[]` (the cart's or an unpaid order's); show each `withheld_methods[].message` (its `operation`, if any, helps).")
     line(mut out, "   A redirect returns there with only `?order_id=…&payment_id=…` added: keep `order_token` (e.g. `sessionStorage`, by order ID) before redirecting, then read `GET /v1/payments/<payment_id>` and the order with `Order-Token`. It must be under the storefront's `urls` (`http://localhost` too until payments are live).")
@@ -445,10 +445,10 @@ priv fn order_page(mut out: str, parts: Parts, served: Vec<Served>) {
     if !has(served, "carts.checkout") { return }
     line(mut out, "\n### Order `/orders/{id}`\n")
     if parts.hosted && has(served, "carts.checkout_link") {
-        line(mut out, "Yours serves your account pages' links, and mails too when `settings.order_page` is `own`.")
+        line(mut out, "Serves your account pages' links, and mails when `settings.order_page` is `own`.")
     }
     line(mut out, "The link in a mail ends in `#token=<order token>`, signed in or not: send it as `Order-Token`.")
-    line(mut out, "1. `GET /v1/orders/<id>`: `status`, `lines[]`, `totals` with `tax_words`, `payment`, `needs[]`, `shipments[]` (tracking), `expected_dispatch` (say \"sent by … at the latest\"), `refunded` (sum sent back, not in `totals`) with `refunds[]`, `returns[].refunded` (credit for a return), shown even where prices are gated, `documents[]` (each `url` with `Order-Token` gives a PDF, with `Accept: text/html` a page to print), `notes[]`.")
+    line(mut out, "1. `GET /v1/orders/<id>`: `number` (`null` until placed: unpaid), `status`, `lines[]`, `totals` with `tax_words`, `payment`, `needs[]`, `shipments[]` (tracking), `expected_dispatch` (say \"sent by … at the latest\"), `refunded` (sum sent back, not in `totals`) with `refunds[]`, `returns[].refunded` (credit for a return), shown even where prices are gated, `documents[]` (each `url` with `Order-Token` gives a PDF, with `Accept: text/html` a page to print), `notes[]`.")
     line(mut out, "2. **What to do**: `payment.next` (`pay_again`…) and each `needs[]` with `status: \"open\"`: show its `message` with the control that fills it (`payment_needed` is the pay button; a file: `POST /v1/files?order_id=<id>` with `Order-Token`; other answers as under lens form of your own). `with_us`, `answered` are done. A need with `or_input` also takes a file (`answers.<or_input.id>`), which `<shop-configurator>` does not draw.")
     if has(served, "orders.line_answers") { line(mut out, "3. **What was entered**, before and after paying: `GET /v1/orders/<id>/lines/<line id>/answers` `rows[]`: each `label` with `value`, or `right` and `left`, as sent. Never store or log them.") }
     if has(served, "orders.pay") { line(mut out, "4. Unpaid: `POST /v1/orders/<id>/pay` `{\"payment_method\":\"<payment_methods[].code>\"}`; follow `payment.action`.") }
@@ -459,13 +459,13 @@ priv fn order_page(mut out: str, parts: Parts, served: Vec<Served>) {
 priv fn account(mut out: str, facts: Facts, served: Vec<Served>, parts: Parts) {
     if !has(served, "auth.sign_in") { return }
     line(mut out, "\n### Account `/sign-in`, `/account`\n")
-    line(mut out, "1. No password, one email field for known and new: `POST /v1/auth/codes` `{\"email\":…}` (`sign_up {first_name,last_name}` only saves asking the name later), then `POST /v1/auth/sessions` `{\"email\":…,\"code\":\"123456\",\"request_id\":\"<from auth/codes>\"}`. **Keep the first reply's `request_id` and send it**, or the sign-up details are lost and the mailed link fails. The mail opens `/sign-in?signin=…`: post that value as `{\"link\":…}` to `auth/sessions`.")
+    line(mut out, "1. No password, one email field: `POST /v1/auth/codes` `{\"email\":…}` (`sign_up {first_name,last_name}` only saves asking the name later), then `POST /v1/auth/sessions` `{\"email\":…,\"code\":\"123456\",\"request_id\":\"<from auth/codes>\"}`. **Keep the first reply's `request_id` and send it**, or sign-up details and the mailed link are lost. The mail opens `/sign-in?signin=…`: post that value as `{\"link\":…}` to `auth/sessions`.")
     let ready: bool = parts.cart && has(served, "carts.create")
     let keep: str = if ready { "" } else { " Keep `token` as `Customer-Token`; go on with `cart` when there." }
-    line(mut out, "   Reply `{token, created, customer, companies, invites, needs, cart {id, token}}`.$keep Codes are rate limited: reuse the token. On `created` with no name, ask and save with `PATCH /v1/me`.")
+    line(mut out, "   Reply `{token, created, customer, companies, invites, needs, cart {id, token}}`.$keep Codes are rate limited: reuse the token. `created` with no name: ask, `PATCH /v1/me`.")
     if has(served, "carts.create") { line(mut out, "   To take the basket along send `cart_id` and `Cart-Token` with that call${if ready { " (from `shop.cart.token()`)" } else { "" }}.") }
     line(mut out, "2. `GET /v1/me`, `/v1/me/addresses`, `/v1/me/carts`; `POST /v1/me/addresses` takes `{\"address\":{…as `shipping_address`}}`. 401 `session_ended`: forget the token.")
-    if has(served, "me.company") && facts.store.storefront.kind != "retail" { line(mut out, "3. Business buyers: `GET /v1/me/company`; `needs` with `choose_company`: `POST /v1/me/company/select`, only a company with `status: \"approved\"` (else say \"waiting for approval\"; prices stay hidden). `accept_invite`: show `invites[]`, accept with `POST /v1/me/invites/<id>/accept`.") }
+    if has(served, "me.company") && facts.store.storefront.kind != "retail" { line(mut out, "3. Business buyers: `GET /v1/me/company`; `needs` with `choose_company`: `POST /v1/me/company/select`, only a company with `status: \"approved\"` (else say \"waiting for approval\"; prices stay hidden). `accept_invite`: show `invites[]`, accept with `POST /v1/me/invites/<id>/accept`. Send `company/select` the basket's `cart_id` and `Cart-Token`, then use the reply's `cart`, or the basket stays personal.") }
 }
 
 /// What a trade shop is expected to have, so that nothing is left out unknowingly.
@@ -482,11 +482,12 @@ priv fn trade_list(mut out: str, served: Vec<Served>) {
     line(mut out, "No storefront operation gives statements of account.\n")
 }
 
-priv fn trade(mut out: str, facts: Facts, served: Vec<Served>) {
+priv fn trade(mut out: str, facts: Facts, served: Vec<Served>, parts_cart: bool) {
     if !has(served, "me.company") || facts.store.storefront.kind == "retail" { return }
     line(mut out, "\n### For trade buyers `/account/orders`\n")
     trade_list(mut out, served)
-    if has(served, "me.approvals") { line(mut out, "- Approvals: a basket over the buyer's limit is sent with `POST /v1/carts/<id>/approval` (sender withdraws with `DELETE`); an admin checks it out or declines (`…/approval/decline`). List: `GET /v1/me/approvals?status=requested|placed|declined|withdrawn` (an admin sees the company's).") }
+    if parts_cart { line(mut out, "- The ready basket shows each line's job `reference` (from `layout=\"form\"`) and checkout asks the PO number: neither needs a basket of your own.") }
+    if has(served, "me.approvals") { line(mut out, "- Approvals: the buyer's order limit only withholds paying on account (by card they may pay more). Over it, send the basket with `POST /v1/carts/<id>/approval` (`DELETE` withdraws); an admin checks it out or declines (`…/approval/decline`), opening the mail's `/cart?cart=<id>` with `Customer-Token` alone. List: `GET /v1/me/approvals?status=requested|placed|declined|withdrawn` (an admin sees the company's).") }
     if has(served, "me.quotes") { line(mut out, "- Quotes: `GET /v1/me/quotes?status=offered`, then the quote's page.") }
     if has(served, "me.orders") { line(mut out, "- Orders: `GET /v1/me/orders?q=&status=&from=&to=` (admin: `company=true` for all, with `placed_by`; `past=true`: only orders imported from an older system); `q` matches number, PO number, job `reference` or product title. Show `po_number`, each line's `reference`, what is in `needs`.") }
     if has(served, "me.credit") { line(mut out, "- Store credit: `GET /v1/me/credit`, show `balances[].balance.display`.") }
@@ -519,20 +520,21 @@ priv fn addresses(mut out: str, facts: Facts, served: Vec<Served>, origin: str) 
     if has(served, "quotes.get") { pages.push(", `/quotes/{id}`") }
     if has(served, "auth.sign_in") { pages.push(", `/account`, `/sign-in`") }
     line(mut out, "$pages. Before a 404 ask `GET /v1/redirects?path=` (`to_path: null`: none). `/admin` is the shop's console: build no staff pages.")
-    line(mut out, "A second market or language goes in front (`/eu/fr/…`); `/` keeps the visitor's choice; add `hreflang` links.${if has(served, "carts.create") { " Set `<shop-cart base=\"/fr\">` to that path and send `page_base` on carts you make, so mails and the way back keep it." } else { "" }}")
+    // A shop with one of each is not told how to handle two.
+    if facts.store.name.is_empty() || facts.store.markets.len() > 1u64 || facts.store.locales.len() > 1u64 { line(mut out, "A second market or language goes in front (`/eu/fr/…`); `/` keeps the visitor's choice; add `hreflang` links.${if has(served, "carts.create") { " Set `<shop-cart base=\"/fr\">` to that path and send `page_base` on carts you make, so mails and the way back keep it." } else { "" }}") }
     if has(served, "products.list") { line(mut out, feeds(facts.store, origin)) }
     line(mut out, "\n### Every page\n")
     for must in every_page(served) { line(mut out, "- $must.") }
 }
 
 priv fn ending(mut out: str, served: Vec<Served>) {
-    line(mut out, "\n## Operations\n\nUnder `/v1`, by first part: `/x: POST /, GET /{id}` is `POST /v1/x` and `GET /v1/x/{id}`. A method holds for the paths after it.")
+    line(mut out, "\n## Operations\n\nUnder `/v1`, by first part: `/x: POST /, GET /{id}` is `POST /v1/x` and `GET /v1/x/{id}`. A method holds for later paths.")
     if has(served, "store.blueprint") { line(mut out, "`GET /v1/blueprint` lists the pages to build for this shop.\n") }
     out.push(storefront_ops(served))
     line(mut out, "\n## Before you call it done\n")
-    line(mut out, "- In a real browser at 390 and 1440 px: no sideways scroll, console errors, failed requests or jumps as it loads.")
+    line(mut out, "- At 390 and 1440 px in a browser: no sideways scroll, console errors, failed requests or load jumps.")
     line(mut out, "- Keyboard alone from list to paid order; every control labelled.")
-    line(mut out, "- A refused field says why beside it and keeps what was typed; loading, sold-out and empty states (basket too) are drawn.")
+    line(mut out, "- A refused field says why and keeps what was typed; loading, sold-out and empty states are drawn.")
     if has(served, "carts.checkout") { line(mut out, "- A declined card, then paid (the test pay step offers both); a reload after paying still shows the order.") }
     line(mut out, "- Every link and footer entry leads somewhere; every amount is a `display` from a reply.")
 }
@@ -599,10 +601,10 @@ priv fn write_guide(mut out: str, keyed: bool, known: Facts, served: Vec<Served>
     product_page(mut out, served)
     order_page(mut out, parts, served)
     account(mut out, known, served, parts)
-    trade(mut out, known, served)
+    trade(mut out, known, served, parts.cart && has(served, "carts.create"))
     rest(mut out, known, served)
-    if !ready_parts(parts, served).is_empty() { line(mut out, "\n## Writing your own basket, lens form or checkout\n\nOnly for a journey the ready parts cannot show, not for looks.") }
-    configure(mut out, known, served)
+    if !ready_parts(parts, served).is_empty() { line(mut out, "\n## Writing your own basket, lens form or checkout\n\nOnly for a journey they cannot show, not for looks.") }
+    configure(mut out, known, served, parts.secret)
     basket(mut out, known, served)
     checkout(mut out, known, served, parts.hosted)
     ending(mut out, served)

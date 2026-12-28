@@ -144,7 +144,9 @@ none. `start` gets the element's attributes as `attrs`; a change of one in `obse
 element is shown by the browser before any script; `config.first(element)` can fetch the same text
 instead. The host leaves it until the app draws and gives `data-state` to `start` as `drawn`, so
 that the app starts where the server left off. The lens form's `data-state` is the configurator
-document it was drawn from, and nothing else. A press made before the wasm is there is kept and
+document it was drawn from, and nothing else. The server cannot see the element's attributes: a
+site with `layout="form"` asks for `…/configurator?layout=form`, or the page moves when the app
+draws. A press made before the wasm is there is kept and
 told after `start`.
 
 ## Drawing
