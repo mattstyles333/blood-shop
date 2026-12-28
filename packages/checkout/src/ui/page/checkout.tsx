@@ -334,14 +334,20 @@ function OwnBasket() {
   const { Notice } = useParts();
   const { status, signIn, buyFor } = useCheckout();
   const [busy, setBusy] = useState(false);
+  const [refused, setRefused] = useState("");
   const own = status.missing.find((each) => each.code === "cart_not_for_company");
   if (!own) return null;
   const pick = (company: boolean) => {
     setBusy(true);
-    void buyFor(company).finally(() => setBusy(false));
+    setRefused("");
+    void buyFor(company).then((result) => {
+      if (!result.ok) setRefused(result.message || say("ck.down"));
+      setBusy(false);
+    });
   };
   return (
     <Notice tone="bad" role="alert" title={own.message}>
+      {refused && <p>{refused}</p>}
       {signIn.company && (
         <button type="button" className="bsc-quiet" disabled={busy} onClick={() => pick(true)}>
           {say("ck.forco", { co: signIn.company.name })}
