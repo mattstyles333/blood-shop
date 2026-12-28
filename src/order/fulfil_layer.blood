@@ -53,7 +53,7 @@ priv fn entered(tx: u64, id: str, line_id: str) -> Result<files.LineAnswers, htt
     }
 }
 
-priv fn take_phone(store: str, order: str, answers: Option<kit.Json>) needs { sql.Db } fails { sql.Error, http.Answered } {
+priv fn take_phone(store: str, order: str, answers: Option<kit.Json>) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
     let refused = kit.invalid([kit.field_error("answers", "invalid", "Without a line, send only answers.phone.")])
     let .Some(sent) = answers else { fail refused }
     let members: Map<str, str> = try { std.json.decode<Map<str, str>>(sent.text)? } catch { _ => fail refused }
@@ -61,7 +61,9 @@ priv fn take_phone(store: str, order: str, answers: Option<kit.Json>) needs { sq
     if members.len() != 1u64 { fail refused }
     let typed: str = phone.to_owned()
     if !phone_ok(typed) { fail kit.invalid([kit.field_error("answers.phone", "invalid", "Use a phone number.")]) }
-    let _ = sql"update orders set phone = $typed, updated_at = now() where store_id = $store and id = $order".exec()?
+    let changed = sql"update orders set phone = $typed, updated_at = now() where store_id = $store and id = $order
+        and phone is distinct from $typed".exec()?
+    if changed > 0i64 { emit_answered(order, .None, "phone", true, false)? }
 }
 
 pub layer FulfilApi.Live: FulfilApi needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, mail.Mailer } {

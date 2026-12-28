@@ -251,6 +251,19 @@ pub fn answer_line(order: str, line: str, sent: str, who: Answerer) needs { sql.
     let settled = closes(names, pd_left, pairs)
     ask_for_pd(store, order, line, pd_left)?
     settle_needs(store, order, line, settled, "answered")?
+    let still = open_steps(store, order, line)?
+    for name in names {
+        let ways: Vec<str> = [name.clone()]
+        for other in other_ways(name, pairs) { ways.push(other.clone()) }
+        emit_answered(order, .Some(line.clone()), name, !still.any({ f => ways.contains(f) }), false)?
+    }
+}
+
+/// The event `order.answered`: which question of which line got an answer (or was waived), and
+/// whether its need is now met. Never the answer. No line: the order's phone number.
+pub fn emit_answered(order: str, line: Option<str>, field: str, met: bool, waived: bool) needs { sql.Db, kit.Ctx } fails { sql.Error } {
+    let data: str = "{\"line_id\":${std.json.encode(line)},\"field\":${std.json.encode(field)},\"met\":$met,\"waived\":$waived}"
+    kit.emit("order.answered", "order", order, kit.json(data))?
 }
 
 /// The other ways of answering what `step` answers: the file a form is read from, or the forms
@@ -520,6 +533,7 @@ pub fn waive_step(order: str, line: str, step: str) needs { sql.Db, kit.Ctx } fa
                 join configurator_version v on v.store_id = l.store_id and v.id = l.configurator_version_id
                 cross join lateral jsonb_array_elements(v.doc -> 'steps') s
             where l.store_id = $store and l.id = $line and s ->> 'id' = $step)".exec()?
+    emit_answered(order, .Some(line.clone()), step, true, true)?
 }
 
 /// The shopper's `tracking` for their own parcel to the shop, while the item is awaited. It moves
