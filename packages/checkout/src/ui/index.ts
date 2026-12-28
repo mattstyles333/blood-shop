@@ -7,7 +7,7 @@ export type { Parts } from "./context.ts";
 export type { FieldProps, SelectProps } from "./parts/field.tsx";
 export type { ChoiceProps } from "./parts/choice.tsx";
 export type { MoneyProps } from "./parts/money.tsx";
-export type { LinesProps } from "./parts/lines.tsx";
+export type { LineExtraProps, LinesProps } from "./parts/lines.tsx";
 export type { NoticeProps } from "./parts/notice.tsx";
 export type { SheetProps } from "./parts/sheet.tsx";
 export { useParts } from "./context.ts";

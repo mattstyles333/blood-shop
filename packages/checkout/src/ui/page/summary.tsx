@@ -113,7 +113,7 @@ function CodeEntry() {
 
 export function Summary({ amount }: { amount: string | null }) {
   const say = useWords();
-  const { Money, Lines } = useParts();
+  const { Money, Lines, LineExtra } = useParts();
   const cart = useCart();
   const [open, setOpen] = useState(false);
   const lines = cart.lines;
@@ -153,6 +153,7 @@ export function Summary({ amount }: { amount: string | null }) {
           </svg>
         </button>
         {only && under && <p className="bsc-chosen">{under}</p>}
+        {only?.line && <LineExtra line={only.line} />}
       </div>
       {open && (
         <div className="bsc-open">

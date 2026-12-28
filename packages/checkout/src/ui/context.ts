@@ -2,7 +2,7 @@
 import { createContext, useContext } from "react";
 import type { Choice } from "./parts/choice.tsx";
 import type { Field, Select } from "./parts/field.tsx";
-import type { Lines } from "./parts/lines.tsx";
+import type { LineExtra, Lines } from "./parts/lines.tsx";
 import type { Money } from "./parts/money.tsx";
 import type { Notice } from "./parts/notice.tsx";
 import type { PayBar } from "./parts/paybar.tsx";
@@ -15,6 +15,7 @@ export interface Parts {
   Choice: typeof Choice;
   Money: typeof Money;
   Lines: typeof Lines;
+  LineExtra: typeof LineExtra;
   Notice: typeof Notice;
   Sheet: typeof Sheet;
   PayBar: typeof PayBar;
