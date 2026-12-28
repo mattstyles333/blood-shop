@@ -54,6 +54,10 @@ before it.
 A storefront with no checkout of its own sends the shopper to the `url` of `carts.checkout_link`:
 `/checkout/<storefront>` on the server (`PUBLIC_URL`), which draws these pages and works without
 script. `settings.checkout.own` true keeps the storefront's `/checkout` page instead.
+`return_url` is a page under the storefront's `urls`; while no live payment can be taken
+(`PAYMENTS_MODE` is not `live`), one on `http://localhost`, `127.0.0.1` or `[::1]`, on any port, too.
+The thank-you page, the order page and the end of a payment without an order lead back to it, else to
+the storefront's address, else nowhere.
 `settings.order_page` `own` sends a shopper who has paid, or whose payment is being checked, from the
 hosted order page to `<storefront url>/orders/{id}#token=…`; paying again stays on the hosted page.
 

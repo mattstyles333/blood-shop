@@ -23,6 +23,8 @@ export interface Config {
   key: string;
   locale: string;
   continueUrl: string;
+  /** The shop's address for "Back to the shop": empty leads nowhere, undefined adds nothing. */
+  shopUrl?: string | undefined;
   /** Where the basket's "Check out" leads. */
   checkoutUrl: string;
   /** `after_consent` or `never` for the basket drawer's wallet buttons; empty or `always` loads them at once. */
@@ -87,13 +89,18 @@ function read(brand: string | null): Store["brand"] | undefined {
   }
 }
 
+/** The shop's address of the element that draws the page. */
+function ShopUrl({ said, children }: { said: string | undefined; children: ReactNode }) {
+  return <ShellContext.Provider value={{ ...useShell(), shopUrl: said }}>{children}</ShellContext.Provider>;
+}
+
 /** The brand's colours are set on `.bsc`, which each element needs of its own. */
 function Frame({ one, first }: { one: Placed; first: boolean }) {
   const brand = useStore()?.brand ?? read(one.config.brand);
   const say = useWords();
   return (
     <div className={`bsc bsc-in-${one.kind}`} lang={say.locale} style={brand ? (variables(brand) as CSSProperties) : undefined}>
-      {PAGES[one.kind](one.config, first)}
+      <ShopUrl said={one.config.shopUrl}>{PAGES[one.kind](one.config, first)}</ShopUrl>
     </div>
   );
 }

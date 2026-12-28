@@ -7,6 +7,7 @@ import { useOrder, useStore, type UseOrder } from "../../react/index.ts";
 import type { Order } from "../../core/types.ts";
 import { useParts } from "../context.ts";
 import { MoneyBack } from "../parts/back.tsx";
+import { Leave } from "../parts/leave.tsx";
 import { useShell } from "../shop.tsx";
 import { chosen, Picture } from "../parts/lines.tsx";
 import { Skeleton } from "../page/checkout.tsx";
@@ -87,6 +88,7 @@ export function OrderPage({ order: asked, fresh }: OrderPageProps) {
         <Return order={order} use={use} />
         <Cancel order={order} use={use} onDone={() => head.current?.focus()} />
         <Contact />
+        <Back />
       </div>
     </div>
   );
@@ -366,6 +368,17 @@ function Cancel({ order, use, onDone }: { order: Order; use: UseOrder; onDone: (
           </div>
         </>
       )}
+    </section>
+  );
+}
+
+/** Only where the shop's address was given: a site with its own header has its own way. */
+function Back() {
+  const { shopUrl } = useShell();
+  if (!shopUrl) return null;
+  return (
+    <section>
+      <Leave className="bsc-link" />
     </section>
   );
 }

@@ -73,6 +73,10 @@ fills the box.
   `"never"` leaves them out, `"always"` (default) draws them. The checkout page has them in all three.
 - `<BloodShop head={false}>` leaves out our logo row on the checkout, the order page and the drawer,
   for a site that draws its own header around them.
+- `<BloodShop shopUrl="https://your.shop/">` adds "Back to the shop" to the thank-you page and the
+  order page, and uses it in place of "Continue shopping" where a payment ends without an order.
+  Empty leads nowhere; left out, nothing is added. The elements take it as `shop-url`; the server's
+  own checkout page sets it from the `return_url` it accepted, else the storefront's address.
 - A cancelled order says its number and, from `order.refunds`, how much goes back and where.
   `cancel()` that is refused, or whose answer is lost, reads the order and answers `ok: true` when it
   is cancelled, also when that was done elsewhere.
@@ -109,8 +113,8 @@ where each goes (`examples/checkout-html`; a whole shop: `examples/demo/site`):
 | Element | Shows | Attributes |
 | --- | --- | --- |
 | `<bloodshop-basket>` | A button with the count; it opens the drawer. So does an add by `cart.js` or the lens form on the same page, or `shop.cart.open()`. It stands in for `<shop-cart>`, which is hidden beside it. It has no way to add goods of its own. An add by `cart.js` that the shop has not answered (offline, or no reply for 5 seconds) is said beside it until it arrives or the next press. | `checkout-url` (`/checkout`), `drawer-wallets` (`always`, `after_consent` with `keep-tags` as the yes, `never`; the first basket element's holds) |
-| `<bloodshop-checkout>` | The checkout, then the thank you. | `continue-url` (`/`) |
-| `<bloodshop-order>` | The order named by the page's address: `/orders/<id>#token=…` as the shop's mails link it, or `?order=<id>`. Without one, the order this browser placed last. | `continue-url`, `order`, `order-token` |
+| `<bloodshop-checkout>` | The checkout, then the thank you. | `continue-url` (`/`), `shop-url` |
+| `<bloodshop-order>` | The order named by the page's address: `/orders/<id>#token=…` as the shop's mails link it, or `?order=<id>`. Without one, the order this browser placed last. | `continue-url`, `shop-url`, `order`, `order-token` |
 
 `locale` goes on any of them; the first element's holds for the page. All elements of a page share
 one basket. They are drawn in the page's own DOM, inside `.bsc`, and the styles are in the cascade

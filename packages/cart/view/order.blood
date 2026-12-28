@@ -761,6 +761,12 @@ priv fn claim_form(lang: cart.words.Lang, site: Site, v: OrderView) -> cart.html
     cart.html.el("details", [], [cart.html.el("summary", [], [cart.html.text(cart.words.word(lang, .ClaimH))]), form(post, "", inside)])
 }
 
+/// The way back to the shop. A bare `/` is what stands where the shop has no address: no link.
+priv fn back_to(lang: cart.words.Lang, site: Site) -> Option<cart.html.Html> {
+    if site.shop_url == "/" { return .None }
+    .Some(cart.html.el("a", [cart.html.attr("href", site.shop_url)], [cart.html.text(cart.words.filled(lang, .BackShop, [("shop", site.name.clone())]))]))
+}
+
 /// When an order still to be sent should leave, and ways on: the order's own address, which
 /// works after this checkout ends, and the shop.
 priv fn ways_on(lang: cart.words.Lang, site: Site, v: OrderView) -> cart.html.Html {
@@ -773,10 +779,12 @@ priv fn ways_on(lang: cart.words.Lang, site: Site, v: OrderView) -> cart.html.Ht
     let links: Vec<cart.html.Html> = []
     if v.parts is .Some((_, token)) {
         links.push(cart.html.el("a", [cart.html.attr("href", "${v.order_url}?open=${v.order.id}#token=$token")], [cart.html.text(cart.words.word(lang, .OrderLink))]))
-        links.push(cart.html.text(" · "))
     }
-    links.push(cart.html.el("a", [cart.html.attr("href", site.shop_url)], [cart.html.text(cart.words.filled(lang, .BackShop, [("shop", site.name.clone())]))]))
-    out.push(cart.html.el("p", [], links))
+    if back_to(lang, site) is .Some(link) {
+        if !links.is_empty() { links.push(cart.html.text(" · ")) }
+        links.push(link.clone())
+    }
+    if !links.is_empty() { out.push(cart.html.el("p", [], links)) }
     cart.html.join(out)
 }
 
@@ -1031,6 +1039,7 @@ pub fn order_page(lang: cart.words.Lang, site: Site, v: OrderView) -> str {
         body.push(delivery_to(lang, v))
     } else if o.status == .Cancelled {
         for part in cancelled(lang, site, v) { body.push(part.clone()) }
+        if back_to(lang, site) is .Some(link) { body.push(cart.html.el("p", [], [link.clone()])) }
     } else if o.status == .PendingPayment {
         // Read again where the money is taken.
         body.push(shop_notes(o.notes.clone(), cart.types.NotePlace.Pay))

@@ -4,6 +4,7 @@
  */
 import { saved } from "../../../../sdk/src/cart/net.ts";
 import { useParts } from "../ui/context.ts";
+import { Leave } from "../ui/parts/leave.tsx";
 import { OrderPage, useWords } from "../ui/index.ts";
 import type { Config } from "./app.tsx";
 
@@ -30,25 +31,19 @@ export function OrderElement({ config }: { config: Config }) {
       <div className="bsc-order">
         <Notice tone="bad" title={say("ck.nolink")}>
           <p>{say("ck.nolink.msg")}</p>
-          <Back to={config.continueUrl} />
+          <Leave className="bsc-link" continueUrl={config.continueUrl || "/"} />
         </Notice>
       </div>
     );
   return (
     <>
       <OrderPage {...(order && { order })} />
-      <p className="bsc-keep">
-        <Back to={config.continueUrl} />
-      </p>
+      {/* With the shop's address the order's page has its own way there. */}
+      {config.shopUrl === undefined && (
+        <p className="bsc-keep">
+          <Leave className="bsc-link" continueUrl={config.continueUrl || "/"} />
+        </p>
+      )}
     </>
-  );
-}
-
-function Back({ to }: { to: string }) {
-  const say = useWords();
-  return (
-    <a className="bsc-link" href={to || "/"}>
-      {say("empty.keep")}
-    </a>
   );
 }
