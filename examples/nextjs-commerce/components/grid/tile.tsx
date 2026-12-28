@@ -14,6 +14,7 @@ export function GridTileImage({
     title: string;
     amount: string;
     was?: string;
+    from?: boolean;
     currencyCode: string;
     position?: "bottom" | "center";
   };
@@ -43,6 +44,7 @@ export function GridTileImage({
           title={label.title}
           amount={label.amount}
           was={label.was}
+          from={label.from}
           currencyCode={label.currencyCode}
           position={label.position}
         />

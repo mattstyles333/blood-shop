@@ -39,8 +39,9 @@ function ThreeItemGridItem({
             position: size === "full" ? "center" : "bottom",
             title: item.title as string,
             was: item.compareAtPrice?.amount,
-            amount: item.priceRange.maxVariantPrice.amount,
-            currencyCode: item.priceRange.maxVariantPrice.currencyCode,
+            amount: item.priceRange.minVariantPrice.amount,
+            from: item.priceFrom,
+            currencyCode: item.priceRange.minVariantPrice.currencyCode,
           }}
         />
       </Link>

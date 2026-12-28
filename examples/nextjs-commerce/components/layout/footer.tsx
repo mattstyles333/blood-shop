@@ -4,6 +4,7 @@ import FooterMenu from "components/layout/footer-menu";
 import LogoSquare from "components/logo-square";
 import { getMenu } from "lib/bloodshop";
 import { shopEnv } from "lib/bloodshop/env";
+import { REPOSITORY } from "lib/constants";
 import { siteName } from "lib/utils";
 import { Suspense } from "react";
 
@@ -15,7 +16,7 @@ export default async function Footer() {
   const links = [
     ["API reference", `${publicUrl}/openapi.json`],
     ["llms.txt", `${publicUrl}/llms.txt`],
-    ["Source on GitHub", "https://github.com/mattstyles333/blood-shop"],
+    ["Source on GitHub", REPOSITORY],
   ] as const;
 
   return (
@@ -45,6 +46,15 @@ export default async function Footer() {
           <FooterMenu menu={menu} />
         </Suspense>
         <ul className="md:ml-auto">
+          <li>
+            <Link
+              className="block p-2 text-lg underline-offset-4 hover:text-black hover:underline md:text-sm dark:hover:text-neutral-300"
+              href="/agents"
+              prefetch={false}
+            >
+              Point your agent at this shop
+            </Link>
+          </li>
           {links.map(([title, href]) => (
             <li key={title}>
               <a

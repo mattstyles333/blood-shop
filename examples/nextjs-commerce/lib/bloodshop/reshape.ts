@@ -6,13 +6,16 @@ import type {
   Product as ShopProduct,
   ProductCard,
 } from "../../../../sdk/src/index";
+import { siteName } from "../utils";
 import type { Collection, Image, Money, Product } from "./types";
 
 const NO_IMAGE: Image = { url: "", altText: "", width: 0, height: 0 };
 const GONE = ["out_of_stock", "unavailable"];
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" };
 
-/** The template formats money itself, from major units. */
+/**
+ * The template formats money itself, from major units. No price is an empty `amount`, never 0.
+ */
 export function money(value: ShopMoney | null, currency = "GBP"): Money {
   const code = value?.currency ?? currency;
   const digits = new Intl.NumberFormat("en", {
@@ -20,14 +23,20 @@ export function money(value: ShopMoney | null, currency = "GBP"): Money {
     currency: code,
   }).resolvedOptions().maximumFractionDigits!;
   return {
-    amount: ((value?.amount ?? 0) / 10 ** digits).toFixed(digits),
+    amount: value ? (value.amount / 10 ** digits).toFixed(digits) : "",
     currencyCode: code,
   };
 }
 
 /** The `seo` object of a product or collection, as far as its texts were written. */
-export const seoTexts = (seo: unknown) =>
-  (seo ?? {}) as { title?: string; description?: string };
+export const seoTexts = (seo: unknown) => {
+  const texts = (seo ?? {}) as { title?: string; description?: string };
+  // The layout puts the site's name after every title: one already written there is dropped.
+  const suffix = ` | ${siteName}`;
+  return texts.title?.endsWith(suffix)
+    ? { ...texts, title: texts.title.slice(0, -suffix.length) }
+    : texts;
+};
 
 const compareAt = (price: Price) =>
   price.compare_at ? money(price.compare_at) : null;
@@ -63,6 +72,7 @@ export function reshapeCard(card: ProductCard, publicUrl: string): Product {
     descriptionHtml: "",
     options: [],
     priceRange: { maxVariantPrice: unit, minVariantPrice: unit },
+    priceFrom: card.price.status === "from",
     compareAtPrice: compareAt(card.price),
     variants: [],
     featuredImage: picture,
@@ -111,6 +121,7 @@ export function reshapeProduct(
   });
   const prices = variants
     .map((variant) => variant.price)
+    .filter((price) => price.amount !== "")
     .sort((a, b) => Number(a.amount) - Number(b.amount));
   const unit = money(product.price.unit);
   // Markdown or HTML, whichever the shop holds.
@@ -140,6 +151,9 @@ export function reshapeProduct(
       minVariantPrice: prices[0] ?? unit,
       maxVariantPrice: prices[prices.length - 1] ?? unit,
     },
+    priceFrom:
+      product.price.status === "from" ||
+      new Set(prices.map((price) => price.amount)).size > 1,
     compareAtPrice: compareAt(product.price),
     variants,
     featuredImage: images[0] ?? NO_IMAGE,

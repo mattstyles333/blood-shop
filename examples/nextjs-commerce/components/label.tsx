@@ -7,11 +7,13 @@ const Label = ({
   currencyCode,
   was,
   position = "bottom",
+  from,
 }: {
   title: string;
   amount: string;
   currencyCode: string;
   was?: string;
+  from?: boolean;
   position?: "bottom" | "center";
 }) => {
   return (
@@ -41,6 +43,7 @@ const Label = ({
         <Price
           className="flex-none rounded-full bg-blue-600 p-2 text-white"
           amount={amount}
+          from={from}
           currencyCode={currencyCode}
           currencyCodeClassName="hidden @[275px]/label:inline"
         />

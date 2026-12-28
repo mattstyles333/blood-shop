@@ -1,11 +1,11 @@
 "use client";
 
-import { useCart } from "@bloodshop/checkout/react";
 import { PlusIcon } from "@heroicons/react/24/outline";
 import clsx from "clsx";
 import { Product, ProductVariant } from "lib/bloodshop/types";
 import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
+import { intent, useShop } from "./provider";
 
 /** The variant the address's parameters name, or the only one there is. */
 export function useSelectedVariant(
@@ -21,8 +21,10 @@ export function useSelectedVariant(
 }
 
 export function AddToCart({ product }: { product: Product }) {
-  const { add } = useCart();
+  const { add, warm } = useShop();
   const variant = useSelectedVariant(product.variants);
+  const unpriced =
+    (variant?.price ?? product.priceRange.minVariantPrice).amount === "";
   const soldOut = variant ? !variant.availableForSale : !product.availableForSale;
   const disabled = soldOut || !product.buyable || !variant;
 
@@ -42,6 +44,7 @@ export function AddToCart({ product }: { product: Product }) {
     <button
       type="button"
       onClick={press}
+      {...intent(warm)}
       disabled={disabled}
       aria-label={!variant && !soldOut ? "Please select an option" : undefined}
       className={clsx(
@@ -56,8 +59,10 @@ export function AddToCart({ product }: { product: Product }) {
       )}
       {!product.buyable
         ? "Chosen With The Shop's Form"
-        : soldOut
-          ? "Out Of Stock"
+        : unpriced
+          ? "Price On Request"
+          : soldOut
+            ? "Out Of Stock"
           : "Add To Cart"}
     </button>
   );

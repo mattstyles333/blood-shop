@@ -9,7 +9,7 @@ import MobileMenu from "./mobile-menu";
 import Search, { SearchSkeleton } from "./search";
 
 export async function Navbar() {
-  const menu = await getMenu("main");
+  const menu = await getMenu("header");
 
   return (
     <nav className="relative flex items-center justify-between p-4 lg:px-6">

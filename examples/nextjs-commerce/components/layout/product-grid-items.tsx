@@ -22,8 +22,9 @@ export default function ProductGridItems({
               label={{
                 title: product.title,
                 was: product.compareAtPrice?.amount,
-                amount: product.priceRange.maxVariantPrice.amount,
-                currencyCode: product.priceRange.maxVariantPrice.currencyCode,
+                amount: product.priceRange.minVariantPrice.amount,
+                from: product.priceFrom,
+                currencyCode: product.priceRange.minVariantPrice.currencyCode,
               }}
               src={product.featuredImage?.url}
               fill

@@ -1,14 +1,16 @@
 "use client";
 
-import { useCart } from "@bloodshop/checkout/react";
 import OpenCart from "./open-cart";
-import { useOpenCart } from "./provider";
+import { intent, useShop } from "./provider";
 
 export function CartButton() {
-  const { count } = useCart();
-  const open = useOpenCart();
+  const { count, open, warm } = useShop();
   return (
-    <button aria-label={`Open cart, ${count} items`} onClick={open}>
+    <button
+      aria-label={`Open cart, ${count} items`}
+      onClick={open}
+      {...intent(warm)}
+    >
       <OpenCart quantity={count} />
     </button>
   );
