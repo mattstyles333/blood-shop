@@ -36,8 +36,8 @@ I want a small website I can run on this computer: a product list, a basket and 
           <CopyButton text={prompt} />
           {process.env.SHOP_PUBLISHABLE_KEY_FILE ? (
             <p className="text-sm text-neutral-500 dark:text-neutral-400">
-              The demo is emptied every night and gets a new key. If yours stops
-              working, copy the prompt again.
+              The demo is emptied every night, carts and orders with it. The key
+              stays the same.
             </p>
           ) : null}
           <ul className="flex flex-wrap gap-x-6 text-sm">

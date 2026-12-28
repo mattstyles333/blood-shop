@@ -94,7 +94,7 @@ fills the box.
 - `<BloodShop head={false}>` leaves out our logo row on the checkout, the order page and the drawer,
   for a site that draws its own header around them.
 - `<BloodShop shopUrl="https://your.shop/">` adds "Back to the shop" to the thank-you page and the
-  order page, and uses it in place of "Continue shopping" where a payment ends without an order.
+  order page, starts the policy links with its path (`/uk`), and uses it in place of "Continue shopping" where a payment ends without an order.
   Empty leads nowhere; left out, nothing is added. The elements take it as `shop-url`; the server's
   own checkout page sets it from the `return_url` it accepted, else the storefront's address.
 - A cancelled order says its number and, from `order.refunds`, how much goes back and where.
@@ -138,8 +138,9 @@ where each goes (`examples/checkout-html`; a whole shop: `examples/demo/site`):
 
 `locale` goes on any of them; the first element's holds for the page. All elements of a page share
 one basket. They are drawn in the page's own DOM, inside `.bsc`, and the styles are in the cascade
-layer `bsc`: a rule of the site's for a plain tag (`button{…}`) wins over them, so stop such rules
-there (`:where(button:not(.bsc *))`) or put them in a layer of their own that comes first. `checkout-ui.js` keeps its name and may be kept 5 minutes; it loads
+layer `bsc`. A site's rules for plain tags (`input{…}`, `button`, `a`, `ul li`) do not reach the
+elements these parts draw. Rules with a class, attribute, state or pseudo-element (`.bsc .bsc-button{…}`,
+`a:hover`, `::placeholder`), rules for `span`, `div` or `svg`, and `!important` still do. `head="false"` leaves out our logo row. `checkout-ui.js` keeps its name and may be kept 5 minutes; it loads
 `/checkout-ui/<hash>.js`, and a hash from before a deploy answers with the current file.
 
 The store setting `checkout_ui: "react"` makes the server's own checkout address serve the same page.

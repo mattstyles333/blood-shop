@@ -1,13 +1,13 @@
 /// What the server settles about a request's storefront and language, around the handler.
 namespace app
 
-/// The `locale` query parameter, when the query can be read.
-priv fn asked_locale(req: http.Request) -> Option<str> {
+/// A query parameter that is not empty, when the query can be read.
+priv fn asked(req: http.Request, wanted: str) -> Option<str> {
     let raw: str = std.bytes.to_str(req.query()) ?? ""
     if raw.len() == 0u64 { return .None }
     try {
         for (name, value) in http.parse_query_pairs(raw)? {
-            if name == "locale" && value.len() > 0u64 { return .Some(value.clone()) }
+            if name == wanted && value.len() > 0u64 { return .Some(value.clone()) }
         }
         .None
     } catch {
@@ -23,7 +23,7 @@ fn speak(mut who: kit.Caller, req: http.Request, pattern: str) {
         .None => [],
     }
     let accept: str = req.header("accept-language") ?? ""
-    who.asked_locale = asked_locale(req)
+    who.asked_locale = asked(req, "locale")
     who.accept_language = accept.clone()
     who.acts_on_holder = kit.acts_on_holder(req.head.method is http.Method.Post, pattern)
     who.locale = kit.choose_locale(who.asked_locale.clone(), accept, offered, who.store_locale)
@@ -74,7 +74,7 @@ priv fn form_brand() -> str needs { kit.Ctx, payment.Desk, sql.Db, sql.pg.Pg, st
 
 /// The product's configurator as the first view of `<shop-configurator>`, for `Accept: text/html`:
 /// the same reply, language, caller and cache rules, drawn.
-fn drawn_form(mut w: kit.Walk, html: bool) needs { kit.Ctx, payment.Desk, sql.Db, sql.pg.Pg, std.sys.Stdio } {
+fn drawn_form(mut w: kit.Walk, html: bool, layout: str) needs { kit.Ctx, payment.Desk, sql.Db, sql.pg.Pg, std.sys.Stdio } {
     if w.response.take() is .Some(res) {
         // One `Vary`: a second would replace the first.
         let out = res.with_header("Vary", "Accept, Accept-Language, Authorization, Customer-Token, Cart-Token, Order-Token, Quote-Token")
@@ -85,7 +85,7 @@ fn drawn_form(mut w: kit.Walk, html: bool) needs { kit.Ctx, payment.Desk, sql.Db
                 _ => "",
             }
             out.content_type = "text/html; charset=utf-8"
-            out.body = http.Body.Text(configure.first_view(json, kit.Ctx.locale(), form_brand()))
+            out.body = http.Body.Text(configure.first_view(json, kit.Ctx.locale(), form_brand(), layout))
         }
         w.response = .Some(move out)
     }

@@ -1,0 +1,77 @@
+/// The ready parts in full: the second page of the guide, `/llms/parts.md`. Pure, and like the
+/// guide it writes of a part or a call only where the server has it.
+namespace agent
+
+priv fn cart_js(mut out: str, served: Vec<Served>, hosted: bool) {
+    line(mut out, "\n## `cart.js`: `<shop-cart>`, buttons, `shop.cart`\n")
+    line(mut out, "Script tag: `data-key`, and `data-market`, `data-locale`, `data-api` (another server than the file's).")
+    line(mut out, "- `<shop-cart>` attributes: `base=\"/fr\"` (your path prefix, for links back), `signin=\"/sign-in\"` (its \"Sign in\" link, with `return_url`, default `/account`). Give it `display:inline-block;min-width:10em;min-height:48px`.")
+    line(mut out, "- Any element: `data-shop-add=\"SKU\"`, `data-shop-quantity`, `data-shop-title`, `data-shop-image` add to the basket on a press.")
+    line(mut out, "- `<shop-express sku=\"SKU\">` (or `variant`; `quantity`, `country`): Apple Pay or Google Pay for one product without choices.")
+    line(mut out, "- `/cart?cart=<id>` (approval mails link it): `<shop-cart>` on that page takes the basket up.")
+    line(mut out, "\n`shop` is `window.shop` in module scripts:\n")
+    line(mut out, "- `shop.cart.add({sku or variant, quantity, configuration, reference, title, image})` (`title`, `image` are shown until the server answers), `.open()`, `.close()`.")
+    line(mut out, "- `.state` (the cart as last read), `await .token()` (`{id, token}`), `.use({id, token} or a reorder's reply, {replace: true})` (never a second basket).")
+    line(mut out, "- `.on(\"change\"|\"added\"|\"refused\"|\"checkout\"|\"paid\"|\"ordered\"|\"discount\"|\"signin\", fn)`.")
+    if has(served, "auth.sign_in") {
+        line(mut out, "- `.signed_in(reply of POST /v1/auth/sessions)`: the parts use the customer and `reply.cart`. `.signed_out()` on sign-out and after `me.delete` (everything kept of the person goes). `.customer()` is the token for your own calls (keep no copy).")
+        if has(served, "me.company") { line(mut out, "- After `me.select_company`: `shop.cart.use(reply.cart, {replace: true})`, then `.refresh()` (prices are read again).") }
+        line(mut out, "- DOM event `shop:signin`: \"Sign in\" was pressed, or the session ended.")
+    }
+    if !hosted { line(mut out, "- Checkout goes to `/checkout?cart=<id>` on your site.") }
+}
+
+priv fn configurator(mut out: str) {
+    line(mut out, "\n## `configure.js`: `<shop-configurator>`\n")
+    line(mut out, "Script tag as `cart.js` (`data-key`, `data-market`, `data-locale`, `data-api`).")
+    line(mut out, "- `product=\"<handle>\"`, `variant=\"<sku>\"`, `quantity`, `signin=\"/sign-in\"`, `href` (where a press leads in a browser without WebAssembly).")
+    line(mut out, "- `layout=\"form\"`: job reference, quantity and \"Add and start the next job\".")
+    line(mut out, "- `line=\"<line id>\"` changes a basket line.")
+    line(mut out, "- `order=\"<order id>\" need=\"<needs[].field>\" line=\"<needs[].line_id>\" token=\"<order token>\"` (`token` for guests only): on your order page, asks what an order waits for.")
+    line(mut out, "- Shown before scripts run: put `GET /v1/products/{handle}/configurator` (`Accept: text/html`; `?layout=form` if the element has it) inside the element.")
+    line(mut out, "- DOM events: `shop:change` (`answers`, `total`, `complete`, `valid`), `shop:added`, `shop:refused` (`code`, `message`), `shop:answered` (`order_id`, `need`).")
+}
+
+priv fn colours(mut out: str) {
+    line(mut out, "\n## CSS variables of `<shop-cart>` and `<shop-configurator>`\n")
+    line(mut out, "Set them on the element: `--accent`, `--on-accent`, `--ink`, `--muted`, `--paper`, `--wash`, `--field`, `--line`, `--edge`, `--bad`, `--ok`, `--warn` (the last three also `-wash`), `--head-bg`, `--head-ink`, `--picture-bg`, `--shade`, `--font`, `--font-head`, `--radius`. Dark ground: `color-scheme:dark` and set `--ink` to `--edge`. The `<shop-cart>` button is `--basket-ink` (text, border; else `--accent`) on `--basket-paper` (else `--paper`): set both for a dark header.")
+}
+
+priv fn checkout_elements(mut out: str, origin: str, cart: bool) {
+    line(mut out, "\n## `checkout-ui.js`: `<bloodshop-basket>`, `<bloodshop-checkout>`, `<bloodshop-order>`\n")
+    line(mut out, "```\n<script type=\"module\" src=\"$origin/checkout-ui.js\" data-key=\"pk_…\"></script>\n```\n")
+    if cart { line(mut out, "**Load `cart.js` beside it** on every page that adds goods (`data-shop-add`, `shop.cart`, the lens form): these elements add none. `<bloodshop-basket>` stands in for `<shop-cart>`, and opens on an add and on `shop.cart.open()`. All share one basket. They do not read `?cart=`: for that, `<shop-cart>` on `/cart`.\n") }
+    line(mut out, "- Any of them: `key`, `url` (another server), `locale` (the first element's holds), `head=\"false\"` (no logo row of ours, under your own header). Each of these, and those below but `order`, `order-token`, `cart`, `cart-token`, `ask-tags`, `keep-tags`, may stand on the script tag as `data-<name>`.")
+    line(mut out, "- `<bloodshop-basket>`: `checkout-url` (default `/checkout`), `drawer-wallets` (`always`, `never`, `after_consent`).")
+    line(mut out, "- `<bloodshop-checkout>`: `continue-url` (default `/`), `shop-url` (your home, with its path, such as `https://your.shop/uk/`: adds \"Back to the shop\" and starts the policy links), `cart` with `cart-token` (a basket made elsewhere).")
+    line(mut out, "- `<bloodshop-order>`: `continue-url`, `shop-url`, `order`, `order-token`. It finds its order itself: `order`, else `?order=<id>`, else a path `/orders/<id>`; the token from `order-token`, else `#token=…`, as mails link it. With none, the order this browser placed last.")
+    line(mut out, "- Consent for `utm_` tags: `ask-tags` on an element in the page's HTML, `keep-tags` on the yes, `keep-tags=\"no\"` for no.")
+    line(mut out, "- They are drawn in your page's own DOM, inside `.bsc` (`<shop-cart>`, `<shop-configurator>` are in shadow roots). Reserve the basket button's room: `bloodshop-basket{display:inline-block;width:48px;height:48px}`.")
+    line(mut out, "- No DOM events of their own.")
+    line(mut out, "- Colours, fonts and corners are the store's brand (`GET /v1/store`); large pictures take `--bsc-picture-shape` (width by height) and `--bsc-picture-fit: cover`, on `.bsc`.")
+    line(mut out, "- A shop with a dark brand gets a light form, on purpose (the lens form keeps the dark ground). To change it: `.bsc{--bsc-paper:#111 !important;--bsc-ink:#eee !important;--bsc-scheme:dark !important}` (`!important`, as the brand's colours are set on the element).")
+    line(mut out, "- Your plain rules (`input {…}`, `button`, `a`, `p`, `img`, `ul li`…) do not reach inside; class, attribute, state and pseudo-element rules (`.bsc .bsc-button`, `a:hover`, `::placeholder`) and `span`, `div`, `svg` rules do (`.bsc .bsc-button {…}`).")
+    line(mut out, "- React: npm `@bloodshop/checkout`, `<BloodShop url publishableKey locale shopUrl head drawerWallets><CheckoutPage continueUrl /></BloodShop>`, with `@bloodshop/checkout/ui.css`.")
+}
+
+/// The page; `facts` is `.None` without a key.
+pub fn parts_page(facts: Option<Facts>, served: Vec<Served>, parts: Parts) -> str {
+    let name: str = match facts {
+        .Some(known) => known.store.name.clone(),
+        .None => "Blood Shop",
+    }
+    let out: str = ""
+    line(mut out, "# $name: the ready parts\n")
+    line(mut out, "The second page of `/llms.txt`. `SHOP` is the address you fetched it from.")
+    let cart: bool = parts.cart && has(served, "carts.create")
+    let configure: bool = parts.configure && has(served, "products.configure")
+    let hosted: bool = parts.hosted && has(served, "carts.checkout_link")
+    if cart { cart_js(mut out, served, hosted) }
+    if configure { configurator(mut out) }
+    if cart || configure { colours(mut out) }
+    if parts.react && has(served, "carts.create") { checkout_elements(mut out, if parts.origin.len() > 0u64 { parts.origin.clone() } else { "SHOP" }, cart) }
+    if hosted {
+        line(mut out, "\n## Hosted checkout\n\n`POST /v1/carts/<id>/checkout_link` `{\"return_url\":\"…\"}`; send the shopper to the reply's `url`. Nothing to build, order page included.")
+    }
+    out
+}

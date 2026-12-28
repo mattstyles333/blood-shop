@@ -34,15 +34,23 @@ export interface BloodShopProps extends CheckoutProviderProps {
   /**
    * Your shop's address. Given, "Back to the shop" leads there from the thank-you page, the order
    * page and where a payment ends without an order; empty, those pages lead nowhere. Left out, they
-   * are as without it, with "Continue shopping" to `continueUrl` where there is one.
+   * are as without it, with "Continue shopping" to `continueUrl` where there is one. Its path (`/uk`)
+   * also starts the links to the shop's own pages, such as the policies.
    */
   shopUrl?: string;
   /** The host's own page, inside the provider and outside our styles, beside e.g. a basket drawer. */
   around?: ReactNode;
 }
 
-export const ShellContext = createContext<{ bottomInset: number; head: boolean; drawerWallets: NonNullable<BloodShopProps["drawerWallets"]>; shopUrl?: string | undefined }>({ bottomInset: 0, head: true, drawerWallets: "always" });
+export const ShellContext = createContext<{ bottomInset: number; head: boolean; drawerWallets: NonNullable<BloodShopProps["drawerWallets"]>; shopUrl?: string | undefined; pagesUrl?: string | undefined }>({ bottomInset: 0, head: true, drawerWallets: "always" });
 export const useShell = () => useContext(ShellContext);
+
+/** A page of the shop from its path (`/pages/returns`): under `shopUrl`'s own path, such as `/uk`. */
+export function usePage(): (url: string) => string {
+  const { shopUrl, pagesUrl = shopUrl } = useShell();
+  const base = pagesUrl?.split(/[?#]/)[0]!.replace(/\/+$/, "") ?? "";
+  return (url) => (url.startsWith("/") && !url.startsWith("//") ? base + url : url);
+}
 
 const PARTS: Parts = { Field, Select, Choice, Money, Lines, LineExtra, Notice, Sheet, PayBar, Wallets };
 

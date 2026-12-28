@@ -59,6 +59,14 @@ export interface Shop {
      */
     llms(options?: CallOptions): Promise<Response>;
     /**
+     * The ready parts of `/llms.txt` in full, in Markdown.
+     * Their attributes, events, script calls and CSS variables.
+     * No key needed; with a key it is about that shop.
+     *
+     * `GET /llms/parts.md`. No key needed.
+     */
+    llms_parts(options?: CallOptions): Promise<Response>;
+    /**
      * The same guide as `/llms.txt`.
      *
      * `GET /v1/guide`. Any key of the store. Also reads the customer token.
@@ -332,6 +340,8 @@ export interface Shop {
       variant?: string;
       /** one of the market's currencies; left out, its first. */
       currency?: string;
+      /** with `Accept: text/html`, `form` draws the form of `<shop-configurator layout="form">`. */
+      layout?: string;
     }, options?: CallOptions): Promise<ResolvedDoc>;
     /**
      * Checks and prices one set of answers; a product without a configurator is priced on its
@@ -801,6 +811,9 @@ export interface Shop {
      * Chooses who the session acts for: one of the person's approved companies, or themselves.
      * The open cart in hand (`cart_id`, with its `Cart-Token`) moves to the chosen company when it is
      * this person's or nobody's and acts for no company yet. A company's cart never moves.
+     * Without `cart_id`, on a `trade` or `both` storefront, the person's own open cart here moves to
+     * the chosen company: the newest with goods, unless the company's cart is newer. The reply's
+     * `cart` is the one to go on with. Choosing yourself moves nothing.
      *
      * `POST /v1/me/company/select`. Any key of the store. Needs the customer token. Also reads the cart token.
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
@@ -845,7 +858,7 @@ export interface Shop {
      * Joins the company an invite is for.
      *
      * `POST /v1/me/invites/{id}/accept`. Any key of the store. Needs the customer token.
-     * @param id the invite.
+     * @param id the invite. A session that acted for nobody now acts for this company, and on a `trade` or `both` storefront the person's own open cart here moves to it, as `me.select_company` moves it: read the cart again. A buyer or admin acting for a company may not check out a person's own cart (blocker `cart_not_for_company`); a viewer may, as it stays theirs.
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
@@ -6331,6 +6344,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     cart_drawer: {"method":"GET","path":"/v1/cart_drawer","query":true,"tokens":["customer"]},
     checkout_words: {"method":"GET","path":"/v1/checkout_words","query":true,"tokens":["customer"]},
     llms: {"method":"GET","path":"/llms.txt","response":"raw"},
+    llms_parts: {"method":"GET","path":"/llms/parts.md","response":"raw"},
     guide: {"method":"GET","path":"/v1/guide","tokens":["customer"],"response":"raw"},
     blueprint: {"method":"GET","path":"/v1/blueprint","tokens":["customer"]},
     checkup: {"method":"GET","path":"/v1/admin/checkup","query":true},

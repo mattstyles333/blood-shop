@@ -576,6 +576,17 @@ at shutdown, and is `failed` after six. A delivery still waiting after three day
 (within ten minutes if it was never sent; one being retried, at its next failure or within about
 four days), so a dead endpoint's queue does not grow without limit.
 
+Two events of an order that carry rules of their own:
+
+- `order.cancelled`: once each time the order becomes `cancelled` (shopper, staff, expiry,
+  `carts.reopen`), written with the cancel; a refund that fails later is `refund.failed`. Units
+  taken off line by line are `order.lines_cancelled`, also the last ones: the order itself is not
+  cancelled by that.
+- `order.answered`: an answer given after ordering, or a question staff waived. `data` is
+  `line_id` (`null` for the order's phone number), `field` (the step ID), `met` (nothing is asked
+  there any more; `false` e.g. for a photo the shop still has to read) and `waived`. One event per
+  step sent. A replaced answer is `order.answer_replaced` (`line_id`, `field`).
+
 What a receiver is told:
 
 - A delivery is a `POST` of `{"id","type","created_at","subject":{"type","id"},"data"}`. A 2xx
@@ -1628,7 +1639,7 @@ of the bulk changes, as the key or person that planned it.
 
 ## What an agent reads: the guide, the blueprint, the checkup and MCP
 
-- `GET /llms.txt` and `/v1/guide` (Markdown), `/v1/blueprint`, `/v1/admin/checkup` and `bloodshop doctor <store>`. Pure text in `src/agent`; `src/app/agent.blood` gathers the facts by running operations with the caller's key.
+- `GET /llms.txt` and `/v1/guide` (Markdown), `/llms/parts.md` (the ready parts in full, keyless or with a key, like the guide), `/v1/blueprint`, `/v1/admin/checkup` and `bloodshop doctor <store>`. Pure text in `src/agent`; `src/app/agent.blood` gathers the facts by running operations with the caller's key.
 - A guide names only operations in `Operations.list()`, so a new operation appears when it is served.
 - `POST /mcp` (`src/app/mcp.blood`, `src/agent/mcp.blood`): stateless Streamable HTTP, 2026-07-28 and the `initialize` handshake. Tool names are operation IDs with underscores; schemas come from the OpenAPI document. A `pk_` key sees storefront tools, an `sk_` key the admin tools its scopes allow, and every call has HTTP's own scope check.
 - A secret key's `tools/list` is the ten common calls plus `find_operations`, `describe_operation` and `call_operation` (`agent.COMMON`, `mcp_tools.blood`); `?areas=catalog,orders` or `?areas=all` lists tools of their own. Rights are still checked where the operation runs. Each tool's line is made once at start and is the same for every key; a list is picked from them for the caller at each request, so nothing made for one key is kept.
