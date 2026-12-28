@@ -139,8 +139,8 @@ where each goes (`examples/checkout-html`; a whole shop: `examples/demo/site`):
 `locale` goes on any of them; the first element's holds for the page. All elements of a page share
 one basket. They are drawn in the page's own DOM, inside `.bsc`, and the styles are in the cascade
 layer `bsc`. A site's rules for plain tags (`input{…}`, `button`, `a`, `ul li`) do not reach the
-elements these parts draw; a rule with a class does (`.bsc .bsc-button{…}`), and so does
-`!important`. `head="false"` leaves out our logo row. `checkout-ui.js` keeps its name and may be kept 5 minutes; it loads
+elements these parts draw. Rules with a class, attribute, state or pseudo-element (`.bsc .bsc-button{…}`,
+`a:hover`, `::placeholder`), rules for `span`, `div` or `svg`, and `!important` still do. `head="false"` leaves out our logo row. `checkout-ui.js` keeps its name and may be kept 5 minutes; it loads
 `/checkout-ui/<hash>.js`, and a hash from before a deploy answers with the current file.
 
 The store setting `checkout_ui: "react"` makes the server's own checkout address serve the same page.

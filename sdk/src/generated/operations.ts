@@ -59,8 +59,8 @@ export interface Shop {
      */
     llms(options?: CallOptions): Promise<Response>;
     /**
-     * The ready parts of `/llms.txt` in full, in Markdown: attributes, events, script calls and
-     * CSS variables.
+     * The ready parts of `/llms.txt` in full, in Markdown.
+     * Their attributes, events, script calls and CSS variables.
      * No key needed; with a key it is about that shop.
      *
      * `GET /llms/parts.md`. No key needed.
