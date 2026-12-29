@@ -339,3 +339,75 @@ priv struct Matched {
     n: i64,
     id: str,
 }
+
+/// The distinct attribute and option codes currently referenced by one product's `product_facet`
+/// or `product_option` rows. Call before mutating or deleting the product so `prune_value_terms`
+/// only checks the codes that product could have orphaned.
+pub fn value_refs_of_product(store: str, product_id: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let found = sql"select coalesce(json_agg(distinct code order by code), '[]')::text
+        from (
+            select f.code
+            from product_row p
+            join product_facet x on x.store_id = $store and x.product_n = p.n
+            join facet_value f on f.store_id = $store and f.n = x.value_n
+            where p.store_id = $store and p.id = $product_id
+            union
+            select o.code
+            from product_option o
+            where o.store_id = $store and o.product_id = $product_id
+        ) refs".scalar<str>()?
+    try { std.json.decode<Vec<str>>(found)? } catch { _ => fail sql.Error.Decode }
+}
+
+/// Removes `search_term` rows with `kind = 'value'` for `store` and any `ref` in `refs` that are
+/// no longer backed by a live `product_facet`, `product_option_value`, `attribute` translation, or
+/// `product` translation. When `locale` is `Some`, only rows for that locale (`""` for the store's
+/// own language) are checked.
+pub fn prune_value_terms(store: str, refs: Vec<str>, locale: Option<str>) needs { sql.Db } fails { sql.Error } {
+    if refs.len() == 0u64 { return }
+    let ref_list = std.json.encode(refs)
+    let _ = sql"delete from search_term st
+        where st.store_id = $store
+            and st.kind = 'value'
+            and st.ref in (select jsonb_array_elements_text(${ref_list}::jsonb))
+            and (${locale}::text is null or st.locale = ${locale}::text)
+            and case when st.locale = '' then
+                not exists (
+                    select 1
+                    from facet_value f
+                    join product_facet x on x.store_id = $store and x.value_n = f.n
+                    where f.store_id = $store
+                        and md5(f.code) = md5(st.ref)
+                        and md5(f.value) = md5(st.value)
+                        and st.path = md5(f.value) || md5(f.value))
+                and not exists (
+                    select 1
+                    from product_option o
+                    join product_option_value v on v.store_id = o.store_id and v.option_id = o.id
+                    where o.store_id = $store
+                        and o.code = st.ref
+                        and v.code = st.value
+                        and st.path = md5(v.code) || md5(v.label))
+            else
+                not exists (
+                    select 1
+                    from attribute a
+                    join translation t on t.store_id = $store
+                        and t.resource_type = 'attribute'
+                        and t.resource_id = a.id
+                        and t.locale = st.locale
+                    where a.store_id = $store
+                        and a.code = st.ref
+                        and t.fields ? ('values.' || st.value)
+                        and st.path = md5(st.value) || md5(t.fields->>('values.' || st.value)))
+                and not exists (
+                    select 1
+                    from translation t
+                    join product p on p.store_id = $store and p.id = t.resource_id
+                    where t.store_id = $store
+                        and t.locale = st.locale
+                        and t.resource_type = 'product'
+                        and t.fields ? ('options.' || st.ref || '.values.' || st.value || '.label')
+                        and st.path = md5(st.value) || md5(t.fields->>('options.' || st.ref || '.values.' || st.value || '.label')))
+            end".exec()?
+}

@@ -274,3 +274,13 @@ priv fn delete_translation(store: str, kind: str, id: str, locale: str) -> bool 
     let rows = sql"delete from translation where store_id = $store and resource_type = $kind and resource_id = $id and locale = $locale".exec()?
     rows > 0
 }
+
+/// Option codes named by `options.<opt>.values.<val>.label` keys in a product's translation row.
+priv fn option_translation_refs(store: str, id: str, locale: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let found = sql"select coalesce(json_agg(distinct split_part(f.key, '.', 2) order by split_part(f.key, '.', 2)), '[]')::text
+        from translation t
+        cross join lateral jsonb_each_text(t.fields) f
+        where t.store_id = $store and t.resource_type = 'product' and t.resource_id = $id and t.locale = $locale
+            and f.key ~ '^options\\.[^.]+\\.values\\.[^.]+\\.label$'".scalar<str>()?
+    try { std.json.decode<Vec<str>>(found)? } catch { _ => fail sql.Error.Decode }
+}

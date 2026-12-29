@@ -148,6 +148,10 @@ priv fn save_product(store: str, handle: str, input: ProductInput) -> AdminProdu
         .Some(id) => stored_json(store, id)?,
         .None => "",
     }
+    let prev_refs: Vec<str> = match before_id {
+        .Some(id) => value_refs_of_product(store, id)?,
+        .None => [],
+    }
     upsert_product_row(store, handle, body, configurator)?
     let .Some(id) = lock_product(store, handle)? else { fail kit.refuse("internal", "The product was not saved.") }
     if open_goods(store, id, body)? is .Some(held) { fail kit.refuse("conflict", open_goods_words(held)) }
@@ -161,7 +165,10 @@ priv fn save_product(store: str, handle: str, input: ProductInput) -> AdminProdu
     let after = product_docs(store, std.json.encode(ids))?
     if after.len() != 1u64 { fail kit.refuse("internal", "The product was not saved.") }
     if std.json.encode(after[0u64]) != before {
-        if before.len() > 0u64 { bump_revision(store, id)? }
+        if before.len() > 0u64 {
+            bump_revision(store, id)?
+            prune_value_terms(store, prev_refs, .Some(""))?
+        }
         reindex(store, id, .None)?
         price.changed(store, [id.clone()])?
         kit.emit("product.updated", "product", id, kit.empty_object())?
@@ -182,6 +189,10 @@ pub layer text.ProductSearch.Catalog: text.ProductSearch needs { sql.Db } {
         // A product write that is under way commits first, so the document is made of its title.
         lock_product_id(store, product_id)?
         reindex(store, product_id, .Some(locale.clone()))?
+    }
+
+    fn translated_values(store: str, refs: Vec<str>, locale: str) fails { sql.Error } {
+        prune_value_terms(store, refs, .Some(locale.clone()))?
     }
 }
 
@@ -404,6 +415,7 @@ pub layer Catalog.Live: Catalog needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx
         let store = kit.need_scope("write")?
         try {
             let .Some(id) = delete_attribute_row(store, code)? else { fail missing("attribute") }
+            prune_value_terms(store, [code.clone()], .None)?
             kit.emit("attribute.deleted", "attribute", id, kit.empty_object())?
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
@@ -460,10 +472,13 @@ pub layer Catalog.Live: Catalog needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx
             lock_before_products(store)?
             let .Some(id) = lock_product(store, handle)? else { fail missing("product") }
             // Deleting an archived product again changes nothing and says nothing.
-            if !product_used(store, id)? {
+            let used = product_used(store, id)?
+            if !used {
                 if open_goods(store, id, "")? is .Some(held) { fail kit.refuse("conflict", open_goods_words(held)) }
             }
+            let prev_refs: Vec<str> = if !used { value_refs_of_product(store, id)? } else { [] }
             if remove_product(store, id)? {
+                if !used { prune_value_terms(store, prev_refs, .None)? }
                 price.changed(store, [id.clone()])?
                 kit.emit("product.deleted", "product", id, kit.empty_object())?
             }
