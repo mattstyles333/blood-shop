@@ -243,29 +243,36 @@ priv fn name_needs(id: str) needs { sql.Db } fails { sql.Error } {
     }
 }
 
-/// Ends the import in one transaction with its event.
+/// Ends the import in one transaction with its event, then refreshes catalog planner statistics
+/// when a non-dry-run import wrote rows.
 priv fn finish(job: Job, reason: str) needs { sql.Db, sql.pg.Pg, std.sys.Stdio } fails { sql.Error } {
     let tx = sql.Db.begin(sql.TxMode.Immediate)?
     let done = false
     defer {
         if !done { let _ = (try sql.Db.rollback(tx)).ok() }
     }
-    provide { sql.InTx(tx) } {
+    let written: i64 = provide { sql.InTx(tx) } {
         name_needs(job.id)?
-        if close(job.id, reason)? { announce(job)? }
+        if close(job.id, reason)? { announce(job)? } else { 0 }
     }
     sql.Db.commit(tx)?
     done = true
+    if !job.dry_run && written > 0 {
+        if (try analyze_catalog()) is .Err(e) {
+            std.sys.Stdio.eprintln("{\"level\":\"warn\",\"event\":\"import_analyze\",\"import\":\"${job.id}\",\"error\":${std.json.encode("$e")}}")
+        }
+    }
 }
 
-priv fn announce(job: Job) needs { sql.Db, sql.pg.Pg, std.sys.Stdio } fails { sql.Error } {
-    let .Some(import) = find(job.store_id, job.id)? else { return }
+priv fn announce(job: Job) -> i64 needs { sql.Db, sql.pg.Pg, std.sys.Stdio } fails { sql.Error } {
+    let .Some(import) = find(job.store_id, job.id)? else { return 0 }
     let data = "{\"status\":${std.json.encode(import.status)},\"dry_run\":${import.dry_run},\"rows\":${import.rows},\"written\":${import.written},\"unchanged\":${import.unchanged},\"failed\":${import.failed},\"warned\":${import.warned}}"
-    if import.dry_run { return }
+    if import.dry_run { return 0 }
     let who = kit.Caller { store_id: .Some(job.store_id.clone()) }
     provide { kit.Request(who, kit.Held {}, "", "", 0u64, kit.new_counts(), 0u64, kit.new_sending()) } {
         kit.emit("import.finished", "import", job.id, kit.json(data))?
     }
+    import.written
 }
 
 /// Counts a start of the line, unless another runner is at work on the import.
