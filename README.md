@@ -1,6 +1,6 @@
 # Blood Shop
 
-**Live demo:** <https://rustshop.stylez.us> (invented products, test payments, emptied every night).
+**Live demo:** <https://bloodshop.stylez.us> (invented products, test payments, emptied every night).
 
 A headless ecommerce server: you, or your coding agent, build the shop front, and it keeps the
 catalogue, prices, baskets and orders. It is one binary and one Postgres 17 database, written in
