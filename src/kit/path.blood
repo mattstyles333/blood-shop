@@ -52,34 +52,50 @@ priv fn words_of(path: str) -> Vec<str> {
     out
 }
 
-/// How alike two words are: 3 the same, 2 a letter or two wrong in a longer one, else 0.
+/// How alike two words are: 3 the same, 2 one edit off in a word of 4+ chars, 1 two edits off in
+/// a word of 6+ chars, else 0.
 priv fn alike(sent: str, held: str) -> u64 {
     if sent == held { return 3u64 }
-    if std.num.min<u64>(sent.len(), held.len()) < 3u64 || std.num.max<u64>(sent.len(), held.len()) < 4u64 { return 0u64 }
-    let allowed: u64 = if sent.len() < 6u64 { 1u64 } else { 2u64 }
-    if edits(sent, held) <= allowed { 2u64 } else { 0u64 }
+    let shortest: u64 = std.num.min<u64>(sent.len(), held.len())
+    let longest: u64 = std.num.max<u64>(sent.len(), held.len())
+    if shortest < 3u64 || longest < 4u64 { return 0u64 }
+    let off = edits(sent, held)
+    if off == 1u64 { return 2u64 }
+    if off == 2u64 && shortest >= 6u64 { return 1u64 }
+    0u64
 }
 
-/// How far `op` is from what was asked, smaller is closer; `.None` when no word is shared. First
-/// the words in common, then the same side (`/admin` or not), the words `op` has beyond them, a
-/// method that does the like, and a path about as long.
+/// How far `op` is from what was asked, smaller is closer; `.None` when there is not enough in
+/// common to suggest it. Exact word matches strictly outrank fuzzy ones; a single weak two-edit
+/// match never triggers a suggestion. Then the same side (`/admin` or not), the words `op` has
+/// beyond them, a method that does the like, and a path about as long.
 priv fn distance(method: str, path: str, words: Vec<str>, op: Served) -> Option<u64> {
     let held = words_of(op.path)
-    let shared: u64 = 0u64
+    let exact: u64 = 0u64
+    let fuzzy: u64 = 0u64
+    let weak: u64 = 0u64
     let extra: u64 = held.len()
     for word in words {
         let best: u64 = 0u64
         for h in held { best = std.num.max<u64>(best, alike(word, h)) }
-        shared += best
+        if best == 3u64 { exact += 1u64 } else if best == 2u64 { fuzzy += 1u64 } else if best == 1u64 { weak += 1u64 }
         if best > 0u64 && extra > 0u64 { extra -= 1u64 }
     }
-    if shared == 0u64 { return .None }
+    if exact == 0u64 && fuzzy == 0u64 && weak < 2u64 { return .None }
     let side: u64 = if admin_path(path) == admin_path(op.path) { 0u64 } else { 1u64 }
     let other: u64 = if op.method == method { 0u64 } else if method == "GET" || op.method == "GET" { 2u64 } else if op.method == "DELETE" { 3u64 } else { 1u64 }
     let a: u64 = resource(path).len()
     let b: u64 = resource(op.path).len()
     let longer: u64 = if a > b { a - b } else { b - a }
-    .Some((100u64 - std.num.min<u64>(shared, 99u64)) * 100000u64 + side * 10000u64 + std.num.min<u64>(extra, 9u64) * 1000u64 + other * 100u64 + std.num.min<u64>(longer, 99u64))
+    .Some(
+        (20u64 - std.num.min<u64>(exact, 20u64)) * 1000000000u64
+        + (20u64 - std.num.min<u64>(fuzzy, 20u64)) * 10000000u64
+        + (20u64 - std.num.min<u64>(weak, 20u64)) * 100000u64
+        + side * 10000u64
+        + std.num.min<u64>(extra, 9u64) * 1000u64
+        + other * 100u64
+        + std.num.min<u64>(longer, 99u64)
+    )
 }
 
 priv fn offer(op: Served) -> str { "`${op.method} ${op.path}` (${op.about})" }

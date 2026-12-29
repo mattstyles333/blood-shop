@@ -413,8 +413,8 @@ GET that writes (`files` admin reads, `GET /v1/admin/events`). The server does n
 service has no such function. The handler uses `kit.tx`:
 
 ```blood
-    let (table, _) = http.internal.layout_mount<Orders.Routes>(w.base, 0u8)
-    kit.serve<Orders.Routes>(mut w, move table, { () -> http.ApiContract => Orders.contract() }, { () -> Vec<kit.OpDoc> => Orders.docs() }, ["orders_pay"]) { mut at =>
+    let (table, _) = http.internal.layout_mount<Orders.Http.Routes>(w.base, 0u8)
+    kit.serve<Orders.Http.Routes>(mut w, move table, { () -> http.ApiContract => Orders.Http.contract() }, { () -> Vec<kit.OpDoc> => Orders.docs() }, ["orders_pay"]) { mut at =>
         answer(mut at)
     }
 ```
