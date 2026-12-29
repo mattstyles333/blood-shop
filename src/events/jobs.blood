@@ -33,18 +33,54 @@ priv fn number_events_job() -> u64 needs { sql.Db } fails { sql.Error } {
     std.num.max(number_events()?, 0i64).to_u64()
 }
 
+/// Most batches one call of a `purge_old_data` step runs before returning.
+priv const PURGE_MAX_BATCHES: u64 = 10u64
+
+/// Runs one `purge_old_data` step while its batch comes back full (`batch` or more), up to
+/// `PURGE_MAX_BATCHES` times. An error is logged and stops only this step, returning `.None`.
+priv fn purge_step(step: str, batch: u64, work: || -> Result<u64, sql.Error> from { work }) -> Option<u64> needs { std.sys.Stdio } {
+    let total: u64 = 0u64
+    for _ in 0u64..PURGE_MAX_BATCHES {
+        match work() {
+            .Ok(n) => {
+                total += n
+                if n < batch { return .Some(total) }
+            },
+            .Err(e) => {
+                std.sys.Stdio.eprintln("{\"level\":\"warn\",\"event\":\"job\",\"job\":\"purge_old_data\",\"step\":\"$step\",\"error\":\"$e\"}")
+                return .None
+            },
+        }
+    }
+    .Some(total)
+}
+
 /// Old personal data of every store: files, private answers and saved prescriptions whose time is
-/// up, baskets 30 days untouched, and sign-ins 30 days expired. One batch of each, each in its own
-/// transaction; the time is written down only when all of them went through.
-priv fn purge_old_data() -> u64 needs { sql.Db } fails { sql.Error } {
-    let baskets: u64 = sql.tx_write { mut t =>
-        provide { sql.InTx(t.id()) } { cart.purge_baskets(100u64)? }
-    }?
-    let sign_ins: u64 = people.purge_sessions()? + staff.purge_sessions()?
-    let files: files.Purged = sql.tx_write { mut t =>
-        provide { sql.InTx(t.id()) } { files.purge_due(100u64)? }
-    }?
-    let done: u64 = files.checked + baskets + sign_ins
-    let _ = sql"update purge_run set ran_at = now() where ran_at < now() - interval '1 minute'".exec()?
+/// up, baskets 30 days untouched, and sign-ins 30 days expired. Each step runs batches in their own
+/// transactions while a batch comes back full (up to `PURGE_MAX_BATCHES` batches), and a failure
+/// in one step is logged without skipping the rest. `purge_run` advances only when every step
+/// succeeded.
+priv fn purge_old_data() -> u64 needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+    let baskets = purge_step("baskets", 100u64, { =>
+        try {
+            sql.tx_write { mut t =>
+                provide { sql.InTx(t.id()) } { cart.purge_baskets(100u64)? }
+            }?
+        }
+    })
+    let customers = purge_step("customer_sessions", 200u64, { => try { people.purge_sessions()? } })
+    let admins = purge_step("staff_sessions", 200u64, { => try { staff.purge_sessions()? } })
+    let files = purge_step("files", 100u64, { =>
+        try {
+            let purged: files.Purged = sql.tx_write { mut t =>
+                provide { sql.InTx(t.id()) } { files.purge_due(100u64)? }
+            }?
+            purged.checked
+        }
+    })
+    let done: u64 = (baskets ?? 0u64) + (customers ?? 0u64) + (admins ?? 0u64) + (files ?? 0u64)
+    if baskets is .Some(_) && customers is .Some(_) && admins is .Some(_) && files is .Some(_) {
+        let _ = sql"update purge_run set ran_at = now() where ran_at < now() - interval '1 minute'".exec()?
+    }
     done
 }
