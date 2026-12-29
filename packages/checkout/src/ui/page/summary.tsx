@@ -153,7 +153,7 @@ export function Summary({ amount }: { amount: string | null }) {
           </svg>
         </button>
         {only && under && <p className="bsc-chosen">{under}</p>}
-        {only?.line && <LineExtra line={only.line} />}
+        {only?.line && !open && <LineExtra line={only.line} />}
       </div>
       {open && (
         <div className="bsc-open">
