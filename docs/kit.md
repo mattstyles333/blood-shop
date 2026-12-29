@@ -73,7 +73,8 @@ priv fn answer(mut at: http.At<Notes.Http.Routes>) -> http.Response needs { sql.
 }
 
 pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
-    kit.serve<Notes.Http.Routes>(mut w, { () -> http.ApiContract => Notes.Http.contract() }, { () -> Vec<kit.OpDoc> => Notes.docs() }, []) { mut at =>
+    let (table, _) = http.internal.layout_mount<Notes.Http.Routes>(w.base, 0u8)
+    kit.serve<Notes.Http.Routes>(mut w, move table, { () -> http.ApiContract => Notes.Http.contract() }, { () -> Vec<kit.OpDoc> => Notes.docs() }, []) { mut at =>
         answer(mut at)
     }
 }
@@ -412,7 +413,8 @@ GET that writes (`files` admin reads, `GET /v1/admin/events`). The server does n
 service has no such function. The handler uses `kit.tx`:
 
 ```blood
-    kit.serve<Orders.Routes>(mut w, { () -> http.ApiContract => Orders.contract() }, { () -> Vec<kit.OpDoc> => Orders.docs() }, ["orders_pay"]) { mut at =>
+    let (table, _) = http.internal.layout_mount<Orders.Routes>(w.base, 0u8)
+    kit.serve<Orders.Routes>(mut w, move table, { () -> http.ApiContract => Orders.contract() }, { () -> Vec<kit.OpDoc> => Orders.docs() }, ["orders_pay"]) { mut at =>
         answer(mut at)
     }
 ```
