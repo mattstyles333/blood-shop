@@ -61,7 +61,7 @@ pub struct Sending {
 priv fn drop_free(mut held: Vec<Sending>, over: |Sending| -> bool from { over }) {
     let i: u64 = 0u64
     while i < held.len() {
-        if (held[i].loaded || held[i].bytes == 0u64) && over(held[i]) {
+        if (held[i].loaded || (!held[i].feed && held[i].bytes == 0u64)) && over(held[i]) {
             try { let _ = held.remove(i)? } catch { _ => () }
         } else {
             i += 1u64
@@ -167,7 +167,17 @@ pub fn hang_up(mut held: Vec<Sending>, request: u64) {
     for i in 0u64..held.len() {
         if held[i].request == request { held[i].gone = true }
     }
-    drop_free(mut held, |s: Sending| -> bool { s.gone && (s.loaded || s.bytes == 0u64) })
+    drop_free(mut held, |s: Sending| -> bool { s.gone && (s.loaded || (!s.feed && s.bytes == 0u64)) })
+}
+
+/// Whether a feed request has already disconnected or is no longer held.
+pub fn feed_gone(shared: std.sync.Shared<std.sync.Mutex<Vec<Sending>>>, request_id: u64) -> bool {
+    std.sync.Shared.with_mutex(shared, |mut list: Vec<Sending>| -> bool {
+        for i in 0u64..list.len() {
+            if list[i].request == request_id { return list[i].gone }
+        }
+        true
+    })
 }
 
 /// A new request on `slot`: whatever that slot had before is over.
