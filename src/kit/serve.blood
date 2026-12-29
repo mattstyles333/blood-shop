@@ -19,6 +19,10 @@ pub struct Route {
     /// Which `kit.serve` call mounted it, and that service's first route ID.
     pub service: u32,
     pub base: u32,
+    /// Whether this service may read the store's own payment settings (`payment.StoreDesk`).
+    pub load_payment: bool = true,
+    /// Whether this service may read the store's own mail transport (`mail.StoreMailer`).
+    pub load_mail: bool = true,
 }
 
 /// Carries either the collection of routes (at start) or one request (in a worker).
@@ -34,6 +38,9 @@ pub struct Walk {
     pub service: u32 = 0u32,
     pub base: u32 = 0u32,
     pub response: Option<http.Response> = .None,
+    /// Applied to routes collected while active; defaults to true so new domains stay safe.
+    pub load_payment: bool = true,
+    pub load_mail: bool = true,
 }
 
 pub fn operation_id(name: str) -> str {
@@ -46,6 +53,17 @@ pub fn operation_id(name: str) -> str {
         },
         .None => name.clone(),
     }
+}
+
+/// True when the next service must be built and mounted: always at start while collecting
+/// routes, and during a request only when `w.services == w.service`. Advances `w.services` when
+/// skipping so callers avoid `http.internal.layout_mount` and its closures for other services.
+pub fn mount_next(mut w: Walk) -> bool {
+    if w.req.is_none() || w.services == w.service {
+        return true
+    }
+    w.services = w.services + 1u32
+    false
 }
 
 /// Mounts one service. `contract` and `docs` are only called at start; `run` provides the
@@ -109,6 +127,8 @@ priv fn collect(mut w: Walk, service: u32, contract: http.ApiContract, docs: Vec
             own_tx: own_tx.contains(docs[i].name),
             service,
             base,
+            load_payment: w.load_payment,
+            load_mail: w.load_mail,
         })
         i += 1u64
     }

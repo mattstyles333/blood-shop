@@ -154,6 +154,10 @@ pub struct Plan {
     pub versioned: bool,
     /// For such a write: the read of the same record.
     pub reading: Option<Reading>,
+    /// Whether this route may read the store's own payment settings (`payment.StoreDesk`).
+    pub load_payment: bool,
+    /// Whether this route may read the store's own mail transport (`mail.StoreMailer`).
+    pub load_mail: bool,
 }
 
 priv fn changes(method: http.Method) -> bool {
@@ -203,6 +207,8 @@ priv fn plans_of(routes: Vec<kit.Route>) -> Vec<Plan> {
             see: kit.described(route),
             versioned: single_read(route) && kit.admin_path(route.ep.path) && routes.any({ r => r.ep.path == route.ep.path && changes(r.ep.method) }),
             reading: reading_of(routes, route),
+            load_payment: route.load_payment && !(route.operation == "products.list" || route.operation == "collections.list" || route.operation == "collections.get" || route.operation == "attributes.list"),
+            load_mail: route.load_mail,
         })
     }
     plans
@@ -500,10 +506,20 @@ priv fn broken(e: sql.Error) -> Done needs { sql.pg.Pg, std.sys.Stdio } {
 /// `unplanned` is what `rehearse_plan` refused, answered in the handler's place.
 priv fn serve_as(plan: Plan, mut req: http.Request, move who: kit.Caller, api_key: str, txn: kit.Txn, secret: str, behind_proxy: bool, counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, request: u64, sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>, outer_client: Option<str>, move unplanned: Option<http.Response>) -> Done needs { sql.Db, sql.pg.Pg, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } fails { sql.Error } {
     let store: str = (who.store_id ?? "").clone()
-    if store.len() == 0u64 { return serve_scoped(plan, mut req, who, api_key, txn, secret, behind_proxy, counts, request, sending, outer_client, unplanned)? }
-    let own: payment.Settings = payment.store_settings(payment.Desk.base(), store)?
+    if store.len() == 0u64 || (!plan.load_payment && !plan.load_mail) {
+        return serve_scoped(plan, mut req, who, api_key, txn, secret, behind_proxy, counts, request, sending, outer_client, unplanned)?
+    }
+    if plan.load_payment && plan.load_mail {
+        let own: payment.Settings = payment.store_settings(payment.Desk.base(), store)?
+        let sends = mail.transport_for(mail.Mailer.installation(), store)?
+        return provide { payment.StoreDesk(own), mail.StoreMailer(sends) } { serve_scoped(plan, mut req, who, api_key, txn, secret, behind_proxy, counts, request, sending, outer_client, unplanned)? }
+    }
+    if plan.load_payment {
+        let own: payment.Settings = payment.store_settings(payment.Desk.base(), store)?
+        return provide { payment.StoreDesk(own) } { serve_scoped(plan, mut req, who, api_key, txn, secret, behind_proxy, counts, request, sending, outer_client, unplanned)? }
+    }
     let sends = mail.transport_for(mail.Mailer.installation(), store)?
-    provide { payment.StoreDesk(own), mail.StoreMailer(sends) } { serve_scoped(plan, mut req, who, api_key, txn, secret, behind_proxy, counts, request, sending, outer_client, unplanned)? }
+    provide { mail.StoreMailer(sends) } { serve_scoped(plan, mut req, who, api_key, txn, secret, behind_proxy, counts, request, sending, outer_client, unplanned)? }
 }
 
 /// `serve_as` with the desk already set to the store's own provider accounts.
