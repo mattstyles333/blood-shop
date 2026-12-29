@@ -2,27 +2,38 @@
 namespace find
 
 pub fn baskets_rows(store: str, ids: str, order: sql.Query) -> Vec<Basket> needs { sql.Db } fails { sql.Error } {
-    sql"select c.id as id,
+    sql"with wanted as (select string_to_array($ids, ',') as ids),
+        line_totals as (
+            select l.store_id, l.cart_id,
+                count(*)::bigint as lines,
+                coalesce(sum(coalesce(l.fixed_unit_amount, l.custom_unit_amount, l.seen_unit_amount, 0) * l.quantity + coalesce(l.fixed_line_charge, l.seen_line_charge, 0)), 0)::bigint as value
+            from cart_line l, wanted w
+            where l.store_id = $store and l.cart_id = any(w.ids)
+            group by l.store_id, l.cart_id
+        )
+        select c.id as id,
             c.status as status,
             c.email::text as email,
             c.customer_id as customer_id,
             c.company_id as company_id,
-            (select count(*) from cart_line l where l.store_id = c.store_id and l.cart_id = c.id) as lines,
-            (select coalesce(sum(coalesce(l.fixed_unit_amount, l.custom_unit_amount, l.seen_unit_amount, 0) * l.quantity + coalesce(l.fixed_line_charge, l.seen_line_charge, 0)), 0)::bigint from cart_line l where l.store_id = c.store_id and l.cart_id = c.id) as value,
+            coalesce(lt.lines, 0)::bigint as lines,
+            coalesce(lt.value, 0)::bigint as value,
             c.currency as currency,
             c.po_number as po_number,
             c.order_id as order_id,
             to_jsonb(c.created_at) #>> '{}' as created_at,
             to_jsonb(c.updated_at) #>> '{}' as updated_at,
             to_jsonb(c.expires_at) #>> '{}' as expires_at
-        from cart c where c.store_id = $store
-            and (c.id) = any(string_to_array($ids, ',')) order by ${order}".query_as<Basket>()?
+        from cart c
+        join wanted w on c.id = any(w.ids)
+        left join line_totals lt on lt.store_id = c.store_id and lt.cart_id = c.id
+        where c.store_id = $store order by ${order}".query_as<Basket>()?
 }
 
 pub fn payments_rows(store: str, ids: str, order: sql.Query) -> Vec<PaymentRecord> needs { sql.Db } fails { sql.Error } {
     sql"select p.id as id,
             p.order_id as order_id,
-            (select o.number from orders o where o.store_id = p.store_id and o.id = p.order_id) as order_number,
+            o.number as order_number,
             p.provider as provider,
             p.method as method,
             case when p.status = 'held' then 'authorised' else p.status end as status,
@@ -34,7 +45,9 @@ pub fn payments_rows(store: str, ids: str, order: sql.Query) -> Vec<PaymentRecor
             p.late as late,
             to_jsonb(p.created_at) #>> '{}' as created_at,
             to_jsonb(p.updated_at) #>> '{}' as updated_at
-        from payment p where p.store_id = $store
+        from payment p
+        left join orders o on o.store_id = p.store_id and o.id = p.order_id
+        where p.store_id = $store
             and (p.id) = any(string_to_array($ids, ',')) order by ${order}".query_as<PaymentRecord>()?
 }
 
@@ -43,7 +56,7 @@ pub fn refunds_rows(store: str, ids: str, order: sql.Query) -> Vec<RefundRecord>
             r.payment_id as payment_id,
             r.order_id as order_id,
             r.amount as amount,
-            (select p.currency from payment p where p.store_id = r.store_id and p.id = r.payment_id) as currency,
+            p.currency as currency,
             r.reason as reason,
             r.status as status,
             r.by_hand as by_hand,
@@ -51,24 +64,37 @@ pub fn refunds_rows(store: str, ids: str, order: sql.Query) -> Vec<RefundRecord>
             r.provider_ref as provider_ref,
             to_jsonb(r.created_at) #>> '{}' as created_at,
             to_jsonb(r.updated_at) #>> '{}' as updated_at
-        from refund r where r.store_id = $store
+        from refund r
+        left join payment p on p.store_id = r.store_id and p.id = r.payment_id
+        where r.store_id = $store
             and (r.id) = any(string_to_array($ids, ',')) order by ${order}".query_as<RefundRecord>()?
 }
 
 pub fn shipments_rows(store: str, ids: str, order: sql.Query) -> Vec<ShipmentRecord> needs { sql.Db } fails { sql.Error } {
-    sql"select s.id as id,
+    sql"with wanted as (select string_to_array($ids, ',') as ids),
+        ship_units as (
+            select l.store_id, l.shipment_id,
+                coalesce(sum(l.quantity), 0)::bigint as units
+            from shipment_line l, wanted w
+            where l.store_id = $store and l.shipment_id = any(w.ids)
+            group by l.store_id, l.shipment_id
+        )
+        select s.id as id,
             s.order_id as order_id,
-            (select o.number from orders o where o.store_id = s.store_id and o.id = s.order_id) as order_number,
+            o.number as order_number,
             s.status as status,
             s.carrier as carrier,
             s.tracking_number as tracking_number,
             s.tracking_url as tracking_url,
-            (select coalesce(sum(l.quantity), 0)::bigint from shipment_line l where l.store_id = s.store_id and l.shipment_id = s.id) as units,
+            coalesce(su.units, 0)::bigint as units,
             to_jsonb(s.shipped_at) #>> '{}' as shipped_at,
             to_jsonb(s.delivered_at) #>> '{}' as delivered_at,
             to_jsonb(s.updated_at) #>> '{}' as updated_at
-        from shipment s where s.store_id = $store
-            and (s.id) = any(string_to_array($ids, ',')) order by ${order}".query_as<ShipmentRecord>()?
+        from shipment s
+        join wanted w on s.id = any(w.ids)
+        left join orders o on o.store_id = s.store_id and o.id = s.order_id
+        left join ship_units su on su.store_id = s.store_id and su.shipment_id = s.id
+        where s.store_id = $store order by ${order}".query_as<ShipmentRecord>()?
 }
 
 pub fn files_rows(store: str, ids: str, order: sql.Query) -> Vec<FileRecord> needs { sql.Db } fails { sql.Error } {
@@ -102,13 +128,15 @@ pub fn past_orders_rows(store: str, ids: str, order: sql.Query) -> Vec<PastOrder
 pub fn stock_alerts_rows(store: str, ids: str, order: sql.Query) -> Vec<StockAlertRecord> needs { sql.Db } fails { sql.Error } {
     sql"select a.id as id,
             a.variant_id as variant_id,
-            (select v.sku::text from variant v where v.store_id = a.store_id and v.id = a.variant_id) as sku,
+            v.sku::text as sku,
             a.email::text as email,
             a.locale as locale,
             a.status as status,
             to_jsonb(a.created_at) #>> '{}' as created_at,
             to_jsonb(a.queued_at) #>> '{}' as queued_at
-        from stock_alert a where a.store_id = $store
+        from stock_alert a
+        left join variant v on v.store_id = a.store_id and v.id = a.variant_id
+        where a.store_id = $store
             and (a.id) = any(string_to_array($ids, ',')) order by ${order}".query_as<StockAlertRecord>()?
 }
 
@@ -122,12 +150,14 @@ pub fn mail_stops_rows(store: str, ids: str, order: sql.Query) -> Vec<MailStop> 
 
 pub fn discount_uses_rows(store: str, ids: str, order: sql.Query) -> Vec<DiscountUse> needs { sql.Db } fails { sql.Error } {
     sql"select u.discount_id as discount_id,
-            (select k.code::text from discount_code k where k.store_id = u.store_id and k.id = u.discount_code_id) as code,
+            k.code::text as code,
             u.order_id as order_id,
             u.customer_email::text as email,
             u.amount as amount,
             to_jsonb(u.created_at) #>> '{}' as created_at
-        from discount_use u where u.store_id = $store and u.order_id = any(array(select split_part(x, ':', 2) from unnest(string_to_array($ids, ',')) x))
+        from discount_use u
+        left join discount_code k on k.store_id = u.store_id and k.id = u.discount_code_id
+        where u.store_id = $store and u.order_id = any(array(select split_part(x, ':', 2) from unnest(string_to_array($ids, ',')) x))
             and (u.discount_id || ':' || u.order_id) = any(string_to_array($ids, ',')) order by ${order}".query_as<DiscountUse>()?
 }
 
