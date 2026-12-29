@@ -187,15 +187,15 @@ pub struct Shelf {
     sources: Map<str, price.ConfigSource>,
 }
 
-priv fn limits_of(setup: Setup) -> Option<engine.ConfiguratorLimits> {
+priv fn limits_of(setup: Setup) -> Option<engine.ConfiguratorLimits> needs { kit.DocCache } {
     match setup.limits {
-        .Some(json) => try { .Some(engine.configure.parse_limits(json)?) } catch { _ => .None },
+        .Some(json) => try { .Some(kit.cached_limits(json)?) } catch { _ => .None },
         .None => .Some(engine.ConfiguratorLimits.new()),
     }
 }
 
 /// Reads for these setups.
-pub fn shelf(ctx: price.Context, setups: Vec<Setup>) -> Shelf needs { sql.Db } fails { sql.Error } {
+pub fn shelf(ctx: price.Context, setups: Vec<Setup>) -> Shelf needs { sql.Db, kit.DocCache } fails { sql.Error } {
     let ids: Vec<str> = []
     let products: Vec<str> = []
     let paths: Vec<str> = []
@@ -223,7 +223,7 @@ pub fn shelf(ctx: price.Context, setups: Vec<Setup>) -> Shelf needs { sql.Db } f
 /// engine refuses is `.None`.
 pub fn ready(
     ctx: price.Context, setup: Setup, base: Option<engine.KeyPrice>, quantity: u32, files: Map<str, str>,
-) -> Option<Ready> needs { sql.Db } fails { sql.Error } {
+) -> Option<Ready> needs { sql.Db, kit.DocCache } fails { sql.Error } {
     let one: Vec<Setup> = [setup.clone()]
     let held = shelf(ctx, one)?
     ready_on(ctx, held, setup, base, quantity, files)?
@@ -232,12 +232,12 @@ pub fn ready(
 /// [[ready]] from a [[Shelf]] that was read for this setup: no query.
 pub fn ready_on(
     ctx: price.Context, held: Shelf, setup: Setup, base: Option<engine.KeyPrice>, quantity: u32, files: Map<str, str>,
-) -> Option<Ready> fails { sql.Error } {
+) -> Option<Ready> needs { kit.DocCache } fails { sql.Error } {
     // The engine refuses a written document without steps, so the unconfigured one is made here.
     let doc: Option<engine.configure.Doc> = if setup.configurator_id.len() == 0u64 {
         .Some(engine.configure.Doc { steps: [], tables: [], fees: [], sides: .None, typical: [] })
     } else {
-        try { .Some(engine.configure.parse(setup.doc)?) } catch { _ => .None }
+        try { .Some(kit.cached_doc(ctx.store_id, setup.version_id ?? "", setup.doc)?) } catch { _ => .None }
     }
     let .Some(doc) = doc else { return .None }
     let .Some(limits) = limits_of(setup) else { return .None }
@@ -261,7 +261,7 @@ pub fn ready_on(
 pub fn evaluate(
     ctx: price.Context, setup: Setup, base: Option<engine.KeyPrice>, quantity: u32, files: Map<str, str>,
     answers: std.json.Value,
-) -> Option<Evaluated> needs { sql.Db } fails { sql.Error } {
+) -> Option<Evaluated> needs { sql.Db, kit.DocCache } fails { sql.Error } {
     let one: Vec<Setup> = [setup.clone()]
     let held = shelf(ctx, one)?
     evaluate_on(ctx, held, setup, base, quantity, files, answers)?
@@ -271,7 +271,7 @@ pub fn evaluate(
 pub fn evaluate_on(
     ctx: price.Context, held: Shelf, setup: Setup, base: Option<engine.KeyPrice>, quantity: u32, files: Map<str, str>,
     answers: std.json.Value,
-) -> Option<Evaluated> fails { sql.Error } {
+) -> Option<Evaluated> needs { kit.DocCache } fails { sql.Error } {
     let version_id: Option<str> = setup.version_id.clone()
     let limits: Option<str> = setup.limits.clone()
     let facts: str = std.json.encode(StoredFacts { attributes: setup.attributes.clone() })

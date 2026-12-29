@@ -44,18 +44,39 @@ pub struct Worked {
     /// The product in hand had a calculation that failed, not merely no price.
     pub broken: bool,
     failed: Map<str, bool>,
+    /// Bounded parsed document and limits memos for this exchange run (keyed by content hash).
+    docs: Map<str, engine.configure.Doc>,
+    limits: Map<str, engine.ConfiguratorLimits>,
 }
 
 pub fn Worked.new(move money: Exchange) -> Worked {
-    Worked { money, known: Map.new(), left: std.u64.MAX, short: false, broken: false, seen: [], seen_at: Map.new(), failed: Map.new() }
+    Worked { money, known: Map.new(), left: std.u64.MAX, short: false, broken: false, seen: [], seen_at: Map.new(), failed: Map.new(), docs: Map.new(), limits: Map.new() }
+}
+
+priv fn worked_doc(mut worked: Worked, configurator_id: str, document: str) -> engine.configure.Doc fails { engine.configure.DocFault } {
+    let key: str = "$configurator_id\n${std.enc.hex_str(std.crypto.sha256(document))}"
+    if worked.docs.get_view_str(key) is .Some(found) { return found.to_owned() }
+    let parsed = engine.configure.parse(document)?
+    if worked.docs.len() >= kit.MAX_DOC_CACHE { worked.docs = Map.new() }
+    worked.docs.insert(key, parsed.clone())
+    parsed
+}
+
+priv fn worked_limits(mut worked: Worked, json: str) -> engine.ConfiguratorLimits fails { engine.configure.DocFault } {
+    let key: str = kit.limits_cache_key(json)
+    if worked.limits.get_view_str(key) is .Some(found) { return found.to_owned() }
+    let parsed = engine.configure.parse_limits(json)?
+    if worked.limits.len() >= kit.MAX_LIMITS_CACHE { worked.limits = Map.new() }
+    worked.limits.insert(key, parsed.clone())
+    parsed
 }
 
 /// The cheapest line total of one variant, `.None` when `engine` cannot give one.
-priv fn cheapest_of(document: str, inputs: Inputs, money: Exchange, mut failed: bool) -> Option<i64> {
+priv fn cheapest_of(mut worked: Worked, document: str, inputs: Inputs, money: Exchange, mut failed: bool) -> Option<i64> {
     try {
-        let doc = engine.configure.parse(document)?
+        let doc = worked_doc(mut worked, inputs.configurator, document)?
         let limits: engine.ConfiguratorLimits = match inputs.limits {
-            .Some(json) => engine.configure.parse_limits(json)?,
+            .Some(json) => worked_limits(mut worked, json)?,
             .None => engine.ConfiguratorLimits.new(),
         }
         let keys = document_keys(doc)
@@ -109,7 +130,7 @@ pub fn cheapest_from(setup: Setup, found: Vec<engine.ListPrice>, rows: Vec<Sourc
                 }
                 worked.left -= 1u64
                 let failed = false
-                let fresh = cheapest_of(setup.doc, inputs, worked.money, mut failed)
+                let fresh = cheapest_of(mut worked, setup.doc, inputs, worked.money, mut failed)
                 if failed {
                     worked.broken = true
                     worked.failed.insert(key.clone(), true)

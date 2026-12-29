@@ -373,7 +373,7 @@ priv fn option_names(store: str, products: str) -> Vec<OptionName> needs { sql.D
 
 /// Every line of a cart. The caller has let the holder in, and has called `kit.need_market`,
 /// `kit.need_locale` and `kit.need_cart_currency`.
-pub fn read(head: HeadRow, cart_id: str, lines: Vec<LineRow>, ladders: bool, limited_to: Set<str>, shown: bool) -> Goods needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+pub fn read(head: HeadRow, cart_id: str, lines: Vec<LineRow>, ladders: bool, limited_to: Set<str>, shown: bool) -> Goods needs { sql.Db, kit.Ctx, kit.DocCache } fails { sql.Error, http.Answered } {
     let HeadRow { company_id: company, customer_id: customer, currency, storefront_id: storefront, .. } = head.clone()
     let kept = catalog.hidden_for_basket(kit.Ctx.caller().store_id ?? "", head.has_ranges, company.clone(), customer.clone())?
     let ctx = price_context(head.has_group_lists, move company, customer.clone(), move currency)?
@@ -632,7 +632,7 @@ pub fn still_asked(doc: Option<engine.configure.Doc>, kept: Vec<files.Answer>) -
 
 /// [[still_asked]] by the live setup of `variant`. Without one, or with a document that does not
 /// read, all are left for the check of the line to refuse.
-pub fn kept_for(variant: str, move kept: Vec<files.Answer>) -> Vec<files.Answer> needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+pub fn kept_for(variant: str, move kept: Vec<files.Answer>) -> Vec<files.Answer> needs { sql.Db, kit.Ctx, kit.DocCache } fails { sql.Error, http.Answered } {
     if kept.len() == 0u64 { return kept }
     let store = kit.need_store()?
     let ids: Vec<str> = [variant.clone()]
@@ -640,14 +640,14 @@ pub fn kept_for(variant: str, move kept: Vec<files.Answer>) -> Vec<files.Answer>
     let .Some(found) = setups.get_view_str(variant) else { return kept }
     let setup: configurator.Setup = found.to_owned()
     if setup.configurator_id.len() == 0u64 { return still_asked(.None, kept) }
-    let doc: Option<engine.configure.Doc> = try { .Some(engine.configure.parse(setup.doc)?) } catch { _ => .None }
+    let doc: Option<engine.configure.Doc> = try { .Some(kit.cached_doc(store, setup.version_id ?? "", setup.doc)?) } catch { _ => .None }
     if doc is .None { return kept }
     still_asked(doc, kept)
 }
 
 /// The configurator document of a variant named by ID or SKU: false when the shop sells no such
 /// variant, and no document when it has none that reads.
-pub fn lens_doc(variant_id: Option<str>, sku: Option<str>) -> (bool, Option<engine.configure.Doc>) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+pub fn lens_doc(variant_id: Option<str>, sku: Option<str>) -> (bool, Option<engine.configure.Doc>) needs { sql.Db, kit.Ctx, kit.DocCache } fails { sql.Error, http.Answered } {
     let store = kit.need_store()?
     let variant: str = match variant_id {
         .Some(v) => v.clone(),
@@ -665,7 +665,7 @@ pub fn lens_doc(variant_id: Option<str>, sku: Option<str>) -> (bool, Option<engi
     let setups = configurator.product_setups(store, ids)?
     let .Some(found) = setups.get_view_str(variant) else { return (false, .None) }
     let setup: configurator.Setup = found.to_owned()
-    let doc: Option<engine.configure.Doc> = try { .Some(engine.configure.parse(setup.doc)?) } catch { _ => .None }
+    let doc: Option<engine.configure.Doc> = try { .Some(kit.cached_doc(store, setup.version_id ?? "", setup.doc)?) } catch { _ => .None }
     (true, doc)
 }
 
@@ -721,14 +721,14 @@ priv fn fault(path: str, code: str, message: str) -> engine.ProblemField {
 
 /// Checks every wish at once, in a fixed number of queries. Anything that cannot be bought here,
 /// or answers that are wrong or missing, is a fault, and then nothing is picked.
-pub fn pick(head: HeadRow, cart_id: str, wishes: Vec<Wish>) -> Picks needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+pub fn pick(head: HeadRow, cart_id: str, wishes: Vec<Wish>) -> Picks needs { sql.Db, kit.Ctx, kit.DocCache } fails { sql.Error, http.Answered } {
     let country = stock.cart_country(kit.Ctx.caller().store_id ?? "", cart_id, head.market_id)?
     pick_for(head, cart_id, wishes, country)?
 }
 
 /// `pick` for a parcel going to `country`, where the cart's own address no longer says: an order
 /// that is being changed.
-pub fn pick_for(head: HeadRow, cart_id: str, wishes: Vec<Wish>, country: str) -> Picks needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+pub fn pick_for(head: HeadRow, cart_id: str, wishes: Vec<Wish>, country: str) -> Picks needs { sql.Db, kit.Ctx, kit.DocCache } fails { sql.Error, http.Answered } {
     let HeadRow { company_id: company, customer_id: customer, currency, storefront_id: storefront, .. } = head.clone()
     let kept = catalog.hidden_for_basket(kit.Ctx.caller().store_id ?? "", head.has_ranges, company.clone(), customer.clone())?
     let ctx = price_context(head.has_group_lists, move company, customer.clone(), move currency)?
@@ -844,7 +844,7 @@ pub fn pick_for(head: HeadRow, cart_id: str, wishes: Vec<Wish>, country: str) ->
 }
 
 /// A cart line's entered answers with their rows ready to draw.
-pub fn entered_rows(store: str, line_id: str, move found: files.LineAnswers) -> files.LineAnswers needs { sql.Db, kit.Ctx } fails { sql.Error } {
+pub fn entered_rows(store: str, line_id: str, move found: files.LineAnswers) -> files.LineAnswers needs { sql.Db, kit.Ctx, kit.DocCache } fails { sql.Error } {
     custom_rows(configurator.with_rows(store, line_id, false, move found)?)
 }
 

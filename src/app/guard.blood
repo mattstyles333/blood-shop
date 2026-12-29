@@ -82,14 +82,14 @@ priv fn text_of_body(res: http.Response) -> str {
 }
 
 /// The record as it stands now, in the caller's transaction; `.None` when it cannot be read.
-priv fn record_now(guard: Guard) -> Option<str> needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
+priv fn record_now(guard: Guard) -> Option<str> needs { sql.Db, sql.pg.Pg, kit.Ctx, kit.DocCache, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
     let .Some(res) = read_now(guard) else { return .None }
     if res.status != 200u16 { return .None }
     .Some(text_of_body(res))
 }
 
 /// The single read's own answer, refusals and all.
-priv fn read_now(guard: Guard) -> Option<http.Response> needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
+priv fn read_now(guard: Guard) -> Option<http.Response> needs { sql.Db, sql.pg.Pg, kit.Ctx, kit.DocCache, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
     let .Some(reading) = guard.reading else { return .None }
     let .Some(req) = read_request(reading, guard.path) else { return .None }
     let w = kit.Walk { req: .Some(move req), service: reading.service, base: reading.base }
@@ -109,7 +109,7 @@ priv fn comma_list(names: Vec<str>) -> str {
 
 /// Before the handler: holds the record for writers that send `If-Match`, and answers 412 when
 /// theirs is stale. Also the record as it was, for a rehearsal.
-priv fn before_write(guard: Guard) -> (Option<str>, Option<http.Response>) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } fails { sql.Error } {
+priv fn before_write(guard: Guard) -> (Option<str>, Option<http.Response>) needs { sql.Db, sql.pg.Pg, kit.Ctx, kit.DocCache, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } fails { sql.Error } {
     if guard.if_match.len() == 0u64 && !guard.rehearse { return (.None, .None) }
     if guard.if_match.len() > 0u64 {
         let key: str = "${kit.Ctx.caller().store_id ?? ""} ${guard.path}"
@@ -145,7 +145,7 @@ priv fn before_write(guard: Guard) -> (Option<str>, Option<http.Response>) needs
 }
 
 /// After a rehearsed handler that would have succeeded: what would happen, for the answer.
-priv fn rehearsal(guard: Guard, was: Option<str>, reply: str) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } fails { sql.Error } {
+priv fn rehearsal(guard: Guard, was: Option<str>, reply: str) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, kit.DocCache, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } fails { sql.Error } {
     let now = record_now(guard)
     let changed: Vec<str> = if was is .Some(a) && now is .Some(b) { kit.changed_since(kit.version_of(a), b) } else { [] }
     let would = kit.would_do(guard.method, was is .Some(_), now is .Some(_), changed.len())

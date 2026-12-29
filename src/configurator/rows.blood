@@ -277,12 +277,12 @@ priv struct SoldSetup {
 /// The summary an order line stored, read by today's rule of one row for a prescription
 /// ([[engine.configure.one_row]]), by the configurator version it was sold with. `.None` for the
 /// version leaves it as stored.
-pub fn sold_summary(store: str, version: str, locale: str, move summary: Vec<engine.SummaryRow>) -> Vec<engine.SummaryRow> needs { sql.Db } fails { sql.Error } {
+pub fn sold_summary(store: str, version: str, locale: str, move summary: Vec<engine.SummaryRow>) -> Vec<engine.SummaryRow> needs { sql.Db, kit.DocCache } fails { sql.Error } {
     if !summary.any({ row => row.private }) { return summary }
     let held: Option<SoldSetup> = sql"select configurator_id, doc::text as doc from configurator_version
         where store_id = $store and id = $version".query_opt<SoldSetup>()?
     let .Some(setup) = held else { return summary }
-    let doc: Option<engine.configure.Doc> = try { .Some(engine.configure.parse(setup.doc)?) } catch { _ => .None }
+    let doc: Option<engine.configure.Doc> = try { .Some(kit.cached_doc(store, version, setup.doc)?) } catch { _ => .None }
     let .Some(doc) = doc else { return summary }
     let words = text.overlay(store, text.Kind.Configurator, [setup.configurator_id.clone()], locale)?
     translate(mut doc, words, setup.configurator_id, locale)
@@ -292,27 +292,28 @@ pub fn sold_summary(store: str, version: str, locale: str, move summary: Vec<eng
 @derive(sql.Row)
 priv struct LineSetup {
     configurator_id: str,
+    version_id: str,
     doc: str,
     locale: str,
 }
 
 /// `answers` of a cart line, or with `ordered` an order line, filled with their rows in the
 /// language of that cart or order. A line without a configurator has none.
-pub fn with_rows(store: str, line_id: str, ordered: bool, move found: files.LineAnswers) -> files.LineAnswers needs { sql.Db, kit.Ctx } fails { sql.Error } {
+pub fn with_rows(store: str, line_id: str, ordered: bool, move found: files.LineAnswers) -> files.LineAnswers needs { sql.Db, kit.Ctx, kit.DocCache } fails { sql.Error } {
     let held: Option<LineSetup> = if ordered {
-        sql"select v.configurator_id, v.doc::text as doc, o.locale from order_line l
+        sql"select v.configurator_id, v.id as version_id, v.doc::text as doc, o.locale from order_line l
             join orders o on o.store_id = l.store_id and o.id = l.order_id
             join configurator_version v on v.store_id = l.store_id and v.id = l.configurator_version_id
             where l.store_id = $store and l.id = $line_id".query_opt<LineSetup>()?
     } else {
-        sql"select v.configurator_id, v.doc::text as doc, coalesce(c.locale, '') as locale from cart_line l
+        sql"select v.configurator_id, v.id as version_id, v.doc::text as doc, coalesce(c.locale, '') as locale from cart_line l
             join cart c on c.store_id = l.store_id and c.id = l.cart_id
             join configurator_version v on v.store_id = l.store_id and v.id = l.configurator_version_id
             where l.store_id = $store and l.id = $line_id".query_opt<LineSetup>()?
     }
     let .Some(setup) = held else { return found }
     let locale: str = kit.need_locale(.None, if setup.locale.is_empty() { .None } else { .Some(setup.locale.clone()) })
-    let doc: Option<engine.configure.Doc> = try { .Some(engine.configure.parse(setup.doc)?) } catch { _ => .None }
+    let doc: Option<engine.configure.Doc> = try { .Some(kit.cached_doc(store, setup.version_id, setup.doc)?) } catch { _ => .None }
     let .Some(doc) = doc else { return found }
     let words = text.overlay(store, text.Kind.Configurator, [setup.configurator_id.clone()], locale)?
     translate(mut doc, words, setup.configurator_id, locale)

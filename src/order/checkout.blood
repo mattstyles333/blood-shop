@@ -44,7 +44,7 @@ priv fn outcome_named(text: Option<str>) -> Option<payment.TestOutcome> fails { 
 ///
 /// The caller is an `own_tx` operation. It must not call `kit.replay()` or open a transaction:
 /// this function does both.
-pub fn place(ask: Checkout) -> cart.types.OrderReply needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio, mail.Mailer } fails { http.Answered } {
+pub fn place(ask: Checkout) -> cart.types.OrderReply needs { sql.Db, sql.pg.Pg, kit.Ctx, kit.DocCache, payment.Desk, std.sys.Clock, std.sys.Stdio, mail.Mailer } fails { http.Answered } {
     let store = kit.need_store()?
     let outcome = outcome_named(ask.test_outcome.clone())?
     let made = kit.replay()
@@ -106,7 +106,7 @@ priv fn order_of_cart(store: str, cart_id: str) -> str needs { sql.Db, sql.pg.Pg
     }
 }
 
-priv fn first_step(tx: u64, store: str, ask: Checkout, outcome: Option<payment.TestOutcome>) -> Result<payment.Step<str>, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Stdio } {
+priv fn first_step(tx: u64, store: str, ask: Checkout, outcome: Option<payment.TestOutcome>) -> Result<payment.Step<str>, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, kit.DocCache, payment.Desk, std.sys.Stdio } {
     provide { sql.InTx(tx) } {
         try {
             .Ok(first(store, ask, outcome)?)
@@ -189,7 +189,7 @@ priv fn quoted_head(store: str, quote: str, cart_id: str) -> cart.HeadRow needs 
 }
 
 /// What the order is priced from: the cart, or the quote's cart at its offered amounts.
-priv fn priced(store: str, ask: Checkout, head: cart.HeadRow) -> cart.Facts needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
+priv fn priced(store: str, ask: Checkout, head: cart.HeadRow) -> cart.Facts needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, kit.DocCache, std.sys.Stdio } fails { sql.Error, http.Answered } {
     let .Some(quote) = ask.quote_id else { return cart.load(ask.cart_id, head, true)? }
     cart.frozen(cart.load_shown(ask.cart_id, head, true, true)?, cart.offered_prices(store, quote)?)
 }
@@ -211,7 +211,7 @@ pub fn left_to_pay(store: str, head: cart.HeadRow, view: cart.types.Cart, total:
 
 /// The first transaction: the cart locked, the order written and placed as far as it can be
 /// before the provider is asked.
-priv fn first(store: str, ask: Checkout, outcome: Option<payment.TestOutcome>) -> payment.Step<str> needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Stdio } fails { sql.Error, http.Answered, engine.BadMoneyInput } {
+priv fn first(store: str, ask: Checkout, outcome: Option<payment.TestOutcome>) -> payment.Step<str> needs { sql.Db, sql.pg.Pg, kit.Ctx, kit.DocCache, payment.Desk, std.sys.Stdio } fails { sql.Error, http.Answered, engine.BadMoneyInput } {
     // The quote's row is locked before its cart, and both before the order.
     let head: cart.HeadRow = match ask.quote_id {
         .Some(quote) => quoted_head(store, quote, ask.cart_id)?,
@@ -443,7 +443,7 @@ priv struct Seen {
 
 /// `orders.get`: a shopper's read of an order with a live payment asks the provider first, as
 /// `payments.get` does, so an order page that polls the order sees the money arrive.
-pub fn look_at_order(id: str) -> cart.types.Order needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio, mail.Mailer } fails { http.Answered } {
+pub fn look_at_order(id: str) -> cart.types.Order needs { sql.Db, sql.pg.Pg, kit.Ctx, kit.DocCache, payment.Desk, std.sys.Clock, std.sys.Stdio, mail.Mailer } fails { http.Answered } {
     let order = read_order(id)?
     let .Some(payment) = order.payment else { return order }
     if payment.poll_after_ms is .None { return order }
