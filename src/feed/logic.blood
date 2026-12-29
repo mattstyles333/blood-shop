@@ -119,16 +119,56 @@ pub fn url(mut out: std.bytes.Bytes, address: str, changed: str) {
     out.push_str("</url>\n")
 }
 
-/// The two files a market or storefront is asked for.
+/// One entry of a sitemap index, pointing at a child sitemap document.
+pub fn sitemap_entry(mut out: std.bytes.Bytes, address: str) {
+    out.push_str("<sitemap>")
+    tag(mut out, "loc", address)
+    out.push_str("</sitemap>\n")
+}
+
+/// Parses a positive 1-indexed decimal page number with no leading zero; returns `.None` on empty,
+/// zero, non-digit, leading zero, or `u64` overflow.
+pub fn parse_page_number(raw: str) -> Option<u64> {
+    let bytes: [u8] = raw
+    if bytes.len == 0u64 || bytes[0u64] == '0' { return .None }
+    let value: u64 = 0u64
+    let max_div: u64 = std.u64.MAX / 10u64
+    for i in 0u64..bytes.len {
+        let b: u8 = bytes[i]
+        if b < '0' || b > '9' { return .None }
+        let digit: u64 = (b - '0').to_u64()
+        if value > max_div || (value == max_div && digit > (std.u64.MAX % 10u64)) { return .None }
+        value = value * 10u64 + digit
+    }
+    .Some(value)
+}
+
+/// The files a market or storefront may be asked for under `/feeds/{store}/{storefront}/`.
 pub enum File {
+    /// `sitemap.xml`: single `<urlset>` up to 45,000 products, else a `<sitemapindex>`.
     Sitemap,
-    /// The market's code.
+    /// `sitemap-products-<n>.xml`: 1-indexed product sitemap page (`n >= 1`).
+    SitemapProducts(u64),
+    /// `sitemap-pages.xml`: collections and published pages `<urlset>`.
+    SitemapPages,
+    /// `<market>.xml`: the market's code.
     Products(str),
 }
 
+/// Resolves the requested file name under `/feeds/{store}/{storefront}/{file}`.
 pub fn file_of(name: str) -> Option<File> {
     if name == "sitemap.xml" { return .Some(File.Sitemap) }
+    if name == "sitemap-pages.xml" { return .Some(File.SitemapPages) }
     let bytes: [u8] = name
+    if name.starts_with("sitemap-products-") && name.ends_with(".xml") {
+        let prefix_len: u64 = 17u64
+        if bytes.len <= prefix_len + 4u64 { return .None }
+        let mid: str = (std.bytes.to_str(bytes[prefix_len..(bytes.len - 4u64)]) ?? "").clone()
+        return match parse_page_number(mid) {
+            .Some(n) => .Some(File.SitemapProducts(n)),
+            .None => .None,
+        }
+    }
     if !name.ends_with(".xml") || bytes.len == 4u64 { return .None }
     .Some(File.Products((std.bytes.to_str(bytes[0u64..(bytes.len - 4u64)]) ?? "").clone()))
 }

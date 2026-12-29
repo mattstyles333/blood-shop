@@ -14,8 +14,25 @@ pub const DOWNLOAD_PER_CLIENT: u64 = 16777216u64
 /// A reader that has not taken the whole file by now is cut off.
 pub const DOWNLOAD_MS: u64 = 300000u64
 
+/// Total bytes of streamed product feeds and sitemaps held in memory at once (256 MiB),
+/// apart from shopper and staff download budgets.
+pub const FEED_STREAM_BUDGET: u64 = 268435456u64
+
+/// Maximum number of concurrent feed requests or active feed streams.
+pub const FEED_MAX_ACTIVE: u64 = 2u64
+
 /// What one piece holds.
 pub const PIECE: u64 = 65536u64
+
+/// Result of attempting to load a finished feed body for streaming.
+pub enum FeedLoad {
+    /// The feed body is stored and ready to be pulled in pieces.
+    Loaded
+    /// The client disconnected or the slot was replaced; drop the body and abort.
+    Gone
+    /// Adding this feed would exceed `FEED_STREAM_BUDGET`; drop the body and reply 503.
+    OverBudget
+}
 
 /// One download, from its request head to the last byte. Until `loaded` it belongs to the worker
 /// that reads the file, which alone lets go of it; after that to the front, which sends it.
@@ -33,6 +50,9 @@ pub struct Sending {
     pub loaded: bool = false,
     /// The connection closed.
     pub gone: bool = false,
+    /// Whether this entry is a public feed stream, counted against `FEED_STREAM_BUDGET` and
+    /// `FEED_MAX_ACTIVE` instead of shopper/staff download budgets.
+    pub feed: bool = false,
     pub data: Vec<u8> = [],
     pub sent: u64 = 0u64,
 }
@@ -41,7 +61,7 @@ pub struct Sending {
 priv fn drop_free(mut held: Vec<Sending>, over: |Sending| -> bool from { over }) {
     let i: u64 = 0u64
     while i < held.len() {
-        if (held[i].loaded || held[i].bytes == 0u64) && over(held[i]) {
+        if (held[i].loaded || (!held[i].feed && held[i].bytes == 0u64)) && over(held[i]) {
             try { let _ = held.remove(i)? } catch { _ => () }
         } else {
             i += 1u64
@@ -55,6 +75,19 @@ pub fn expect_download(mut held: Vec<Sending>, move new: Sending, now_ms: u64) {
     held.push(move new)
 }
 
+/// Pre-registers a feed request if fewer than `FEED_MAX_ACTIVE` feed requests or streams are
+/// currently active. Returns false when the feed concurrency limit is full.
+pub fn expect_feed(mut held: Vec<Sending>, move new: Sending, now_ms: u64) -> bool {
+    drop_free(mut held, |s: Sending| -> bool { s.until_ms <= now_ms })
+    let active: u64 = 0u64
+    for s in held {
+        if s.feed { active += 1u64 }
+    }
+    if active >= FEED_MAX_ACTIVE { return false }
+    held.push(move new)
+    true
+}
+
 /// Counts a file of `bytes` for this request, or refuses: its connection is gone, its address or
 /// its `person` (a signed-in shopper, else empty) has enough under way, or the budget of its kind
 /// is full.
@@ -65,14 +98,14 @@ pub fn reserve(mut held: Vec<Sending>, request: u64, bytes: u64, person: str, no
         if held[i].request == request { at = .Some(i) }
     }
     let .Some(mine) = at else { return false }
-    if held[mine].gone { return false }
+    if held[mine].gone || held[mine].feed { return false }
     let sum: u64 = 0u64
     let theirs: u64 = 0u64
     let their_bytes: u64 = 0u64
     let own: u64 = 0u64
     let own_bytes: u64 = 0u64
     for i in 0u64..held.len() {
-        if i == mine || held[i].bytes == 0u64 { continue }
+        if i == mine || held[i].bytes == 0u64 || held[i].feed { continue }
         if held[i].staff == held[mine].staff { sum += held[i].bytes }
         if held[i].client == held[mine].client {
             theirs += 1u64
@@ -104,12 +137,47 @@ pub fn load(mut held: Vec<Sending>, request: u64, move data: Vec<u8>) -> bool {
     false
 }
 
+/// Holds a generated feed for streaming if its connection is still open and
+/// `FEED_STREAM_BUDGET` has room.
+pub fn load_feed(mut held: Vec<Sending>, request: u64, move data: Vec<u8>, now_ms: u64) -> FeedLoad {
+    drop_free(mut held, |s: Sending| -> bool { s.until_ms <= now_ms })
+    let at: Option<u64> = .None
+    for i in 0u64..held.len() {
+        if held[i].request == request { at = .Some(i) }
+    }
+    let .Some(mine) = at else { return FeedLoad.Gone }
+    if held[mine].gone { return FeedLoad.Gone }
+    let size: u64 = data.len()
+    let sum: u64 = 0u64
+    for i in 0u64..held.len() {
+        if i != mine && held[i].feed { sum += held[i].bytes }
+    }
+    if sum > FEED_STREAM_BUDGET || size > FEED_STREAM_BUDGET - sum {
+        return FeedLoad.OverBudget
+    }
+    held[mine].bytes = size
+    held[mine].data = move data
+    held[mine].loaded = true
+    held[mine].until_ms = now_ms + DOWNLOAD_MS
+    FeedLoad.Loaded
+}
+
 /// The connection closed: what the front holds goes, what a worker holds stays until it is done.
 pub fn hang_up(mut held: Vec<Sending>, request: u64) {
     for i in 0u64..held.len() {
         if held[i].request == request { held[i].gone = true }
     }
-    drop_free(mut held, |s: Sending| -> bool { s.gone && (s.loaded || s.bytes == 0u64) })
+    drop_free(mut held, |s: Sending| -> bool { s.gone && (s.loaded || (!s.feed && s.bytes == 0u64)) })
+}
+
+/// Whether a feed request has already disconnected or is no longer held.
+pub fn feed_gone(shared: std.sync.Shared<std.sync.Mutex<Vec<Sending>>>, request_id: u64) -> bool {
+    std.sync.Shared.with_mutex(shared, |mut list: Vec<Sending>| -> bool {
+        for i in 0u64..list.len() {
+            if list[i].request == request_id { return list[i].gone }
+        }
+        true
+    })
 }
 
 /// A new request on `slot`: whatever that slot had before is over.

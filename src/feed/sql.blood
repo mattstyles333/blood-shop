@@ -76,6 +76,20 @@ pub fn product_rows(store: str, storefront: str, hidden: str, after: str, take: 
         from product p where $visible and p.id > $after order by p.id limit $take".query_as<ProductRow>()?
 }
 
+/// How many products this storefront shows, using the same visibility rules as `product_rows`.
+pub fn product_count(store: str, storefront: str, hidden: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    let visible = catalog.visible_condition(store, storefront, hidden)
+    sql"select count(*)::bigint from product p where $visible".scalar<i64>()?
+}
+
+/// Up to `take` products the storefront shows, ordered by ID, starting at row `offset`.
+pub fn product_rows_page(store: str, storefront: str, hidden: str, offset: i64, take: i64) -> Vec<ProductRow> needs { sql.Db } fails { sql.Error } {
+    let visible = catalog.visible_condition(store, storefront, hidden)
+    sql"select p.id, p.handle, p.title, p.description, coalesce(p.brand, '') as brand, p.kind, p.requires_configuration,
+            to_char(p.updated_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as changed
+        from product p where $visible order by p.id limit $take offset $offset".query_as<ProductRow>()?
+}
+
 @derive(sql.Row)
 pub struct VariantRow {
     pub product_id: str,

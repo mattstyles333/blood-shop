@@ -2,10 +2,11 @@
 /// catalogue is read in batches.
 namespace feed
 
-/// What is answered: XML, or a status with a sentence.
+/// What is answered: XML bytes (`data`) on 200 OK, or a status with an error sentence (`body`).
 pub struct Reply {
     pub status: u16,
     pub body: str,
+    pub data: Vec<u8> = [],
 }
 
 /// Products read at a time.
@@ -15,13 +16,16 @@ priv const BATCH: i64 = 250i64
 /// sets it in the channel's own account. (Some 200 countries on every item is more than a reply holds.)
 priv const MOST_DELIVERY_COUNTRIES: u64 = 10u64
 
-/// Under what the server sends in one reply (16 MiB), with room for one more batch.
-priv const MOST_BYTES: u64 = 13000000u64
+/// Safety cap for one streamed product feed (128 MiB). Feeds over 1 MiB stream via
+/// `http.Outcome.Pull` so they are no longer bound by the 16 MiB single-reply limit.
+priv const MOST_BYTES: u64 = 134217728u64
 
 /// A sitemap holds 50,000 addresses at most; the rest is left for collections and pages.
 priv const MOST_PRODUCT_ADDRESSES: u64 = 45000u64
 
 priv fn refused(status: u16, why: str) -> Reply { Reply { status, body: why.clone() } }
+
+priv fn xml_ok(move out: std.bytes.Bytes) -> Reply { Reply { status: 200u16, body: "", data: (move out).into_vec() } }
 
 priv fn given(pairs: Vec<(str, str)>, name: str) -> str {
     for (key, value) in pairs {
@@ -30,8 +34,9 @@ priv fn given(pairs: Vec<(str, str)>, name: str) -> str {
     ""
 }
 
-/// `/feeds/{store}/{storefront}/{file}`; `pairs` are the query's `page_base` and `locale`.
-pub fn serve(store_handle: str, storefront: str, name: str, pairs: Vec<(str, str)>) -> Reply needs { sql.Db } fails { sql.Error } {
+/// `/feeds/{store}/{storefront}/{file}`; `pairs` are the query's `page_base` and `locale`, and
+/// `feed_origin` is the API server origin used for `<sitemapindex>` child `<loc>` entries.
+pub fn serve(store_handle: str, storefront: str, name: str, pairs: Vec<(str, str)>, feed_origin: str) -> Reply needs { sql.Db } fails { sql.Error } {
     let .Some(file) = file_of(name) else { return refused(404u16, "There is no such feed.") }
     let .Some(front) = front_row(store_handle, storefront)? else { return refused(404u16, "There is no such storefront.") }
     if front.url.len() == 0u64 { return refused(404u16, "The storefront has no address: set its urls.") }
@@ -41,17 +46,37 @@ pub fn serve(store_handle: str, storefront: str, name: str, pairs: Vec<(str, str
     let offered: Vec<str> = front.locales.split(",")
     if asked.len() > 0u64 && !offered.contains(asked) { return refused(400u16, "The storefront does not offer this locale.") }
     match file {
-        File.Sitemap => sitemap(front, base)?,
+        File.Sitemap => sitemap(front, store_handle, storefront, base, feed_origin)?,
+        File.SitemapProducts(page) => sitemap_products(front, base, page)?,
+        File.SitemapPages => sitemap_pages(front, base)?,
         File.Products(market) => products(front, market, base, asked)?,
     }
 }
 
-priv fn sitemap(front: FrontRow, base: str) -> Reply needs { sql.Db } fails { sql.Error } {
+priv fn sitemap(front: FrontRow, store_handle: str, front_code: str, base: str, feed_origin: str) -> Reply needs { sql.Db } fails { sql.Error } {
     // A file anyone may fetch: what a range holds is in none of them.
     let kept = catalog.hidden_from(front.store_id.clone(), .None, .None)?
+    let store: str = front.store_id.clone()
+    let total_i64: i64 = product_count(store, front.front_id, kept.products.clone())?
+    let total: u64 = if total_i64 > 0i64 { total_i64.to_u64() } else { 0u64 }
+    if total > MOST_PRODUCT_ADDRESSES {
+        if feed_origin.len() == 0u64 {
+            return refused(400u16, "Send a valid Host header or set PUBLIC_URL for sitemap index entries.")
+        }
+        let pages: u64 = ((total - 1u64) / MOST_PRODUCT_ADDRESSES) + 1u64
+        let encoded_base: str = base.replace("/", "%2F")
+        let suffix: str = if base.len() > 0u64 { "?page_base=$encoded_base" } else { "" }
+        let out = std.bytes.Bytes.new()
+        out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<sitemapindex xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n")
+        for n in 1u64..(pages + 1u64) {
+            sitemap_entry(mut out, page_url(feed_origin, "", "/feeds/$store_handle/$front_code/sitemap-products-$n.xml$suffix"))
+        }
+        sitemap_entry(mut out, page_url(feed_origin, "", "/feeds/$store_handle/$front_code/sitemap-pages.xml$suffix"))
+        out.push_str("</sitemapindex>\n")
+        return xml_ok(move out)
+    }
     let out = std.bytes.Bytes.new()
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n")
-    let store: str = front.store_id.clone()
     let after: str = ""
     let held: u64 = 0u64
     while held < MOST_PRODUCT_ADDRESSES {
@@ -70,7 +95,57 @@ priv fn sitemap(front: FrontRow, base: str) -> Reply needs { sql.Db } fails { sq
         url(mut out, page_url(front.url, base, "/pages/${p.handle}"), p.changed)
     }
     out.push_str("</urlset>\n")
-    Reply { status: 200u16, body: (move out).into_str_lossy() }
+    xml_ok(move out)
+}
+
+priv fn sitemap_products(front: FrontRow, base: str, page: u64) -> Reply needs { sql.Db } fails { sql.Error } {
+    if page == 0u64 || page - 1u64 > (std.i64.MAX.to_u64() / MOST_PRODUCT_ADDRESSES) {
+        return refused(404u16, "There is no such sitemap page.")
+    }
+    let offset: u64 = (page - 1u64) * MOST_PRODUCT_ADDRESSES
+    let kept = catalog.hidden_from(front.store_id.clone(), .None, .None)?
+    let store: str = front.store_id.clone()
+    let total_i64: i64 = product_count(store, front.front_id, kept.products.clone())?
+    let total: u64 = if total_i64 > 0i64 { total_i64.to_u64() } else { 0u64 }
+    if offset >= total { return refused(404u16, "There is no such sitemap page.") }
+    let first_take: i64 = if MOST_PRODUCT_ADDRESSES < BATCH.to_u64() { MOST_PRODUCT_ADDRESSES.to_i64() } else { BATCH }
+    let first_rows = product_rows_page(store, front.front_id, kept.products.clone(), offset.to_i64(), first_take)?
+    if first_rows.len() == 0u64 { return refused(404u16, "There is no such sitemap page.") }
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n")
+    let after: str = first_rows[first_rows.len() - 1u64].id.clone()
+    let held: u64 = first_rows.len()
+    for p in first_rows {
+        url(mut out, page_url(front.url, base, "/products/${p.handle}"), p.changed)
+    }
+    while held < MOST_PRODUCT_ADDRESSES {
+        let left: u64 = MOST_PRODUCT_ADDRESSES - held
+        let take: i64 = if left < BATCH.to_u64() { left.to_i64() } else { BATCH }
+        let rows = product_rows(store, front.front_id, kept.products.clone(), after, take)?
+        if rows.len() == 0u64 { break }
+        after = rows[rows.len() - 1u64].id.clone()
+        for p in rows {
+            url(mut out, page_url(front.url, base, "/products/${p.handle}"), p.changed)
+        }
+        held += rows.len()
+    }
+    out.push_str("</urlset>\n")
+    xml_ok(move out)
+}
+
+priv fn sitemap_pages(front: FrontRow, base: str) -> Reply needs { sql.Db } fails { sql.Error } {
+    let kept = catalog.hidden_from(front.store_id.clone(), .None, .None)?
+    let store: str = front.store_id.clone()
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n")
+    for c in collection_rows(store, front.front_id, kept.collections.clone())? {
+        url(mut out, page_url(front.url, base, "/collections/${c.handle}"), c.changed)
+    }
+    for p in page_rows(store, front.front_id)? {
+        url(mut out, page_url(front.url, base, "/pages/${p.handle}"), p.changed)
+    }
+    out.push_str("</urlset>\n")
+    xml_ok(move out)
 }
 
 priv fn context_of(front: FrontRow, market: MarketRow, locale: str) -> price.Context {
@@ -108,7 +183,7 @@ priv fn products(front: FrontRow, code: str, base: str, asked: str) -> Reply nee
         if out.len() > MOST_BYTES { return refused(500u16, "The catalogue is too large for one feed.") }
     }
     out.push_str("</channel></rss>\n")
-    Reply { status: 200u16, body: (move out).into_str_lossy() }
+    xml_ok(move out)
 }
 
 priv fn batch(
