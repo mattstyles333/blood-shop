@@ -1759,6 +1759,34 @@ export interface ProductList {
   explain: SearchExplained[] | null;
 }
 
+/** One lightweight product hit returned by `products.suggest`. */
+export interface SuggestedProduct {
+  /** @example "prod_01mag26dmj0kj7w0xgj98w935x" */
+  id: string;
+  /** @example "aviator" */
+  handle: string;
+  /** @example "Aviator" */
+  title: string;
+  /** @example "Acme" */
+  brand: string | null;
+  /**
+   * First image URL of the product when present; `null` otherwise.
+   * @example "https://cdn.example.com/aviator.jpg"
+   */
+  image_url: string | null;
+}
+
+/** Autocomplete suggestions returned by `GET /v1/products/suggest`. */
+export interface SuggestResponse {
+  /** Matching active products visible on this storefront, exact prefix first then relevance. */
+  products: SuggestedProduct[];
+  /**
+   * Matching deduplicated autocomplete phrases from active collections and search vocabulary.
+   * @example ["sunglasses","aviator"]
+   */
+  terms: string[];
+}
+
 /** The two dates between which goods arrive, or are ready to collect. */
 export interface Arrives {
   /**
