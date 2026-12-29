@@ -16,9 +16,9 @@ priv const BATCH: i64 = 250i64
 /// sets it in the channel's own account. (Some 200 countries on every item is more than a reply holds.)
 priv const MOST_DELIVERY_COUNTRIES: u64 = 10u64
 
-/// Safety cap for one streamed product feed (250 MiB). Feeds over 1 MiB stream via
+/// Safety cap for one streamed product feed (128 MiB). Feeds over 1 MiB stream via
 /// `http.Outcome.Pull` so they are no longer bound by the 16 MiB single-reply limit.
-priv const MOST_BYTES: u64 = 262144000u64
+priv const MOST_BYTES: u64 = 134217728u64
 
 /// A sitemap holds 50,000 addresses at most; the rest is left for collections and pages.
 priv const MOST_PRODUCT_ADDRESSES: u64 = 45000u64
@@ -34,8 +34,9 @@ priv fn given(pairs: Vec<(str, str)>, name: str) -> str {
     ""
 }
 
-/// `/feeds/{store}/{storefront}/{file}`; `pairs` are the query's `page_base` and `locale`.
-pub fn serve(store_handle: str, storefront: str, name: str, pairs: Vec<(str, str)>) -> Reply needs { sql.Db } fails { sql.Error } {
+/// `/feeds/{store}/{storefront}/{file}`; `pairs` are the query's `page_base` and `locale`, and
+/// `feed_origin` is the API server origin used for `<sitemapindex>` child `<loc>` entries.
+pub fn serve(store_handle: str, storefront: str, name: str, pairs: Vec<(str, str)>, feed_origin: str) -> Reply needs { sql.Db } fails { sql.Error } {
     let .Some(file) = file_of(name) else { return refused(404u16, "There is no such feed.") }
     let .Some(front) = front_row(store_handle, storefront)? else { return refused(404u16, "There is no such storefront.") }
     if front.url.len() == 0u64 { return refused(404u16, "The storefront has no address: set its urls.") }
@@ -45,28 +46,32 @@ pub fn serve(store_handle: str, storefront: str, name: str, pairs: Vec<(str, str
     let offered: Vec<str> = front.locales.split(",")
     if asked.len() > 0u64 && !offered.contains(asked) { return refused(400u16, "The storefront does not offer this locale.") }
     match file {
-        File.Sitemap => sitemap(front, store_handle, storefront, base)?,
+        File.Sitemap => sitemap(front, store_handle, storefront, base, feed_origin)?,
         File.SitemapProducts(page) => sitemap_products(front, base, page)?,
         File.SitemapPages => sitemap_pages(front, base)?,
         File.Products(market) => products(front, market, base, asked)?,
     }
 }
 
-priv fn sitemap(front: FrontRow, store_handle: str, front_code: str, base: str) -> Reply needs { sql.Db } fails { sql.Error } {
+priv fn sitemap(front: FrontRow, store_handle: str, front_code: str, base: str, feed_origin: str) -> Reply needs { sql.Db } fails { sql.Error } {
     // A file anyone may fetch: what a range holds is in none of them.
     let kept = catalog.hidden_from(front.store_id.clone(), .None, .None)?
     let store: str = front.store_id.clone()
     let total_i64: i64 = product_count(store, front.front_id, kept.products.clone())?
     let total: u64 = if total_i64 > 0i64 { total_i64.to_u64() } else { 0u64 }
     if total > MOST_PRODUCT_ADDRESSES {
+        if feed_origin.len() == 0u64 {
+            return refused(400u16, "Send a valid Host header or set PUBLIC_URL for sitemap index entries.")
+        }
         let pages: u64 = ((total - 1u64) / MOST_PRODUCT_ADDRESSES) + 1u64
-        let suffix: str = if base.len() > 0u64 { "?page_base=$base" } else { "" }
+        let encoded_base: str = base.replace("/", "%2F")
+        let suffix: str = if base.len() > 0u64 { "?page_base=$encoded_base" } else { "" }
         let out = std.bytes.Bytes.new()
         out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<sitemapindex xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n")
         for n in 1u64..(pages + 1u64) {
-            sitemap_entry(mut out, page_url(front.url, "", "/feeds/$store_handle/$front_code/sitemap-products-$n.xml$suffix"))
+            sitemap_entry(mut out, page_url(feed_origin, "", "/feeds/$store_handle/$front_code/sitemap-products-$n.xml$suffix"))
         }
-        sitemap_entry(mut out, page_url(front.url, "", "/feeds/$store_handle/$front_code/sitemap-pages.xml$suffix"))
+        sitemap_entry(mut out, page_url(feed_origin, "", "/feeds/$store_handle/$front_code/sitemap-pages.xml$suffix"))
         out.push_str("</sitemapindex>\n")
         return xml_ok(move out)
     }

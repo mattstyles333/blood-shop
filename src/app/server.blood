@@ -904,7 +904,7 @@ priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<
                 } else if is_mail_page(at, plans.len()) {
                     for_mail_page(req, secret)
                 } else if at == plans.len() + FEED_ROUTE {
-                    for_feed(req)
+                    for_feed(req, behind_proxy)
                 } else if at == plans.len() + WORK_ROUTE {
                     Done { res: work_ready(late, !(mail.Mailer.installation().mode == mail.Mode.Log)), store: "" }
                 } else if at >= plans.len() {
@@ -950,10 +950,18 @@ priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<
                 _ => [],
             }
             let now: u64 = std.sys.Clock.now() / 1000000u64
-            let entry = kit.Sending { request: meta.request_id, slot: meta.conn_id.slot, staff: false, client: "", until_ms: now + kit.DOWNLOAD_MS, bytes: data.len(), loaded: true, data: move data }
-            std.sync.Shared.with_mutex(sending, |mut list: Vec<kit.Sending>| { kit.expect_download(mut list, move entry, now) })
-            handed = true
-            return http.Outcome.Pull { head: head_of(status, content_type, headers), flight: http.FlightId.new() }
+            let loaded: kit.FeedLoad = std.sync.Shared.with_mutex(sending, |mut list: Vec<kit.Sending>| -> kit.FeedLoad { kit.load_feed(mut list, meta.request_id, move data, now) })
+            match loaded {
+                .Loaded => {
+                    handed = true
+                    return http.Outcome.Pull { head: head_of(status, content_type, headers), flight: http.FlightId.new() }
+                },
+                .Gone => return http.Outcome.Abort,
+                .OverBudget => {
+                    let busy = kit.problem_response(kit.problem("unavailable", "Too many feeds at once: wait, then try again.")).with_header("Retry-After", "5")
+                    return answer(move busy, id, cors)
+                },
+            }
         }
         if !is_download(operation) { return answer(move res, id, cors) }
         if res.status == 200u16 && res.body is http.Body.Bytes(_) {
@@ -1111,6 +1119,19 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
             let staff = routes[at].operation == "files.get" || routes[at].operation == "prescriptions.file"
             let new = kit.Sending { request: meta.request_id, slot: meta.conn_id.slot, staff, client: client.clone(), until_ms: now + kit.DOWNLOAD_MS }
             std.sync.Shared.with_mutex(sending, |mut list: Vec<kit.Sending>| { kit.expect_download(mut list, move new, now) })
+        }
+        if meta.match_status == 200u16 && at == routes.len() + FEED_ROUTE {
+            if req.head.chunked || req.head.content_length > 0u64 {
+                let res = kit.problem_response(kit.problem("payload_too_large", "A feed takes no body."))
+                return http.ExchangeHeadVerdict.Reply(finished(move res, request_id(meta), true))
+            }
+            let now: u64 = std.sys.Clock.now() / 1000000u64
+            let new = kit.Sending { request: meta.request_id, slot: meta.conn_id.slot, staff: false, client: client.clone(), until_ms: now + kit.DOWNLOAD_MS, feed: true }
+            let admitted: bool = std.sync.Shared.with_mutex(sending, |mut list: Vec<kit.Sending>| -> bool { kit.expect_feed(mut list, move new, now) })
+            if !admitted {
+                let res = kit.problem_response(kit.problem("unavailable", "Too many feeds at once: wait, then try again.")).with_header("Retry-After", "5")
+                return http.ExchangeHeadVerdict.Reply(finished(move res, request_id(meta), true))
+            }
         }
         let chunked = req.head.chunked
         let declared: u64 = req.head.content_length
