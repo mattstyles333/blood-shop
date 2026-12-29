@@ -926,12 +926,35 @@ priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<
         }
         // So does a file sent out through MCP.
         if operation == "mcp" { if res.body is http.Body.Text(sent) && sent.len() > BIG { recycle_slot(slots, slot) } }
-        if operation == "feed" { if res.body is http.Body.Text(sent) && sent.len() > BIG { recycle_slot(slots, slot) } }
+        if operation == "feed" {
+            let big_feed: bool = match res.body {
+                http.Body.Bytes(data) => data.len() > BIG,
+                http.Body.Text(sent) => sent.len() > BIG,
+                _ => false,
+            }
+            if big_feed { recycle_slot(slots, slot) }
+        }
         if big_body || read || heavy { recycle_slot(slots, slot) }
         let res = if operation == "orders.private_answers" || operation == "orders.line_answers" || operation == "carts.line_answers" || operation == "mcp" { res.with_header("Cache-Control", "no-store") } else { move res }
         if at < plans.len() || at == plans.len() + MCP_ROUTE || at == plans.len() + FEED_ROUTE || page || res.status >= 400u16 { log_request(id, method, operation, res.status, started, store) }
         // A page's refusal is a page: it is not made a problem document.
         if page || is_mail_page(at, plans.len()) { return http.Outcome.Reply(res.with_header("X-Request-Id", id)) }
+        let stream_feed: bool = operation == "feed" && res.status == 200u16 && match res.body {
+            http.Body.Bytes(data) => data.len() > BIG,
+            _ => false,
+        }
+        if stream_feed {
+            let http.Response { status, content_type, headers, body } = finished(move res, id, cors)
+            let data: Vec<u8> = match move body {
+                http.Body.Bytes(data) => move data,
+                _ => [],
+            }
+            let now: u64 = std.sys.Clock.now() / 1000000u64
+            let entry = kit.Sending { request: meta.request_id, slot: meta.conn_id.slot, staff: false, client: "", until_ms: now + kit.DOWNLOAD_MS, bytes: data.len(), loaded: true, data: move data }
+            std.sync.Shared.with_mutex(sending, |mut list: Vec<kit.Sending>| { kit.expect_download(mut list, move entry, now) })
+            handed = true
+            return http.Outcome.Pull { head: head_of(status, content_type, headers), flight: http.FlightId.new() }
+        }
         if !is_download(operation) { return answer(move res, id, cors) }
         if res.status == 200u16 && res.body is http.Body.Bytes(_) {
             let http.Response { status, content_type, headers, body } = finished(move res, id, cors)
@@ -1190,7 +1213,11 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
 
     fn pull(meta: http.RequestMeta, _flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
         let now: u64 = std.sys.Clock.now() / 1000000u64
-        let piece: kit.Piece = std.sync.Shared.with_mutex(sending, |mut list: Vec<kit.Sending>| -> kit.Piece { kit.next_piece(mut list, meta.request_id, now, mut out) })
+        let piece: kit.Piece = std.sync.Shared.with_mutex(sending, |mut list: Vec<kit.Sending>| -> kit.Piece {
+            let p = kit.next_piece(mut list, meta.request_id, now, mut out)
+            if p is kit.Piece.Done { kit.finish(mut list, meta.request_id) }
+            p
+        })
         match piece {
             .More => http.PullStep.More,
             .Done => http.PullStep.Done,
