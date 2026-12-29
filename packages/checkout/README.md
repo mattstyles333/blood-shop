@@ -2,8 +2,8 @@
 
 Layers without a look: `core` (the store: basket, details, paying, the order; no framework) and
 `react` (`<CheckoutProvider>` and the hooks `useCart`, `useCheckout`, `usePayment`, `useExpress`,
-`useOrder`). The public types are `src/react/types.ts` and `src/core/types.ts`. React 19 is a peer
-dependency; there is nothing else.
+`useOrder`). The public types are `src/react/types.ts` and `src/core/types.ts`. React 19 and
+`react-dom` 19 are peer dependencies, and the packed checkout depends on `@bloodshop/sdk`.
 
 ## Install
 
