@@ -11,6 +11,43 @@ pub struct Pending {
     pub shown_only: bool,
 }
 
+@derive(std.Json)
+priv struct ReplyId {
+    id: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct OrderReplyIds {
+    id: Option<str> = .None,
+    order: Option<ReplyId> = .None,
+}
+
+priv fn order_reply_id(body: str) -> Option<str> {
+    let parsed = (try std.json.decode<OrderReplyIds>(body)).ok()
+    let .Some(found) = parsed else { return .None }
+    if found.id is .Some(id) && id.len() > 0u64 { return .Some(id) }
+    match found.order {
+        .Some(inner) => match inner.id {
+            .Some(id) => if id.len() > 0u64 { .Some(id) } else { .None },
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
+priv fn splice_labels(body: str, extra: str) -> Option<str> {
+    if !body.starts_with("{") || !body.ends_with("}") { return .None }
+    if !extra.starts_with("{") || !extra.ends_with("}") { return .None }
+    let body_bytes: [u8] = body
+    let extra_bytes: [u8] = extra
+    if extra_bytes.len <= 2u64 { return .Some(body.clone()) }
+    if body_bytes.len == 2u64 { return .Some(extra.clone()) }
+    let head = std.bytes.to_str(body_bytes[0u64..body_bytes.len - 1u64]) ?? ""
+    let inner = std.bytes.to_str(extra_bytes[1u64..extra_bytes.len - 1u64]) ?? ""
+    if head.len() == 0u64 || inner.len() == 0u64 { return .None }
+    .Some("$head,$inner}")
+}
+
 pub fn after(mut w: kit.Walk, pending: Option<Pending>) needs { sql.Db, sql.pg.Pg, std.sys.Stdio, kit.Ctx } {
     let .Some(p) = pending else { return }
     let .Some(res) = w.response.take() else { return }
@@ -35,7 +72,15 @@ pub fn after(mut w: kit.Walk, pending: Option<Pending>) needs { sql.Db, sql.pg.P
                 }
             }
         }
-        res.body = http.Body.Text(decorated(p.store, p.kind, body, p.shown_only)?)
+        let next_body: Option<str> = if p.kind == "order" && p.members.len() == 0u64 {
+            match order_reply_id(body) {
+                .Some(id) => splice_labels(body, labels_of_mode(p.store, p.kind, id, p.shown_only)?),
+                .None => .None,
+            }
+        } else {
+            .None
+        }
+        res.body = http.Body.Text(next_body ?? decorated(p.store, p.kind, body, p.shown_only)?)
         w.response = .Some(move res)
     } catch {
         http.Answered { answer } => w.response = .Some(move answer),
