@@ -1,6 +1,6 @@
 /// Lightweight storefront search autocomplete queries for `products.suggest`.
-/// Reuses existing `product`, `product_row`, `product_search`, `search_term`, `search_word`,
-/// `collection`, `translation`, and `media` tables and indexes. Every query filters by `store_id`.
+/// Reuses existing `product`, `product_row`, `product_search`, `search_term`, `facet_value`,
+/// `product_facet`, `collection`, `translation`, and `media` tables and indexes. Every query filters by `store_id`.
 namespace catalog
 
 @derive(sql.Row)
@@ -92,6 +92,7 @@ pub fn suggest_products(
             'image_url', (
                 select m.url from media m
                 where m.store_id = $store and m.product_id = s.id and m.kind = 'image'
+                    and (m.variant_id is null or exists (select 1 from variant v where v.store_id = $store and v.id = m.variant_id and v.status = 'active'))
                 order by m.position, m.url limit 1)
         )::text as doc
         from ranked r
@@ -106,11 +107,13 @@ pub fn suggest_products(
     out
 }
 
-/// Matching deduplicated autocomplete phrases from active storefront collections, `search_term`,
-/// and `search_word`. Filters every source by `store_id` and active storefront collection visibility.
+/// Matching deduplicated autocomplete phrases from active storefront collections, visibility-gated
+/// `search_term` facet values, and visible active storefront product titles and brands.
+/// Filters every source by `store_id`, storefront visibility, and hidden range rules.
 pub fn suggest_terms(
     store: str,
     storefront: str,
+    hidden_products: str,
     hidden_collections: str,
     q: str,
     locales: Vec<str>,
@@ -119,6 +122,7 @@ pub fn suggest_terms(
     let chain = std.json.encode(locales)
     let language = suggest_language(locales)
     let open_col = open_condition(sql"c.id", hidden_collections)
+    let visible = visible_condition(store, storefront, hidden_products)
     let rows = sql"with
         words as (
             select w, n from regexp_split_to_table(lower(f_unaccent(${q})), '[^[:alnum:]]+') with ordinality t(w, n)
@@ -128,6 +132,18 @@ pub fn suggest_terms(
                 string_agg(case when n = (select max(n) from words) then w || ':*' else w end, ' & ' order by n) as ts_text,
                 search_config(${language}) as cfg
             from words),
+        visible_products as (
+            select p.id, p.n,
+                coalesce((
+                    select t.fields->>'title'
+                    from jsonb_array_elements_text(${chain}::jsonb) with ordinality l(locale, at)
+                    join translation t on t.store_id = $store and t.resource_type = 'product'
+                        and t.resource_id = p.id and t.locale = l.locale
+                    where nullif(t.fields->>'title', '') is not null
+                    order by l.at limit 1), p.title) as title,
+                coalesce(p.brand, '') as brand
+            from product_row p
+            where $visible),
         col_titles as (
             select coalesce((
                 select t.fields->>'title'
@@ -165,16 +181,30 @@ pub fn suggest_terms(
                 and st.locale in (select '' union all select jsonb_array_elements_text(${chain}::jsonb))
                 and a.ts_text is not null
                 and st.words @@ (to_tsquery('simple', a.ts_text) || to_tsquery(a.cfg, a.ts_text))
+                and exists (
+                    select 1 from facet_value f
+                    join product_facet x on x.store_id = $store and x.value_n = f.n
+                        and (x.opt or f.code in (select code from attribute where store_id = $store and is_facet))
+                    join visible_products vp on vp.n = x.product_n
+                    where f.store_id = $store and md5(f.code) = md5(st.ref) and md5(f.value) = md5(st.value))
             union all
-            select sw.says as term,
-                case when starts_with(sw.word, a.folded) then 0 else 1 end as prefix_rank,
+            select vp.title as term,
+                case when starts_with(lower(f_unaccent(vp.title)), a.folded) then 0 else 1 end as prefix_rank,
                 2 as source_rank,
-                similarity(sw.word, a.folded)::real as score
-            from asked a
-            join search_word sw on sw.store_id = $store
-                and sw.locale in (select '' union all select jsonb_array_elements_text(${chain}::jsonb))
-                and ((starts_with(sw.word, a.folded) and length(a.folded) >= 2)
-                    or (length(a.folded) >= 3 and sw.word % a.folded))),
+                similarity(lower(f_unaccent(vp.title)), a.folded)::real as score
+            from asked a, visible_products vp
+            where a.folded <> '' and vp.title <> '' and (
+                starts_with(lower(f_unaccent(vp.title)), a.folded)
+                or (length(a.folded) >= 3 and lower(f_unaccent(vp.title)) % a.folded))
+            union all
+            select vp.brand as term,
+                case when starts_with(lower(f_unaccent(vp.brand)), a.folded) then 0 else 1 end as prefix_rank,
+                2 as source_rank,
+                similarity(lower(f_unaccent(vp.brand)), a.folded)::real as score
+            from asked a, visible_products vp
+            where a.folded <> '' and vp.brand <> '' and (
+                starts_with(lower(f_unaccent(vp.brand)), a.folded)
+                or (length(a.folded) >= 3 and lower(f_unaccent(vp.brand)) % a.folded))),
         deduped as (
             select distinct on (lower(f_unaccent(term))) term, prefix_rank, source_rank, score
             from candidates
