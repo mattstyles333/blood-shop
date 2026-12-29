@@ -115,10 +115,44 @@ priv fn seen(put: Put, row: Row, tx: u64) -> Option<Seen> needs { kit.Operations
     }
 }
 
+/// Per-turn cache for `table.operations` lookups. Rows run in `rank, line` order, so
+/// consecutive rows normally share the same resource.
+priv struct OpCache {
+    loaded: bool,
+    resource: str,
+    put: Option<Put>,
+    stock_post: str,
+}
+
+priv fn new_op_cache() -> OpCache {
+    OpCache { loaded: false, resource: "", put: .None, stock_post: "" }
+}
+
+priv fn cached_put(table: Table, mut cache: OpCache, resource: str) -> Option<Put> {
+    if !cache.loaded || cache.resource != resource {
+        cache.loaded = true
+        cache.resource = resource.clone()
+        cache.put = put_of(table, resource)
+    }
+    cache.put.clone()
+}
+
+priv fn cached_stock_post(table: Table, mut cache: OpCache) -> str {
+    if cache.stock_post.len() == 0u64 {
+        for op in table.operations {
+            if op.method == "POST" && op.path == "/v1/admin/stock" {
+                cache.stock_post = op.id.clone()
+                break
+            }
+        }
+    }
+    cache.stock_post.clone()
+}
+
 /// Runs one line under `tx`; a line that changes nothing is taken back.
-priv fn run_line(table: Table, store: str, row: Row, dry: bool, tx: u64) -> Outcome needs { sql.Db, kit.Operations } fails { sql.Error } {
-    if row.resource == "stock" { return stock_row(table, store, row, dry, tx)? }
-    let .Some(put) = put_of(table, row.resource) else { return not_a_put(table, row.resource) }
+priv fn run_line(table: Table, mut cache: OpCache, store: str, row: Row, dry: bool, tx: u64) -> Outcome needs { sql.Db, kit.Operations } fails { sql.Error } {
+    if row.resource == "stock" { return stock_row(table, mut cache, store, row, dry, tx)? }
+    let .Some(put) = cached_put(table, mut cache, row.resource) else { return not_a_put(table, row.resource) }
     provide { sql.InTx(tx) } { mark_line()? }
     let before: Option<Seen> = seen(put, row, tx)
     let bytes: [u8] = row.body
@@ -127,10 +161,16 @@ priv fn run_line(table: Table, store: str, row: Row, dry: bool, tx: u64) -> Outc
         if !reply.retry { provide { sql.InTx(tx) } { undo_line()? } }
         return of_reply(reply)
     }
+    // A 404 before the PUT (`was.form` empty) is always a create, never `unchanged`:
+    // skip the post-write GET, JSON normalisation and diff.
     let same: bool = match before {
-        .Some(was) => match seen(put, row, tx) {
-            .Some(now) => was.form.len() > 0u64 && was.form == now.form && !tells_more(reply.body, was.raw),
-            .None => false,
+        .Some(was) => if was.form.len() == 0u64 {
+            false
+        } else {
+            match seen(put, row, tx) {
+                .Some(now) => was.form == now.form && !tells_more(reply.body, was.raw),
+                .None => false,
+            }
         },
         .None => false,
     }
@@ -162,11 +202,8 @@ priv fn not_a_put(table: Table, resource: str) -> Outcome {
 
 /// A `stock` line is its own `POST /stock`, under the lock that call takes, taken first: nothing
 /// ships between seeing what is on the shelf and setting it.
-priv fn stock_row(table: Table, store: str, row: Row, dry: bool, tx: u64) -> Outcome needs { sql.Db, kit.Operations } fails { sql.Error } {
-    let post: str = ""
-    for op in table.operations {
-        if op.method == "POST" && op.path == "/v1/admin/stock" { post = op.id.clone() }
-    }
+priv fn stock_row(table: Table, mut cache: OpCache, store: str, row: Row, dry: bool, tx: u64) -> Outcome needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let post = cached_stock_post(table, mut cache)
     let line = match stock_line(row.key, row.body) {
         .Ok(line) => line,
         .Err(why) => return refused(why),
@@ -203,7 +240,7 @@ priv fn stock_row(table: Table, store: str, row: Row, dry: bool, tx: u64) -> Out
 }
 
 /// One line in the transaction `tx`: picks it, runs it, records it. False when none is left.
-priv fn step(table: Table, job: Job, tx: u64) -> (bool, Outcome) needs { sql.Db, kit.Operations } fails { sql.Error } {
+priv fn step(table: Table, mut cache: OpCache, job: Job, tx: u64) -> (bool, Outcome) needs { sql.Db, kit.Operations } fails { sql.Error } {
     let found: Option<Row> = provide { sql.InTx(tx) } { next_row(job.id)? }
     let .Some(row) = found else {
         let back = provide { sql.InTx(tx) } { next_pass(job.id)? }
@@ -212,7 +249,7 @@ priv fn step(table: Table, job: Job, tx: u64) -> (bool, Outcome) needs { sql.Db,
     let out: Outcome = if row.starts > MAX_STARTS && !job.dry_run {
         refused("The server stopped each time it ran this line.")
     } else {
-        run_line(table, job.store_id, row, job.dry_run, tx)?
+        run_line(table, mut cache, job.store_id, row, job.dry_run, tx)?
     }
     // What the database still cannot do the third time is the line's result.
     // A dry run records it at once: its one transaction cannot be left open to try later.
@@ -297,6 +334,7 @@ priv fn begin_line(id: str, line: i64) -> bool needs { sql.Db, sql.pg.Pg } fails
 priv fn real_turn(table: Table, job: Job, runner: str, stopping: || -> bool from { stopping }) -> u64 needs { sql.Db, sql.pg.Pg, std.sys.Stdio, kit.Operations } fails { sql.Error } {
     let did: u64 = 0u64
     let busy: u64 = 0u64
+    let cache = new_op_cache()
     while did < TURN_LINES && !stopping() {
         // Renews the claim and sees a cancel.
         let .Some(status) = renew(job.id, runner)? else { return did }
@@ -304,7 +342,7 @@ priv fn real_turn(table: Table, job: Job, runner: str, stopping: || -> bool from
             finish(job, "")?
             return did + 1u64
         }
-        let .Some(row) = next_row(job.id)? else {
+        let .Some(line) = next_line_number(job.id)? else {
             if next_pass(job.id)? == 0u64 {
                 finish(job, "")?
                 return did + 1u64
@@ -313,7 +351,7 @@ priv fn real_turn(table: Table, job: Job, runner: str, stopping: || -> bool from
         }
         // Counted first and by itself, so that a line that takes the server down is known; only
         // by who can run it.
-        if !begin_line(job.id, row.line)? { return did }
+        if !begin_line(job.id, line)? { return did }
         let tx = sql.Db.begin(sql.TxMode.Immediate)?
         let done = false
         defer {
@@ -321,17 +359,17 @@ priv fn real_turn(table: Table, job: Job, runner: str, stopping: || -> bool from
         }
         let mine: bool = provide { sql.InTx(tx) } { lock_import(job.id)? }
         if !mine { return did }
-        let (_, out) = step(table, job, tx)?
+        let (_, out) = step(table, mut cache, job, tx)?
         if out.busy && busy < 3u64 {
             busy += 1u64
-            count_start(job.id, row.line, -1)?
+            count_start(job.id, line, -1)?
             continue
         }
         if out.later || out.busy || out.stop.len() > 0u64 {
             sql.Db.rollback(tx)?
             done = true
             // A line that is to wait keeps its count, so that it cannot wait for ever.
-            if !out.later { count_start(job.id, row.line, -1)? }
+            if !out.later { count_start(job.id, line, -1)? }
             if out.stop.len() > 0u64 { finish(job, out.stop)? }
             return 0u64
         }
@@ -381,11 +419,12 @@ priv fn dry_run(table: Table, job: Job, stopping: || -> bool from { stopping }) 
         }
         if !mine { return 0u64 }
         let lines: u64 = 0u64
+        let cache = new_op_cache()
         loop {
             if stopping() { return 0u64 }
             // Read outside the run's own rows, which nobody else sees.
             if lines % TURN_LINES == 0u64 && !(provide { sql.InTx(tx) } { still_running(job.id)? }) { break }
-            let (more, out) = step(table, job, tx)?
+            let (more, out) = step(table, mut cache, job, tx)?
             if out.later || out.busy { return 0u64 }
             if out.stop.len() > 0u64 {
                 stop = out.stop.clone()
