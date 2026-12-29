@@ -207,37 +207,74 @@ priv fn all_came_back(store: str, order: str) -> bool needs { sql.Db } fails { s
     everything_back(lines)
 }
 
-/// The return that brought the last of everything back, and the delivery charge still to give
-/// back with it.
-pub fn delivery_back(store: str, order: str) -> Option<(str, i64)> needs { sql.Db } fails { sql.Error } {
+/// Delivery charge and whether every non-gift unit came back, read once per order view.
+pub struct DeliveryFacts {
+    pub charged: i64,
+    pub total: i64,
+    pub refunded: i64,
+    pub paid: i64,
+    pub currency: str,
+    pub all_back: bool,
+}
+
+/// Reads delivery charge and return completion once for `delivery_told_from` / `delivery_back_from`.
+pub fn delivery_facts(store: str, order: str) -> Option<DeliveryFacts> needs { sql.Db } fails { sql.Error } {
     let .Some(d) = delivery_of(store, order)? else { return .None }
-    if d.charged <= d.paid || !all_came_back(store, order)? { return .None }
+    let all_back: bool = if d.charged > 0i64 { all_came_back(store, order)? } else { false }
+    .Some(DeliveryFacts { charged: d.charged, total: d.total, refunded: d.refunded, paid: d.paid, currency: d.currency.clone(), all_back })
+}
+
+/// The return that brought the last of everything back, and the delivery charge still to give
+/// back with it, reusing already-fetched return sums, charge left and delivery facts.
+pub fn delivery_back_from(store: str, order: str, figures: Vec<ReturnSum>, left: i64, facts: Option<DeliveryFacts>) -> Option<(str, i64)> needs { sql.Db } fails { sql.Error } {
+    let .Some(d) = facts else { return .None }
+    if d.charged <= d.paid || !d.all_back { return .None }
     let last = sql"select r.id from return_request r
         join return_line l on l.store_id = r.store_id and l.return_id = r.id
         where r.store_id = $store and r.order_id = $order and l.units_before is not null
         order by r.created_at desc, r.id desc limit 1".query_opt<LastReturn>()?
     let .Some(found) = last else { return .None }
     let goods_due: i64 = 0i64
-    for sum in return_sums(store, order)? {
+    for sum in figures {
         if sum.id == found.id { goods_due = std.num.max(sum.share - std.num.max(sum.noted, sum.refunded), 0i64) }
     }
-    let amount = delivery_left(d.charged, d.paid, charge_left(store, order, d.currency)?, goods_due)
+    let amount = delivery_left(d.charged, d.paid, left, goods_due)
     if amount <= 0i64 { return .None }
     .Some((found.id.clone(), amount))
+}
+
+/// The return that brought the last of everything back, and the delivery charge still to give
+/// back with it.
+pub fn delivery_back(store: str, order: str) -> Option<(str, i64)> needs { sql.Db } fails { sql.Error } {
+    let .Some(d) = delivery_of(store, order)? else { return .None }
+    if d.charged <= d.paid || !all_came_back(store, order)? { return .None }
+    let facts = DeliveryFacts { charged: d.charged, total: d.total, refunded: d.refunded, paid: d.paid, currency: d.currency.clone(), all_back: true }
+    let figures = return_sums(store, order)?
+    let left = charge_left(store, order, d.currency)?
+    delivery_back_from(store, order, figures, left, .Some(facts))?
+}
+
+/// For the buyer of a wholly returned order with a delivery charge: the charge, and whether the
+/// refunds hold it, reusing already-fetched return sums and delivery facts.
+pub fn delivery_told_from(facts: Option<DeliveryFacts>, figures: Vec<ReturnSum>) -> Option<(i64, bool)> {
+    let .Some(d) = facts else { return .None }
+    if d.charged <= 0i64 || !d.all_back { return .None }
+    // Only the returns that carry delivery say whether it was paid; another still to pay does not.
+    let carried: Option<bool> = .None
+    for sum in figures {
+        if sum.delivery > 0i64 { carried = .Some((carried ?? true) && sum.refunded >= sum.share) }
+    }
+    let .Some(included) = delivery_included(d.charged, d.total, d.refunded, carried) else { return .None }
+    .Some((d.charged, included))
 }
 
 /// For the buyer of a wholly returned order with a delivery charge: the charge, and whether the
 /// refunds hold it.
 pub fn delivery_told(store: str, order: str) -> Option<(i64, bool)> needs { sql.Db } fails { sql.Error } {
-    let .Some(d) = delivery_of(store, order)? else { return .None }
-    if d.charged <= 0i64 || !all_came_back(store, order)? { return .None }
-    // Only the returns that carry delivery say whether it was paid; another still to pay does not.
-    let carried: Option<bool> = .None
-    for sum in return_sums(store, order)? {
-        if sum.delivery > 0i64 { carried = .Some((carried ?? true) && sum.refunded >= sum.share) }
-    }
-    let .Some(included) = delivery_included(d.charged, d.total, d.refunded, carried) else { return .None }
-    .Some((d.charged, included))
+    let facts = delivery_facts(store, order)?
+    let .Some(d) = facts else { return .None }
+    if d.charged <= 0i64 || !d.all_back { return .None }
+    delivery_told_from(.Some(d), return_sums(store, order)?)
 }
 
 @derive(sql.Row)

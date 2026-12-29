@@ -13,7 +13,13 @@ pub fn head_of(store: str, id: str, zone: str) -> Option<HeadRow> needs { sql.Db
             o.shipping_rate::text as shipping_rate, o.discounts::text as discounts, o.taxes::text as taxes,
             o.tax_inclusive, (select m.countries[1] from market m where m.store_id = o.store_id and m.code = o.market_code) as country,
             o.tax_exempt, false as tax_estimated, o.duties_unpaid, o.total_is_partial, o.subtotal,
-            o.discount_total, o.shipping_total, o.tax_total, o.total, o.refunded_total
+            o.discount_total, o.shipping_total, o.tax_total, o.total, o.refunded_total,
+            o.version::bigint as version, o.hold, o.refund_unsent,
+            to_char(o.delivery_day, 'YYYY-MM-DD') as delivery_day,
+            to_char(o.dispatch_by, 'YYYY-MM-DD') as dispatch_by,
+            to_char(now() at time zone ${zone}, 'YYYY-MM-DD') as today,
+            coalesce(o.storefront_id, '') as storefront_id, o.notes::text as notes,
+            o.replaces_order_id
         from orders o where o.store_id = $store and o.id = $id".query_opt<HeadRow>()?
 }
 
@@ -122,7 +128,6 @@ pub struct HangingRow {
     pub shipments: str,
     pub returns: str,
     pub claims: str,
-    pub replaces: Option<str>,
     pub intakes: str,
     pub payment: Option<str>,
 }
@@ -152,7 +157,6 @@ pub fn hanging_of(store: str, order: str, zone: str) -> HangingRow needs { sql.D
                     'files', (select coalesce(jsonb_agg(f.file_id order by f.file_id), '[]') from claim_file f
                         where f.store_id = k.store_id and f.claim_id = k.id)) order by k.id), '[]')
                 from claim k where k.store_id = $store and k.order_id = $order)::text as claims,
-            (select replaces_order_id from orders where store_id = $store and id = $order) as replaces,
             (select coalesce(jsonb_agg(jsonb_build_object('line_id', i.line_id, 'status', case when i.status = 'awaiting_item' and i.tracking_number is not null then 'on_its_way' else i.status end,
                     'instructions', coalesce(i.instructions, ''), 'carrier', i.carrier, 'tracking_number', i.tracking_number,
                     'tracking_url', i.tracking_url, 'label_url', i.label_url, 'received_at', shop_time(i.received_at, ${zone}))

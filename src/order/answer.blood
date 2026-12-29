@@ -460,21 +460,48 @@ priv fn known_of(states: Vec<StepState>, held: Vec<StepState>, fields: Vec<str>)
     false
 }
 
+@derive(sql.Row)
+priv struct LineStepState {
+    line_id: str,
+    id: str,
+}
+
 /// What staff can type or add on the lines of an order nothing of which was sent. No value is in it.
 pub fn answerable(store: str, order: str) -> Vec<StaffAnswerable> needs { sql.Db, sql.pg.Pg, kit.Ctx, kit.DocCache, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    let customs = custom_steps(store, order)?
+    let needs = need_rows(store, order, "UTC")?
+    let status = sql"select status from orders where store_id = $store and id = $order".scalar_opt<str>()? ?? ""
+    answerable_for(store, order, status, needs, customs)?
+}
+
+/// What staff can type or add on the lines of an order, reusing already-fetched order status,
+/// `order_need` rows and custom steps.
+pub fn answerable_for(store: str, order: str, status: str, needs: Vec<NeedRow>, customs: Vec<SoldStep>) -> Vec<StaffAnswerable> needs { sql.Db, sql.pg.Pg, kit.Ctx, kit.DocCache, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    if status == "cancelled" { return [] }
     let out: Vec<StaffAnswerable> = []
-    let lines = sql"select l.id, l.shipped_quantity > 0 as sent from order_line l join orders o on o.store_id = l.store_id and o.id = l.order_id
-        where l.store_id = $store and l.order_id = $order and o.status <> 'cancelled' 
-            and l.cancelled_quantity < l.quantity
+    let lines = sql"select l.id, l.shipped_quantity > 0 as sent from order_line l
+        where l.store_id = $store and l.order_id = $order and l.cancelled_quantity < l.quantity
             and (exists (select 1 from order_need n where n.store_id = l.store_id and n.line_id = l.id)
                 or exists (select 1 from private_answer a where a.store_id = l.store_id and a.order_line_id = l.id))
         order by l.position, l.id".query_as<LineId>()?
-    let customs = custom_steps(store, order)?
+    if lines.len() == 0u64 { return out }
+    let all_held = sql"select a.order_line_id as line_id, a.field as id
+        from private_answer a join order_line l on l.store_id = a.store_id and l.id = a.order_line_id
+        where a.store_id = $store and l.order_id = $order and a.value is not null and a.value <> '{\"defer\":true}'::jsonb"
+        .query_as<LineStepState>()?
     for line in lines {
-        let states = sql"select field as id, status from order_need where store_id = $store and order_id = $order and line_id = ${line.id}"
-            .query_as<StepState>()?
-        let held = sql"select field as id, 'held' as status from private_answer where store_id = $store and order_line_id = ${line.id}
-                and value is not null and value <> '{\"defer\":true}'::jsonb".query_as<StepState>()?
+        let states: Vec<StepState> = []
+        for n in needs {
+            if n.line_id == line.id {
+                states.push(StepState { id: n.field.clone(), status: n.status.clone() })
+            }
+        }
+        let held: Vec<StepState> = []
+        for h in all_held {
+            if h.line_id == line.id {
+                held.push(StepState { id: h.id.clone(), status: "held" })
+            }
+        }
         let mine = customs.any({ c => c.line_id == line.id })
         if mine {
             for c in customs {
