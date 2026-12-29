@@ -132,18 +132,38 @@ pub fn suggest_terms(
                 string_agg(case when n = (select max(n) from words) then w || ':*' else w end, ' & ' order by n) as ts_text,
                 search_config(${language}) as cfg
             from words),
-        visible_products as (
-            select p.id, p.n,
-                coalesce((
-                    select t.fields->>'title'
-                    from jsonb_array_elements_text(${chain}::jsonb) with ordinality l(locale, at)
-                    join translation t on t.store_id = $store and t.resource_type = 'product'
-                        and t.resource_id = p.id and t.locale = l.locale
-                    where nullif(t.fields->>'title', '') is not null
-                    order by l.at limit 1), p.title) as title,
-                coalesce(p.brand, '') as brand
-            from product_row p
-            where $visible),
+        matched_products as materialized (
+            select p.id, p.title
+            from asked a
+            join product_row p on $visible
+            where a.folded <> '' and p.title <> '' and (
+                starts_with(p.title_fold, a.folded)
+                or (length(a.folded) >= 3 and p.title_fold % a.folded))
+            union
+            select p.id, p.title
+            from asked a
+            join jsonb_array_elements_text(${chain}::jsonb) with ordinality l(locale, at) on true
+            join translation t on t.store_id = $store and t.locale = l.locale and t.resource_type = 'product'
+            join product_row p on p.store_id = $store and p.id = t.resource_id and $visible
+            where a.folded <> '' and nullif(t.fields->>'title', '') is not null
+                and (starts_with(lower(f_unaccent(t.fields->>'title')), a.folded)
+                    or (length(a.folded) >= 3 and lower(f_unaccent(t.fields->>'title')) % a.folded))),
+        product_titles as (
+            select coalesce((
+                select t.fields->>'title'
+                from jsonb_array_elements_text(${chain}::jsonb) with ordinality l(locale, at)
+                join translation t on t.store_id = $store and t.resource_type = 'product'
+                    and t.resource_id = mp.id and t.locale = l.locale
+                where nullif(t.fields->>'title', '') is not null
+                order by l.at limit 1), mp.title) as title
+            from matched_products mp),
+        brands as (
+            select distinct p.brand as term
+            from asked a
+            join product_row p on $visible
+            where a.folded <> '' and p.brand is not null and p.brand <> '' and (
+                starts_with(lower(f_unaccent(p.brand)), a.folded)
+                or (length(a.folded) >= 3 and lower(f_unaccent(p.brand)) % a.folded))),
         col_titles as (
             select coalesce((
                 select t.fields->>'title'
@@ -185,26 +205,23 @@ pub fn suggest_terms(
                     select 1 from facet_value f
                     join product_facet x on x.store_id = $store and x.value_n = f.n
                         and (x.opt or f.code in (select code from attribute where store_id = $store and is_facet))
-                    join visible_products vp on vp.n = x.product_n
+                    join product_row p on p.store_id = $store and p.n = x.product_n and $visible
                     where f.store_id = $store and md5(f.code) = md5(st.ref) and md5(f.value) = md5(st.value))
             union all
-            select vp.title as term,
-                case when starts_with(lower(f_unaccent(vp.title)), a.folded) then 0 else 1 end as prefix_rank,
+            select pt.title as term,
+                case when starts_with(lower(f_unaccent(pt.title)), a.folded) then 0 else 1 end as prefix_rank,
                 2 as source_rank,
-                similarity(lower(f_unaccent(vp.title)), a.folded)::real as score
-            from asked a, visible_products vp
-            where a.folded <> '' and vp.title <> '' and (
-                starts_with(lower(f_unaccent(vp.title)), a.folded)
-                or (length(a.folded) >= 3 and lower(f_unaccent(vp.title)) % a.folded))
+                similarity(lower(f_unaccent(pt.title)), a.folded)::real as score
+            from asked a, product_titles pt
+            where a.folded <> '' and pt.title <> '' and (
+                starts_with(lower(f_unaccent(pt.title)), a.folded)
+                or (length(a.folded) >= 3 and lower(f_unaccent(pt.title)) % a.folded))
             union all
-            select vp.brand as term,
-                case when starts_with(lower(f_unaccent(vp.brand)), a.folded) then 0 else 1 end as prefix_rank,
+            select b.term,
+                case when starts_with(lower(f_unaccent(b.term)), a.folded) then 0 else 1 end as prefix_rank,
                 2 as source_rank,
-                similarity(lower(f_unaccent(vp.brand)), a.folded)::real as score
-            from asked a, visible_products vp
-            where a.folded <> '' and vp.brand <> '' and (
-                starts_with(lower(f_unaccent(vp.brand)), a.folded)
-                or (length(a.folded) >= 3 and lower(f_unaccent(vp.brand)) % a.folded))),
+                similarity(lower(f_unaccent(b.term)), a.folded)::real as score
+            from asked a, brands b),
         deduped as (
             select distinct on (lower(f_unaccent(term))) term, prefix_rank, source_rank, score
             from candidates
