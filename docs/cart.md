@@ -137,7 +137,7 @@ The types are the contract (sections 2, 7, 15, 18, 19): change that first.
    An `Option` field gets `= .None` and a `Vec` `= []`.
 2. For a new type, add `@derive impl kit.Shape for cart.types.X;` to `src/kit/cart_shapes.blood`,
    which gives it its OpenAPI shape. An example for a field is put on the server's field that
-   holds the type (`@kit.Shape(example: …)`), as `cart` cannot name `kit`.
+   holds the type (`@engine.ShapeAttr(example: …)`), as `cart` cannot name `kit`.
 3. Add the field or variant to its sample in `packages/cart/types/wire_<file>_tests.blood`.
 4. Run `tools/generate.sh` and commit `sdk/`.
 

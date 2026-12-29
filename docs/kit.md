@@ -43,7 +43,7 @@ pub struct Note {
 
 @derive(std.Json, kit.Shape)
 pub struct NoteInput {
-    @kit.Shape(example: "Call back on Monday")
+    @engine.ShapeAttr(example: "Call back on Monday")
     pub text: str,
 }
 ```
@@ -130,7 +130,7 @@ The table needs a `store_id` column, and its constraints names.
 - A constraint in a refusal is this request's own: each worker has its own connections.
 - A JSON field the request type does not have is refused (422 `unknown_field`, with its path).
 - **What is read can be saved.** A reply field that only the server writes (an ID, a date, a count,
-  warnings) is marked `@kit.Shape(read_only: true)`; a `PUT` ignores it, changed or not, where its
+  warnings) is marked `@engine.ShapeAttr(read_only: true)`; a `PUT` ignores it, changed or not, where its
   body type has no field of that name. It looks at the replies of the `PUT` and of the `GET` on the
   same path. Mark it on the type; write nothing in the handler. A changed value is ignored and the reply shows
   what holds and `Ignored-Fields` names each field passed over (dotted paths), except where it names the record (a `handle`, `code` or `key` that differs from the
@@ -151,7 +151,7 @@ The table needs a `store_id` column, and its constraints names.
 - `/openapi.json` comes from the service and its types. The operation ID is the function name
   with the first `_` turned into `.` (`notes_list` is `notes.list`). The first doc line is the
   summary; a line ``- `name`: text`` describes that parameter.
-- A request example is made of the `@kit.Shape(example: …)` of its fields, and must be a body the
+- A request example is made of the `@engine.ShapeAttr(example: …)` of its fields, and must be a body the
   server takes. Of two fields where one is wanted, give only one an example and name the other in
   its text. `tools/generate.sh` refuses an example that does not fit its type, or is empty.
   `PK=… SK=… blood run tools.hostile.main -- <base URL> --examples` sends them all and lists what is
@@ -647,11 +647,11 @@ When a `try` block both refuses and queries, pass the refusal through:
 read as `1` or `false`. For a field that is not a string, write JSON text:
 
 ```blood
-    @kit.Shape(example: "Call back on Monday")
+    @engine.ShapeAttr(example: "Call back on Monday")
     pub text: str,
-    @kit.Shape(example: "[\"GB\"]")
+    @engine.ShapeAttr(example: "[\"GB\"]")
     pub countries: Vec<str>,
-    @kit.Shape(example: "1999")
+    @engine.ShapeAttr(example: "1999")
     pub amount: i64,
 ```
 
@@ -719,9 +719,9 @@ Two sentences in an operation's doc comment are read:
 
 `@derive(kit.Shape)` takes structs and enums without fields. A type may contain itself. Field names are the wire names. A
 field with a default, or an `Option`, may be left out of a request. Field attributes:
-`@kit.Shape(example: "uk", format: "email", minimum: 0, maximum: 100)`; they describe and do not
+`@engine.ShapeAttr(example: "uk", format: "email", minimum: 0, maximum: 100)`; they describe and do not
 validate, so check the value in `logic`.
-A field with `@std.Json(omit_empty: true)` also takes `@kit.Shape(omit_empty: true)`, or the document
+A field with `@std.Json(omit_empty: true)` also takes `@engine.ShapeAttr(omit_empty: true)`, or the document
 says a response always has it. `tools/omitted.sh` refuses one mark without the other on push.
 
 - Raw bytes in: `@http.raw_body(body)` with `body: [u8]`. A form: `@http.form(input)` with a type
