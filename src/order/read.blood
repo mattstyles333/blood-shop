@@ -3,7 +3,7 @@ namespace order
 
 /// The order's view, for whoever `kit.need_open` lets in: the order token, its customer or a
 /// member of its company.
-pub fn read_order(id: str) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, mail.Mailer } fails { http.Answered } {
+pub fn read_order(id: str) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, kit.DocCache, std.sys.Stdio, mail.Mailer } fails { http.Answered } {
     let store = kit.need_store()?
     let zone = kit.Ctx.zone()
     try {
@@ -21,7 +21,7 @@ priv fn decoded<T: std.Json>(text: str) -> T fails { sql.Error } {
     try { std.json.decode<T>(text)? } catch { _ => fail sql.Error.Decode }
 }
 
-priv fn lines_of(store: str, order: str, locale: str) -> Vec<SoldLine> needs { sql.Db } fails { sql.Error } {
+priv fn lines_of(store: str, order: str, locale: str) -> Vec<SoldLine> needs { sql.Db, kit.DocCache } fails { sql.Error } {
     let out: Vec<SoldLine> = []
     for r in line_rows(store, order)? {
         let configuration: Option<cart.types.Configuration> = match r.configuration {
@@ -51,7 +51,7 @@ priv fn address_in(text: Option<str>) -> Option<cart.types.Address> fails { sql.
     .Some(decoded<cart.types.Address>(found)?)
 }
 
-priv fn parts_of(store: str, head: HeadRow) -> Parts needs { sql.Db } fails { sql.Error } {
+priv fn parts_of(store: str, head: HeadRow) -> Parts needs { sql.Db, kit.DocCache } fails { sql.Error } {
     let shipping: Option<cart.types.ChosenShipping> = match head.shipping_rate {
         .Some(text) => {
             let rate = decoded<cart.types.ShippingOption>(text)?
@@ -75,7 +75,7 @@ priv fn parts_of(store: str, head: HeadRow) -> Parts needs { sql.Db } fails { sq
 
 /// The steps the needs of an order ask for, each as its line was sold. No market is given: a
 /// step that may be left for later is never a priced one.
-priv fn sold_steps(store: str, head: HeadRow) -> Vec<SoldStep> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error } {
+priv fn sold_steps(store: str, head: HeadRow) -> Vec<SoldStep> needs { sql.Db, sql.pg.Pg, kit.Ctx, kit.DocCache, std.sys.Stdio } fails { sql.Error } {
     let out: Vec<SoldStep> = custom_steps(store, head.id)?
     for row in setup_rows(store, head.id)? {
         let found = configurator.sold_setup(store, row.product_id, row.version_id.clone(), row.limits.clone(), row.facts.clone())?
@@ -234,7 +234,7 @@ priv fn expected_dispatch(store: str, order: str, zone: str, lines: Vec<cart.typ
 }
 
 /// An order as staff's writes answer with it. The route has checked the key.
-pub fn read_for_staff(id: str) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, mail.Mailer } fails { http.Answered } {
+pub fn read_for_staff(id: str) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, kit.DocCache, std.sys.Stdio, mail.Mailer } fails { http.Answered } {
     let store = kit.need_store()?
     let zone = kit.Ctx.zone()
     try {
@@ -248,7 +248,7 @@ pub fn read_for_staff(id: str) -> cart.types.Order needs { payment.Desk, sql.Db,
 }
 
 /// The view of an order the caller may see.
-pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, mail.Mailer } fails { sql.Error } {
+pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, kit.DocCache, std.sys.Stdio, mail.Mailer } fails { sql.Error } {
     let who = kit.Ctx.caller()
     let balance: Option<i64> = match kit.signed_in() {
         .Some(signed) => if head.company_id is .None && (head.customer_id ?? "") == signed.id() {
@@ -488,7 +488,7 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
 
 /// The answer of an operation that made or moved an order: the caller was let into it by the
 /// cart or order it acted on. It carries the order's token.
-pub fn order_reply(id: str) -> cart.types.OrderReply needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, mail.Mailer } fails { http.Answered } {
+pub fn order_reply(id: str) -> cart.types.OrderReply needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, kit.DocCache, std.sys.Stdio, mail.Mailer } fails { http.Answered } {
     let store = kit.need_store()?
     let zone = kit.Ctx.zone()
     let order: cart.types.Order = try {
@@ -511,7 +511,7 @@ pub fn company_listed(member: Option<kit.Membership>) -> Result<str, str> {
 }
 
 /// A page of the signed-in shopper's own orders, or of their whole company's, newest first.
-pub fn my_order_list(sought: Sought, whole: bool, limit: Option<u64>, cursor: Option<str>) -> kit.List<cart.types.Order> needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, mail.Mailer } fails { http.Answered } {
+pub fn my_order_list(sought: Sought, whole: bool, limit: Option<u64>, cursor: Option<str>) -> kit.List<cart.types.Order> needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, kit.DocCache, std.sys.Stdio, mail.Mailer } fails { http.Answered } {
     let store = kit.need_store()?
     let customer = kit.need_customer()?
     let size = kit.page_limit(limit)

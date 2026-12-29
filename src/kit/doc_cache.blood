@@ -1,0 +1,137 @@
+/// Bounded, thread-safe in-memory cache of parsed configurator documents and limits.
+///
+/// Configurator versions (`configurator_version`) are enforced immutable by database triggers,
+/// so entries keyed by `(store_id, version_id)` can never go stale. Callers without a
+/// `version_id` fall back to the SHA-256 hash of the raw JSON document text.
+/// Product limits (`product.configurator_limits`) are mutable and are always keyed by their
+/// JSON content (or its SHA-256 hash when long).
+///
+/// Only successful parses are cached; parse faults are returned untouched.
+/// Callers always receive an owned clone so subsequent translation or pricing mutations never
+/// affect cached entries.
+namespace kit
+
+/// Maximum number of parsed configurator documents kept in memory.
+pub const MAX_DOC_CACHE: u64 = 512u64
+
+/// Maximum number of parsed configurator limits kept in memory.
+pub const MAX_LIMITS_CACHE: u64 = 512u64
+
+/// Backing storage for [[DocCache]].
+pub struct DocCacheData {
+    docs: Map<str, engine.configure.Doc>,
+    limits: Map<str, engine.ConfiguratorLimits>,
+}
+
+/// Process-wide cache of parsed configurator documents and limits, shared by workers.
+pub shareable service DocCache {
+    /// Returns a cloned parsed document for `(store_id, version_id)` (or the SHA-256 hash of
+    /// `doc` when `version_id` is empty), parsing and caching on a miss. Errors are never cached.
+    fn get_doc(store_id: str, version_id: str, doc: str) -> Result<engine.configure.Doc, engine.configure.DocFault>
+    /// Returns cloned parsed limits for `json`, parsing and caching on a miss. Errors are never cached.
+    fn get_limits(json: str) -> Result<engine.ConfiguratorLimits, engine.configure.DocFault>
+}
+
+/// Creates a new empty backing store for [[DocCache]].
+pub fn new_doc_cache() -> std.sync.Shared<std.sync.Mutex<DocCacheData>> {
+    std.sync.Shared.new_mutex(DocCacheData { docs: Map.new(), limits: Map.new() })
+}
+
+/// Releases a shared [[DocCacheData]] handle.
+pub fn close_doc_cache(move cache: std.sync.Shared<std.sync.Mutex<DocCacheData>>) {
+    std.sync.Shared.release_mutex(move cache)
+}
+
+/// Computes a store-scoped cache key for a configurator document.
+pub fn doc_cache_key(store_id: str, version_id: str, doc: str) -> str {
+    if !version_id.is_empty() {
+        return "v:$store_id\n$version_id"
+    }
+    "h:${std.enc.hex_str(std.crypto.sha256(doc))}"
+}
+
+/// Computes a bounded cache key for a limits JSON string.
+pub fn limits_cache_key(json: str) -> str {
+    if json.len() <= 64u64 { return "r:$json" }
+    "h:${std.enc.hex_str(std.crypto.sha256(json))}"
+}
+
+/// Parses a configurator document through the active [[DocCache]].
+pub fn cached_doc(store_id: str, version_id: str, doc: str) -> engine.configure.Doc needs { kit.DocCache } fails { engine.configure.DocFault } {
+    match kit.DocCache.get_doc(store_id, version_id, doc) {
+        .Ok(parsed) => parsed,
+        .Err(fault) => fail fault,
+    }
+}
+
+/// Parses configurator limits through the active [[DocCache]].
+pub fn cached_limits(json: str) -> engine.ConfiguratorLimits needs { kit.DocCache } fails { engine.configure.DocFault } {
+    match kit.DocCache.get_limits(json) {
+        .Ok(parsed) => parsed,
+        .Err(fault) => fail fault,
+    }
+}
+
+/// Shared, bounded [[DocCache]] implementation backed by a mutex.
+pub layer DocCache.Live(move cache: std.sync.Shared<std.sync.Mutex<DocCacheData>>): DocCache {
+    defer close_doc_cache(move cache)
+
+    fn get_doc(store_id: str, version_id: str, doc: str) -> Result<engine.configure.Doc, engine.configure.DocFault> {
+        let key: str = doc_cache_key(store_id, version_id, doc)
+        let hit: Option<engine.configure.Doc> = .None
+        std.sync.Shared.with_mutex(cache, |mut data: DocCacheData| {
+            if data.docs.get_view_str(key) is .Some(found) {
+                hit = .Some(found.to_owned())
+            }
+        })
+        if hit is .Some(parsed) { return .Ok(parsed) }
+        // Parse outside the lock so other workers are not blocked by a cache miss.
+        let parsed: engine.configure.Doc = match (try engine.configure.parse(doc)) {
+            .Ok(d) => d,
+            .Err(e) => return .Err(e),
+        }
+        let stored: engine.configure.Doc = parsed.clone()
+        std.sync.Shared.with_mutex(cache, |mut data: DocCacheData| {
+            if data.docs.len() >= MAX_DOC_CACHE && !data.docs.contains(key) {
+                data.docs = Map.new()
+            }
+            data.docs.insert(key.clone(), move stored)
+        })
+        .Ok(parsed)
+    }
+
+    fn get_limits(json: str) -> Result<engine.ConfiguratorLimits, engine.configure.DocFault> {
+        let key: str = limits_cache_key(json)
+        let hit: Option<engine.ConfiguratorLimits> = .None
+        std.sync.Shared.with_mutex(cache, |mut data: DocCacheData| {
+            if data.limits.get_view_str(key) is .Some(found) {
+                hit = .Some(found.to_owned())
+            }
+        })
+        if hit is .Some(parsed) { return .Ok(parsed) }
+        // Parse outside the lock so other workers are not blocked by a cache miss.
+        let parsed: engine.ConfiguratorLimits = match (try engine.configure.parse_limits(json)) {
+            .Ok(l) => l,
+            .Err(e) => return .Err(e),
+        }
+        let stored: engine.ConfiguratorLimits = parsed.clone()
+        std.sync.Shared.with_mutex(cache, |mut data: DocCacheData| {
+            if data.limits.len() >= MAX_LIMITS_CACHE && !data.limits.contains(key) {
+                data.limits = Map.new()
+            }
+            data.limits.insert(key.clone(), move stored)
+        })
+        .Ok(parsed)
+    }
+}
+
+/// Pass-through [[DocCache]] that parses on every call without storing entries.
+pub layer DocCache.None: DocCache {
+    fn get_doc(_store_id: str, _version_id: str, doc: str) -> Result<engine.configure.Doc, engine.configure.DocFault> {
+        try engine.configure.parse(doc)
+    }
+
+    fn get_limits(json: str) -> Result<engine.ConfiguratorLimits, engine.configure.DocFault> {
+        try engine.configure.parse_limits(json)
+    }
+}
