@@ -26,7 +26,7 @@ priv fn given(flags: Vec<Option<str>>, at: u64, otherwise: str) -> str {
     }
 }
 
-priv fn create_store(config: app.Config, handle: str, zone: str, tag: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { app.Stop } {
+priv fn create_store(config: app.Config, handle: str, zone: str, tag: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, crypto.Crypto, tls.Tls } fails { app.Stop } {
     if !installation.usable_handle(handle) {
         fail app.Stop { code: 2u8, message: "a handle is up to 63 of a-z, 0-9 and -" }
     }
@@ -49,7 +49,7 @@ priv fn create_store(config: app.Config, handle: str, zone: str, tag: str) needs
 }
 
 /// Makes a key and prints it on stdout. Only its hash is stored, so it is never seen again.
-priv fn create_key(config: app.Config, handle: str, kind: str, wanted: Option<str>, storefront: Option<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { app.Stop } {
+priv fn create_key(config: app.Config, handle: str, kind: str, wanted: Option<str>, storefront: Option<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, crypto.Crypto, tls.Tls } fails { app.Stop } {
     if kind != "publishable" && kind != "secret" {
         fail app.Stop { code: 2u8, message: "--kind is publishable or secret" }
     }
@@ -96,7 +96,7 @@ priv fn create_key(config: app.Config, handle: str, kind: str, wanted: Option<st
 }
 
 /// `keys create|list|revoke --installation`. A new key is printed once, on stdout.
-priv fn installation_keys(config: app.Config, args: Vec<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { app.Stop } {
+priv fn installation_keys(config: app.Config, args: Vec<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, crypto.Crypto, tls.Tls } fails { app.Stop } {
     let verb: str = args[1u64].clone()
     let name: str = "installation"
     let id: str = ""
@@ -133,7 +133,7 @@ priv fn installation_keys(config: app.Config, args: Vec<str>) needs { std.sys.Ne
 }
 
 /// `store list`, `keys list` and `keys revoke`. What was asked for goes to stdout.
-priv fn administer(config: app.Config, args: Vec<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { app.Stop } {
+priv fn administer(config: app.Config, args: Vec<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, crypto.Crypto, tls.Tls } fails { app.Stop } {
     let pool = app.open_pool(config, 1u64)?
     defer pool.close()
     let lines: Vec<str> = []
@@ -169,7 +169,7 @@ priv fn administer(config: app.Config, args: Vec<str>) needs { std.sys.Net, std.
 }
 
 /// The first owner, and anyone locked out: the address can sign in as an owner.
-priv fn add_staff(config: app.Config, email: str, handle: Option<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { app.Stop } {
+priv fn add_staff(config: app.Config, email: str, handle: Option<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, crypto.Crypto, tls.Tls } fails { app.Stop } {
     if !people.usable_email(email) { fail app.Stop { code: 2u8, message: "give an email address" } }
     let pool = app.open_pool(config, 1u64)?
     defer pool.close()
@@ -184,7 +184,7 @@ priv fn add_staff(config: app.Config, email: str, handle: Option<str>) needs { s
 
 /// Purges the private answers, files and saved prescriptions that are due, batch by batch, each in
 /// its own transaction, at once. The job runner does the same every hour.
-priv fn purge(config: app.Config) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { app.Stop } {
+priv fn purge(config: app.Config) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, crypto.Crypto, tls.Tls } fails { app.Stop } {
     let pool = app.open_pool(config, 1u64)?
     defer pool.close()
     let gone_files: u64 = 0u64
@@ -214,7 +214,7 @@ priv fn purge(config: app.Config) needs { std.sys.Net, std.sys.Dns, std.sys.Poll
 }
 
 /// Prints what is still missing before a shop can sell.
-priv fn doctor(config: app.Config, handle: str, storefront: str) needs { std.sys.Env, http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { app.Stop } {
+priv fn doctor(config: app.Config, handle: str, storefront: str) needs { std.sys.Env, http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, crypto.Crypto, tls.Tls } fails { app.Stop } {
     let money = try { payment.load_settings()? } catch { payment.BadSettings { why } => fail app.Stop { code: 2u8, message: why } }
     let found = app.doctor(config, money, handle, storefront)?
     let .Some(lines) = found else { fail app.Stop { code: 1u8, message: "no store has that handle, or it has no secret key with read" } }
@@ -265,7 +265,7 @@ priv fn write_mails(folder: str) needs { std.sys.Fs, std.sys.Stdio } fails { app
     std.sys.Stdio.eprintln("wrote the mails to $folder")
 }
 
-priv fn run(args: Vec<str>) needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks } fails { app.Stop } {
+priv fn run(args: Vec<str>) needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, crypto.Crypto, tls.Tls } fails { app.Stop } {
     let command: str = if args.len() > 0u64 { args[0u64].clone() } else { "" }
     if command == "parts" && args.len() == 2u64 {
         write_parts(args[1u64].clone())?
@@ -335,7 +335,7 @@ priv fn run(args: Vec<str>) needs { http.HostLookup, std.sys.Net, std.sys.Dns, s
 
 /// Exit status: 0 done, 1 failed, 2 bad command or setting.
 pub fn main() -> u8 needs { std.sys.Host } {
-    provide { http.DnsLookup, std.tasks.PoolTasks } {
+    provide { http.DnsLookup, std.tasks.PoolTasks, crypto.awslc.Sys, crypto.awslc.Live, tls.awslc.Sys, tls.awslc.Live } {
         let args: Vec<str> = []
         let i: u64 = 0u64
         while std.sys.Env.arg(i) is .Some(a) {

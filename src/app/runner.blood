@@ -5,7 +5,7 @@ namespace app
 /// Webhook sends in flight at once, one per endpoint.
 pub const SENDERS: u64 = 4u64
 
-priv fn own_slots(config: Config) -> Option<Slots> needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+priv fn own_slots(config: Config) -> Option<Slots> needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, tls.Tls } {
     match (try open_slots(config, 1u64)) {
         .Ok(own) => .Some(move own),
         .Err(stop) => {
@@ -16,7 +16,7 @@ priv fn own_slots(config: Config) -> Option<Slots> needs { std.sys.Net, std.sys.
 }
 
 /// Runs one lane's rounds until the server begins to stop. What is in hand is finished first.
-pub fn run_lane(config: Config, server: http.ServerHandle, lane: events.Lane) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+pub fn run_lane(config: Config, server: http.ServerHandle, lane: events.Lane) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, crypto.Crypto, tls.Tls } {
     let .Some(slots) = own_slots(config) else { return }
     defer close_slots(move slots)
     let schedule = events.Schedule { lane }
@@ -30,7 +30,7 @@ pub fn run_lane(config: Config, server: http.ServerHandle, lane: events.Lane) ne
 
 /// Sends the queued mail, one message at a time, until the server begins to stop. A thread of its
 /// own, so a slow relay holds up nothing else.
-pub fn run_mailer(config: Config, public_url: str, server: http.ServerHandle) needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+pub fn run_mailer(config: Config, public_url: str, server: http.ServerHandle) needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, crypto.Crypto, tls.Tls } {
     let .Some(slots) = own_slots(config) else { return }
     defer close_slots(move slots)
     let down = false
@@ -66,7 +66,7 @@ pub fn run_mailer(config: Config, public_url: str, server: http.ServerHandle) ne
 }
 
 /// Runs imports, one at a time and with one connection, until the server begins to stop.
-pub fn run_importer(config: Config, money: payment.Settings, routes: Vec<kit.Route>, server: http.ServerHandle) needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+pub fn run_importer(config: Config, money: payment.Settings, routes: Vec<kit.Route>, server: http.ServerHandle) needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, crypto.Crypto, tls.Tls } {
     let .Some(slots) = own_slots(config) else { return }
     defer close_slots(move slots)
     let name: str = "runner_${std.sys.Clock.now()}_"
@@ -92,7 +92,7 @@ pub fn run_importer(config: Config, money: payment.Settings, routes: Vec<kit.Rou
     }
 }
 
-priv fn import_turn(config: Config, money: payment.Settings, routes: Vec<kit.Route>, name: str, server: http.ServerHandle) -> u64 needs { http.HostLookup, sql.Db, sql.pg.Pg, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+priv fn import_turn(config: Config, money: payment.Settings, routes: Vec<kit.Route>, name: str, server: http.ServerHandle) -> u64 needs { http.HostLookup, sql.Db, sql.pg.Pg, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, tls.Tls } {
     try {
         let .Some(job) = imports.claim(name)? else { return 0u64 }
         provide { kit.DocCache.Live(kit.new_doc_cache()), mail.Sender(config.echo_codes, config.mail, 1u64, std.sync.Shared.new_mutex(0u64)), payment.Counter(money, payment.new_waiting(), 1u64) } {
@@ -113,13 +113,13 @@ priv enum BulkJob { Export, Change, Planned }
 
 /// One export's page, one bulk change's next rows and one planned change that is due, after the
 /// import's turn. Each is claimed right before its own turn, and one that fails holds up no other.
-priv fn bulk_turn(config: Config, money: payment.Settings, routes: Vec<kit.Route>, server: http.ServerHandle) -> u64 needs { http.HostLookup, sql.Db, sql.pg.Pg, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+priv fn bulk_turn(config: Config, money: payment.Settings, routes: Vec<kit.Route>, server: http.ServerHandle) -> u64 needs { http.HostLookup, sql.Db, sql.pg.Pg, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, tls.Tls } {
     bulk_job(BulkJob.Export, config, money.clone(), routes, server)
         + bulk_job(BulkJob.Change, config, money.clone(), routes, server)
         + bulk_job(BulkJob.Planned, config, money, routes, server)
 }
 
-priv fn bulk_job(job: BulkJob, config: Config, money: payment.Settings, routes: Vec<kit.Route>, server: http.ServerHandle) -> u64 needs { http.HostLookup, sql.Db, sql.pg.Pg, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+priv fn bulk_job(job: BulkJob, config: Config, money: payment.Settings, routes: Vec<kit.Route>, server: http.ServerHandle) -> u64 needs { http.HostLookup, sql.Db, sql.pg.Pg, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, tls.Tls } {
     let name: str = match job {
         .Export => "export",
         .Change => "bulk",
@@ -148,7 +148,7 @@ priv fn bulk_job(job: BulkJob, config: Config, money: payment.Settings, routes: 
     }
 }
 
-priv fn run_bulk(config: Config, money: payment.Settings, routes: Vec<kit.Route>, server: http.ServerHandle, key: str, export: Option<bulk.ExportRow>, change: Option<bulk.ChangeRow>, due: Option<planned.Due>) -> u64 needs { http.HostLookup, sql.Db, sql.pg.Pg, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { sql.Error } {
+priv fn run_bulk(config: Config, money: payment.Settings, routes: Vec<kit.Route>, server: http.ServerHandle, key: str, export: Option<bulk.ExportRow>, change: Option<bulk.ChangeRow>, due: Option<planned.Due>) -> u64 needs { http.HostLookup, sql.Db, sql.pg.Pg, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, tls.Tls } fails { sql.Error } {
     provide { kit.DocCache.Live(kit.new_doc_cache()), mail.Sender(config.echo_codes, config.mail, 1u64, std.sync.Shared.new_mutex(0u64)), payment.Counter(money, payment.new_waiting(), 1u64) } {
         provide { Operations.Live(routes.clone(), plans_of(routes.clone()), Acting.KeyId { id: key.clone() }, "", config.token_secret.clone(), kit.new_counts(), kit.new_sending()) } {
             match due {
@@ -160,7 +160,7 @@ priv fn run_bulk(config: Config, money: payment.Settings, routes: Vec<kit.Route>
 }
 
 /// Sends webhooks, one at a time, until the server begins to stop.
-pub fn run_sender(config: Config, server: http.ServerHandle) needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+pub fn run_sender(config: Config, server: http.ServerHandle) needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, crypto.Crypto, tls.Tls } {
     if !config.webhooks_enabled { return }
     let .Some(slots) = own_slots(config) else { return }
     defer close_slots(move slots)
@@ -192,7 +192,7 @@ pub fn run_sender(config: Config, server: http.ServerHandle) needs { http.HostLo
 
 /// Reads payments at their providers, sends refunds and expires orders, until the server begins to
 /// stop. A thread and a desk of its own, so shoppers never starve expiry.
-pub fn run_payments(config: Config, money: payment.Settings, server: http.ServerHandle) needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+pub fn run_payments(config: Config, money: payment.Settings, server: http.ServerHandle) needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, crypto.Crypto, tls.Tls } {
     let .Some(slots) = own_slots(config) else { return }
     defer close_slots(move slots)
     while !server.is_stopping() {

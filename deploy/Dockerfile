@@ -12,9 +12,9 @@ RUN tools/checkout-element.sh /out
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS build
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates clang curl git
 
-# Blood 0.0.26, checked against the release's SHA256SUMS.txt.
-ARG BLOOD_SHA256=48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
-RUN curl -fsSL -o /tmp/blood.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-x86_64.tar.gz \
+# Blood 0.0.28, checked against the release's SHA256SUMS.txt.
+ARG BLOOD_SHA256=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+RUN curl -fsSL -o /tmp/blood.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz \
     && echo "$BLOOD_SHA256  /tmp/blood.tar.gz" | sha256sum -c - \
     && mkdir -p /opt/blood \
     && tar -xzf /tmp/blood.tar.gz -C /opt/blood

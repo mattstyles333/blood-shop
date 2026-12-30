@@ -39,7 +39,7 @@ priv struct TaxReply {
 
 /// One request, if the address may be called: the same check as a webhook's. `.None` when it was
 /// not called or nothing came back. Nothing is logged: the body carries a secret or a number.
-priv fn ask(settings: TaxCheckSettings, url: str, bearer: str, form: str, json: str) -> Option<TaxReply> needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+priv fn ask(settings: TaxCheckSettings, url: str, bearer: str, form: str, json: str) -> Option<TaxReply> needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls } {
     let parsed: Option<http.Url> = try { .Some(http.parse_url(url)?) } catch { _ => .None }
     let .Some(u) = parsed else { return .None }
     if !events.callable(events.Settings { webhooks_enabled: true, allow_private: settings.allow_private, proxy: settings.proxy.clone() }, url, u) { return .None }
@@ -89,7 +89,7 @@ priv struct ViesAsk {
     requesterNumber: str,
 }
 
-priv fn ask_vies(settings: TaxCheckSettings, t: TaxTarget, own: Option<TaxTarget>) -> TaxVerdict needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+priv fn ask_vies(settings: TaxCheckSettings, t: TaxTarget, own: Option<TaxTarget>) -> TaxVerdict needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls } {
     let (state, number) = match own {
         .Some(o) => (o.country.clone(), o.number.clone()),
         .None => ("", ""),
@@ -99,7 +99,7 @@ priv fn ask_vies(settings: TaxCheckSettings, t: TaxTarget, own: Option<TaxTarget
     read_vies(reply.status, reply.body)
 }
 
-priv fn ask_hmrc(settings: TaxCheckSettings, t: TaxTarget, own: Option<TaxTarget>) -> TaxVerdict needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+priv fn ask_hmrc(settings: TaxCheckSettings, t: TaxTarget, own: Option<TaxTarget>) -> TaxVerdict needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls } {
     if settings.hmrc_client_id.len() == 0u64 || settings.hmrc_client_secret.len() == 0u64 {
         return TaxVerdict { result: "unknown", reason: .Some("This installation has no HMRC key, so GB numbers are not checked.") }
     }
@@ -117,7 +117,7 @@ priv fn ask_hmrc(settings: TaxCheckSettings, t: TaxTarget, own: Option<TaxTarget
 }
 
 /// Asks the register, with the shop's own number first where it has one.
-priv fn verdict_of(settings: TaxCheckSettings, t: TaxTarget, shop: str) -> TaxVerdict needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+priv fn verdict_of(settings: TaxCheckSettings, t: TaxTarget, shop: str) -> TaxVerdict needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls } {
     let hmrc = t.source == "hmrc"
     let own = requester_of(shop, t.source)
     let first = if hmrc { ask_hmrc(settings, t, own) } else { ask_vies(settings, t, own) }
@@ -156,7 +156,7 @@ priv fn keep_verdict(row: DueTaxCheck, source: Option<str>, v: TaxVerdict, wait:
 }
 
 /// Checks one number that is due and returns 1, or 0 when none is.
-pub fn check_tax_id(server: http.ServerHandle, settings: TaxCheckSettings) -> u64 needs { sql.Db, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { sql.Error } {
+pub fn check_tax_id(server: http.ServerHandle, settings: TaxCheckSettings) -> u64 needs { sql.Db, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, tls.Tls } fails { sql.Error } {
     if server.is_stopping() { return 0u64 }
     // Claiming commits by itself: the attempt counts even if what follows kills the process.
     let due = sql"with due as materialized (
