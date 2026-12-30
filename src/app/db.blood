@@ -28,7 +28,7 @@ priv fn settings_of(config: Config) -> str {
 }
 
 /// `count` pools: one per request worker, or one for the background runner.
-pub fn open_slots(config: Config, count: u64) -> Slots needs { std.sys.Net, std.sys.Poll } fails { Stop } {
+pub fn open_slots(config: Config, count: u64) -> Slots needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Stop } {
     let pools: Vec<sql.pg.Pool> = []
     let free: Vec<u64> = []
     let settled: Vec<u64> = []
@@ -51,12 +51,12 @@ pub fn open_slots(config: Config, count: u64) -> Slots needs { std.sys.Net, std.
     }
 }
 
-pub fn close_pools(move pools: Vec<sql.pg.Pool>) needs { std.sys.Net, std.sys.Poll } {
+pub fn close_pools(move pools: Vec<sql.pg.Pool>) needs { std.sys.Net, std.sys.Poll, tls.Tls } {
     for pool in move pools { pool.close() }
 }
 
 /// Closes every connection.
-pub fn close_slots(move slots: Slots) needs { std.sys.Net, std.sys.Poll } {
+pub fn close_slots(move slots: Slots) needs { std.sys.Net, std.sys.Poll, tls.Tls } {
     let Slots { pools, settings: _, free, settled } = move slots
     let _ = std.sync.Mutex.into_inner<Vec<u64>>(move free)
     let _ = std.sync.Mutex.into_inner<Vec<u64>>(move settled)
@@ -84,7 +84,7 @@ priv fn mark_settled(slots: Slots, slot: u64, made: u64) {
     std.sync.Mutex.with<Vec<u64>, ()>(slots.settled, |mut held: Vec<u64>| { held[slot] = made })
 }
 
-priv fn set_timeouts(slots: Slots, mut lease: sql.pg.Lease) -> bool needs { std.sys.Net, std.sys.Poll } {
+priv fn set_timeouts(slots: Slots, mut lease: sql.pg.Lease) -> bool needs { std.sys.Net, std.sys.Poll, tls.Tls } {
     try {
         let _ = lease.conn.simple_query(slots.settings)?
         true
@@ -99,7 +99,7 @@ pub const BIG: u64 = 1048576u64
 /// Closes the slot's connections, which `ready_slot` opens again. A connection keeps its buffers
 /// at the largest they have been, so after a 15 MB file every worker's would hold tens of
 /// megabytes for good.
-pub fn recycle_slot(slots: Slots, slot: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+pub fn recycle_slot(slots: Slots, slot: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls } {
     let pool = slots.pools[slot]
     try {
         let first = pool.acquire()?
@@ -115,7 +115,7 @@ pub fn recycle_slot(slots: Slots, slot: u64) needs { std.sys.Net, std.sys.Dns, s
 
 /// Opens the slot's connections and gives new ones their settings. False when the database is
 /// not to be had.
-pub fn ready_slot(slots: Slots, slot: u64) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+pub fn ready_slot(slots: Slots, slot: u64) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls } {
     let pool = slots.pools[slot]
     try {
         let first = pool.acquire()?
