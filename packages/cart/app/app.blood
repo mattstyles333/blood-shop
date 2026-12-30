@@ -249,10 +249,6 @@ priv fn elsewhere(cart: std.json.Value, market: str, locale: str) -> bool {
         || (!locale.is_empty() && !same_language(web.part(cart, "locale"), locale))
 }
 
-priv fn parsed(text: str) -> std.json.Value {
-    try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => std.json.Value.Null }
-}
-
 /// A move that did not take, and where the basket stood when that was answered. It holds only
 /// while the basket still stands there: a basket moved since is always brought back.
 priv fn stuck_at(id: str, market: str, locale: str, standing: std.json.Value) -> str {
@@ -261,8 +257,8 @@ priv fn stuck_at(id: str, market: str, locale: str, standing: std.json.Value) ->
 
 /// The body of the `carts.update` that brings an open basket to the tag's market and language.
 /// None when it is there, is an order's, or this move from here did not take (`stuck`).
-pub fn move_body(cart: str, market: str, locale: str, stuck: str) -> Option<str> {
-    let c: std.json.Value = parsed(cart)
+pub fn move_body(text: str, market: str, locale: str, stuck: str) -> Option<str> {
+    let c: std.json.Value = cart.read.parsed(text)
     if web.part(c, "status") != "open" || (c.get_view("open_order") is .Some(o) && !web.part(o, "id").is_empty()) { return .None }
     if !elsewhere(c, market, locale) || stuck == stuck_at(web.part(c, "id"), market, locale, c) { return .None }
     let body: Vec<str> = ["\"version\":${web.whole(c, "version")}"]
@@ -297,9 +293,9 @@ priv fn move_reply(mut a: App, mut t: Turn, id: str, status: i64, text: str) {
     a.moving = false
     let asked: str = web.split(id, " ")[1u64].clone()
     if asked != t.id { return }
-    let got: std.json.Value = parsed(text)
+    let got: std.json.Value = cart.read.parsed(text)
     if status >= 200i64 && status < 300i64 {
-        let was: str = subtotal(parsed(a.cart))
+        let was: str = subtotal(cart.read.parsed(a.cart))
         let now: str = subtotal(got)
         let name: str = word(a, "market")
         // A total that leaves out what cannot be bought here is no price to compare: the line says so.
@@ -316,7 +312,7 @@ priv fn move_reply(mut a: App, mut t: Turn, id: str, status: i64, text: str) {
         a.fresh_cart = false
     } else if status >= 400i64 && status < 500i64 && status != 408i64 && status != 429i64 {
         notice(mut a, "move_refused", web.part(got, "detail"))
-        t.work.push(.Keep { key: "stuck", value: stuck_at(asked, a.tag_market, a.tag_locale, parsed(a.cart)) })
+        t.work.push(.Keep { key: "stuck", value: stuck_at(asked, a.tag_market, a.tag_locale, cart.read.parsed(a.cart)) })
     }
     let _ = feed(mut a, mut t, .Refresh)
 }
@@ -378,14 +374,6 @@ priv fn member_text(json: str, name: str) -> str {
     if json.is_empty() { return "" }
     let v: std.json.Value = try { std.json.Value.parse(json)? } catch { std.json.Bad { .. } => return "" }
     web.part(v, name)
-}
-
-priv fn line_json(l: cart.state.NewLine) -> str {
-    let out: str = "\"quantity\":${l.quantity}"
-    if l.sku is .Some(x) { out = "\"sku\":${std.json.encode(x)},$out" }
-    if l.variant is .Some(x) { out = "\"variant_id\":${std.json.encode(x)},$out" }
-    if l.reference is .Some(x) { out = "$out,\"reference\":${std.json.encode(x)}" }
-    "{$out}"
 }
 
 priv fn what(lines: Vec<cart.state.NewLine>) -> str {
@@ -528,13 +516,6 @@ priv fn press(mut a: App, mut t: Turn, move event: cart.state.Event, changes: bo
     if changes { a.unsaid = true }
     let _ = feed(mut a, mut t, .Tick(t.now))
     if !feed(mut a, mut t, move event) { notice(mut a, "check_basket", "") }
-}
-
-/// What the page asked in words that cannot be read.
-priv fn unread(mut a: App, mut t: Turn) {
-    fresh(mut a)
-    let _ = feed(mut a, mut t, .Tick(t.now))
-    notice(mut a, "check_basket", "")
 }
 
 /// Whether Checkout waits for the basket to reach the tag's market. A visited basket is never
@@ -1410,7 +1391,7 @@ pub fn update(state: str, m: web.Message) -> str {
             else if id == "disc" {
                 if status == 200i64 {
                     let came: str = body.replace("\n", " ")
-                    let word: str = "code:${web.part(parsed(came), "code")}"
+                    let word: str = "code:${web.part(cart.read.parsed(came), "code")}"
                     // Said once a visit, not on every page that names the same code.
                     if !was_told(t.told, word) {
                         tell(mut t, word)

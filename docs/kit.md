@@ -179,6 +179,14 @@ beside them in `logic_tests.blood`; the tests that exist stay and run once, on t
 `blood test` reruns only what a change reaches. A test that touches a database, network or clock is
 never cached.
 
+## Checks
+
+`blood check .` and `blood lint .` check types, ownership, effects and style. `bandage .` and
+`bandage lint .` run beside them for dead code, bugs, architecture, duplication and lint;
+`bandage.toml` holds the entries, generated-file ignores, architecture boundaries and rule tuning.
+Before deleting a definition check `bandage trace --cut <symbol> .`; preview safe lint fixes with
+`bandage lint --fix --dry-run .`.
+
 `src/note/logic.blood` and `src/note/logic_tests.blood`:
 
 ```blood

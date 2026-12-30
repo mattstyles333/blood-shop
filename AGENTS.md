@@ -67,3 +67,9 @@ more delivery options in a browser.
 The push hook runs `blood check .` and checks that `sdk/` matches the code (`tools/generate.sh` rewrites it; needs
 Node) and that `cart.words` matches its `text.tsv`; install it with `prek install -t pre-push` and never skip
 it. Blood 0.0.28 has no formatter.
+
+`blood check .` and `blood lint .` stay the authority on types, ownership, effects and lexicon
+rules. `bandage .` and `bandage lint .` run fast beside them for dead code, bugs, architecture,
+duplication and lint; `bandage.toml` records the entries, generated-file ignores, architecture
+boundaries and rule tuning. Before deleting a definition check `bandage trace --cut <symbol> .`;
+preview safe fixes with `bandage lint --fix --dry-run .`.

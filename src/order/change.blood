@@ -186,7 +186,7 @@ priv fn asked_change(lines: Vec<ChangeLine>, input: ChangeInput) -> (Vec<Off>, V
 
 /// Puts new lines on the order's cart, which `write_lines` copies from. No merging with the lines
 /// already sold. `at` says where in the body each came.
-priv fn cart_lines_for(store: str, o: OrderNow, order: str, head: cart.HeadRow, more: Vec<cart.CartLineInput>, at: Vec<str>, country: str) -> Vec<str> needs { sql.Db, sql.pg.Pg, kit.Ctx, kit.DocCache, std.sys.Stdio } fails { sql.Error, http.Answered } {
+priv fn cart_lines_for(store: str, o: OrderNow, head: cart.HeadRow, more: Vec<cart.CartLineInput>, at: Vec<str>, country: str) -> Vec<str> needs { sql.Db, sql.pg.Pg, kit.Ctx, kit.DocCache, std.sys.Stdio } fails { sql.Error, http.Answered } {
     let out: Vec<str> = []
     if more.len() == 0u64 { return out }
     let misnamed: Vec<engine.ProblemField> = []
@@ -424,7 +424,7 @@ pub fn change_order(store: str, order: str, input: ChangeInput) -> (str, ChangeS
             fail refuse("Give the shipping_address to send it to.")
         }
         let country: str = if collected { "" } else { country_of(at.shipping_address.clone())? }
-        added = cart_lines_for(store, o, order, found.clone(), more.clone(), places.clone(), country)?
+        added = cart_lines_for(store, o, found.clone(), more.clone(), places.clone(), country)?
         let day: Option<str> = sql"select to_char(delivery_day, 'YYYY-MM-DD') from orders
             where store_id = $store and id = $order and delivery_day is not null".scalar_opt<str>()?
         at.delivery_day = day.clone()
@@ -433,7 +433,7 @@ pub fn change_order(store: str, order: str, input: ChangeInput) -> (str, ChangeS
         let other_way: bool = input.shipping_option is .Some(code) && code != (head.rate_code ?? "")
         if day is .Some(d) && (other_way || added.len() > 0u64) && view.delivery_day is .None { lost_day = .Some(d.clone()) }
         new = added_lines(view, totals, added.clone(), head.inclusive, Map.new())?
-        if address is .Some(_) || input.shipping_option is .Some(_) { check_same_tax(lines.clone(), view, totals)? }
+        if address is .Some(_) || input.shipping_option is .Some(_) { check_same_tax(lines.clone(), totals)? }
         if moving {
             let codes: Vec<str> = []
             for option in view.shipping_options {
@@ -550,7 +550,7 @@ priv fn country_of(address: Option<str>) -> str needs { sql.Db } fails { sql.Err
 }
 
 /// Kept lines keep their tax, so an address taxed differently is refused.
-priv fn check_same_tax(lines: Vec<ChangeLine>, view: cart.types.Cart, totals: engine.CartTotals) fails { http.Answered } {
+priv fn check_same_tax(lines: Vec<ChangeLine>, totals: engine.CartTotals) fails { http.Answered } {
     for t in totals.lines {
         for l in lines {
             if (l.cart_line_id ?? "") != t.id { continue }

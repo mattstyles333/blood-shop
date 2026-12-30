@@ -715,10 +715,6 @@ priv fn ids_of_skus(store: str, skus: Vec<str>) -> Map<str, str> needs { sql.Db 
     out
 }
 
-priv fn fault(path: str, code: str, message: str) -> engine.ProblemField {
-    engine.ProblemField { path: path.clone(), code: code.clone(), message: message.clone() }
-}
-
 /// Checks every wish at once, in a fixed number of queries. Anything that cannot be bought here,
 /// or answers that are wrong or missing, is a fault, and then nothing is picked.
 pub fn pick(head: HeadRow, cart_id: str, wishes: Vec<Wish>) -> Picks needs { sql.Db, kit.Ctx, kit.DocCache } fails { sql.Error, http.Answered } {
@@ -773,7 +769,7 @@ pub fn pick_for(head: HeadRow, cart_id: str, wishes: Vec<Wish>, country: str) ->
         let id: str = ids[i].clone()
         let path: str = wishes[i].path.clone()
         let at: str = if wishes[i].variant_id is .Some(_) { "$path.variant_id" } else { "$path.sku" }
-        let gone = fault(at, "unknown", "Nothing with this can be bought here.")
+        let gone = kit.field_error(at, "unknown", "Nothing with this can be bought here.")
         let .Some(row) = found.get_view_str(id) else {
             faults.push(move gone)
             continue
@@ -786,7 +782,7 @@ pub fn pick_for(head: HeadRow, cart_id: str, wishes: Vec<Wish>, country: str) ->
         let free: Option<i64> = if policy_of(v.stock_policy) == catalog.StockPolicy.Tracked { .Some(if v.free > 0 { v.free } else { 0 }) } else { .None }
         let own: kit.Price = rows[i].clone()
         if own.status is kit.PriceStatus.Unpriced {
-            faults.push(fault(at, "unpriced", "This has no price and cannot be bought."))
+            faults.push(kit.field_error(at, "unpriced", "This has no price and cannot be bought."))
             continue
         }
         let .Some(found_setup) = setups.get_view_str(id) else {
@@ -798,14 +794,14 @@ pub fn pick_for(head: HeadRow, cart_id: str, wishes: Vec<Wish>, country: str) ->
             std.json.decode<std.json.Value>(if wishes[i].answers.len() == 0u64 { "{}" } else { wishes[i].answers.clone() })?
         } catch {
             _ => {
-                faults.push(fault("$path.answers", "invalid", "Send the answers as an object."))
+                faults.push(kit.field_error("$path.answers", "invalid", "Send the answers as an object."))
                 continue
             },
         }
         let bare: bool = wishes[i].answers.len() == 0u64 || wishes[i].answers == "{}" || wishes[i].answers == "null"
         if setup.configurator_id.len() == 0u64 || (bare && !v.requires_configuration) {
             if !bare {
-                faults.push(fault("$path.answers", "unknown", "This product takes no answers."))
+                faults.push(kit.field_error("$path.answers", "unknown", "This product takes no answers."))
                 continue
             }
             picked.push(Picked { variant_id: id.clone(), public: "", private: [], version_id: .None, free })
@@ -828,9 +824,9 @@ pub fn pick_for(head: HeadRow, cart_id: str, wishes: Vec<Wish>, country: str) ->
                 if p.code == "needs_confirmation" { continue }
                 let tail: str = (p.field ?? "").clone()
                 let where_at: str = if tail.len() == 0u64 { "$path.answers" } else if tail.starts_with("answers.") { "$path.$tail" } else { "$path.answers.$tail" }
-                faults.push(fault(where_at, p.code, p.message))
+                faults.push(kit.field_error(where_at, p.code, p.message))
             }
-            if !c.problems.any({ p => p.code != "needs_confirmation" }) { faults.push(fault("$path.answers", "invalid", "Check the choices for this line.")) }
+            if !c.problems.any({ p => p.code != "needs_confirmation" }) { faults.push(kit.field_error("$path.answers", "invalid", "Check the choices for this line.")) }
             continue
         }
         let secret: Vec<files.Answer> = []

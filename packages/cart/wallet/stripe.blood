@@ -40,11 +40,6 @@ pub fn stripe_locale(locale: str) -> str {
     if " ar bg cs da de el en es et fi fr he hr hu id it ja ko lt lv ms mt nb nl pl pt ro ru sk sl sv th tr vi zh ".contains(" $short ") { short } else { "auto" }
 }
 
-/// `load`: once, before anything is shown, so that a later press is answered at once.
-pub fn stripe_load(setup: cart.types.PaymentSetup, locale: str) -> str {
-    "{\"do\":\"load\",\"script\":${js(setup.script ?? "")},\"public_key\":${js(setup.public_key ?? "")},\"options\":{\"locale\":${js(stripe_locale(locale))}}}"
-}
-
 priv fn stripe_rates(quote: cart.types.ExpressQuote) -> Option<str> {
     let out: str = ""
     for o in delivery_first(quote) {
@@ -107,27 +102,8 @@ pub fn stripe_authorised(box: str, ask: i64, secret: Option<str>, return_url: st
     "{\"do\":\"answer\",\"box\":${js(box)},\"ask\":$ask,\"confirm\":{\"clientSecret\":${js(token)},\"confirmParams\":${stripe_return(return_url)}}}"
 }
 
-/// `card`: the card fields for an order's payment.
-pub fn stripe_card(box: str, secret: str) -> str {
-    "{\"do\":\"card\",\"box\":${js(box)},\"elements\":{\"clientSecret\":${js(secret)}},\"element\":{}}"
-}
-
-/// `submit`: pays with what is typed. Send it from the press.
-pub fn stripe_submit(box: str, return_url: str) -> str {
-    "{\"do\":\"submit\",\"box\":${js(box)},\"confirm\":{\"confirmParams\":${stripe_return(return_url)}}}"
-}
-
-/// `confirm`: Stripe's own window for a payment that waits for an extra step.
-pub fn stripe_confirm(box: str, secret: str) -> str { "{\"do\":\"confirm\",\"box\":${js(box)},\"secret\":${js(secret)}}" }
-
-pub fn stripe_remove(box: str) -> str { "{\"do\":\"remove\",\"box\":${js(box)}}" }
-
-priv fn member(v: std.json.Value, key: str) -> str {
-    match v.get_view(key) { .Some(x) => x.as_str() ?? "", .None => "" }
-}
-
 priv fn inner(v: std.json.Value, key: str, name: str) -> str {
-    match v.get_view(key) { .Some(x) => member(x, name), .None => "" }
+    match v.get_view(key) { .Some(x) => web.part(x, name), .None => "" }
 }
 
 /// The street: `lines` where the wallet gives a list, else Stripe's two.
@@ -149,13 +125,13 @@ priv fn street(holder: std.json.Value) -> Vec<str> {
 /// (`shipping` or `billing`), from Stripe's names for the fields.
 pub fn stripe_given(holder: std.json.Value) -> Given {
     Given {
-        name: member(holder, "name"),
+        name: web.part(holder, "name"),
         lines: street(holder),
         city: inner(holder, "address", "city"),
         r#region: inner(holder, "address", "state"),
         postcode: inner(holder, "address", "postal_code"),
         country: inner(holder, "address", "country"),
-        phone: member(holder, "phone"),
+        phone: web.part(holder, "phone"),
     }
 }
 
@@ -175,7 +151,7 @@ pub fn stripe_wallet(name: str) -> Option<cart.types.PaymentCode> {
 pub fn stripe_ending(told: std.json.Value) -> Ending {
     if told.get_view("closed") is .Some(_) { return .Closed }
     let kind: str = inner(told, "error", "type")
-    match member(told, "status") {
+    match web.part(told, "status") {
         "succeeded" | "requires_capture" => .Approved,
         "processing" => .Waiting,
         "canceled" => .Closed,
@@ -185,7 +161,7 @@ pub fn stripe_ending(told: std.json.Value) -> Ending {
             if kind == "card_error" { return .Declined }
             // An error with no payment behind it: nothing was confirmed here. The server still
             // asks Stripe before it gives the basket back, and its answer is believed.
-            if !kind.is_empty() && member(told, "status").is_empty() { return .Closed }
+            if !kind.is_empty() && web.part(told, "status").is_empty() { return .Closed }
             // Nothing sure was heard.
             .Waiting
         },
