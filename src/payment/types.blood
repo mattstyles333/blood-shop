@@ -5,8 +5,6 @@ namespace payment
 pub const DEADLINE_MS: u64 = 10000u64
 /// How long after a create a Revolut order may be missing from a list.
 pub const REVOLUT_LAG_S: i64 = 10i64
-/// How long one caller holds a row (contract section 7): look up, send and read back.
-pub const LEASE_S: i64 = 60i64
 /// A refund that was sent is sent again only after a lookup this long after it is still empty.
 pub const REFUND_RESEND_S: i64 = 600i64
 /// How long readings must go on saying that the provider took back a capture that was never
@@ -15,8 +13,6 @@ pub const GONE_AFTER_S: i64 = 3600i64
 pub const GONE_READS: i64 = 3i64
 /// A refund refused when sent again is `failed` only this long after its first send.
 pub const REFUSED_WAIT_S: i64 = 86400i64
-/// The least time between two reads of one payment by `Look`.
-pub const LOOK_GAP_S: i64 = 3i64
 
 /// What a provider says about one payment.
 @derive(Eq)
@@ -89,14 +85,11 @@ pub enum TestOutcome {
 pub struct Capabilities {
     /// A close that answered is final: the provider order can never be paid after it.
     pub closes_for_certain: bool,
-    /// The same key twice acts once. Never the only guard.
-    pub honours_key: bool,
     /// How long after a create it may still be missing from a lookup.
     pub lookup_lag_s: i64,
     pub page: bool,
     pub widget: bool,
     pub wallets: Vec<cart.types.PaymentCode>,
-    pub part_refunds: bool,
 }
 
 /// What a new provider order needs. `payment_id` is our key and our reference there.
@@ -143,13 +136,28 @@ pub struct ProviderError {
     pub status: u16 = 0u16,
 }
 
+/// Whether one of the `v1=<hex>` signatures sent (joined by commas) is `v1=$expected`. Every one
+/// is compared, each in full.
+pub fn signature_matches(sent: str, expected: str) -> bool {
+    let want: str = "v1=$expected"
+    let matched = false
+    for part in sent.split(",") {
+        let given: str = "${part.trim()}"
+        if given.len() != want.len() { continue }
+        let differs: u8 = 0u8
+        for i in 0u64..want.len() { differs = differs | (given.byte(i) ^ want.byte(i)) }
+        if differs == 0u8 { matched = true }
+    }
+    matched
+}
+
 /// What a caller wants done with a payment.
 @derive(Copy, Eq)
 pub enum Want {
     /// Look for the provider's order and make it when there is none.
     Create,
     /// Only look. Takes no claim, so it never makes another caller busy, and asks the provider at
-    /// most every `LOOK_GAP_S` for one payment unless `Go.force`.
+    /// most every 3 s for one payment unless `Go.force`.
     Look,
     /// Close it so that it can take no money; a paid one is never closed.
     Close,

@@ -151,7 +151,6 @@ pub fn add(id: str, head: HeadRow, inputs: Vec<CartLineInput>, tag: Option<Bundl
     try {
         let picks = pick(head, id, wishes)?
         if picks.faults.len() > 0u64 { fail kit.invalid(picks.faults.clone()) }
-        let held = lines_of(store, id, kit.Ctx.caller().now.clone())?
         let kept = files.read_cart_answers(store, id)?
         for i in 0u64..inputs.len() {
             let picked = picks.lines[i].clone()
@@ -254,7 +253,7 @@ priv fn kept_members(object: str) -> Vec<files.Answer> {
 }
 
 /// The private answers already kept, then what was sent over them, as one object.
-priv fn merged_answers(public: str, kept: Vec<files.Answer>, sent: str) -> str fails { http.Answered } {
+priv fn merged_answers(kept: Vec<files.Answer>, sent: str) -> str fails { http.Answered } {
     let refused = kit.invalid([kit.field_error("answers", "invalid", "Send the answers as an object.")])
     let over: Map<str, kit.Json> = try { std.json.decode<Map<str, kit.Json>>(sent)? } catch { _ => fail refused }
     let members: Vec<str> = []
@@ -306,7 +305,7 @@ priv fn change_line(id: str, head: HeadRow, line_id: str, input: CartLinePatch) 
     // Without `answers`, the line's own public ones stand under the saved prescription.
     let answers_in: Option<kit.Json> = match over {
         .Some(set) => if input.answers is .None && input.prescription_id is .Some(_) {
-            .Some(kit.json(merged_answers("", kept_members(line.answers), set)?))
+            .Some(kit.json(merged_answers(kept_members(line.answers), set)?))
         } else {
             .Some(kit.json(set.clone()))
         },
@@ -342,7 +341,7 @@ priv fn change_line(id: str, head: HeadRow, line_id: str, input: CartLinePatch) 
             let dropped = !same_answers(pairs(asked.clone()), pairs(kept.clone()))
             kept = asked
             let picks = loop {
-                let answers = merged_answers(line.answers, kept, sent)?
+                let answers = merged_answers(kept, sent)?
                 let wishes: Vec<Wish> = [Wish {
                     variant_id: .Some(variant.clone()), sku: .None, quantity,
                     answers: if answers == "{}" { "" } else { answers }, path: "line",

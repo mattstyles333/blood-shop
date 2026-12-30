@@ -244,24 +244,6 @@ priv fn lock_lines(store: str, takes: [StockTake]) -> Vec<LineAt> needs { sql.Db
 /// What [[ship]] did. With `short` not empty nothing was written.
 pub struct StockShipped {
     pub short: Vec<StockShort>,
-    /// Lines of tracked variants that hold no stock and never did, as when tracking began after
-    /// the order: nothing was taken for them. Tell staff to correct the count.
-    pub not_held: Vec<str>,
-}
-
-/// Of `takes`, the lines with no movement whose variant is tracked today.
-priv fn never_held(store: str, takes: [StockTake]) -> Vec<str> needs { sql.Db } fails { sql.Error } {
-    let line_ids: Vec<str> = []
-    for take in takes { line_ids.push(take.order_line_id.clone()) }
-    let ids = std.json.encode(line_ids)
-    let rows = sql"select l.id, '' as stock_policy from order_line l join variant v on v.store_id = l.store_id and v.id = l.variant_id
-        where l.store_id = $store and l.id in (select jsonb_array_elements_text(${ids}::jsonb))
-            and v.stock_policy <> 'untracked'
-            and not exists (select 1 from stock_movement m where m.store_id = l.store_id and m.order_line_id = l.id)
-        order by l.id".query_as<PolicyRow>()?
-    let out: Vec<str> = []
-    for row in rows { out.push(row.id.clone()) }
-    out
 }
 
 /// Which sum of a line units are taken from, and what is written for them.
@@ -306,9 +288,8 @@ priv fn take_lines(store: str, takes: Vec<StockTake>, way: Way) -> Vec<StockShor
 
 /// Turns held units into shipped ones. See `take_lines` for what is refused.
 pub fn ship(store: str, takes: Vec<StockTake>) -> StockShipped needs { sql.Db } fails { sql.Error } {
-    let unheld = never_held(store, takes.view_of())?
     let short = take_lines(store, takes, Way.Ship)?
-    StockShipped { short, not_held: unheld }
+    StockShipped { short }
 }
 
 /// Puts returned units back on the shelf they left. A line can never restock more than it shipped.

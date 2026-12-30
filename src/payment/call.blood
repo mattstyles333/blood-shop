@@ -52,7 +52,7 @@ priv enum Claimed<T, C> {
 
 /// What to report, decided under the payment's lock against the row as it is now. Orders that
 /// another payment row stands for are already accounted for.
-priv fn tell(store: str, want: Want, payment_id: str, claim: PaymentClaim, stored: StoredOrder, asked: Asked) -> Report needs { sql.Db } fails { sql.Error } {
+priv fn tell(store: str, payment_id: str, claim: PaymentClaim, stored: StoredOrder, asked: Asked) -> Report needs { sql.Db } fails { sql.Error } {
     let seen: Vec<Found> = Vec.new()
     for f in asked.seen {
         if !on_another_row(store, payment_id, claim.provider, f.ref)? { seen.push(f.clone()) }
@@ -133,10 +133,10 @@ priv fn money_in(report: Report) -> Vec<str> {
 }
 
 /// Writes what was heard. `None`: the claim was lost and nothing is to be passed on.
-priv fn write_heard(store: str, want: Want, payment_id: str, claim: PaymentClaim, asked: Asked, throttled: bool, mut lost: bool) -> Option<Report> needs { sql.Db, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
+priv fn write_heard(store: str, payment_id: str, claim: PaymentClaim, asked: Asked, throttled: bool, mut lost: bool) -> Option<Report> needs { sql.Db, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
     let stored = stored_order(store, payment_id, claim.until)?
     if throttled { return .Some(unsure(payment_id, stored.ref)) }
-    let report = tell(store, want, payment_id, claim, stored, asked)?
+    let report = tell(store, payment_id, claim, stored, asked)?
     // While money is marked, an order read as ended does not end the payment: `count_reading` does.
     if (report.said is Said.Closed || report.said is Said.Declined { .. } || report.said is Said.Expired) && has_heard(store, payment_id)? {
         report = Report { others: report.others.clone(), ..unsure(payment_id, report.ref) }
@@ -212,7 +212,7 @@ priv fn finish_payment<T>(
     let go_on: Result<Option<Verdict>, http.Answered> = provide { sql.InTx(tx) } {
         try {
             lock_for_result(store, claim.order_id, payment_id)?
-            match write_heard(store, want, payment_id, claim, asked, throttled, mut lost)? {
+            match write_heard(store, payment_id, claim, asked, throttled, mut lost)? {
                 .Some(report) => {
                     let order = order_now(store, claim.order_id, payment_id)?
                     let .Some(pay) = read_now(store, payment_id)? else { return .Err(kit.not_found()) }

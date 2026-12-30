@@ -9,6 +9,8 @@ repository. `package.lock` belongs to the same version.
 - Linux x86-64 or arm64 with glibc 2.27 or newer, or macOS 15 or newer on Apple Silicon.
 - Clang 16 or newer. Set `BLOOD_CC` to its path if it is not the default `clang`.
 - [prek](https://github.com/j178/prek) for the push hook.
+- [Bandage](https://github.com/anveld-dev/bandage/releases/tag/v0.3.0) v0.3.0 for the fast
+  structural push hook (`bandage .` and `bandage lint .`).
 
 ## Install
 

@@ -39,19 +39,6 @@ priv fn offers(methods: Vec<cart.types.PaymentMethod>, code: cart.types.PaymentC
     false
 }
 
-priv fn code_of(code: cart.types.PaymentCode) -> str {
-    match code {
-        .ApplePay => "apple_pay",
-        .GooglePay => "google_pay",
-        .RevolutPay => "revolut_pay",
-        .Link => "link",
-        .Card => "card",
-        .Page => "page",
-        .Invoice => "invoice",
-        .NoPayment => "none",
-    }
-}
-
 /// The method paid on the provider's own page, which is what a button sends without a widget: a
 /// provider may offer its page as `card`.
 priv fn page_way(methods: Vec<cart.types.PaymentMethod>) -> Option<cart.types.PaymentCode> {
@@ -71,7 +58,7 @@ priv fn has_fields(methods: Vec<cart.types.PaymentMethod>) -> bool {
 
 /// What the button of an order or a quote sends, when the provider has a page of its own.
 pub fn page_field(methods: Vec<cart.types.PaymentMethod>) -> Option<str> {
-    page_way(methods).map({ move c => code_of(c) })
+    page_way(methods).map({ move c => cart.wire.method(c) })
 }
 
 /// With the `test` provider the shopper chooses how the payment ends. Nothing is drawn for a real
@@ -125,10 +112,10 @@ priv fn hidden(name: str, value: str) -> cart.html.Html {
 }
 
 /// The one button that places the order, with the amount in its name.
-priv fn place(lang: cart.words.Lang, c: cart.types.Cart, label: str, code: cart.types.PaymentCode, look: Look) -> cart.html.Html {
+priv fn place(c: cart.types.Cart, label: str, code: cart.types.PaymentCode, look: Look) -> cart.html.Html {
     let noted: bool = false
     for n in c.notes { if n.place is cart.types.NotePlace.Pay { noted = true } }
-    button(Button { label: label.clone(), look: look, sends: .Some(("payment_method", code_of(code))), describedby: if noted { PAY_NOTES } else { "" } })
+    button(Button { label: label.clone(), look: look, sends: .Some(("payment_method", cart.wire.method(code))), describedby: if noted { PAY_NOTES } else { "" } })
 }
 
 priv fn agree(lang: cart.words.Lang, site: Site) -> cart.html.Html {
@@ -152,28 +139,28 @@ priv fn methods(lang: cart.words.Lang, site: Site, v: PayView) -> Vec<cart.html.
         out.push(para(cart.words.word(lang, .ConfirmWhy)))
         out.push(recap(lang, cart_sums(c)))
         out.push(shop_notes(c.notes.clone(), cart.types.NotePlace.Pay, PAY_NOTES))
-        out.push(place(lang, c, cart.words.word(lang, .SendConfirm), .NoPayment, .Go))
+        out.push(place(c, cart.words.word(lang, .SendConfirm), .NoPayment, .Go))
     } else if offers(c.payment_methods, .NoPayment) {
         out.push(para(cart.words.word(lang, .Nothing)))
         out.push(recap(lang, cart_sums(c)))
         out.push(shop_notes(c.notes.clone(), cart.types.NotePlace.Pay, PAY_NOTES))
-        out.push(place(lang, c, cart.words.word(lang, .PlaceFree), .NoPayment, .Go))
+        out.push(place(c, cart.words.word(lang, .PlaceFree), .NoPayment, .Go))
     } else if offers(c.payment_methods, .Invoice) {
         out.push(recap(lang, cart_sums(c)))
         out.push(shop_notes(c.notes.clone(), cart.types.NotePlace.Pay, PAY_NOTES))
-        out.push(place(lang, c, cart.words.word(lang, .PlaceAccount), .Invoice, .Go))
+        out.push(place(c, cart.words.word(lang, .PlaceAccount), .Invoice, .Go))
         if test_choice(lang, c.payment_methods) is .Some(choice) { out.push(choice) }
         if offers(c.payment_methods, .Card) || offers(c.payment_methods, .Page) {
             let now: str = cart.words.word(lang, .PayNow)
             if page_way(c.payment_methods) is .Some(page) {
                 if has_fields(c.payment_methods) {
-                    out.push(cart.html.el("span", [cart.html.attr("class", "jsonly")], [place(lang, c, now.clone(), .Card, .Text)]))
-                    out.push(cart.html.el("noscript", [], [place(lang, c, now, page, .Text)]))
+                    out.push(cart.html.el("span", [cart.html.attr("class", "jsonly")], [place(c, now.clone(), .Card, .Text)]))
+                    out.push(cart.html.el("noscript", [], [place(c, now, page, .Text)]))
                 } else {
-                    out.push(place(lang, c, now, page, .Text))
+                    out.push(place(c, now, page, .Text))
                 }
             } else {
-                out.push(place(lang, c, now, .Card, .Text))
+                out.push(place(c, now, .Card, .Text))
             }
         }
     } else {
@@ -183,7 +170,7 @@ priv fn methods(lang: cart.words.Lang, site: Site, v: PayView) -> Vec<cart.html.
             out.push(cart.html.el("noscript", [], [
                 recap(lang, cart_sums(c)),
                 shop_notes(c.notes.clone(), cart.types.NotePlace.Pay, PAY_NOTES),
-                place(lang, c, pay, .Page, .Go),
+                place(c, pay, .Page, .Go),
                 cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(cart.words.word(lang, .CardNext))]),
             ]))
             out.push(cart.html.el("div", [cart.html.attr("class", "jsonly"), cart.html.attr("data-part", "payment")], [
@@ -191,13 +178,13 @@ priv fn methods(lang: cart.words.Lang, site: Site, v: PayView) -> Vec<cart.html.
                 shop_notes(c.notes.clone(), cart.types.NotePlace.Pay, PAY_NOTES),
                 card_slot(lang, c.payment_methods.clone(), c.payment_setup.clone(), c.totals.due.clone(), c.locale, cart.wallet.Payer { email: c.email.clone() ?? "", billing: match c.billing_address { .Some(a) => .Some(a.clone()), .None => c.shipping_address.clone() } }),
                 refused_card(lang),
-                place(lang, c, pay, .Card, .Go),
-                place(lang, c, cart.words.word(lang, .PayPage), .Page, .Text),
+                place(c, pay, .Card, .Go),
+                place(c, cart.words.word(lang, .PayPage), .Page, .Text),
             ]))
         } else {
             out.push(recap(lang, cart_sums(c)))
             out.push(shop_notes(c.notes.clone(), cart.types.NotePlace.Pay, PAY_NOTES))
-            out.push(place(lang, c, pay, page_way(c.payment_methods) ?? .Page, .Go))
+            out.push(place(c, pay, page_way(c.payment_methods) ?? .Page, .Go))
             out.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(cart.words.word(lang, .CardNext))]))
         }
     }

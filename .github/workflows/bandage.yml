@@ -1,0 +1,40 @@
+name: bandage
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  bandage:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Bandage v0.3.0
+        run: |
+          set -euo pipefail
+          curl -fsSL -o bandage-linux-x86_64.tar.gz \
+            https://github.com/anveld-dev/bandage/releases/download/v0.3.0/bandage-linux-x86_64.tar.gz
+          echo "4636d90674c002607208c80a74270d73a7b91409bac55cf9865ee30db2a3e6b3  bandage-linux-x86_64.tar.gz" | sha256sum -c -
+          mkdir -p /tmp/bandage
+          tar -xzf bandage-linux-x86_64.tar.gz -C /tmp/bandage
+          bin=$(find /tmp/bandage -type f -name bandage -perm -u+x | head -n 1)
+          test -n "$bin"
+          sudo install -m 0755 "$bin" /usr/local/bin/bandage
+          bandage --version
+
+      - name: Bandage checks
+        run: |
+          bandage .
+          bandage lint .
+
+      - name: Bandage audit of this change
+        if: github.event_name == 'pull_request'
+        run: bandage audit --base origin/main --format github .
