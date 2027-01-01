@@ -1,13 +1,14 @@
-# Setting up Blood 0.0.28
+# Setting up Blood 0.0.30
 
-Blood is pre-alpha and changes without backward compatibility, so use exactly 0.0.28.
-The `toolchain` line in `workspace.blood` pins it: another installed `blood` hands over to 0.0.28 in this
+Blood is pre-alpha and changes without backward compatibility, so use exactly 0.0.30.
+The `toolchain` line in `workspace.blood` pins it: another installed `blood` hands over to 0.0.30 in this
 repository. `package.lock` belongs to the same version.
 
 ## Requirements
 
 - Linux x86-64 or arm64 with glibc 2.27 or newer, or macOS 15 or newer on Apple Silicon.
-- Clang 16 or newer. Set `BLOOD_CC` to its path if it is not the default `clang`.
+- Clang 16 or newer on x86-64, or Clang 18 or newer (Apple Clang 17 or newer on macOS) on
+  arm64. Set `BLOOD_CC` to its path if it is not the default `clang`.
 - [prek](https://github.com/j178/prek) for the push hook.
 - [Bandage](https://github.com/anveld-dev/bandage/releases/tag/v0.3.0) v0.3.0 for the fast
   structural push hook (`bandage .` and `bandage lint .`).
@@ -15,14 +16,14 @@ repository. `package.lock` belongs to the same version.
 ## Install
 
 ```sh
-curl -fsSLO https://github.com/anomalyco/blood/raw/v0.0.28/tools/install/install.sh
-sh install.sh --version 0.0.28
+curl -fsSLO https://github.com/anomalyco/blood/raw/v0.0.30/tools/install/install.sh
+sh install.sh --version 0.0.30
 export PATH="$HOME/.blood/bin:$PATH"
-blood -V    # blood 0.0.28
+blood -V    # blood 0.0.30
 ```
 
 The toolchain goes in `~/.blood`. The standard library and packages are in the Blood
-repository at tag `v0.0.28`; `package.lock` pins the packages this server uses. `blood pkg fetch`
+repository at tag `v0.0.30`; `package.lock` pins the packages this server uses. `blood pkg fetch`
 also downloads the pinned AWS-LC and Argon2 native archives, so an offline build has them.
 
 ## Once per clone
@@ -75,5 +76,5 @@ python3 -m http.server 8081 -d examples/cart
 
 ## Formatting
 
-Blood 0.0.28 has no formatter (`blood fmt` answers "formatting is not implemented yet"), so the
+Blood 0.0.30 has no formatter (`blood fmt` answers "formatting is not implemented yet"), so the
 hook only runs `blood check .`. Indent with four spaces and follow the style of nearby code.
